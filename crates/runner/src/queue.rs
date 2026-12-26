@@ -111,17 +111,22 @@ pub struct Lease {
     pub server_session: Option<String>,
     pub previous_error: Option<String>,
 }
-pub fn claim(db: &mut Client, worker: &str, at: &str, lease_ms: i32) -> Result<Option<Lease>> {
+/// Takes the oldest request that is due, passing over those that must wait for now.
+pub fn claim(
+    db: &mut Client,
+    worker: &str,
+    at: &str,
+    lease_ms: i32,
+    skip_agents: &[String],
+    skip_requests: &[String],
+) -> Result<Option<Lease>> {
     if worker.is_empty() || at.is_empty() || lease_ms <= 0 {
         return Err(Error::Invalid);
     }
     let mut tx = db.transaction()?;
-    // Serialize only selection and reservation. A second worker must see the first worker's
-    // committed claim before deciding whether another request on the same stream can run.
     let now: String = tx
         .query_one(
-            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'),
- pg_advisory_xact_lock(106515,hashtext(COALESCE(current_schema(),'')))",
+            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
             &[&at],
         )
         .map_err(map_timestamp_err)?
@@ -131,10 +136,9 @@ pub fn claim(db: &mut Client, worker: &str, at: &str, lease_ms: i32) -> Result<O
             "SELECT q.* FROM agent_session_requests q
  WHERE (q.status='pending' OR (q.status='claimed' AND q.claim_expires_at::timestamptz<$1::text::timestamptz))
  AND (q.retry_after IS NULL OR q.retry_after::timestamptz<=$1::text::timestamptz)
- AND NOT EXISTS(SELECT FROM agent_session_requests busy WHERE busy.stream_id=q.stream_id AND
- (busy.status='running' OR (busy.status='claimed' AND busy.claim_expires_at::timestamptz>=$1::text::timestamptz)))
+ AND q.agent_id<>ALL($2) AND q.id<>ALL($3)
  ORDER BY q.created_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED",
-            &[&now],
+            &[&now, &skip_agents, &skip_requests],
         )?;
         let Some(r) = row else {
             tx.commit()?;
@@ -157,13 +161,6 @@ pub fn claim(db: &mut Client, worker: &str, at: &str, lease_ms: i32) -> Result<O
                 }
             },
         };
-        let stream: String = r.try_get("stream_id")?;
-        tx.execute(
-            "UPDATE agent_session_requests
- SET status='pending',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$3
- WHERE stream_id=$1 AND id<>$2 AND status='claimed' AND claim_expires_at::timestamptz<$3::text::timestamptz",
-            &[&stream, &id, &now],
-        )?;
         let claimed = tx.query_one(
             "UPDATE agent_session_requests
  SET status='claimed',claimed_by=$2,claimed_at=$3,updated_at=$3,
@@ -176,7 +173,7 @@ pub fn claim(db: &mut Client, worker: &str, at: &str, lease_ms: i32) -> Result<O
             id,
             token: claimed.try_get("claim_token")?,
             agent: r.try_get("agent_id")?,
-            stream,
+            stream: r.try_get("stream_id")?,
             task: r.try_get("task_id")?,
             team: r.try_get("team_id")?,
             source_kind: r.try_get("source_kind")?,
@@ -197,18 +194,36 @@ pub fn start(db: &mut impl GenericClient, lease: &Lease, session: &str, at: &str
     }
     Ok(db
         .execute(
-            "WITH locked AS MATERIALIZED (
- SELECT to_char($4::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now,
-  pg_advisory_xact_lock(106515,hashtext(COALESCE(current_schema(),''))) AS _lock
+            "WITH ts AS MATERIALIZED (
+ SELECT to_char($4::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
 )
 UPDATE agent_session_requests r
-SET status='running',session_id=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=locked.now
-FROM locked
-WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at::timestamptz>locked.now::timestamptz",
+SET status='running',session_id=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=ts.now
+FROM ts
+WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at::timestamptz>ts.now::timestamptz",
             &[&lease.id, &lease.token, &session, &at],
         )
         .map_err(map_timestamp_err)?
         == 1)
+}
+/// Extends a claim that still holds. A lapsed or lost one stays lost.
+pub fn renew(db: &mut impl GenericClient, lease: &Lease, lease_ms: i32) -> Result<bool> {
+    Ok(db.execute(
+        "UPDATE agent_session_requests
+ SET claim_expires_at=to_char((clock_timestamp() + $3::int * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
+ WHERE id=$1 AND status='claimed' AND claim_token=$2 AND claim_expires_at::timestamptz>clock_timestamp()",
+        &[&lease.id, &lease.token, &lease_ms],
+    )? == 1)
+}
+/// Puts a claimed request back to wait.
+pub fn release(db: &mut impl GenericClient, lease: &Lease) -> Result<()> {
+    db.execute(
+        "UPDATE agent_session_requests
+ SET status='pending',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL
+ WHERE id=$1 AND status='claimed' AND claim_token=$2",
+        &[&lease.id, &lease.token],
+    )?;
+    Ok(())
 }
 pub enum End {
     Completed,

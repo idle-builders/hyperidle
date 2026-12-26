@@ -5,7 +5,7 @@ use postgres::{Client, Transaction, error::SqlState};
 use serde_json::{Value, json};
 
 const SESSION_LOCK_NAMESPACE: i32 = 106_516;
-const MAX_RETRIES: i32 = 2;
+const FOLDER_LOCK_NAMESPACE: i32 = 106_518;
 const RUNNER_STOPPED_REASON: &str = "The runner stopped unexpectedly.";
 
 fn normalize_timestamp(tx: &mut Transaction<'_>, ts: &str) -> Result<String, Error> {
@@ -41,12 +41,20 @@ pub(crate) fn lock_server_session(
     Ok(())
 }
 
+fn lock_folder(tx: &mut Transaction<'_>, agent: &str, folder: &str) -> Result<(), Error> {
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '') || ':' || $2 || ':' || $3))",
+        &[&FOLDER_LOCK_NAMESPACE, &agent, &folder],
+    )?;
+    Ok(())
+}
+
 /// Put the same work back in the queue as a new request.
 fn requeue(
     tx: &mut Transaction<'_>,
     request: &str,
     after: &str,
-    error: &str,
+    previous_error: Option<&str>,
     at: &str,
     attempt: i32,
 ) -> Result<(), Error> {
@@ -64,7 +72,7 @@ fn requeue(
                 $4, $4
          FROM agent_session_requests WHERE id = $1
          ON CONFLICT (source_kind, source_id, idempotency_key) DO NOTHING",
-        &[&request, &after, &error, &at, &attempt],
+        &[&request, &after, &previous_error, &at, &attempt],
     )?;
     Ok(())
 }
@@ -128,6 +136,73 @@ fn cancel_queued_for_server_session(
         .collect()
 }
 
+/// The first time a request has to wait, the server hears that its session is queued. The
+/// id named there is kept for the run.
+fn report_waiting(tx: &mut Transaction<'_>, request: &str, at: &str) -> Result<(), Error> {
+    let first = tx.execute(
+        "UPDATE agent_session_requests SET server_session_id=gen_random_uuid()::text
+         WHERE id=$1 AND coalesce(server_session_id,'')=''",
+        &[&request],
+    )?;
+    if first == 1 {
+        persist_report(tx, request, json!({"state": "queued"}), at, false)?;
+    }
+    Ok(())
+}
+
+/// Every program that could take the run is busy: it goes back to wait.
+pub fn wait(db: &mut Client, lease: &Lease, at: &str) -> Result<(), Error> {
+    let mut tx = db.transaction()?;
+    let at = normalize_timestamp(&mut tx, at)?;
+    queue::release(&mut tx, lease)?;
+    report_waiting(&mut tx, &lease.id, &at)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The run can't start and trying again would not help.
+pub fn refuse(
+    db: &mut Client,
+    lease: &Lease,
+    name: &str,
+    reason: &str,
+    at: &str,
+) -> Result<(), Error> {
+    let mut tx = db.transaction()?;
+    let at = normalize_timestamp(&mut tx, at)?;
+    let failed = tx.execute(
+        "UPDATE agent_session_requests
+         SET status='failed',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,
+             error_code=$3,error_message=$4,updated_at=$5
+         WHERE id=$1 AND status='claimed' AND claim_token=$2",
+        &[&lease.id, &lease.token, &name, &reason, &at],
+    )?;
+    if failed == 1 {
+        report_waiting(&mut tx, &lease.id, &at)?;
+        tx.execute(
+            "INSERT INTO sessions(
+                 id, request_id, agent_id, task_id, source_kind, source_id,
+                 source_correlation_json, model_tier, started_at, ended_at, state, outcome
+             )
+             SELECT coalesce(
+                        CASE WHEN r.server_session_id <> ''
+                              AND NOT EXISTS (SELECT FROM sessions s WHERE s.id = r.server_session_id)
+                             THEN r.server_session_id END,
+                        gen_random_uuid()::text),
+                    r.id, r.agent_id, r.task_id, r.source_kind, r.source_id,
+                    r.source_correlation_json, 'default', $2, $2, 'crashed', 'crashed'
+             FROM agent_session_requests r
+             WHERE r.id = $1
+             ON CONFLICT (request_id) DO NOTHING",
+            &[&lease.id, &at],
+        )?;
+        let ended = json!({"state": "ended", "outcome": "failed", "failureReason": reason});
+        persist_report(&mut tx, &lease.id, ended, &at, true)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn admit(
     db: &mut Client,
     lease: &Lease,
@@ -156,18 +231,26 @@ pub fn admit(
     if let Some(server_session) = meta.try_get::<_, Option<String>>(0)? {
         lock_server_session(&mut tx, &server_session)?;
     }
+    lock_folder(&mut tx, &lease.agent, folder)?;
+    // A request that waited keeps the session id the server was told.
     let session: String = tx
-        .query_one("SELECT gen_random_uuid()::text", &[])?
+        .query_one(
+            "SELECT coalesce(
+                 (SELECT server_session_id FROM agent_session_requests r
+                  WHERE r.id=$1 AND server_session_id<>''
+                    AND NOT EXISTS (SELECT FROM sessions s WHERE s.id=r.server_session_id)),
+                 gen_random_uuid()::text)",
+            &[&lease.id],
+        )?
         .try_get(0)?;
     if !queue::start(&mut tx, lease, &session, &at)? {
         tx.rollback()?;
         return Ok(None);
     }
-    // start() holds the queue lock until commit. A resume and a fresh request can
-    // name different streams while sharing the same working folder.
+    // A resume and a fresh request can name different streams while sharing a working folder.
     if tx.query_opt("SELECT FROM sessions WHERE agent_id=$1 AND sandbox_snapshot=$2 AND state='active' LIMIT 1",&[&lease.agent,&folder])?.is_some(){
-        tx.execute("UPDATE agent_session_requests SET status='pending',session_id=NULL,
-          retry_after=to_char(($2::text::timestamptz+interval '1 second') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') WHERE id=$1",&[&lease.id,&at])?;
+        tx.execute("UPDATE agent_session_requests SET status='pending',session_id=NULL WHERE id=$1",&[&lease.id])?;
+        report_waiting(&mut tx, &lease.id, &at)?;
         tx.commit()?;
         return Ok(None);
     }
@@ -195,12 +278,62 @@ pub enum ResultOfTurn<'a> {
         program_id: &'a str,
         tokens: Option<&'a str>,
     },
-    Failed(&'a str),
-    Stopped,
+    Failed {
+        reason: &'a str,
+        error: Option<&'a str>,
+        tokens: Option<&'a str>,
+    },
+    Stopped {
+        tokens: Option<&'a str>,
+    },
     Retry {
         after: &'a str,
         error: &'a str,
+        /// Keep `error` as `previous_error` so the same error twice gives up.
+        remember: bool,
+        tokens: Option<&'a str>,
     },
+}
+
+impl<'a> ResultOfTurn<'a> {
+    fn tokens(&self) -> Option<&'a str> {
+        match *self {
+            Self::Completed { tokens, .. }
+            | Self::Failed { tokens, .. }
+            | Self::Stopped { tokens }
+            | Self::Retry { tokens, .. } => tokens,
+        }
+    }
+}
+
+struct Settlement<'a> {
+    end: End,
+    state: &'static str,
+    outcome: &'static str,
+    program: Option<&'a str>,
+    error_code: Option<&'static str>,
+    error_message: Option<&'a str>,
+    retry: Option<(&'a str, Option<&'a str>, i32)>,
+    cancel_queued: bool,
+    body: Value,
+    fill_handover_notes: bool,
+}
+
+impl<'a> Settlement<'a> {
+    fn ended(end: End, state: &'static str, outcome: &'static str, body: Value) -> Self {
+        Self {
+            end,
+            state,
+            outcome,
+            program: None,
+            error_code: None,
+            error_message: None,
+            retry: None,
+            cancel_queued: false,
+            body,
+            fill_handover_notes: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -330,13 +463,13 @@ pub fn settle(
 
     let Some(locked) = tx.query_opt(
         "SELECT status, session_id,
-                CASE WHEN (termination_reason = 'shutdown' OR (termination_reason IS NULL AND $2))
+                CASE WHEN termination_reason IS NULL AND $2
                       AND EXISTS (SELECT FROM sessions s WHERE s.id = session_id AND s.outcome = 'completed')
                      THEN 'handoff' ELSE termination_reason END,
                 attempt_count, agent_id,
                 coalesce(nullif(server_session_id, ''), nullif(session_id, ''))
          FROM agent_session_requests WHERE id = $1 FOR UPDATE",
-        &[&request, &matches!(result, ResultOfTurn::Stopped)],
+        &[&request, &matches!(result, ResultOfTurn::Stopped { .. })],
     )?
     else {
         tx.rollback()?;
@@ -359,158 +492,127 @@ pub fn settle(
         .try_get::<_, Option<String>>(5)?
         .ok_or(Error::Invalid)?;
 
-    let (
-        end,
-        state,
-        outcome,
-        program,
-        error_code,
-        error_message,
-        retry,
-        cancel_queued,
-        mut body,
-        fill_handover_notes,
-    ) = match termination_reason.as_deref() {
-        Some("user_done" | "ownership_lost") => (
-            End::Cancelled,
-            "stopped",
-            "stopped",
-            None,
-            None,
-            None,
-            None,
-            true,
-            json!({"state": "ended", "outcome": "stopped"}),
-            true,
-        ),
-        Some("user_crashed") => {
-            let reason = match result {
-                ResultOfTurn::Failed(r) => r,
-                ResultOfTurn::Retry { error, .. } => error,
-                _ => RUNNER_STOPPED_REASON,
-            };
-            (
-                End::Failed,
-                "crashed",
-                "crashed",
-                None,
-                None,
-                Some(reason),
-                None,
-                false,
-                json!({"state": "ended", "outcome": "failed", "failureReason": reason}),
-                false,
-            )
-        }
-        Some("shutdown") => {
-            let err_msg = match result {
-                ResultOfTurn::Failed(r) => Some(r),
-                ResultOfTurn::Retry { error, .. } => Some(error),
-                _ => None,
-            };
-            (
-                End::Failed,
-                "crashed",
-                "crashed",
-                None,
-                Some("RUNTIME_LOST"),
-                err_msg,
-                // Continue on the next start. Stopping isn't a fault, so it doesn't use up a try.
-                Some((at.as_str(), RUNNER_STOPPED_REASON, attempt_count)),
-                false,
-                json!({"state": "queued"}),
-                false,
-            )
-        }
-        Some("handoff") => {
-            let (program_id, tokens) = match result {
-                ResultOfTurn::Completed { program_id, tokens } => (Some(program_id), tokens),
-                _ => (None, None),
-            };
-            (
-                End::Completed,
-                "done",
-                "completed",
-                program_id,
-                None,
-                None,
-                None,
-                false,
-                json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
-                true,
-            )
-        }
-        None => match result {
-            ResultOfTurn::Completed { program_id, tokens } => (
-                End::Completed,
-                "done",
-                "completed",
-                Some(program_id),
-                None,
-                None,
-                None,
-                false,
-                json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
-                true,
-            ),
-            ResultOfTurn::Stopped => (
+    let tokens = result.tokens();
+    let mut plan = match termination_reason.as_deref() {
+        Some("user_done" | "ownership_lost") => Settlement {
+            cancel_queued: true,
+            fill_handover_notes: true,
+            ..Settlement::ended(
                 End::Cancelled,
                 "stopped",
                 "stopped",
-                None,
-                None,
-                None,
-                None,
-                true,
                 json!({"state": "ended", "outcome": "stopped"}),
-                true,
-            ),
-            ResultOfTurn::Failed(reason) => (
+            )
+        },
+        Some("user_crashed") => {
+            let (reason, error) = match result {
+                ResultOfTurn::Failed { reason, error, .. } => (reason, error.or(Some(reason))),
+                ResultOfTurn::Retry { error, .. } => (error, Some(error)),
+                _ => (RUNNER_STOPPED_REASON, Some(RUNNER_STOPPED_REASON)),
+            };
+            Settlement {
+                error_message: error,
+                ..Settlement::ended(
+                    End::Failed,
+                    "crashed",
+                    "crashed",
+                    json!({"state": "ended", "outcome": "failed", "failureReason": reason}),
+                )
+            }
+        }
+        Some("shutdown") => Settlement {
+            error_code: Some("RUNTIME_LOST"),
+            fill_handover_notes: true,
+            ..Settlement::ended(
                 End::Failed,
-                "crashed",
-                "crashed",
-                None,
-                None,
-                Some(reason),
-                None,
-                false,
-                json!({"state": "ended", "outcome": "failed", "failureReason": reason}),
-                false,
-            ),
-            ResultOfTurn::Retry { error, .. } => (
-                End::Failed,
-                "crashed",
-                "crashed",
-                None,
-                None,
-                Some(error),
-                Some((
+                "stopped",
+                "stopped",
+                json!({"state": "ended", "outcome": "stopped"}),
+            )
+        },
+        Some("handoff") => {
+            let program = match result {
+                ResultOfTurn::Completed { program_id, .. } => Some(program_id),
+                _ => None,
+            };
+            Settlement {
+                program,
+                fill_handover_notes: true,
+                ..Settlement::ended(
+                    End::Completed,
+                    "done",
+                    "completed",
+                    json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
+                )
+            }
+        }
+        None => match result {
+            ResultOfTurn::Completed { program_id, tokens } => Settlement {
+                program: Some(program_id),
+                fill_handover_notes: true,
+                ..Settlement::ended(
+                    End::Completed,
+                    "done",
+                    "completed",
+                    json!({"state": "ended", "outcome": "completed", "tokensJson": tokens}),
+                )
+            },
+            ResultOfTurn::Stopped { .. } => Settlement {
+                cancel_queued: true,
+                fill_handover_notes: true,
+                ..Settlement::ended(
+                    End::Cancelled,
+                    "stopped",
+                    "stopped",
+                    json!({"state": "ended", "outcome": "stopped"}),
+                )
+            },
+            ResultOfTurn::Failed { reason, error, .. } => Settlement {
+                error_message: error,
+                ..Settlement::ended(
+                    End::Failed,
+                    "crashed",
+                    "crashed",
+                    json!({"state": "ended", "outcome": "failed", "failureReason": reason}),
+                )
+            },
+            ResultOfTurn::Retry {
+                error, remember, ..
+            } => Settlement {
+                error_message: Some(error),
+                retry: Some((
                     normalized_after.as_deref().ok_or(Error::Invalid)?,
-                    error,
+                    (remember && !error.is_empty()).then_some(error),
                     attempt_count.checked_add(1).ok_or(Error::Invalid)?,
                 )),
-                false,
-                json!({"state": "queued"}),
-                false,
-            ),
+                ..Settlement::ended(
+                    End::Failed,
+                    "crashed",
+                    "crashed",
+                    json!({"state": "queued"}),
+                )
+            },
         },
         Some(_) => {
             tx.rollback()?;
             return Err(Error::Invalid);
         }
     };
+    if let Some(tokens) = tokens {
+        plan.body["tokensJson"] = json!(tokens);
+    }
 
-    if !queue::finish(&mut tx, request, session, end, &at)? {
+    if !queue::finish(&mut tx, request, session, plan.end, &at)? {
         tx.rollback()?;
         return Ok(false);
     }
-    if error_code.is_some() || error_message.is_some() {
+    if plan.error_code.is_some() || plan.error_message.is_some() {
         tx.execute(
             "UPDATE agent_session_requests
              SET error_code = coalesce($2, error_code),
                  error_message = coalesce($3, error_message)
              WHERE id = $1",
-            &[&request, &error_code, &error_message],
+            &[&request, &plan.error_code, &plan.error_message],
         )?;
     }
     let Some(updated_session) = tx.query_opt(
@@ -522,35 +624,53 @@ pub fn settle(
              notes = coalesce($7, notes)
          WHERE id = $1 AND request_id = $2 AND state = 'active'
          RETURNING notes",
-        &[&session, &request, &state, &outcome, &at, &program, &notes],
+        &[
+            &session,
+            &request,
+            &plan.state,
+            &plan.outcome,
+            &at,
+            &plan.program,
+            &notes,
+        ],
     )?
     else {
         tx.rollback()?;
         return Ok(false);
     };
-    if fill_handover_notes {
+    if plan.fill_handover_notes {
         let persisted_notes: Option<String> = updated_session.try_get(0)?;
-        body["handoverNotes"] = json!(persisted_notes);
+        plan.body["handoverNotes"] = json!(persisted_notes);
     }
-    if cancel_queued {
+    if plan.cancel_queued {
         cancel_queued_for_server_session(&mut tx, &agent_id, &server_session, &at)?;
     }
-    if let Some((after, error, attempt)) = retry {
-        requeue(&mut tx, request, after, error, &at, attempt)?;
+    if let Some((after, previous_error, attempt)) = plan.retry {
+        requeue(&mut tx, request, after, previous_error, &at, attempt)?;
     }
     if termination_reason.as_deref() != Some("ownership_lost") {
-        persist_report(&mut tx, request, body, &at, true)?;
+        persist_report(&mut tx, request, plan.body, &at, true)?;
     }
     tx.commit()?;
     Ok(true)
 }
 
+struct Recovery {
+    end: End,
+    error_code: Option<&'static str>,
+    report: Option<Value>,
+}
+
 fn recovery_disposition(
     session_state: Option<&str>,
     termination_reason: Option<&str>,
-) -> Result<(End, bool, &'static str, &'static str, Option<Value>), Error> {
+) -> Result<Recovery, Error> {
     if termination_reason == Some("ownership_lost") {
-        return Ok((End::Cancelled, false, "stopped", "stopped", None));
+        return Ok(Recovery {
+            end: End::Cancelled,
+            error_code: None,
+            report: None,
+        });
     }
     let end = match termination_reason {
         Some("user_done") => End::Cancelled,
@@ -558,30 +678,46 @@ fn recovery_disposition(
         Some("user_crashed" | "shutdown") => End::Failed,
         None => match session_state {
             Some("done") => End::Completed,
-            Some("stopped") => End::Cancelled,
             _ => End::Failed,
         },
         Some(_) => return Err(Error::Invalid),
     };
-    let runtime_lost = matches!(termination_reason, None | Some("shutdown"))
-        && !matches!(session_state, Some("done" | "stopped"));
-    let (sess_state, sess_outcome) = match termination_reason {
-        Some("user_done") => ("stopped", "stopped"),
+    let error_code = (matches!(termination_reason, None | Some("shutdown"))
+        && session_state != Some("done"))
+    .then_some("RUNTIME_LOST");
+    let report = (!matches!(session_state, Some("done" | "crashed"))).then(|| {
+        if termination_reason == Some("handoff") {
+            json!({"state": "ended", "outcome": "completed"})
+        } else {
+            json!({"state": "ended", "outcome": "failed", "failureReason": RUNNER_STOPPED_REASON})
+        }
+    });
+    Ok(Recovery {
+        end,
+        error_code,
+        report,
+    })
+}
+
+/// Ends the session of a run the runner did not see end.
+fn close_interrupted(
+    tx: &mut Transaction<'_>,
+    request: &str,
+    session: &str,
+    termination_reason: Option<&str>,
+    at: &str,
+) -> Result<(), Error> {
+    let (state, outcome) = match termination_reason {
         Some("handoff") => ("done", "completed"),
+        Some("ownership_lost") => ("stopped", "stopped"),
         _ => ("crashed", "crashed"),
     };
-    let report = if matches!(session_state, Some("done" | "stopped" | "crashed")) {
-        None
-    } else {
-        Some(match termination_reason {
-            Some("user_done") => json!({"state": "ended", "outcome": "stopped"}),
-            Some("handoff") => json!({"state": "ended", "outcome": "completed"}),
-            _ => {
-                json!({"state": "ended", "outcome": "failed", "failureReason": RUNNER_STOPPED_REASON})
-            }
-        })
-    };
-    Ok((end, runtime_lost, sess_state, sess_outcome, report))
+    tx.execute(
+        "UPDATE sessions SET state = $3, outcome = $4, ended_at = $5
+         WHERE id = $1 AND request_id = $2 AND state = 'active'",
+        &[&session, &request, &state, &outcome, &at],
+    )?;
+    Ok(())
 }
 
 /// Call only on startup under exclusive profile ownership, before admitting work.
@@ -591,23 +727,11 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
     }
     let mut tx = db.transaction()?;
     let at = normalize_timestamp(&mut tx, at)?;
-    // A crashed runner's agent program can take 3 s to end. Don't start its replacement beside it.
-    let after: String = tx
-        .query_one(
-            "SELECT to_char(($1::text::timestamptz + interval '5 seconds') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[&at],
-        )?
-        .try_get(0)?;
     let mut recovered = 0usize;
 
     let running = tx.query(
-        "SELECT r.id, r.session_id, s.state,
-                CASE WHEN coalesce(r.termination_reason, 'shutdown') = 'shutdown'
-                      AND s.outcome = 'completed'
-                     THEN 'handoff' ELSE r.termination_reason END,
-                r.agent_id,
-                coalesce(nullif(r.server_session_id, ''), nullif(r.session_id, '')),
-                r.attempt_count
+        "SELECT r.id, r.session_id, s.state, r.termination_reason, r.agent_id,
+                coalesce(nullif(r.server_session_id, ''), nullif(r.session_id, ''))
          FROM agent_session_requests r
          LEFT JOIN sessions s ON s.id = r.session_id AND s.request_id = r.id
          WHERE r.status = 'running'
@@ -622,42 +746,24 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
         let termination_reason: Option<&str> = row.try_get(3)?;
         let agent_id: &str = row.try_get(4)?;
         let server_session: Option<&str> = row.try_get(5)?;
-        let attempt: i32 = row.try_get(6)?;
-        let (end, runtime_lost, sess_state, sess_outcome, mut report_body) =
-            recovery_disposition(state, termination_reason)?;
-        if !queue::finish(&mut tx, request, session, end, &at)? {
+        let rec = recovery_disposition(state, termination_reason)?;
+        if !queue::finish(&mut tx, request, session, rec.end, &at)? {
             tx.rollback()?;
             return Err(Error::Invalid);
         }
-        if runtime_lost {
+        if let Some(code) = rec.error_code {
             tx.execute(
-                "UPDATE agent_session_requests SET error_code = 'RUNTIME_LOST' WHERE id = $1",
-                &[&request],
+                "UPDATE agent_session_requests SET error_code = $2 WHERE id = $1",
+                &[&request, &code],
             )?;
         }
-        if state == Some("active") {
-            tx.execute(
-                "UPDATE sessions SET state = $3, outcome = $4, ended_at = $5
-                 WHERE id = $1 AND request_id = $2 AND state = 'active'",
-                &[&session, &request, &sess_state, &sess_outcome, &at],
-            )?;
-        }
-        // Same limit as any crashed run, so work that takes the runner down can't loop forever.
-        let next = attempt + i32::from(termination_reason.is_none());
-        // A deliberate stop always resumes.
-        if runtime_lost
-            && state == Some("active")
-            && (termination_reason.is_some() || next <= MAX_RETRIES)
-        {
-            requeue(&mut tx, request, &after, RUNNER_STOPPED_REASON, &at, next)?;
-            report_body = Some(json!({"state": "queued"}));
-        }
+        close_interrupted(&mut tx, request, session, termination_reason, &at)?;
         if termination_reason == Some("user_done")
             && let Some(srv) = server_session
         {
             cancel_queued_for_server_session(&mut tx, agent_id, srv, &at)?;
         }
-        if let Some(body) = report_body {
+        if let Some(body) = rec.report {
             persist_report(&mut tx, request, body, &at, true)?;
         }
         recovered += 1;
@@ -678,14 +784,12 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
         let state: Option<&str> = row.try_get(2)?;
         let termination_reason: Option<&str> = row.try_get(3)?;
         if let Some(session) = session_id {
-            let (end, runtime_lost, sess_state, sess_outcome, report_body) =
-                recovery_disposition(state, termination_reason)?;
-            let status = match end {
+            let rec = recovery_disposition(state, termination_reason)?;
+            let status = match rec.end {
                 End::Completed => "completed",
                 End::Failed => "failed",
                 End::Cancelled => "cancelled",
             };
-            let error_code = runtime_lost.then_some("RUNTIME_LOST");
             tx.execute(
                 "UPDATE agent_session_requests
                  SET status = $2,
@@ -697,16 +801,10 @@ pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
                      claim_expires_at = NULL,
                      updated_at = $5
                  WHERE id = $1 AND status = 'claimed'",
-                &[&request, &status, &session, &error_code, &at],
+                &[&request, &status, &session, &rec.error_code, &at],
             )?;
-            if state == Some("active") {
-                tx.execute(
-                    "UPDATE sessions SET state = $3, outcome = $4, ended_at = $5
-                     WHERE id = $1 AND request_id = $2 AND state = 'active'",
-                    &[&session, &request, &sess_state, &sess_outcome, &at],
-                )?;
-            }
-            if let Some(body) = report_body {
+            close_interrupted(&mut tx, request, session, termination_reason, &at)?;
+            if let Some(body) = rec.report {
                 persist_report(&mut tx, request, body, &at, true)?;
             }
         } else {

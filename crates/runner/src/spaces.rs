@@ -30,7 +30,8 @@ pub struct Space {
     pub path: PathBuf,
     /// The agent's own space, which the working folder sits in.
     pub root: PathBuf,
-    pub harness: String,
+    /// The program the agent is pinned to, if it is.
+    pub harness: Option<String>,
     pub login: String,
     pub model: Option<String>,
     pub model_provider: Option<String>,
@@ -215,17 +216,13 @@ fn prepare(
     let model_options: Option<String> = row.try_get(5)?;
     let stored_harness = raw_harness.as_deref().filter(|h| !h.is_empty());
     let stored_space = raw_space.as_deref().filter(|p| !p.is_empty());
-    let (harness, next_harness) = match stored_harness {
-        Some(h) => (h.to_owned(), Some(h)),
-        None => {
-            let selected = if run && cfg["program"] == "codex" {
-                "codex"
-            } else {
-                "claude-code"
-            };
-            (selected.to_owned(), run.then_some(selected))
-        }
-    };
+    let harness = stored_harness.or_else(|| {
+        run.then_some(if cfg["program"] == "codex" {
+            "codex"
+        } else {
+            "claude-code"
+        })
+    });
     let (base, reserved) = match stored_space {
         Some(path) => {
             if path.contains('\0') {
@@ -248,10 +245,10 @@ fn prepare(
         if path != base {
             fs::create_dir_all(&path)?;
         }
-        if raw_harness.as_deref() != next_harness || raw_space.as_deref() != Some(base_str) {
+        if raw_harness.as_deref() != harness || raw_space.as_deref() != Some(base_str) {
             tx.execute(
                 "UPDATE agent_run_config SET harness_type=$2,space_path=$3 WHERE agent_user_id=$1",
-                &[&id, &next_harness, &base_str],
+                &[&id, &harness, &base_str],
             )?;
         }
         tx.commit()?;
@@ -266,7 +263,7 @@ fn prepare(
     Ok(Space {
         path,
         root: base,
-        harness,
+        harness: harness.map(str::to_owned),
         login,
         model,
         model_provider,

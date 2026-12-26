@@ -1,10 +1,12 @@
 //! The profile lock lives on the same connection as recovery and admission.
 use crate::Server;
 use crate::{
-    Agent, Bridge, Program, Run, Turn,
+    Agent, Bridge, Run, Turn,
     actions::Actions,
     delivery, inbox,
     ownership::{self, Owner},
+    pauses::Pauses,
+    pool::{Pool, Refusal},
     queue::{self, Lease},
     retry::*,
     sessions::{self, ResultOfTurn},
@@ -63,6 +65,22 @@ impl From<io::Error> for Error {
     }
 }
 type Result<T> = std::result::Result<T, Error>;
+
+const LEASE_MS: i32 = 30_000;
+
+/// The reason kept for a run that is given up on, cut to the old length.
+fn shown_reason(message: &str) -> String {
+    let mut units = 0;
+    let cut = message.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > 120
+    });
+    match cut {
+        Some((end, _)) => format!("{}…", &message[..end]),
+        None if message.is_empty() => "unknown reason".into(),
+        None => message.into(),
+    }
+}
 
 fn map_owner_error(err: ownership::Error) -> Error {
     match err {
@@ -134,7 +152,7 @@ struct Active {
     session: String,
     cancel: CancellationToken,
     turn: JoinHandle<io::Result<Turn>>,
-    harness: String,
+    harness: &'static str,
     space: PathBuf,
 }
 mod cleanup;
@@ -150,6 +168,8 @@ pub struct Worker {
     addr: Server,
     root: PathBuf,
     active: Vec<Active>,
+    pool: Pool,
+    pauses: Pauses,
     db: Client,
     executor: Executor,
     cleanup: Option<JoinHandle<()>>,
@@ -226,7 +246,16 @@ impl Worker {
         runtime.spawn(driver);
         let at = timestamp(&mut db, 0)?;
         sessions::recover(&mut db, &at)?;
+        let pool = match executor {
+            Executor::Live => Pool::discover(),
+            #[cfg(test)]
+            Executor::Custom(_) => {
+                Pool::new(&[crate::Program::Claude, crate::Program::Codex], None)
+            }
+        };
         Ok(Self {
+            pool,
+            pauses: Pauses::default(),
             revoked: false,
             owner,
             person: person.to_owned(),
@@ -256,14 +285,59 @@ impl Worker {
         )?;
         Ok(())
     }
-    fn launch(&mut self, lease: Lease) -> Result<()> {
+    /// Starts every request that is due and can run, oldest first.
+    fn drain(&mut self, now: Instant) -> Result<()> {
+        let (mut agents, mut requests) = (vec![], vec![]);
+        loop {
+            let at = timestamp(&mut self.db, 0)?;
+            let Some(lease) =
+                queue::claim(&mut self.db, "runner", &at, LEASE_MS, &agents, &requests)?
+            else {
+                return Ok(());
+            };
+            let harness: Option<String> = self
+                .db
+                .query_opt(
+                    "SELECT harness_type FROM agent_run_config WHERE agent_user_id=$1",
+                    &[&lease.agent],
+                )?
+                .map(|row| row.try_get(0))
+                .transpose()?
+                .flatten();
+            let harness = harness.as_deref().unwrap_or("unknown");
+            let scopes = [
+                format!("account:{harness}"),
+                "network:runner".into(),
+                format!("network:provider:{harness}"),
+                format!("agent:{}", lease.agent),
+            ];
+            let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
+            if !self.pauses.check_and_open_probe(&scopes, &lease.id, now) {
+                queue::release(&mut self.db, &lease)?;
+                agents.push(lease.agent);
+                continue;
+            }
+            let id = lease.id.clone();
+            let started = self.launch(lease, &mut agents, &mut requests);
+            if !matches!(started, Ok(true)) {
+                self.pauses.release_probe(&id);
+            }
+            started?;
+        }
+    }
+    fn launch(
+        &mut self,
+        lease: Lease,
+        agents: &mut Vec<String>,
+        requests: &mut Vec<String>,
+    ) -> Result<bool> {
         let Some(cancel) = self
             .owner
             .cancellation(&lease.agent)
             .filter(|token| !token.is_cancelled())
         else {
             self.cancel_claimed(&lease)?;
-            return Ok(());
+            return Ok(false);
         };
         let held = self
             .db
@@ -274,38 +348,58 @@ impl Worker {
             .is_some();
         if !held {
             self.cancel_claimed(&lease)?;
-            return Ok(());
+            return Ok(false);
         }
-        let mut failure = None;
-        let mut settings = Agent::default();
-        let (space, harness) = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
-            Ok(config) => {
-                settings = Agent {
-                    space: Some(config.root),
-                    own_login: config.login == "own",
-                    model: config.model.unwrap_or_default(),
-                    model_provider: config.model_provider.unwrap_or_default(),
-                    options: config.model_options,
-                };
-                (config.path, config.harness)
-            }
+        if !queue::renew(&mut self.db, &lease, LEASE_MS)? {
+            return Ok(false);
+        }
+        let config = &lease.payload["agentConfig"];
+        if config["kind"] != "ai" || !["active", "idle"].iter().any(|s| config["status"] == *s) {
+            let reason = format!(
+                "Agent '{}' is not a runnable AI agent (deactivated after admission was baked)",
+                lease.agent
+            );
+            return self.refuse(&lease, "TargetAgentNotRunnableError", &reason);
+        }
+        let config = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
+            Ok(config) => config,
             Err(crate::spaces::Error::Storage(e)) => return Err(e.into()),
             Err(err) => {
-                failure = Some(format!("Cannot prepare agent space: {err:?}"));
-                (PathBuf::from(&lease.stream), String::new())
+                let reason = format!("Cannot prepare agent space: {err:?}");
+                return self.refuse(&lease, "Error", &reason);
             }
         };
-        let program = match harness.as_str() {
-            "claude-code" => Some(Program::Claude),
-            "codex" => Some(Program::Codex),
-            _ => {
-                failure.get_or_insert_with(|| format!("Unsupported harness type: {harness}"));
-                None
+        let provider = config.model_provider.unwrap_or_default();
+        let slot = match self.pool.select(
+            config.harness.as_deref(),
+            Some(provider.as_str()).filter(|p| !p.is_empty()),
+        ) {
+            Ok(slot) => slot,
+            Err(Refusal::Full) => {
+                let at = timestamp(&mut self.db, 0)?;
+                sessions::wait(&mut self.db, &lease, &at)?;
+                agents.push(lease.agent);
+                return Ok(false);
+            }
+            Err(Refusal::Never(name, reason)) => {
+                if name == "NoEligibleHarnessError" {
+                    agents.push(lease.agent.clone());
+                }
+                return self.refuse(&lease, name, &reason);
             }
         };
+        let program = slot.program;
+        let mut settings = Agent {
+            space: Some(config.root),
+            own_login: config.login == "own",
+            model: config.model.unwrap_or_default(),
+            model_provider: provider,
+            options: config.model_options,
+        };
+        let space = config.path;
         if cancel.is_cancelled() {
             self.cancel_claimed(&lease)?;
-            return Ok(());
+            return Ok(false);
         }
         let at = timestamp(&mut self.db, 0)?;
         let Some(session) = sessions::admit(
@@ -316,32 +410,33 @@ impl Worker {
             &at,
         )?
         else {
-            return Ok(());
+            requests.push(lease.id);
+            return Ok(false);
         };
-        let prompt = match failure {
-            Some(reason) => Err(reason),
-            None => crate::context::prepare(&space, &session, &at, &lease)
-                .and_then(|p| Ok((p, writeback::capture(&space)?)))
-                .map_err(|e| format!("Cannot prepare context: {e}")),
-        };
-        let (prompt, tracked) = match prompt {
-            Ok(prompt) => prompt,
-            Err(reason) => {
+        let prepared = crate::context::prepare(&space, &session, &at, &lease)
+            .and_then(|p| Ok((p, writeback::capture(&space)?)));
+        let (prompt, tracked) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                let reason = format!("Cannot prepare context: {e}");
                 let done = timestamp(&mut self.db, 0)?;
                 if !sessions::settle(
                     &mut self.db,
                     &lease.id,
                     &session,
-                    ResultOfTurn::Failed(&reason),
+                    ResultOfTurn::Failed {
+                        reason: &reason,
+                        error: Some(&reason),
+                        tokens: None,
+                    },
                     None,
                     &done,
                 )? {
                     return Err(Error::Database);
                 }
-                return Ok(());
+                return Ok(false);
             }
         };
-        let program = program.expect("program present when failure is none");
         let local = self.local.clone();
         let addr = self.addr.clone();
         let agent = lease.agent.clone();
@@ -424,6 +519,7 @@ impl Worker {
                 }
             };
             bridge.stop().await;
+            drop(slot);
             let saved = writeback::save(tracked, &turn_space, &root, &actions, &token).await;
             if result.is_err() && actions.gate.satisfied() {
                 saved?;
@@ -438,10 +534,16 @@ impl Worker {
             session,
             cancel,
             turn,
-            harness,
+            harness: program.harness(),
             space,
         });
-        Ok(())
+        Ok(true)
+    }
+    fn refuse(&mut self, lease: &Lease, name: &str, reason: &str) -> Result<bool> {
+        // The next version's "could not start" note goes out from here.
+        let at = timestamp(&mut self.db, 0)?;
+        sessions::refuse(&mut self.db, lease, name, reason, &at)?;
+        Ok(false)
     }
     /// Where the task owner last worked, for a helper that shares the owner's repository copies.
     fn owner_folder(&mut self, payload: &serde_json::Value) -> Result<Option<PathBuf>> {
@@ -488,7 +590,7 @@ impl Worker {
             let _ = self.runtime.block_on(job);
         }
     }
-    fn collect(&mut self, shutdown: bool) -> Result<()> {
+    fn collect(&mut self, shutdown: bool, now: Instant) -> Result<()> {
         let mut first_err: Option<Error> = None;
         for index in (0..self.active.len()).rev() {
             let db_stopped = if shutdown {
@@ -525,52 +627,94 @@ impl Worker {
                 }
             };
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
-            let (message, after, tokens);
+            let (message, after, reason);
+            let tokens = match &result {
+                Ok(turn) => usage_tokens(turn.usage.as_ref()),
+                Err(err) => usage_tokens(crate::error_usage(err)),
+            };
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
-                    tokens = usage_tokens(turn.usage.as_ref());
                     ResultOfTurn::Completed {
                         program_id: &turn.id,
                         tokens: tokens.as_deref(),
                     }
                 }
-                _ if a.cancel.is_cancelled() || shutdown || ownership_lost => ResultOfTurn::Stopped,
+                _ if a.cancel.is_cancelled() || shutdown || ownership_lost => {
+                    ResultOfTurn::Stopped {
+                        tokens: tokens.as_deref(),
+                    }
+                }
                 Err(e)
                     if e.get_ref()
                         .is_some_and(|c| c.is::<crate::returns::Returned>()) =>
                 {
-                    ResultOfTurn::Stopped
+                    ResultOfTurn::Stopped {
+                        tokens: tokens.as_deref(),
+                    }
                 }
-                Ok(_) => ResultOfTurn::Failed("Missing program session id"),
+                Ok(_) => ResultOfTurn::Failed {
+                    reason: "Missing program session id",
+                    error: Some("Missing program session id"),
+                    tokens: tokens.as_deref(),
+                },
                 Err(e) => {
-                    let raw = e.to_string();
-                    message = if raw.is_empty() {
-                        "Program turn failed".into()
-                    } else {
-                        raw
-                    };
+                    message = e.to_string();
                     if e.get_ref().is_some_and(|c| c.is::<SetupFailed>()) {
-                        ResultOfTurn::Failed(&message)
+                        ResultOfTurn::Failed {
+                            reason: &message,
+                            error: Some(&message),
+                            tokens: tokens.as_deref(),
+                        }
                     } else {
-                        match decide(RetryInput {
+                        let decision = decide(RetryInput {
                             failure: FailureInput {
                                 outcome: failure_outcome(e),
-                                error_name: e
-                                    .get_ref()
-                                    .is_some_and(|c| c.is::<crate::Ineligible>())
-                                    .then_some("NoEligibleHarnessError"),
-                                error_message: Some(&message),
+                                error_name: None,
+                                error_message: (!message.is_empty()).then_some(message.as_str()),
                             },
                             agent_id: &a.lease.agent,
-                            harness_type: Some(&a.harness),
+                            harness_type: Some(a.harness),
                             attempt_count: i64::from(a.lease.attempt),
                             previous_error: a.lease.previous_error.as_deref(),
-                        }) {
-                            RetryDecision::GiveUp { failure_reason } => {
-                                ResultOfTurn::Failed(failure_reason.unwrap_or(&message))
+                        });
+                        let again = match decision {
+                            RetryDecision::GiveUp { failure_reason } => Err(failure_reason),
+                            RetryDecision::Requeue {
+                                backoff_ms,
+                                previous_error,
+                            } => Ok((backoff_ms, previous_error.is_some())),
+                            RetryDecision::Pause {
+                                scope, backoff_ms, ..
+                            } => {
+                                // The next version's notice goes out from here.
+                                let scope = match scope {
+                                    PauseScope::Account(harness) => {
+                                        format!("account:{}", harness.unwrap_or("unknown"))
+                                    }
+                                    PauseScope::NetworkRunner => "network:runner".into(),
+                                    PauseScope::NetworkProvider(harness) => {
+                                        format!("network:provider:{harness}")
+                                    }
+                                    PauseScope::Agent(agent) => format!("agent:{agent}"),
+                                };
+                                self.pauses
+                                    .pause(&scope, Duration::from_millis(backoff_ms), now);
+                                Ok((backoff_ms, false))
                             }
-                            RetryDecision::Requeue { backoff_ms, .. }
-                            | RetryDecision::Pause { backoff_ms, .. } => {
+                        };
+                        match again {
+                            Err(given) => {
+                                // The next version's "gave up" note goes out from here.
+                                reason =
+                                    given.map_or_else(|| shown_reason(&message), str::to_owned);
+                                ResultOfTurn::Failed {
+                                    reason: &reason,
+                                    error: (given.is_none() && !message.is_empty())
+                                        .then_some(message.as_str()),
+                                    tokens: tokens.as_deref(),
+                                }
+                            }
+                            Ok((backoff_ms, remember)) => {
                                 after = match timestamp(&mut self.db, backoff_ms as i64) {
                                     Ok(after) => after,
                                     Err(err) => {
@@ -581,12 +725,23 @@ impl Worker {
                                 ResultOfTurn::Retry {
                                     after: &after,
                                     error: &message,
+                                    remember,
+                                    tokens: tokens.as_deref(),
                                 }
                             }
                         }
                     }
                 }
             };
+            // A run that went well lifts what paused it.
+            if matches!(
+                outcome,
+                ResultOfTurn::Completed { .. } | ResultOfTurn::Stopped { .. }
+            ) {
+                self.pauses.delete(&format!("agent:{}", a.lease.agent));
+                self.pauses.probe_succeeded(&a.lease.id, a.harness);
+            }
+            self.pauses.release_probe(&a.lease.id);
             let notes = handover(&a.space);
             match sessions::settle(
                 &mut self.db,
@@ -652,12 +807,6 @@ impl Worker {
                 SELECT coalesce(q.retry_after::timestamptz,now()) AS at
                 FROM agent_session_requests q
                 WHERE q.status='pending'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM agent_session_requests busy
-                      WHERE busy.stream_id=q.stream_id
-                        AND busy.status='claimed'
-                        AND busy.claim_expires_at::timestamptz>=now()
-                  )
                 UNION ALL
                 SELECT claim_expires_at::timestamptz
                 FROM agent_session_requests
@@ -736,9 +885,12 @@ impl Worker {
             };
         }
         let state = || json!({"type":"state","reqId":req});
-        if kind == "take" && self.owner.cancellation(id).is_none() && self.owner.take(id).is_err() {
-            let _ = self.sync_live();
-            return error;
+        if kind == "take" && self.owner.cancellation(id).is_none() {
+            if self.owner.take(id).is_err() {
+                let _ = self.sync_live();
+                return error;
+            }
+            self.live.ready.notify_one();
         }
         if self.sync_live().is_err() {
             return error;
@@ -753,9 +905,13 @@ impl Worker {
     }
 
     pub fn tick(&mut self) -> Result<()> {
+        self.tick_at(Instant::now())
+    }
+
+    fn tick_at(&mut self, now: Instant) -> Result<()> {
         if let Err(err) = self.owner.check() {
             let _ = self.sync_live();
-            let _ = self.collect(false);
+            let _ = self.collect(false, now);
             return Err(map_owner_error(err));
         }
         if let Err(err) = self.owner.discover() {
@@ -767,18 +923,18 @@ impl Worker {
                 return Err(Error::Revoked);
             }
             let _ = self.sync_live();
-            let _ = self.collect(false);
+            let _ = self.collect(false, now);
             let _ = self.flush();
             return Err(map_owner_error(err));
         }
         let mut pickup_err: Option<Error> = None;
         let keys = self.sync_live()?;
         for key in &keys {
-            let now = timestamp(&mut self.db, 0)?;
-            match inbox::pickup(&mut self.db, self.addr.clone(), &key.agent_id, &now) {
+            let at = timestamp(&mut self.db, 0)?;
+            match inbox::pickup(&mut self.db, self.addr.clone(), &key.agent_id, &at) {
                 Ok(acted) => self.cleanup_due |= acted > 0,
                 Err(ownership::Error::Storage(err)) => {
-                    let _ = self.collect(false);
+                    let _ = self.collect(false, now);
                     return Err(err.into());
                 }
                 Err(ownership::Error::Refused | ownership::Error::Revoked) => {
@@ -792,12 +948,9 @@ impl Worker {
                 }
             }
         }
-        self.collect(false)?;
+        self.collect(false, now)?;
         self.start_cleanup(keys);
-        let now = timestamp(&mut self.db, 0)?;
-        if let Some(lease) = queue::claim(&mut self.db, "runner", &now, 15000)? {
-            self.launch(lease)?;
-        }
+        self.drain(now)?;
         self.flush()?;
         match pickup_err {
             Some(err) => Err(err),
@@ -832,6 +985,11 @@ impl Worker {
     pub fn shutdown(mut self) -> Result<()> {
         self.live.stop(&self.runtime);
         let mut first_err: Option<Error> = None;
+        // A turn that already ended keeps its own result.
+        let now = Instant::now();
+        if let Err(err) = self.collect(false, now) {
+            first_err.get_or_insert(err);
+        }
         match timestamp(&mut self.db, 0) {
             Ok(at) => {
                 for a in &self.active {
@@ -854,7 +1012,7 @@ impl Worker {
         for a in &self.active {
             a.cancel.cancel();
         }
-        if let Err(err) = self.collect(true) {
+        if let Err(err) = self.collect(true, now) {
             first_err.get_or_insert(err);
         }
         self.cleanup_cancel.cancel();

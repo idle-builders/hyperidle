@@ -1,8 +1,7 @@
 use super::support;
 
 use crate::{
-    Turn,
-    queue::enqueue,
+    Turn, queue,
     worker::{Error, TurnRequest, Worker},
 };
 use hyperidle_storage::{Store, keys::*};
@@ -18,6 +17,23 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+/// Queues work for a runnable agent, as every real request carries it.
+fn enqueue(
+    db: &mut Client,
+    baked: &serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<String, queue::Error> {
+    let mut baked = baked.clone();
+    let config = &mut baked["agentConfig"];
+    if config.is_null() {
+        *config = json!({});
+    }
+    config["kind"] = "ai".into();
+    config["status"] = "active".into();
+    queue::enqueue(db, &baked, key, at)
+}
 
 struct Harness {
     _temp: support::Databases,
@@ -165,40 +181,30 @@ fn single_profile_lock_and_startup_recovery() {
         Err(Error::Busy)
     ));
 
-    // The interrupted work waits for another try.
-    let retry = db
+    // As in the old app, the interrupted run is over: no other try.
+    let requests: i64 = db
+        .query_one("SELECT count(*) FROM agent_session_requests", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(requests, 1);
+
+    // Tick tells the workspace server that the run failed.
+    w1.tick().unwrap();
+    let ended = h
+        .ws()
         .query_one(
-            "SELECT status, attempt_count, server_session_id FROM agent_session_requests
-             WHERE id<>'crashed-req'",
+            "SELECT state, outcome, failure_reason FROM agent_sessions WHERE id='crashed-sess'",
             &[],
         )
         .unwrap();
     assert_eq!(
         (
-            retry.get::<_, &str>(0),
-            retry.get::<_, i32>(1),
-            retry.get::<_, &str>(2)
+            ended.get::<_, &str>(0),
+            ended.get::<_, &str>(1),
+            ended.get::<_, &str>(2)
         ),
-        ("pending", 1, "crashed-sess")
+        ("ended", "failed", "The runner stopped unexpectedly.")
     );
-    // This test only checks recovery, so don't run a real agent program.
-    db.execute(
-        "UPDATE agent_session_requests SET retry_after='2999-01-01T00:00:00.000Z' WHERE status='pending'",
-        &[],
-    )
-    .unwrap();
-
-    // Tick tells the workspace server that the work is queued, not failed.
-    w1.tick().unwrap();
-    let mut ws = h.ws();
-    let state: String = ws
-        .query_one(
-            "SELECT state FROM agent_sessions WHERE id='crashed-sess'",
-            &[],
-        )
-        .unwrap()
-        .get(0);
-    assert_eq!(state, "queued");
 
     // Shutdown releases the profile lock so a new Worker can open.
     w1.shutdown().unwrap();
@@ -882,7 +888,7 @@ fn genuine_errors_do_not_strand_turns() {
 
         let row = db
             .query_one(
-                "SELECT status, claim_token, error_message, session_id FROM agent_session_requests WHERE id=$1",
+                "SELECT status, claim_token, error_message, session_id, server_session_id FROM agent_session_requests WHERE id=$1",
                 &[&req_id],
             )
             .unwrap();
@@ -893,7 +899,8 @@ fn genuine_errors_do_not_strand_turns() {
         );
         assert_eq!(row.get::<_, Option<String>>(1), None);
         assert!(row.get::<_, Option<String>>(2).is_some());
-        let sess_id = row.get::<_, Option<String>>(3).unwrap();
+        assert_eq!(row.get::<_, Option<String>>(3), None);
+        let sess_id = row.get::<_, Option<String>>(4).unwrap();
         assert_eq!(
             db.query_one("SELECT state FROM sessions WHERE id=$1", &[&sess_id])
                 .unwrap()
@@ -1432,26 +1439,28 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
             db.query_one("SELECT state FROM sessions WHERE id=$1", &[&sid])
                 .unwrap()
                 .get::<_, String>(0),
-            "crashed"
+            "stopped"
         );
-        assert_eq!(
-            h.ws()
-                .query_one("SELECT state FROM agent_sessions WHERE id=$1", &[&sid])
-                .unwrap()
-                .get::<_, String>(0),
-            "queued"
-        );
-        // The next start picks the work up. A deliberate stop doesn't use up a try.
-        let next = db
+        let ended = h
+            .ws()
             .query_one(
-                "SELECT status, attempt_count FROM agent_session_requests
-                 WHERE server_session_id=$1 AND id<>$2",
-                &[&sid, id],
+                "SELECT state, outcome FROM agent_sessions WHERE id=$1",
+                &[&sid],
             )
             .unwrap();
         assert_eq!(
-            (next.get::<_, &str>(0), next.get::<_, i32>(1)),
-            ("pending", 0)
+            (ended.get::<_, &str>(0), ended.get::<_, &str>(1)),
+            ("ended", "stopped")
+        );
+        // It is not continued at the next start.
+        assert_eq!(
+            db.query_one(
+                "SELECT count(*) FROM agent_session_requests WHERE server_session_id=$1 AND id<>$2",
+                &[&sid, id],
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+            0
         );
     }
     // Unrelated queued request stays pending for the next runner startup.
@@ -1623,13 +1632,8 @@ fn the_agents_run_settings_reach_the_program() {
         "person-key",
         h.spaces.path(),
         move |req: TurnRequest| {
-            let mut seen = record.lock().unwrap();
-            seen.push((req.space, req.agent));
-            let missing = seen.len() == 3;
+            record.lock().unwrap().push((req.space, req.agent));
             async move {
-                if missing {
-                    return Err(io::Error::other(crate::Ineligible("no program".into())));
-                }
                 Ok(Turn {
                     usage: None,
                     id: "s1".into(),
@@ -1672,19 +1676,6 @@ fn the_agents_run_settings_reach_the_program() {
         run("resumed", json!({"harnessSessionId":"s0"})),
         "completed"
     );
-    // A program that is not there pauses the agent's work for an hour, not a quick retry.
-    assert_eq!(run("missing", json!(null)), "failed");
-    let wait: i64 = h
-        .local()
-        .query_one(
-            "SELECT extract(epoch FROM retry_after::timestamptz - now())::bigint
-             FROM agent_session_requests WHERE idempotency_key='missing:retry:1'",
-            &[],
-        )
-        .unwrap()
-        .get(0);
-    assert!(wait > 3_500, "{wait}");
-
     let seen = seen.lock().unwrap();
     let (folder, agent) = &seen[0];
     assert!(folder.starts_with(&space) && folder != &space);
@@ -2673,7 +2664,7 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn fallback_timer_respects_head_of_line_reports_and_claimed_streams() {
+fn fallback_timer_respects_head_of_line_reports() {
     let h = Harness::new("fallback_timer");
     h.seed_basic_workspace();
     let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
@@ -2702,34 +2693,6 @@ fn fallback_timer_respects_head_of_line_reports_and_claimed_streams() {
             &[],
         )
         .unwrap();
-
-    // Pending request on a stream that already has an unexpired claimed row must wait for claim_expires_at,
-    // not spin at 1s.
-    local
-        .batch_execute(
-            "INSERT INTO agent_session_requests(
-                id,source_kind,source_id,stream_id,task_id,agent_id,prompt_mode,
-                source_correlation_json,idempotency_key,status,claimed_by,claimed_at,
-                claim_token,claim_expires_at,created_at,updated_at
-             ) VALUES (
-                'claimed-1','task','task-1','task:stream-busy','task-1','bot','task',
-                '{\"taskId\":\"task-1\"}','k-claimed','claimed','other',now()::text,
-                'tok-1',(now()+interval '15 seconds')::text,now()::text,now()::text
-             );
-             INSERT INTO agent_session_requests(
-                id,source_kind,source_id,stream_id,task_id,agent_id,prompt_mode,
-                source_correlation_json,idempotency_key,status,created_at,updated_at
-             ) VALUES (
-                'pending-1','task','task-1','task:stream-busy','task-1','bot','task',
-                '{\"taskId\":\"task-1\"}','k-pending','pending',now()::text,now()::text
-             );",
-        )
-        .unwrap();
-    let wait_claimed = worker.idle_seconds().unwrap();
-    assert!(
-        (10..=15).contains(&wait_claimed),
-        "pending row behind unexpired claim caused busy timer: {wait_claimed}s"
-    );
 
     worker.shutdown().unwrap();
 }
@@ -3020,11 +2983,11 @@ fn only_typed_missing_returns_trigger_the_return_retry_policy() {
     use crate::{retry::Outcome, returns::NotReturned, worker::failure_outcome};
     use std::io::Error;
     assert_eq!(
-        failure_outcome(&Error::other(NotReturned)),
+        failure_outcome(&Error::other(NotReturned { usage: None })),
         Outcome::NotReturned
     );
     assert_eq!(
-        failure_outcome(&Error::other(NotReturned.to_string())),
+        failure_outcome(&Error::other(NotReturned { usage: None }.to_string())),
         Outcome::Crashed
     );
 }
@@ -3882,7 +3845,9 @@ fn writeback_preserve_error_does_not_abort_remaining_files_or_clobber_turn_error
                 fs::write(path("aaa_racing"), "stale draft")?;
                 fs::write(path("zzz_edited"), "still saved")?;
                 ready.notified().await;
-                Err(io::Error::other(crate::returns::NotReturned))
+                Err(io::Error::other(crate::returns::NotReturned {
+                    usage: None,
+                }))
             }
         },
     )
@@ -3921,7 +3886,10 @@ fn writeback_preserve_error_does_not_abort_remaining_files_or_clobber_turn_error
         )
         .unwrap()
         .get(0);
-    assert_eq!(err_msg, crate::returns::NotReturned.to_string());
+    assert_eq!(
+        err_msg,
+        crate::returns::NotReturned { usage: None }.to_string()
+    );
     worker.shutdown().unwrap();
 }
 
@@ -4835,4 +4803,919 @@ fn server_refuses_unknown_tool_fields() {
             "{tool} accepted unknown field: {err}"
         );
     }
+}
+
+/// A worker whose programs do what `say` tells them: `ok` ends well, `hold` stays
+/// until `release`, `not_returned` ends without returning, anything else is an error.
+struct Limits {
+    h: Harness,
+    release: Arc<AtomicBool>,
+    say: Arc<Mutex<String>>,
+    usage: Arc<Mutex<Option<serde_json::Value>>>,
+    clock: Mutex<Instant>,
+}
+
+impl Limits {
+    fn new(name: &str) -> Self {
+        let h = Harness::new(name);
+        h.seed_basic_workspace();
+        h.ws()
+            .batch_execute(
+                "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+                    ('bot3','Bot3','ai','agent','active','2025',encode(sha256('bot3-key'),'hex')),
+                    ('bot4','Bot4','ai','agent','active','2025',encode(sha256('bot4-key'),'hex'));
+                 INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+                    ('bot3','t',false),('bot4','t',false);
+                 INSERT INTO tasks(id,team_id,title,description,owner_agent_id,state,thread_id,created_at,updated_at)
+                 SELECT id,'t',id,'Work','bot','accepted','th','2025','2025' FROM unnest(ARRAY['a','b','c','d','e','f']) id",
+            )
+            .unwrap();
+        let now = "2026-01-01T00:00:00.000Z";
+        let mut db = h.local();
+        persist_agent_runner_key(&mut db, "bot3", "bot3-key", now).unwrap();
+        persist_agent_runner_key(&mut db, "bot4", "bot4-key", now).unwrap();
+        for (agent, harness) in [
+            ("bot", Some("claude-code")),
+            ("bot2", Some("claude-code")),
+            ("bot3", Some("codex")),
+            ("bot4", Some("codex")),
+        ] {
+            let space = h.spaces.path().join(agent);
+            db.execute(
+                "INSERT INTO agent_run_config(agent_user_id,harness_type,space_path)
+                 VALUES($1,$2,$3)",
+                &[&agent, &harness, &space.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        Self {
+            h,
+            release: Arc::default(),
+            say: Arc::new(Mutex::new("ok".into())),
+            usage: Arc::default(),
+            clock: Mutex::new(Instant::now()),
+        }
+    }
+
+    fn worker(&self) -> Worker {
+        let (release, say, usage) = (self.release.clone(), self.say.clone(), self.usage.clone());
+        Worker::open_with(
+            &self.h.local,
+            self.h.addr,
+            "person-key",
+            self.h.spaces.path(),
+            move |req: TurnRequest| {
+                let release = release.clone();
+                let said = say.lock().unwrap().clone();
+                let tokens = usage.lock().unwrap().clone();
+                async move {
+                    if said == "hold" {
+                        while !release.load(Ordering::SeqCst) && !req.cancel.is_cancelled() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        if req.cancel.is_cancelled() {
+                            return Err(crate::turn_error(
+                                io::ErrorKind::Interrupted,
+                                "Turn cancelled",
+                                tokens,
+                            ));
+                        }
+                    } else if said == "not_returned" {
+                        return Err(io::Error::other(crate::returns::NotReturned {
+                            usage: tokens,
+                        }));
+                    } else if said != "ok" {
+                        return Err(crate::turn_error(io::ErrorKind::Other, said, tokens));
+                    }
+                    Ok(Turn {
+                        usage: tokens,
+                        id: "program".into(),
+                        text: "done".into(),
+                    })
+                }
+            },
+        )
+        .unwrap()
+    }
+
+    fn say(&self, what: &str) {
+        *self.say.lock().unwrap() = what.into();
+    }
+
+    fn set_usage(&self, usage: Option<serde_json::Value>) {
+        *self.usage.lock().unwrap() = usage;
+    }
+
+    fn tick(&self, worker: &mut Worker) {
+        let now = *self.clock.lock().unwrap();
+        worker.tick_at(now).unwrap();
+    }
+
+    /// Requests are as old as their order: `second` orders them.
+    fn add(&self, agent: &str, task: &str, second: u8) -> String {
+        enqueue(
+            &mut self.h.local(),
+            &json!({"sourceKind":"task","sourceId":task,"taskId":task,"defaultAgentId":agent,
+                    "streamId":format!("task:{task}:{second}"),"sourceCorrelation":{"taskId":task}}),
+            &format!("{agent}-{task}-{second}"),
+            &format!("2026-01-01T00:00:{second:02}.000Z"),
+        )
+        .unwrap()
+    }
+
+    fn text(&self, sql: &str, id: &str) -> String {
+        self.h
+            .local()
+            .query_opt(sql, &[&id])
+            .unwrap()
+            .and_then(|row| row.get::<_, Option<String>>(0))
+            .unwrap_or_default()
+    }
+
+    fn status(&self, id: &str) -> String {
+        self.text("SELECT status FROM agent_session_requests WHERE id=$1", id)
+    }
+
+    fn settle(&self, worker: &mut Worker) {
+        wait_until(Duration::from_secs(5), || {
+            self.tick(worker);
+            worker.active.is_empty()
+        });
+    }
+
+    /// Advances the pause clock by `seconds` and makes waiting retries due if `due` is set.
+    fn pass_time(&self, seconds: u64) {
+        *self.clock.lock().unwrap() += Duration::from_secs(seconds);
+        self.h
+            .local()
+            .execute(
+                "UPDATE agent_session_requests SET retry_after=NULL WHERE status='pending'",
+                &[],
+            )
+            .unwrap();
+    }
+
+    fn retry_of(&self, id: &str) -> String {
+        self.text(
+            "SELECT n.id FROM agent_session_requests o JOIN agent_session_requests n
+             ON n.idempotency_key=o.idempotency_key||':retry:'||(o.attempt_count+1) WHERE o.id=$1",
+            id,
+        )
+    }
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn one_pass_starts_all_it_can_oldest_first_and_the_rest_say_they_wait() {
+    let l = Limits::new("caps");
+    l.say("hold");
+    let mut worker = l.worker();
+    worker.pool = crate::pool::Pool::new(&[crate::Program::Claude], Some("2"));
+    let newest = l.add("bot", "c", 4);
+    let oldest = l.add("bot", "a", 1);
+    // The same folder as the oldest: it waits, and does not hold up the next one.
+    let same = l.add("bot", "a", 2);
+    let other = l.add("bot2", "b", 3);
+
+    l.tick(&mut worker);
+    assert_eq!(l.status(&oldest), "running");
+    assert_eq!(l.status(&other), "running");
+    assert_eq!(l.status(&same), "pending");
+    assert_eq!(l.status(&newest), "pending");
+    let waiting = l.text(
+        "SELECT server_session_id FROM agent_session_requests WHERE id=$1",
+        &newest,
+    );
+    let server = |id: &str| -> String {
+        l.h.ws()
+            .query_one("SELECT state FROM agent_sessions WHERE id=$1", &[&id])
+            .unwrap()
+            .get(0)
+    };
+    assert_eq!(server(&waiting), "queued");
+    // Looking again says it no second time.
+    l.tick(&mut worker);
+    let reports: i64 =
+        l.h.local()
+            .query_one(
+                "SELECT count(*) FROM sessions WHERE request_id=$1",
+                &[&newest],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(reports, 0);
+
+    l.release.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&newest) == "completed" && l.status(&same) == "completed"
+    });
+    // It ran as the session the server was told of.
+    assert_eq!(server(&waiting), "ended");
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn an_account_in_trouble_holds_its_runs_until_one_probe_goes_well() {
+    let l = Limits::new("pause");
+    let mut worker = l.worker();
+    l.say("API error: rate limit reached");
+    let first = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let retry = l.retry_of(&first);
+    let sibling = l.add("bot2", "b", 2);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&sibling), "pending");
+
+    // The wait is over: one run goes to try, the other stays.
+    l.say("hold");
+    l.pass_time(31);
+    l.tick(&mut worker);
+    let running = [&retry, &sibling].map(|id| l.status(id));
+    assert_eq!(running.iter().filter(|s| *s == "running").count(), 1);
+    assert_eq!(running.iter().filter(|s| *s == "pending").count(), 1);
+
+    l.release.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&retry) == "completed" && l.status(&sibling) == "completed"
+    });
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_restarted_runner_has_no_pauses() {
+    let l = Limits::new("pause_restart");
+    let mut worker = l.worker();
+    l.say("API error: rate limit reached");
+    l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    worker.shutdown().unwrap();
+
+    l.say("ok");
+    let mut worker = l.worker();
+    let sibling = l.add("bot2", "b", 2);
+    l.tick(&mut worker);
+    assert_ne!(l.status(&sibling), "pending");
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn the_same_error_twice_is_given_up_with_a_short_reason() {
+    let l = Limits::new("give_up");
+    let mut worker = l.worker();
+    let long = "é".repeat(130);
+    l.say(&long);
+    let first = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let retry = l.retry_of(&first);
+    l.pass_time(31);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&retry), "failed");
+    assert_eq!(l.retry_of(&retry), "");
+    // Local request keeps the uncut text; server report cuts at 120 characters plus ellipsis.
+    let local_err = l.text(
+        "SELECT error_message FROM agent_session_requests WHERE id=$1",
+        &retry,
+    );
+    assert_eq!(local_err, long);
+    let srv_id = l.text(
+        "SELECT server_session_id FROM agent_session_requests WHERE id=$1",
+        &retry,
+    );
+    let server_reason: String =
+        l.h.ws()
+            .query_one(
+                "SELECT failure_reason FROM agent_sessions WHERE id=$1",
+                &[&srv_id],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(server_reason, format!("{}…", "é".repeat(120)));
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_run_no_program_can_take_fails_at_once_and_says_why() {
+    let l = Limits::new("refused");
+    let mut worker = l.worker();
+    l.h.local()
+        .execute(
+            "UPDATE agent_run_config SET model_provider='openai' WHERE agent_user_id='bot'",
+            &[],
+        )
+        .unwrap();
+    let id = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&id), "failed");
+    assert_eq!(l.retry_of(&id), "");
+    assert_eq!(
+        l.text(
+            "SELECT session_id FROM agent_session_requests WHERE id=$1",
+            &id
+        ),
+        ""
+    );
+    let row =
+        l.h.ws()
+            .query_one(
+                "SELECT state, outcome, failure_reason FROM agent_sessions",
+                &[],
+            )
+            .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "ended");
+    assert_eq!(row.get::<_, &str>(1), "failed");
+    assert!(
+        row.get::<_, &str>(2)
+            .contains("supports the required model providers (openai)")
+    );
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_turn_that_ended_before_the_stop_keeps_its_result() {
+    let l = Limits::new("ended_before_stop");
+    let mut worker = l.worker();
+    let id = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    wait_until(Duration::from_secs(5), || {
+        worker.active.iter().all(|a| a.turn.is_finished())
+    });
+    worker.shutdown().unwrap();
+    assert_eq!(l.status(&id), "completed");
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn pauses_for_account_network_provider_agent_and_unpinned_through_worker() {
+    let l = Limits::new("pause_scopes");
+    let mut worker = l.worker();
+
+    // 1. Account sign-in trouble on claude-code holds bot2 (claude-code), NOT bot3 (codex).
+    //    Failing the probe again escalates backoff to 120s.
+    l.say("Not logged in · Please run /login");
+    let r1 = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let r1_retry = l.retry_of(&r1);
+    let claude_sib = l.add("bot2", "b", 2);
+    l.say("ok");
+    let codex_run = l.add("bot3", "c", 3);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&claude_sib), "pending");
+    assert_eq!(l.status(&codex_run), "running");
+    l.settle(&mut worker);
+    assert_eq!(l.status(&codex_run), "completed");
+    assert_eq!(l.status(&claude_sib), "pending");
+
+    // After 30s, the oldest waiting run (claude_sib) probes and fails again -> backoff escalates.
+    // Let r1_retry (attempt 1) be the probe by making claude_sib newer than r1_retry.
+    l.h.local()
+        .execute(
+            "UPDATE agent_session_requests SET created_at='2099-01-01T00:00:00.000Z' WHERE id=$1",
+            &[&claude_sib],
+        )
+        .unwrap();
+    l.say("Not logged in · Please run /login");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let r1_retry2 = l.retry_of(&r1_retry);
+    assert_ne!(r1_retry2, "");
+    // At +60s (less than 120s), still paused!
+    l.say("ok");
+    l.pass_time(60);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&claude_sib), "pending");
+    assert_eq!(l.status(&r1_retry2), "pending");
+    // At +60s more (120s total), probe succeeds and lifts the pause for the sibling.
+    l.pass_time(60);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&r1_retry2) == "completed" && l.status(&claude_sib) == "completed"
+    });
+
+    // 2. network:runner pauses ALL programs (both claude-code and codex).
+    l.say("connect ECONNREFUSED 127.0.0.1:3001");
+    let net1 = l.add("bot", "a", 10);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let net_retry = l.retry_of(&net1);
+    let net_codex = l.add("bot3", "c", 11);
+    l.say("ok");
+    l.tick(&mut worker);
+    assert_eq!(l.status(&net_codex), "pending");
+    l.pass_time(30);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&net_retry) == "completed" && l.status(&net_codex) == "completed"
+    });
+
+    // 3. network:provider:codex pauses codex sibling (bot4), NOT claude-code (bot).
+    l.say("failed to connect to Responses WebSocket");
+    let prov1 = l.add("bot3", "c", 20);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let prov_retry = l.retry_of(&prov1);
+    let codex_sib = l.add("bot4", "d", 21);
+    let claude_ok = l.add("bot", "a", 22);
+    l.say("ok");
+    l.tick(&mut worker);
+    assert_eq!(l.status(&codex_sib), "pending");
+    assert_eq!(l.status(&claude_ok), "running");
+    l.settle(&mut worker);
+    assert_eq!(l.status(&claude_ok), "completed");
+    l.pass_time(30);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&prov_retry) == "completed" && l.status(&codex_sib) == "completed"
+    });
+
+    // 4. agent:bot pause lasts 1 hour, holds bot's sibling, NOT bot2.
+    l.say("The 'bad' model is not supported when using Codex");
+    let ag1 = l.add("bot", "a", 30);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let ag_retry = l.retry_of(&ag1);
+    let ag_sib = l.add("bot", "b", 31);
+    let other_agent = l.add("bot2", "e", 32);
+    l.say("ok");
+    l.tick(&mut worker);
+    assert_eq!(l.status(&ag_sib), "pending");
+    assert_eq!(l.status(&other_agent), "running");
+    l.settle(&mut worker);
+    assert_eq!(l.status(&other_agent), "completed");
+    // Still paused at 3599s, opens at 3600s.
+    l.pass_time(3599);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&ag_sib), "pending");
+    l.pass_time(1);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&ag_retry) == "completed" && l.status(&ag_sib) == "completed"
+    });
+
+    // 5. Unpinned agent (harness_type IS NULL): failing on claude-code pauses account:claude-code
+    //    (holding pinned bot2), while unpinned bot itself checks account:unknown (same as old).
+    l.h.local()
+        .execute(
+            "UPDATE agent_run_config SET harness_type=NULL WHERE agent_user_id='bot'",
+            &[],
+        )
+        .unwrap();
+    l.say("API error: rate limit reached");
+    let unpinned = l.add("bot", "a", 40);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let pinned_sib = l.add("bot2", "b", 41);
+    let unpinned_next = l.add("bot", "f", 42);
+    l.say("ok");
+    l.tick(&mut worker);
+    assert_eq!(l.status(&pinned_sib), "pending");
+    assert_eq!(l.status(&unpinned_next), "running");
+    l.settle(&mut worker);
+    assert_eq!(l.status(&unpinned_next), "completed");
+    assert_eq!(l.status(&pinned_sib), "pending");
+    // Clear retry row from unpinned so shutdown is clean.
+    let _ = unpinned;
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn probe_stopped_refused_or_not_returned_behaves_like_old_app() {
+    let l = Limits::new("pause_probe_outcomes");
+    let mut worker = l.worker();
+
+    // Pause account:claude-code.
+    l.say("API error: rate limit reached");
+    let first = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let retry = l.retry_of(&first);
+
+    // A. Probe refused before start (deactivated agent) releases probe, keeps scope paused.
+    let mut db = l.h.local();
+    let bad_probe = queue::enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"d","taskId":"d","defaultAgentId":"bot",
+            "streamId":"task:d","sourceCorrelation":{"taskId":"d"},
+            "agentConfig":{"kind":"ai","status":"retired"}
+        }),
+        "bad-probe",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let sib = l.add("bot2", "b", 2);
+    l.say("hold");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    assert_eq!(l.status(&bad_probe), "failed");
+    // Probe was released, so ONE of retry/sib was immediately allowed to probe while the other waits.
+    let running = [&retry, &sib].map(|id| l.status(id));
+    assert_eq!(running.iter().filter(|s| *s == "running").count(), 1);
+    assert_eq!(running.iter().filter(|s| *s == "pending").count(), 1);
+
+    // B. Probe stopped by a person lifts the pause -> sibling runs!
+    let probe_id = if l.status(&retry) == "running" {
+        retry.clone()
+    } else {
+        sib.clone()
+    };
+    let probe_srv = l.text(
+        "SELECT coalesce(nullif(server_session_id,''), session_id) FROM agent_session_requests WHERE id=$1",
+        &probe_id,
+    );
+    let probe_agent = l.text(
+        "SELECT agent_id FROM agent_session_requests WHERE id=$1",
+        &probe_id,
+    );
+    crate::sessions::stop(
+        &mut db,
+        &probe_agent,
+        &probe_srv,
+        "2026-01-01T00:01:00.000Z",
+    )
+    .unwrap();
+    l.say("ok");
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&probe_id) == "cancelled"
+    });
+    let other_id = if probe_id == retry { &sib } else { &retry };
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(other_id) == "completed"
+    });
+
+    // C. Probe ends as not_returned -> probe released, scope STAYS paused, another run can probe.
+    l.say("API error: rate limit reached");
+    let p2 = l.add("bot", "a", 10);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let p2_retry = l.retry_of(&p2);
+    let sib2 = l.add("bot2", "b", 11);
+    let sib3 = l.add("bot2", "c", 12);
+    l.say("not_returned");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    // One ran as probe (sib2), the others waited.
+    assert_eq!(worker.active.len(), 1);
+    wait_until(Duration::from_secs(5), || {
+        worker.active[0].turn.is_finished()
+    });
+    // Set next runs to hold before collecting sib2's not_returned result.
+    l.say("hold");
+    l.release.store(false, Ordering::SeqCst);
+    l.tick(&mut worker);
+    // Scope is STILL paused (wait already expired), probe was released -> next drain lets
+    // exactly ONE probe run, while the remaining sibling still waits!
+    assert_eq!(worker.active.len(), 1);
+    let waiting_count = [&p2_retry, &sib3]
+        .iter()
+        .filter(|id| l.status(id) == "pending")
+        .count();
+    assert_eq!(waiting_count, 1);
+    l.release.store(true, Ordering::SeqCst);
+    wait_until(Duration::from_secs(5), || {
+        l.tick(&mut worker);
+        l.status(&p2_retry) == "completed" && l.status(&sib3) == "completed"
+    });
+    let _ = sib2;
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn failures_retry_table_and_token_usage_on_failed_runs() {
+    let l = Limits::new("retry_tokens");
+    let mut worker = l.worker();
+
+    // 1. Context too large: 0 retries, fails at once, reports tokens onto task.
+    l.set_usage(Some(json!({"input": 100, "output": 20})));
+    l.say("prompt is too long: context_length_exceeded");
+    let ctx = l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&ctx), "failed");
+    assert_eq!(l.retry_of(&ctx), "");
+    let tokens_a: String =
+        l.h.ws()
+            .query_one("SELECT tokens_actual_json FROM tasks WHERE id='a'", &[])
+            .unwrap()
+            .get(0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&tokens_a).unwrap(),
+        json!({"input": 100, "output": 20})
+    );
+
+    // 2. not_returned: retries once after 30s, gives up on attempt 1 with exact message,
+    //    local error_message is NULL, tokens accumulate across both attempts.
+    l.set_usage(Some(json!({"input": 50, "output": 10})));
+    l.say("not_returned");
+    let nr0 = l.add("bot", "b", 2);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let nr1 = l.retry_of(&nr0);
+    assert_ne!(nr1, "");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&nr1), "failed");
+    assert_eq!(l.retry_of(&nr1), "");
+    assert_eq!(
+        l.text(
+            "SELECT error_message FROM agent_session_requests WHERE id=$1",
+            &nr1
+        ),
+        ""
+    );
+    let nr_srv = l.text(
+        "SELECT server_session_id FROM agent_session_requests WHERE id=$1",
+        &nr1,
+    );
+    let nr_reason: String =
+        l.h.ws()
+            .query_one(
+                "SELECT failure_reason FROM agent_sessions WHERE id=$1",
+                &[&nr_srv],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(nr_reason, "It ran but did not finish. I stopped retrying.");
+    let tokens_b: String =
+        l.h.ws()
+            .query_one("SELECT tokens_actual_json FROM tasks WHERE id='b'", &[])
+            .unwrap()
+            .get(0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&tokens_b).unwrap(),
+        json!({"input": 100, "output": 20})
+    );
+
+    // 3. Different server 500 errors: 3 tries total (attempt 0 -> 1 -> 2 give up),
+    //    tokens accumulate from all 3 failed attempts.
+    l.set_usage(Some(json!({"input": 10, "output": 5})));
+    l.say("server error 500 attempt 0");
+    let e0 = l.add("bot", "c", 3);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let e1 = l.retry_of(&e0);
+    assert_ne!(e1, "");
+    l.say("server error 500 attempt 1");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let e2 = l.retry_of(&e1);
+    assert_ne!(e2, "");
+    l.say("server error 500 attempt 2");
+    l.pass_time(120);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&e2), "failed");
+    assert_eq!(l.retry_of(&e2), "");
+    let tokens_c: String =
+        l.h.ws()
+            .query_one("SELECT tokens_actual_json FROM tasks WHERE id='c'", &[])
+            .unwrap()
+            .get(0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&tokens_c).unwrap(),
+        json!({"input": 30, "output": 15})
+    );
+
+    // 4. Empty error message: does NOT trigger same-error-twice (retries 3 times),
+    //    server failure_reason is "unknown reason".
+    l.set_usage(None);
+    l.say("");
+    let m0 = l.add("bot", "d", 4);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let m1 = l.retry_of(&m0);
+    assert_ne!(m1, "");
+    l.pass_time(30);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    let m2 = l.retry_of(&m1);
+    assert_ne!(m2, "");
+    l.pass_time(120);
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&m2), "failed");
+    assert_eq!(l.retry_of(&m2), "");
+    let m_srv = l.text(
+        "SELECT server_session_id FROM agent_session_requests WHERE id=$1",
+        &m2,
+    );
+    let m_reason: String =
+        l.h.ws()
+            .query_one(
+                "SELECT failure_reason FROM agent_sessions WHERE id=$1",
+                &[&m_srv],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(m_reason, "unknown reason");
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn all_pre_start_refusals_match_old_app() {
+    let l = Limits::new("refusals_all");
+    let mut worker = l.worker();
+    let mut db = l.h.local();
+
+    // 1. Deactivated agent -> failed, TargetAgentNotRunnableError, session_id NULL, server ended/failed.
+    let deact = queue::enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"a","taskId":"a","defaultAgentId":"bot",
+            "streamId":"task:a","sourceCorrelation":{"taskId":"a"},
+            "agentConfig":{"kind":"ai","status":"retired"}
+        }),
+        "ref-deact",
+        "2026-01-01T00:00:01.000Z",
+    )
+    .unwrap();
+
+    // 2. Unwritable space -> failed, Error, session_id NULL, server ended/failed.
+    let blocker = l.h.spaces.path().join("blocker-file");
+    std::fs::write(&blocker, "x").unwrap();
+    db.execute(
+        "UPDATE agent_run_config SET space_path=$1 WHERE agent_user_id='bot2'",
+        &[&blocker.to_str().unwrap()],
+    )
+    .unwrap();
+    let bad_space = l.add("bot2", "b", 2);
+
+    // 3. No available harness (unpinned, empty pool) -> failed, NoAvailableHarnessError.
+    db.execute(
+        "UPDATE agent_run_config SET harness_type=NULL WHERE agent_user_id='bot3'",
+        &[],
+    )
+    .unwrap();
+    let no_avail = l.add("bot3", "c", 3);
+
+    // 4. Missing key (agent moved away) -> cancelled, no server session.
+    db.execute(
+        "UPDATE agent_runner_keys SET moved_away=1 WHERE agent_id='bot4'",
+        &[],
+    )
+    .unwrap();
+    let no_key = l.add("bot4", "d", 4);
+
+    worker.pool = crate::pool::Pool::new(&[], None);
+    l.tick(&mut worker);
+
+    for (id, code, needle) in [
+        (
+            &deact,
+            "TargetAgentNotRunnableError",
+            "not a runnable AI agent",
+        ),
+        (&bad_space, "Error", "Cannot prepare agent space"),
+        (
+            &no_avail,
+            "NoAvailableHarnessError",
+            "no harness adapters are registered",
+        ),
+    ] {
+        assert_eq!(l.status(id), "failed");
+        assert_eq!(
+            l.text(
+                "SELECT error_code FROM agent_session_requests WHERE id=$1",
+                id
+            ),
+            code
+        );
+        assert_eq!(
+            l.text(
+                "SELECT session_id FROM agent_session_requests WHERE id=$1",
+                id
+            ),
+            ""
+        );
+        let srv = l.text(
+            "SELECT server_session_id FROM agent_session_requests WHERE id=$1",
+            id,
+        );
+        let row =
+            l.h.ws()
+                .query_one(
+                    "SELECT state, outcome, failure_reason FROM agent_sessions WHERE id=$1",
+                    &[&srv],
+                )
+                .unwrap();
+        assert_eq!(row.get::<_, &str>(0), "ended");
+        assert_eq!(row.get::<_, &str>(1), "failed");
+        assert!(row.get::<_, &str>(2).contains(needle));
+    }
+
+    assert_eq!(l.status(&no_key), "cancelled");
+    assert_eq!(
+        l.h.ws()
+            .query_one(
+                "SELECT count(*) FROM agent_sessions WHERE agent_id='bot4'",
+                &[]
+            )
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn failed_report_sweep_recovers_and_idle_seconds_tracks_due_work() {
+    let l = Limits::new("k13_worker");
+    let mut worker = l.worker();
+    let mut db = l.h.local();
+
+    // Idle with nothing pending -> sleeps full 30s.
+    assert_eq!(worker.idle_seconds().unwrap(), 30);
+
+    // Queue a report and point flush at a server returning 503 so delivery fails.
+    hyperidle_storage::reports::persist_pending_report(
+        &mut db,
+        "rep-retry-sess",
+        "bot",
+        r#"{"state":"running","taskId":"a"}"#,
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bad_addr = listener.local_addr().unwrap();
+    let bad_server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf);
+        let body = r#"{"error":"Unavailable"}"#;
+        let resp = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+    let saved_addr = worker.addr.clone();
+    worker.addr = bad_addr.into();
+    worker.flush().unwrap();
+    bad_server.join().unwrap();
+    worker.addr = saved_addr;
+
+    let queued = hyperidle_storage::reports::load_pending_reports(&mut db).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].attempt_count, 1);
+    // idle_seconds schedules wakeup for the retry backoff (~5s, well under 30s).
+    let wait = worker.idle_seconds().unwrap();
+    assert!(
+        (1..=10).contains(&wait),
+        "expected retry wait <=10s, got {wait}"
+    );
+
+    // Make the report due: next tick retries and delivers it to the real server.
+    db.execute(
+        "UPDATE pending_session_reports SET next_retry_at='2020-01-01T00:00:00.000Z'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(worker.idle_seconds().unwrap(), 1);
+    l.tick(&mut worker);
+    assert!(
+        hyperidle_storage::reports::load_pending_reports(&mut db)
+            .unwrap()
+            .is_empty()
+    );
+    let state: String =
+        l.h.ws()
+            .query_one(
+                "SELECT state FROM agent_sessions WHERE id='rep-retry-sess'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+    assert_eq!(state, "running");
+
+    // While a turn is active, idle_seconds is always 1s.
+    l.say("hold");
+    l.add("bot", "a", 1);
+    l.tick(&mut worker);
+    assert_eq!(worker.idle_seconds().unwrap(), 1);
+    l.release.store(true, Ordering::SeqCst);
+    l.settle(&mut worker);
+    worker.shutdown().unwrap();
 }

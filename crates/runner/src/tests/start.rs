@@ -449,59 +449,6 @@ while :; do sleep 1; done"#,
 }
 
 #[tokio::test]
-async fn a_program_this_computer_cannot_run_is_named_as_such() {
-    let dir = tempfile::tempdir().unwrap();
-    let bridge = bridge().await;
-    let agent = Agent::default();
-    let run = Run {
-        program: Program::Claude,
-        space: dir.path(),
-        bridge: &bridge,
-        agent: &agent,
-    };
-    let err = run
-        .turn_with_binary(
-            Path::new("/nonexistent/claude"),
-            "hi",
-            None,
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(err.get_ref().unwrap().is::<Ineligible>(), "{err}");
-    assert!(
-        err.to_string()
-            .starts_with("No registered adapter matches harness type 'claude-code' — "),
-        "{err}"
-    );
-    bridge.stop().await;
-
-    for (program, provider, fits) in [
-        (Program::Claude, "anthropic", true),
-        (Program::Claude, "openai", false),
-        (Program::Codex, "openai", false),
-    ] {
-        let agent = Agent {
-            model_provider: provider.into(),
-            ..Agent::default()
-        };
-        let body = match program {
-            Program::Claude => RESULT.to_string(),
-            Program::Codex => codex(dir.path(), DONE),
-        };
-        let result = turn(program, &agent, dir.path(), &body, None).await;
-        assert_eq!(result.is_ok(), fits, "{provider}");
-        if let Err(err) = result {
-            assert!(
-                err.to_string()
-                    .contains("supports the required model providers"),
-                "{err}"
-            );
-        }
-    }
-}
-
-#[tokio::test]
 async fn each_login_has_its_own_folder_in_the_agents_space() {
     let dir = tempfile::tempdir().unwrap();
     let working = dir.path().join("tasks/one");
@@ -666,4 +613,39 @@ async fn programs_are_found_on_the_login_shells_path() {
         "{path}"
     );
     bridge.stop().await;
+}
+
+#[tokio::test]
+async fn failed_turns_keep_their_token_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Agent::default();
+    let claude_err = turn(
+        Program::Claude,
+        &agent,
+        dir.path(),
+        r#"cat >/dev/null
+printf '%s\n' '{"type":"result","is_error":true,"session_id":"s1","result":"rate limit","usage":{"input_tokens":12,"output_tokens":4}}'"#,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(claude_err.to_string(), "rate limit");
+    assert_eq!(
+        crate::error_usage(&claude_err),
+        Some(&serde_json::json!({"input": 12, "output": 4}))
+    );
+
+    let codex_body = codex(
+        dir.path(),
+        r#"printf '%s\n' '{"method":"thread/tokenUsage/updated","params":{"threadId":"thr","turnId":"t1","tokenUsage":{"total":{"inputTokens":20,"outputTokens":7},"last":{"inputTokens":20,"outputTokens":7}}}}'
+printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr","turn":{"id":"t1","status":"failed","error":{"message":"failed to connect"}}}}'"#,
+    );
+    let codex_err = turn(Program::Codex, &agent, dir.path(), &codex_body, None)
+        .await
+        .unwrap_err();
+    assert_eq!(codex_err.to_string(), "failed to connect");
+    assert_eq!(
+        crate::error_usage(&codex_err),
+        Some(&serde_json::json!({"input": 20, "output": 7}))
+    );
 }

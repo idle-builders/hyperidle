@@ -43,7 +43,9 @@ fn merge_usage(previous: Option<Value>, next: Option<Value>) -> Option<Value> {
 }
 
 #[derive(Debug)]
-pub(crate) struct NotReturned;
+pub(crate) struct NotReturned {
+    pub usage: Option<Value>,
+}
 impl std::fmt::Display for NotReturned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Program ended without returning work to HyperIdle")
@@ -121,12 +123,22 @@ impl Gate {
                 return Ok(turn);
             }
             if cancel.is_cancelled() {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
+                return Err(crate::turn_error(
+                    io::ErrorKind::Interrupted,
+                    "Turn cancelled",
+                    turn.usage,
+                ));
             }
             let Some(message) = self.reminder(task, n) else {
                 break;
             };
-            let mut next = turn_fn(message, Some(turn.id.clone()), cancel.clone()).await?;
+            let mut next = match turn_fn(message, Some(turn.id.clone()), cancel.clone()).await {
+                Ok(next) => next,
+                Err(err) => {
+                    let merged = merge_usage(turn.usage, crate::error_usage(&err).cloned());
+                    return Err(crate::turn_error(err.kind(), err.to_string(), merged));
+                }
+            };
             next.usage = merge_usage(turn.usage, next.usage);
             if crate::context_text::trim(&next.text).is_empty()
                 && !crate::context_text::trim(&turn.text).is_empty()
@@ -138,9 +150,13 @@ impl Gate {
         if self.satisfied() {
             Ok(turn)
         } else if cancel.is_cancelled() {
-            Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"))
+            Err(crate::turn_error(
+                io::ErrorKind::Interrupted,
+                "Turn cancelled",
+                turn.usage,
+            ))
         } else {
-            Err(io::Error::other(NotReturned))
+            Err(io::Error::other(NotReturned { usage: turn.usage }))
         }
     }
     pub(crate) async fn run(

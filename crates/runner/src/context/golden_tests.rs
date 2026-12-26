@@ -273,7 +273,8 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
             if step["retry"] != true {
                 crate::inbox::pickup(&mut db, addr, agent, &at).unwrap();
             }
-            let Some(lease) = crate::queue::claim(&mut db, "test", &at, 60_000).unwrap() else {
+            let Some(lease) = crate::queue::claim(&mut db, "test", &at, 60_000, &[], &[]).unwrap()
+            else {
                 wrong.push(format!(
                     "{name} {}: nothing was queued",
                     step["row"]["id"].as_str().unwrap_or("retry")
@@ -340,6 +341,8 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
                     crate::sessions::ResultOfTurn::Retry {
                         after: &at,
                         error: "transient crash",
+                        remember: true,
+                        tokens: None,
                     },
                     None,
                     &at,

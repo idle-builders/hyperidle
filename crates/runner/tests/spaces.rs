@@ -41,7 +41,9 @@ fn persistent_working_folders() {
     let at = "2026-01-01T00:00:00.000Z";
     let mut request = json!({"defaultAgentId":"bot","taskId":"abc","sourceId":"abc","sourceKind":"task","sourceCorrelation":{"taskId":"abc"},"streamId":"task:abc","agentConfig":{"name":"Eve / Test"}});
     queue::enqueue(&mut db, &request, "test", at).unwrap();
-    let mut lease = queue::claim(&mut db, "runner", at, 5000).unwrap().unwrap();
+    let mut lease = queue::claim(&mut db, "runner", at, 5000, &[], &[])
+        .unwrap()
+        .unwrap();
     let space = spaces::resolve(&mut db, root.path(), &lease).unwrap();
     assert_eq!(space.path, root.path().join("Eve-Test/tasks/abc"));
     assert!(space.path.is_dir());
@@ -59,7 +61,7 @@ fn persistent_working_folders() {
     lease.payload = json!({"agentConfig":{"name":"Codex for Pat","run":true,"program":"codex"},"callingThreadId":"thread"});
     lease.agent = "run".into();
     let run = spaces::resolve(&mut db, root.path(), &lease).unwrap();
-    assert_eq!(run.harness, "codex");
+    assert_eq!(run.harness.as_deref(), Some("codex"));
     assert_eq!(
         run.path,
         root.path().join("Claude-for-Pat/conversations/thread/run")
@@ -89,7 +91,7 @@ fn config_persistence_and_program_selection() {
         json!({"agentConfig":{"name":"Codex for Pat","program":"codex"}}),
     );
     let resolved = spaces::resolve(&mut db, root.path(), &regular).unwrap();
-    assert_eq!(resolved.harness, "claude-code");
+    assert_eq!(resolved.harness, None);
     assert_eq!(resolved.login, "owner");
     assert_eq!(resolved.path, root.path().join("Codex-for-Pat/tasks/t1"));
     let row = db
@@ -119,7 +121,7 @@ fn config_persistence_and_program_selection() {
         json!({"agentConfig":{"name":"Ignored"},"callingThreadId":"th-1"}),
     );
     let pinned = spaces::resolve(&mut db, root.path(), &pinned_lease).unwrap();
-    assert_eq!(pinned.harness, "codex");
+    assert_eq!(pinned.harness.as_deref(), Some("codex"));
     assert_eq!(pinned.login, "own");
     assert_eq!(pinned.path, custom_space.join("conversations/th-1"));
     assert!(custom_space.is_dir());
@@ -150,7 +152,7 @@ fn config_persistence_and_program_selection() {
         json!({"agentConfig":{"name":"Codex for Pat","run":true,"program":"codex"},"callingThreadId":"th-2"}),
     );
     let r1 = spaces::resolve(&mut db, root.path(), &run_codex).unwrap();
-    assert_eq!(r1.harness, "codex");
+    assert_eq!(r1.harness.as_deref(), Some("codex"));
     assert_eq!(
         r1.path,
         root.path().join("Claude-for-Pat/conversations/th-2/run-1")
@@ -162,7 +164,7 @@ fn config_persistence_and_program_selection() {
         json!({"agentConfig":{"name":"Claude for Pat","run":true,"program":"claude"},"callingThreadId":"th-2"}),
     );
     let r2 = spaces::resolve(&mut db, root.path(), &run_claude).unwrap();
-    assert_eq!(r2.harness, "claude-code");
+    assert_eq!(r2.harness.as_deref(), Some("claude-code"));
     assert_eq!(
         r2.path,
         root.path().join("Claude-for-Pat/conversations/th-2/run-2")
@@ -175,7 +177,7 @@ fn config_persistence_and_program_selection() {
         json!({"agentConfig":{"name":"Other for Pat","run":true,"program":"unknown"},"callingThreadId":"th-2"}),
     );
     let r3 = spaces::resolve(&mut db, root.path(), &run_unknown).unwrap();
-    assert_eq!(r3.harness, "claude-code");
+    assert_eq!(r3.harness.as_deref(), Some("claude-code"));
     // taskId takes priority over callingThreadId even for runs.
     assert_eq!(r3.path, root.path().join("Claude-for-Pat/tasks/t-run"));
 
@@ -209,8 +211,9 @@ fn config_persistence_and_program_selection() {
     assert_eq!(
         spaces::resolve(&mut db, root.path(), &run_again)
             .unwrap()
-            .harness,
-        "claude-code"
+            .harness
+            .as_deref(),
+        Some("claude-code")
     );
 
     // Empty-string harness_type / space_path in DB are treated as unset and normalized.
@@ -229,7 +232,7 @@ fn config_persistence_and_program_selection() {
         ),
     )
     .unwrap();
-    assert_eq!(norm.harness, "claude-code");
+    assert_eq!(norm.harness, None);
     assert_eq!(norm.path, root.path().join("Normalized/tasks/t-norm"));
     let row = db
         .query_one(

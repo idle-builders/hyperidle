@@ -94,7 +94,7 @@ impl Program {
             Self::Codex => "codex",
         }
     }
-    fn binary(self) -> &'static str {
+    pub(crate) fn binary(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
@@ -118,52 +118,6 @@ pub struct Run<'a> {
     pub space: &'a Path,
     pub bridge: &'a Bridge,
     pub agent: &'a Agent,
-}
-
-/// No program here can run this agent.
-#[derive(Debug)]
-pub(crate) struct Ineligible(String);
-impl std::fmt::Display for Ineligible {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-impl std::error::Error for Ineligible {}
-
-fn ineligible(program: Program, reason: &str) -> io::Error {
-    io::Error::other(Ineligible(format!(
-        "No registered adapter matches harness type '{}' — {reason}. Sign in to an agent program on this computer (Agent programs on your page), or pick another under Runs on in the agent's Edit dialog.",
-        program.harness()
-    )))
-}
-
-fn on_path(binary: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let path = shell_path::search_path()
-        .map(Into::into)
-        .or_else(|| std::env::var_os("PATH"))
-        .unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| {
-        std::fs::metadata(dir.join(binary))
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
-}
-
-fn not_installed(program: Program) -> io::Error {
-    let other = match program {
-        Program::Claude => Program::Codex,
-        Program::Codex => Program::Claude,
-    };
-    let reason = if on_path(other.binary()) {
-        format!(
-            "no harness adapter of type \"{}\" is available (available: {})",
-            program.harness(),
-            other.harness()
-        )
-    } else {
-        "no harness adapters are registered — no local harness was discovered on this host".into()
-    };
-    ineligible(program, &reason)
 }
 
 /// The command-line arguments the agent's stored options add. Options the program does not
@@ -194,6 +148,46 @@ fn option_args(program: Program, stored: Option<&str>) -> Vec<String> {
         }
     }
 }
+#[derive(Debug)]
+pub(crate) struct TurnError {
+    message: String,
+    pub usage: Option<Value>,
+}
+impl std::fmt::Display for TurnError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for TurnError {}
+
+pub(crate) fn turn_error(
+    kind: io::ErrorKind,
+    message: impl Into<String>,
+    usage: Option<Value>,
+) -> io::Error {
+    match usage {
+        Some(usage) => io::Error::new(
+            kind,
+            TurnError {
+                message: message.into(),
+                usage: Some(usage),
+            },
+        ),
+        None => io::Error::new(kind, message.into()),
+    }
+}
+
+pub(crate) fn error_usage(err: &io::Error) -> Option<&Value> {
+    let cause = err.get_ref()?;
+    if let Some(te) = cause.downcast_ref::<TurnError>() {
+        te.usage.as_ref()
+    } else if let Some(nr) = cause.downcast_ref::<returns::NotReturned>() {
+        nr.usage.as_ref()
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Turn {
     pub id: String,
@@ -610,16 +604,6 @@ impl Run<'_> {
         if cancel.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
         }
-        let provider = self.agent.model_provider.as_str();
-        if !(provider.is_empty() || self.program == Program::Claude && provider == "anthropic") {
-            return Err(ineligible(
-                self.program,
-                &format!(
-                    "no harness adapter of type \"{}\" supports the required model providers ({provider})",
-                    self.program.harness()
-                ),
-            ));
-        }
         let space = std::path::absolute(self.space)?;
         let session = match resume {
             Some(id) => id.to_owned(),
@@ -627,14 +611,7 @@ impl Run<'_> {
         };
         let child = self
             .command_with_binary(binary, &space, resume, &session)?
-            .spawn()
-            .map_err(|err| {
-                if err.kind() == io::ErrorKind::NotFound && space.is_dir() {
-                    not_installed(self.program)
-                } else {
-                    err
-                }
-            })?;
+            .spawn()?;
         let mut child = Group::new(child);
         let stderr = Stderr::drain(child.0.stderr.take().unwrap());
         let mut stream = Stream {
@@ -645,6 +622,7 @@ impl Run<'_> {
             errors: Vec::new(),
             failed: CancellationToken::new(),
             stderr_counts: self.program == Program::Claude,
+            usage: None,
         };
         let failed = stream.failed.clone();
         // Claude writing to stderr at all is a failure; Codex logs there while it works.
@@ -672,20 +650,28 @@ impl Run<'_> {
         let Stream {
             mut errors,
             stderr_counts,
+            usage,
             ..
         } = stream;
         child.stop().await;
         let said = stderr.lines(self.program).await;
         if cancel.is_cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
+            return Err(turn_error(
+                io::ErrorKind::Interrupted,
+                "Turn cancelled",
+                usage,
+            ));
         }
         if stderr_counts {
             errors.extend(said);
         }
-        if errors.is_empty() {
-            result
-        } else {
-            Err(io::Error::other(errors.join("\n")))
+        if !errors.is_empty() {
+            return Err(turn_error(io::ErrorKind::Other, errors.join("\n"), usage));
+        }
+        match result {
+            Ok(turn) => Ok(turn),
+            Err(err) if usage.is_some() => Err(turn_error(err.kind(), err.to_string(), usage)),
+            Err(err) => Err(err),
         }
     }
 }
@@ -777,6 +763,7 @@ struct Stream<'a> {
     errors: Vec<String>,
     failed: CancellationToken,
     stderr_counts: bool,
+    usage: Option<Value>,
 }
 fn field(v: &Value) -> io::Result<&str> {
     v.as_str()
@@ -848,6 +835,9 @@ impl Stream<'_> {
         let mut result = None;
         while let Some(v) = self.read().await? {
             if v["type"] == "result" {
+                if let Some(u) = usage(&v["usage"], false) {
+                    self.usage = Some(u);
+                }
                 if v["is_error"] == true {
                     self.fail(v["result"].as_str().unwrap_or("Claude run failed"));
                 }
@@ -970,6 +960,7 @@ impl Stream<'_> {
             match v["method"].as_str() {
                 Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
                     codex_usage.record(&p["tokenUsage"]);
+                    self.usage = codex_usage.tokens.clone();
                 }
                 Some("item/agentMessage/delta") if p["turnId"] == turn => {
                     if let Some(delta) = p["delta"].as_str() {
@@ -1023,6 +1014,8 @@ mod bake;
 mod context;
 mod context_text;
 pub mod inbox;
+mod pauses;
+mod pool;
 mod relay_input;
 mod returns;
 pub mod spaces;

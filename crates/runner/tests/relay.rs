@@ -116,7 +116,7 @@ fn conversation_receipts() {
     assert_eq!(row.get::<_, &str>(0), message);
     let v: Value = serde_json::from_str(row.get(1)).unwrap();
     assert!(v["transcript"].to_string().contains("first turn"));
-    let lease = queue::claim(&mut h.db, "worker", NOW, 15000)
+    let lease = queue::claim(&mut h.db, "worker", NOW, 15000, &[], &[])
         .unwrap()
         .unwrap();
     let local_id = admit(&mut h.db, &lease, "default", "folder", NOW)
@@ -641,7 +641,7 @@ fn ack_replay_and_retry_idempotency() {
         .unwrap()
         .get(0);
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
-    let lease = queue::claim(&mut h.db, "worker", NOW, 15000)
+    let lease = queue::claim(&mut h.db, "worker", NOW, 15000, &[], &[])
         .unwrap()
         .unwrap();
     let local_id = admit(&mut h.db, &lease, "default", "folder", NOW)
@@ -663,6 +663,8 @@ fn ack_replay_and_retry_idempotency() {
         ResultOfTurn::Retry {
             after: LATER,
             error: "transient",
+            remember: false,
+            tokens: None,
         },
         None,
         NOW,
@@ -710,7 +712,7 @@ fn ack_replay_and_retry_idempotency() {
         .unwrap()
         .get(0);
     assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
-    let lease2 = queue::claim(&mut h.db, "worker", NOW, 15000)
+    let lease2 = queue::claim(&mut h.db, "worker", NOW, 15000, &[], &[])
         .unwrap()
         .unwrap();
     let _local2 = admit(&mut h.db, &lease2, "default", "folder", NOW)

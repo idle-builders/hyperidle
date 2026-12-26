@@ -170,7 +170,7 @@ fn main() -> Result<(), &'static str> {
         match event {
             Event::Stop => break,
             Event::Lost => {
-                // Not a deliberate stop: leave the work for recovery, which limits the tries.
+                // Not a deliberate stop: the next start ends the run as lost.
                 drop(worker);
                 return Err("Workspace services stopped");
             }
