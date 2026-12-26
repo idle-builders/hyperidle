@@ -862,12 +862,11 @@ fn genuine_errors_do_not_strand_turns() {
     )
     .unwrap();
 
-    // 1. Pre-admission genuine errors: unsupported login='own', unsupported harness_type, and unwritable space_path.
+    // 1. Pre-admission genuine errors: unsupported harness_type, and unwritable space_path.
     let blocking_file = h.spaces.path().join("not-a-directory");
     std::fs::write(&blocking_file, "blocker").unwrap();
 
     let pre_cases = [
-        ("own-login", "claude-code", None, "own"),
         ("bad-harness", "bogus-harness", None, "owner"),
         (
             "bad-space",
@@ -1616,6 +1615,104 @@ fn handover_files_take_precedence_and_ignore_blank_or_external_notes() {
     let linked_root = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(outside.path(), linked_root.path().join("work")).unwrap();
     assert_eq!(super::handover(linked_root.path()), None);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn the_agents_run_settings_reach_the_program() {
+    let h = Harness::new("run_settings");
+    h.seed_basic_workspace();
+    let mut db = h.local();
+    let space = h.spaces.path().join("bot-space");
+    db.execute(
+        "INSERT INTO agent_run_config(agent_user_id,harness_type,space_path,login,model_id,model_provider,model_options_json)
+         VALUES('bot','claude-code',$1,'own','opus','anthropic','{\"effort\":\"low\"}')",
+        &[&space.to_str().unwrap()],
+    )
+    .unwrap();
+    let seen: Arc<Mutex<Vec<(std::path::PathBuf, crate::Agent)>>> = Arc::default();
+    let record = seen.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let mut seen = record.lock().unwrap();
+            seen.push((req.space, req.agent));
+            let missing = seen.len() == 3;
+            async move {
+                if missing {
+                    return Err(io::Error::other(crate::Ineligible("no program".into())));
+                }
+                Ok(Turn {
+                    usage: None,
+                    id: "s1".into(),
+                    text: "done".into(),
+                })
+            }
+        },
+    )
+    .unwrap();
+
+    let mut run = |key: &str, resume: serde_json::Value| -> String {
+        let req_id = enqueue(
+            &mut db,
+            &json!({
+                "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+                "defaultAgentId":"bot","streamId":format!("task:{key}"),
+                "sourceCorrelation":{"taskId":"task-1"},"resume":resume
+            }),
+            key,
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        worker.tick().unwrap();
+        let settled = |db: &mut Client| {
+            db.query_one(
+                "SELECT status FROM agent_session_requests WHERE id=$1",
+                &[&req_id],
+            )
+            .unwrap()
+            .get::<_, String>(0)
+        };
+        wait_until(Duration::from_secs(5), || {
+            worker.tick().unwrap();
+            settled(&mut db) != "running"
+        });
+        settled(&mut db)
+    };
+    assert_eq!(run("fresh", json!(null)), "completed");
+    assert_eq!(
+        run("resumed", json!({"harnessSessionId":"s0"})),
+        "completed"
+    );
+    // A program that is not there pauses the agent's work for an hour, not a quick retry.
+    assert_eq!(run("missing", json!(null)), "failed");
+    let wait: i64 = h
+        .local()
+        .query_one(
+            "SELECT extract(epoch FROM retry_after::timestamptz - now())::bigint
+             FROM agent_session_requests WHERE idempotency_key='missing:retry:1'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(wait > 3_500, "{wait}");
+
+    let seen = seen.lock().unwrap();
+    let (folder, agent) = &seen[0];
+    assert!(folder.starts_with(&space) && folder != &space);
+    assert_eq!(agent.space.as_deref(), Some(space.as_path()));
+    assert!(agent.own_login);
+    assert_eq!(
+        (agent.model.as_str(), agent.model_provider.as_str()),
+        ("opus", "anthropic")
+    );
+    assert_eq!(agent.options.as_deref(), Some(r#"{"effort":"low"}"#));
+    // As in the old app: a verdict resume keeps the model and takes no options.
+    assert_eq!(seen[1].1.model, "opus");
+    assert_eq!(seen[1].1.options, None);
 }
 
 #[test]

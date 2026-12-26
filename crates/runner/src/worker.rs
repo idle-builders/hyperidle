@@ -1,7 +1,7 @@
 //! The profile lock lives on the same connection as recovery and admission.
 use crate::Server;
 use crate::{
-    Bridge, Program, Run, Turn,
+    Agent, Bridge, Program, Run, Turn,
     actions::Actions,
     delivery, inbox,
     ownership::{self, Owner},
@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 struct TurnRequest {
+    pub agent: crate::Agent,
     pub prompt: String,
     pub space: PathBuf,
     pub gate: crate::returns::Gate,
@@ -313,11 +314,16 @@ impl Worker {
             return Ok(());
         }
         let mut failure = None;
+        let mut settings = Agent::default();
         let (space, harness) = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
             Ok(config) => {
-                if config.login != "owner" {
-                    failure = Some("Agent login mode is not supported by this runner".into());
-                }
+                settings = Agent {
+                    space: Some(config.root),
+                    own_login: config.login == "own",
+                    model: config.model.unwrap_or_default(),
+                    model_provider: config.model_provider.unwrap_or_default(),
+                    options: config.model_options,
+                };
                 (config.path, config.harness)
             }
             Err(crate::spaces::Error::Storage(e)) => return Err(e.into()),
@@ -384,7 +390,12 @@ impl Worker {
         let payload = lease.payload.clone();
         let resume = payload["resume"]["harnessSessionId"]
             .as_str()
+            .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        // As in the old app, a run picked up again after a verdict takes no model options.
+        if resume.is_some() {
+            settings.options = None;
+        }
         let token = cancel.clone();
         let executor = self.executor.clone();
         let prior_notes = NotesSnapshot::capture(&space);
@@ -417,6 +428,7 @@ impl Worker {
                             program,
                             space: &turn_space,
                             bridge: &bridge,
+                            agent: &settings,
                         },
                         task.as_deref(),
                         &prompt,
@@ -428,6 +440,7 @@ impl Worker {
                 #[cfg(test)]
                 Executor::Custom(run) => {
                     run(TurnRequest {
+                        agent: settings,
                         space: turn_space.clone(),
                         gate,
                         prompt,
@@ -522,7 +535,10 @@ impl Worker {
                     match decide(RetryInput {
                         failure: FailureInput {
                             outcome: failure_outcome(e),
-                            error_name: None,
+                            error_name: e
+                                .get_ref()
+                                .is_some_and(|c| c.is::<crate::Ineligible>())
+                                .then_some("NoEligibleHarnessError"),
                             error_message: Some(&message),
                         },
                         agent_id: &a.lease.agent,

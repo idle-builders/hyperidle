@@ -46,6 +46,7 @@ create temp table tasks(id text, team_id text, owner_agent_id text, title text, 
             program,
             space: dir.path(),
             bridge: &bridge,
+            agent: &Default::default(),
         };
         let result=tokio::time::timeout(Duration::from_secs(100),run.turn("Use only the hyperidle search_tasks MCP tool with ids [\"proof\"]. Reply with the exact title of that task and nothing else. Do not access files or change anything.",None,CancellationToken::new())).await.unwrap().unwrap();
         assert_eq!(result.text.trim(), title);

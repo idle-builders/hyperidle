@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+mod start;
+
 #[derive(Clone)]
 struct Counter {
     calls: Arc<AtomicUsize>,
@@ -145,6 +147,7 @@ async fn rejects_invalid_resume_ids_before_spawning() {
             program,
             space: dir.path(),
             bridge: &bridge,
+            agent: &Default::default(),
         };
         for bad in [
             "",
@@ -197,6 +200,7 @@ async fn precancelled_turn_does_not_spawn_or_touch_space() {
             program,
             space: dir.path(),
             bridge: &bridge,
+            agent: &Default::default(),
         };
         let err = run
             .turn_with_binary(&script, "hi", None, cancel.clone())
@@ -239,6 +243,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     let mut fut = Box::pin(run.turn_with_binary(&script, "hello", None, CancellationToken::new()));
@@ -290,6 +295,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();
@@ -351,6 +357,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     let first = run
@@ -362,17 +369,6 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
 
     let args = std::fs::read_to_string(&args_log).unwrap();
     assert!(args.contains("--strict-mcp-config"));
-    for allowed in [
-        "Read(./knowledge/**)",
-        "Edit(./knowledge/**)",
-        "Write(./knowledge/**)",
-        "Read(./context/**)",
-        "Read(./work/**)",
-        "Write(./work/**)",
-    ] {
-        assert!(args.contains(allowed), "{allowed}");
-    }
-    assert!(args.contains("--setting-sources"));
     assert!(args.contains(&bridge.url));
     assert!(args.contains(&bridge.token));
     assert!(!args.contains("--resume"));
@@ -410,6 +406,7 @@ async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     let bad_id_script = write_script(
@@ -437,21 +434,6 @@ async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
     assert!(
         err.to_string().contains("Not logged in"),
         "expected Claude error detail, got: {err}"
-    );
-
-    let subtype_err_script = write_script(
-        dir.path(),
-        "subtype-err",
-        r#"read _line; printf '{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"s1","result":"Max turns reached"}\n'"#,
-    );
-    let err = run
-        .turn_with_binary(&subtype_err_script, "hi", None, CancellationToken::new())
-        .await
-        .err()
-        .expect("error_* subtype must fail");
-    assert!(
-        err.to_string().contains("Max turns reached"),
-        "expected subtype error detail, got: {err}"
     );
 
     bridge.stop().await;
@@ -499,7 +481,7 @@ while IFS= read -r line; do
       IFS= read -r reply
       printf '%s\n' "$reply" >> '{}'
       case "$reply" in
-        *'"id":99'*'"error"'*|*'"error"'*'"id":99'*) ;;
+        *'"approve"'*) ;;
         *) exit 42 ;;
       esac
       # Emit notifications BEFORE the turn/start response to verify buffering!
@@ -526,6 +508,7 @@ done
         program: Program::Codex,
         space: &space,
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     let first = tokio::time::timeout(
@@ -588,6 +571,7 @@ async fn codex_surfaces_rpc_errors_mismatched_resume_and_error_notifications() {
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     // 1. JSON-RPC error with result:null must fail with the error message.
@@ -922,23 +906,6 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
 
 #[test]
 fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
-    // Empty CODEX_HOME falls back to HOME/.codex.
-    let resolved = resolve_owner_codex_home(
-        Some(OsString::from("")),
-        Some(OsString::from("/tmp/owner-home")),
-    )
-    .unwrap();
-    assert_eq!(resolved, PathBuf::from("/tmp/owner-home/.codex"));
-
-    // Relative CODEX_HOME resolves to an absolute path so symlink isn't relative to .codex-owner.
-    let rel = resolve_owner_codex_home(Some(OsString::from("relative-codex")), None).unwrap();
-    assert!(rel.is_absolute(), "owner home must be absolute: {rel:?}");
-    assert!(rel.ends_with("relative-codex"));
-
-    // Missing/empty CODEX_HOME and HOME returns NotFound instead of creating a broken relative symlink.
-    let err = resolve_owner_codex_home(None, Some(OsString::from(""))).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::NotFound);
-
     // Replaces regular file and stale symlink atomically, and survives concurrent calls.
     let dir = tempfile::tempdir().unwrap();
     let owner_dir = dir.path().join(".codex-owner");
@@ -1022,6 +989,7 @@ done
         program: Program::Codex,
         space: rel_space,
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     let turn = run
@@ -1049,7 +1017,7 @@ done
 }
 
 #[tokio::test]
-async fn rejects_non_object_json_output_and_tolerates_fast_exit_shutdown() {
+async fn tolerates_fast_exit_shutdown() {
     let dir = tempfile::tempdir().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
@@ -1060,15 +1028,8 @@ async fn rejects_non_object_json_output_and_tolerates_fast_exit_shutdown() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
-
-    let non_obj = write_script(dir.path(), "non-obj", r#"read _line; printf '123\n'"#);
-    let err = run
-        .turn_with_binary(&non_obj, "hi", None, CancellationToken::new())
-        .await
-        .err()
-        .expect("non-object JSON must fail");
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
     // Exits immediately after emitting an error result without waiting for stdin EOF.
     let fast_exit = write_script(
@@ -1143,6 +1104,7 @@ async fn claude_usage_fresh_resumed_and_malformed() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     // Fresh vs resumed: counts come only from the result line (never assistant usage),
@@ -1213,6 +1175,7 @@ async fn codex_usage_handles_resumed_baseline_repeated_and_malformed_snapshots()
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
 
     // 1. Interleaved malformed total + stale lower totalTokens + malformed last must not double-count or suppress valid steps.
@@ -1325,84 +1288,6 @@ done
     );
 
     bridge.stop().await;
-}
-
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn finder_path() {
-    const SYSTEM: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-    // Isolate HOME and PATH from concurrent tests.
-    if std::env::var_os("FINDER_PATH_TEST").is_none() {
-        let home = tempfile::tempdir().unwrap();
-        let local = home.path().join(".local/bin");
-        std::fs::create_dir_all(&local).unwrap();
-        write_script(&local, "child-tool", r#"echo "$PATH""#);
-        for name in ["fake-claude", "fake-codex"] {
-            write_script(&local, name, "echo local; child-tool");
-            write_script(home.path(), name, "echo inherited; child-tool");
-        }
-        for (source, path) in [
-            ("local", SYSTEM.to_owned()),
-            ("inherited", format!("{}:{SYSTEM}", home.path().display())),
-        ] {
-            let done = home.path().join(format!("{source}.done"));
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap()])
-                .env_clear()
-                .env("HOME", home.path())
-                .env("PATH", path)
-                .env("FINDER_PATH_TEST", source)
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success(),
-                "child test {source} failed ({:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
-                output.status
-            );
-            assert!(
-                stdout.contains("1 passed;") && done.exists(),
-                "child test {source} did not run:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-            );
-        }
-        return;
-    }
-    let home = std::env::var("HOME").unwrap();
-    let path = std::env::var("PATH").unwrap();
-    let source = std::env::var("FINDER_PATH_TEST").unwrap();
-    let bridge = Bridge::start(Counter {
-        calls: Arc::new(AtomicUsize::new(0)),
-    })
-    .await
-    .unwrap();
-    for (program, name) in [
-        (Program::Claude, "fake-claude"),
-        (Program::Codex, "fake-codex"),
-    ] {
-        let run = Run {
-            program,
-            space: Path::new(&home),
-            bridge: &bridge,
-        };
-        let output = run
-            .command_with_binary(Path::new(name), run.space, None)
-            .unwrap()
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{name} failed: {:?}",
-            output.status
-        );
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            format!("{source}\n{path}:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin\n")
-        );
-    }
-    bridge.stop().await;
-    std::fs::write(Path::new(&home).join(format!("{source}.done")), "ok").unwrap();
 }
 
 #[tokio::test]

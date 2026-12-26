@@ -146,7 +146,7 @@ fn assigned_work() {
                 )
                 .unwrap()
                 .get::<_, i64>(0),
-                1
+                0
             );
         }
     }

@@ -40,6 +40,7 @@ async fn exercise(program: Program) {
         program,
         space: dir.path(),
         bridge: &bridge,
+        agent: &Default::default(),
     };
     let mut previous = None;
     for i in 0..2 {

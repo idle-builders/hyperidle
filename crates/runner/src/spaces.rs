@@ -26,9 +26,15 @@ impl From<io::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 pub struct Space {
+    /// The turn's working folder.
     pub path: PathBuf,
+    /// The agent's own space, which the working folder sits in.
+    pub root: PathBuf,
     pub harness: String,
     pub login: String,
+    pub model: Option<String>,
+    pub model_provider: Option<String>,
+    pub model_options: Option<String>,
 }
 
 fn component(id: &str) -> Result<&str> {
@@ -197,12 +203,16 @@ fn prepare(
         &[&id],
     )?;
     let row = tx.query_one(
-        "SELECT harness_type,space_path,login FROM agent_run_config WHERE agent_user_id=$1 FOR UPDATE",
+        "SELECT harness_type,space_path,login,model_id,model_provider,model_options_json
+         FROM agent_run_config WHERE agent_user_id=$1 FOR UPDATE",
         &[&id],
     )?;
     let raw_harness: Option<String> = row.try_get(0)?;
     let raw_space: Option<String> = row.try_get(1)?;
     let login: String = row.try_get(2)?;
+    let model: Option<String> = row.try_get(3)?;
+    let model_provider: Option<String> = row.try_get(4)?;
+    let model_options: Option<String> = row.try_get(5)?;
     let stored_harness = raw_harness.as_deref().filter(|h| !h.is_empty());
     let stored_space = raw_space.as_deref().filter(|p| !p.is_empty());
     let (harness, next_harness) = match stored_harness {
@@ -255,7 +265,11 @@ fn prepare(
     }
     Ok(Space {
         path,
+        root: base,
         harness,
         login,
+        model,
+        model_provider,
+        model_options,
     })
 }

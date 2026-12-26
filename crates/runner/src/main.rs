@@ -94,6 +94,7 @@ fn main() -> Result<(), &'static str> {
     {
         return Err("Expected local DATABASE_URL");
     }
+    hyperidle_runner::shell_path::enrich();
     let mut worker = Worker::open(&url, addr, &key, &root).map_err(|e| match e {
         Error::Busy => "Runner already active",
         _ => "Runner unavailable",

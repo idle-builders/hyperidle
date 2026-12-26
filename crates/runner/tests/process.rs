@@ -22,6 +22,37 @@ fn runner() -> Command {
         .env("HYPERIDLE_SERVER_URL", "http://127.0.0.1:1");
     c
 }
+#[cfg(target_os = "macos")]
+#[test]
+fn a_starting_runner_asks_the_login_shell_once_and_tells_it_no_secrets() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("login-shell");
+    let log = dir.path().join("env");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\necho asked >> '{log}'\nenv >> '{log}'\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = runner()
+        .env("SHELL", &shell)
+        .env(
+            "DATABASE_URL",
+            "host=127.0.0.1 port=1 user=nobody password=never-print-this",
+        )
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let seen = std::fs::read_to_string(log).unwrap();
+    assert_eq!(seen.matches("asked").count(), 1, "{seen}");
+    for secret in ["never-print-this", "DATABASE_URL", "HYPERIDLE_"] {
+        assert!(!seen.contains(secret), "{seen}");
+    }
+}
 #[test]
 fn invalid_config() {
     let out = runner()

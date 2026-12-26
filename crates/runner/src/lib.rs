@@ -8,18 +8,20 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
-    ffi::OsString,
     io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -85,10 +87,112 @@ pub enum Program {
     Claude,
     Codex,
 }
+impl Program {
+    fn harness(self) -> &'static str {
+        match self {
+            Self::Claude => "claude-code",
+            Self::Codex => "codex",
+        }
+    }
+    fn binary(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+/// What the agent's run settings say about the program it starts.
+#[derive(Clone, Debug, Default)]
+pub struct Agent {
+    /// The agent's space, which holds its logins. The working folder when unset.
+    pub space: Option<PathBuf>,
+    pub own_login: bool,
+    pub model: String,
+    pub model_provider: String,
+    /// `agent_run_config.model_options_json`, as stored.
+    pub options: Option<String>,
+}
 pub struct Run<'a> {
     pub program: Program,
+    /// The turn's working folder.
     pub space: &'a Path,
     pub bridge: &'a Bridge,
+    pub agent: &'a Agent,
+}
+
+/// No program here can run this agent.
+#[derive(Debug)]
+pub(crate) struct Ineligible(String);
+impl std::fmt::Display for Ineligible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Ineligible {}
+
+fn ineligible(program: Program, reason: &str) -> io::Error {
+    io::Error::other(Ineligible(format!(
+        "No registered adapter matches harness type '{}' — {reason}. Sign in to an agent program on this computer (Agent programs on your page), or pick another under Runs on in the agent's Edit dialog.",
+        program.harness()
+    )))
+}
+
+fn on_path(binary: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = shell_path::search_path()
+        .map(Into::into)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| {
+        std::fs::metadata(dir.join(binary))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+fn not_installed(program: Program) -> io::Error {
+    let other = match program {
+        Program::Claude => Program::Codex,
+        Program::Codex => Program::Claude,
+    };
+    let reason = if on_path(other.binary()) {
+        format!(
+            "no harness adapter of type \"{}\" is available (available: {})",
+            program.harness(),
+            other.harness()
+        )
+    } else {
+        "no harness adapters are registered — no local harness was discovered on this host".into()
+    };
+    ineligible(program, &reason)
+}
+
+/// The command-line arguments the agent's stored options add. Options the program does not
+/// know are left out, so an agent keeps them when it changes program.
+fn option_args(program: Program, stored: Option<&str>) -> Vec<String> {
+    let Some(Value::Object(options)) = stored.and_then(|s| serde_json::from_str(s).ok()) else {
+        return Vec::new();
+    };
+    match program {
+        Program::Claude => match options.get("effort").and_then(Value::as_str) {
+            Some(v @ ("low" | "medium" | "high" | "xhigh" | "max")) => {
+                vec!["--effort".into(), v.into()]
+            }
+            _ => Vec::new(),
+        },
+        Program::Codex => {
+            let value = match options.get("model_reasoning_effort") {
+                Some(Value::String(v)) => v.clone(),
+                Some(Value::Bool(v)) => v.to_string(),
+                // The old app wrote a whole number without a decimal point.
+                Some(Value::Number(v)) => match v.as_f64() {
+                    Some(f) if v.is_f64() && f.fract() == 0.0 => format!("{f:.0}"),
+                    _ => v.to_string(),
+                },
+                _ => return Vec::new(),
+            };
+            vec!["-c".into(), format!("model_reasoning_effort={value}")]
+        }
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Turn {
@@ -212,10 +316,35 @@ fn guard(group: u32) -> io::Result<Child> {
             "trap '' TERM; read _; kill -TERM 0; sleep 3; kill -KILL 0",
         ])
         .process_group(i32::try_from(group).map_err(io::Error::other)?)
+        // It shares the program's group, so it must not hold the runner's secrets.
+        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
+}
+
+/// Whether `pid` has ended, without reaping it: its exit code, unless a signal ended it.
+fn peek(pid: u32) -> Option<Option<i32>> {
+    loop {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+            )
+        };
+        if result != 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Some(None);
+        }
+        return (info.si_signo == libc::SIGCHLD)
+            .then(|| (info.si_code == libc::CLD_EXITED).then(|| unsafe { info.si_status() }));
+    }
 }
 
 struct Group(Child, Option<Child>);
@@ -247,34 +376,25 @@ impl Group {
     async fn stop(&mut self) {
         self.stop_with_grace(Duration::from_secs(3)).await;
     }
-    async fn stop_with_grace(&mut self, grace: Duration) {
-        self.signal(libc::SIGTERM);
-        let Some(pid) = self.0.id() else { return };
-        // Keep the leader unreaped until we have stopped its entire group.
-        // Otherwise a helper ignoring TERM can outlive the process we waited on.
-        let until = tokio::time::Instant::now() + grace;
-        while tokio::time::Instant::now() < until {
-            {
-                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-                let result = unsafe {
-                    libc::waitid(
-                        libc::P_PID,
-                        pid,
-                        &mut info,
-                        libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
-                    )
-                };
-                if result != 0 {
-                    if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    break;
-                }
-                if info.si_signo == libc::SIGCHLD {
-                    break;
-                }
+    /// Waits for the program itself to end, leaving it unreaped so that its group can still
+    /// be stopped. Its exit code, unless a signal ended it.
+    async fn exited(&self) -> Option<i32> {
+        let pid = self.0.id()?;
+        loop {
+            if let Some(ended) = peek(pid) {
+                return ended;
             }
             tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }
+    async fn stop_with_grace(&mut self, grace: Duration) {
+        if let Some(pid) = self.0.id()
+            && peek(pid).is_none()
+        {
+            self.signal(libc::SIGTERM);
+            // Keep the leader unreaped until we have stopped its entire group.
+            // Otherwise a helper ignoring TERM can outlive the process we waited on.
+            let _ = tokio::time::timeout(grace, self.exited()).await;
         }
         self.signal(libc::SIGKILL);
         let _ = self.0.wait().await;
@@ -324,24 +444,24 @@ fn escape_toml_string(value: &str) -> String {
     out
 }
 
-fn resolve_owner_codex_home(
-    codex_home: Option<OsString>,
-    home: Option<OsString>,
-) -> io::Result<PathBuf> {
-    let owner = match codex_home.filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => {
-            let home_dir = home.filter(|v| !v.is_empty()).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, "CODEX_HOME or HOME is not set")
-            })?;
-            PathBuf::from(home_dir).join(".codex")
-        }
-    };
-    std::path::absolute(owner)
+/// Where the computer owner's own Codex keeps its login.
+fn owner_codex_home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").map_or_else(
+        || std::env::home_dir().unwrap_or_default().join(".codex"),
+        PathBuf::from,
+    )
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
 }
 
 fn link_owner_auth(codex_owner_dir: &Path, owner_home: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(codex_owner_dir)?;
+    create_private_dir(codex_owner_dir)?;
     let auth = owner_home.join("auth.json");
     let link = codex_owner_dir.join("auth.json");
     if std::fs::read_link(&link).ok().as_ref() == Some(&auth) {
@@ -364,12 +484,37 @@ impl Run<'_> {
         binary: &Path,
         space: &Path,
         resume: Option<&str>,
+        session: &str,
     ) -> io::Result<Command> {
-        let mut cmd = match self.program {
+        let home = match &self.agent.space {
+            Some(dir) => std::path::absolute(dir)?,
+            None => space.to_owned(),
+        };
+        let options = option_args(self.program, self.agent.options.as_deref());
+        let mut cmd = Command::new(binary);
+        let names: &[&str] = match self.program {
+            Program::Claude => &["PATH", "HOME", "LANG", "USER", "LOGNAME"],
+            Program::Codex => &["PATH", "HOME", "LANG"],
+        };
+        cmd.current_dir(space)
+            .env_clear()
+            .process_group(0)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for name in names {
+            if let Some(v) = std::env::var_os(name) {
+                cmd.env(name, v);
+            }
+        }
+        if let Some(path) = shell_path::search_path() {
+            cmd.env("PATH", path);
+        }
+        match self.program {
             Program::Claude => {
-                let mut c = Command::new(binary);
                 let config = json!({"mcpServers":{"hyperidle":{"type":"http","url":self.bridge.url,"headers":{"Authorization":format!("Bearer {}",self.bridge.token)}}}});
-                c.args([
+                cmd.args([
                     "-p",
                     "--input-format",
                     "stream-json",
@@ -379,26 +524,22 @@ impl Run<'_> {
                     "--strict-mcp-config",
                     "--mcp-config",
                     &config.to_string(),
-                    "--allowedTools",
-                    "mcp__hyperidle",
-                    "Read(./knowledge/**)",
-                    "Edit(./knowledge/**)",
-                    "Write(./knowledge/**)",
-                    "Read(./context/**)",
-                    "Read(./work/**)",
-                    "Edit(./work/**)",
-                    "Write(./work/**)",
-                    "Glob",
-                    "Grep",
                     "--permission-mode",
-                    "dontAsk",
-                    "--setting-sources",
-                    "",
+                    "bypassPermissions",
                 ]);
-                if let Some(id) = resume {
-                    c.args(["--resume", id]);
+                if !self.agent.model.is_empty() {
+                    cmd.args(["--model", &self.agent.model]);
                 }
-                c
+                match resume {
+                    Some(id) => cmd.args(["--resume", id]),
+                    None => cmd.args(["--session-id", session]),
+                };
+                cmd.args(options);
+                if self.agent.own_login {
+                    let dir = home.join(".claude");
+                    create_private_dir(&dir)?;
+                    cmd.env("CLAUDE_CONFIG_DIR", dir);
+                }
             }
             Program::Codex => {
                 let space_str = space.to_str().ok_or_else(|| {
@@ -407,14 +548,17 @@ impl Run<'_> {
                         "Space path must be valid UTF-8",
                     )
                 })?;
-                let home = space.join(".codex-owner");
-                let owner = resolve_owner_codex_home(
-                    std::env::var_os("CODEX_HOME"),
-                    std::env::var_os("HOME"),
-                )?;
-                link_owner_auth(&home, &owner)?;
-                let mut c = Command::new(binary);
-                c.args([
+                let codex_home = if self.agent.own_login {
+                    let dir = home.join(".codex");
+                    create_private_dir(&dir)?;
+                    dir
+                } else {
+                    // Only a link to the owner's login: none of their plugins or settings.
+                    let dir = home.join(".codex-owner");
+                    link_owner_auth(&dir, &owner_codex_home())?;
+                    dir
+                };
+                cmd.args([
                     "-c",
                     &format!(
                         "mcp_servers.hyperidle.url=\"{}\"",
@@ -435,40 +579,11 @@ impl Run<'_> {
                     "approvals_reviewer=\"user\"",
                     "app-server",
                     "--stdio",
-                ]);
-                c
-            }
-        };
-        cmd.current_dir(space)
-            .env_clear()
-            .process_group(0)
-            .kill_on_drop(true)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for name in ["HOME", "PATH", "LANG", "TMPDIR", "USER", "LOGNAME"] {
-            if let Some(v) = std::env::var_os(name) {
-                cmd.env(name, v);
-            }
-        }
-        // Finder supplies only system directories. Keep explicit PATH entries first.
-        #[cfg(target_os = "macos")]
-        {
-            let mut path = std::env::var_os("PATH")
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
-            if let Some(home) = std::env::var_os("HOME")
-                .filter(|h| Path::new(h).is_absolute() && !h.as_encoded_bytes().contains(&b':'))
-            {
-                path.push(":");
-                path.push(PathBuf::from(home).join(".local/bin"));
-            }
-            path.push(":/opt/homebrew/bin:/usr/local/bin");
-            cmd.env("PATH", path);
-        }
-        if matches!(self.program, Program::Codex) {
-            cmd.env("CODEX_HOME", space.join(".codex-owner"))
+                ])
+                .args(options)
+                .env("CODEX_HOME", codex_home)
                 .env("HYPERIDLE_MCP_TOKEN", &self.bridge.token);
+            }
         }
         Ok(cmd)
     }
@@ -478,11 +593,7 @@ impl Run<'_> {
         resume: Option<&str>,
         cancel: CancellationToken,
     ) -> io::Result<Turn> {
-        let bin = match self.program {
-            Program::Claude => "claude",
-            Program::Codex => "codex",
-        };
-        self.turn_with_binary(Path::new(bin), prompt, resume, cancel)
+        self.turn_with_binary(Path::new(self.program.binary()), prompt, resume, cancel)
             .await
     }
     async fn turn_with_binary(
@@ -499,79 +610,231 @@ impl Run<'_> {
         if cancel.is_cancelled() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
         }
+        let provider = self.agent.model_provider.as_str();
+        if !(provider.is_empty() || self.program == Program::Claude && provider == "anthropic") {
+            return Err(ineligible(
+                self.program,
+                &format!(
+                    "no harness adapter of type \"{}\" supports the required model providers ({provider})",
+                    self.program.harness()
+                ),
+            ));
+        }
         let space = std::path::absolute(self.space)?;
-        let mut child = Group::new(self.command_with_binary(binary, &space, resume)?.spawn()?);
+        let session = match resume {
+            Some(id) => id.to_owned(),
+            None => new_session_id()?,
+        };
+        let child = self
+            .command_with_binary(binary, &space, resume, &session)?
+            .spawn()
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::NotFound && space.is_dir() {
+                    not_installed(self.program)
+                } else {
+                    err
+                }
+            })?;
+        let mut child = Group::new(child);
+        let stderr = Stderr::drain(child.0.stderr.take().unwrap());
         let mut stream = Stream {
             input: child.0.stdin.take().unwrap(),
-            output: BufReader::new(child.0.stdout.take().unwrap()).lines(),
+            output: BufReader::new(child.0.stdout.take().unwrap()),
+            child: &child,
             pending: VecDeque::new(),
+            errors: Vec::new(),
+            failed: CancellationToken::new(),
+            stderr_counts: self.program == Program::Claude,
+        };
+        let failed = stream.failed.clone();
+        // Claude writing to stderr at all is a failure; Codex logs there while it works.
+        let complained = async {
+            match self.program {
+                Program::Claude => stderr.spoke.cancelled().await,
+                Program::Codex => std::future::pending().await,
+            }
         };
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled")),
             value = async {
                 match self.program {
-                    Program::Claude => stream.claude(prompt).await,
-                    Program::Codex => stream.codex(prompt, resume, &space).await,
+                    Program::Claude => stream.claude(prompt, &session).await,
+                    Program::Codex => stream.codex(prompt, resume, &space, &self.agent.model).await,
                 }
-            } => value
+            } => value,
+            // A program that failed gets a moment to say why, then it is stopped.
+            _ = async {
+                tokio::select! { _ = failed.cancelled() => {}, _ = complained => {} }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            } => Err(io::Error::other("Program failed"))
         };
-        drop(stream);
+        let Stream {
+            mut errors,
+            stderr_counts,
+            ..
+        } = stream;
         child.stop().await;
-        result
+        let said = stderr.lines(self.program).await;
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "Turn cancelled"));
+        }
+        if stderr_counts {
+            errors.extend(said);
+        }
+        if errors.is_empty() {
+            result
+        } else {
+            Err(io::Error::other(errors.join("\n")))
+        }
     }
 }
-struct Stream {
+
+fn new_session_id() -> io::Result<String> {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|_| io::Error::other("session randomness unavailable"))?;
+    b[6] = b[6] & 0x0f | 0x40;
+    b[8] = b[8] & 0x3f | 0x80;
+    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+/// What a program writes to stderr: read as it comes, so it never blocks, and only the end kept.
+struct Stderr {
+    tail: Arc<Mutex<Vec<u8>>>,
+    /// Set once a whole line with something in it has arrived.
+    spoke: CancellationToken,
+    reader: JoinHandle<()>,
+}
+const STDERR_KEPT: usize = 32 * 1024;
+impl Stderr {
+    fn drain(mut pipe: ChildStderr) -> Self {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let spoke = CancellationToken::new();
+        let (kept, heard) = (tail.clone(), spoke.clone());
+        let reader = tokio::spawn(async move {
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+                let mut kept = kept.lock().unwrap();
+                kept.extend_from_slice(&chunk[..n]);
+                let excess = kept.len().saturating_sub(STDERR_KEPT);
+                kept.drain(..excess);
+                if chunk[..n].contains(&b'\n') && kept.iter().any(|b| *b != b'\n') {
+                    heard.cancel();
+                }
+            }
+        });
+        Self {
+            tail,
+            spoke,
+            reader,
+        }
+    }
+    /// The lines that count, once the program has been stopped.
+    async fn lines(mut self, program: Program) -> Vec<String> {
+        // Something that left the program's group can hold the pipe open forever.
+        if tokio::time::timeout(Duration::from_secs(1), &mut self.reader)
+            .await
+            .is_err()
+        {
+            self.reader.abort();
+        }
+        let tail = self.tail.lock().unwrap();
+        let text = String::from_utf8_lossy(&tail);
+        match program {
+            Program::Claude => text
+                .split('\n')
+                .filter(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            Program::Codex => {
+                let mut lines: Vec<String> = text
+                    .split('\n')
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+                lines.drain(..lines.len().saturating_sub(5));
+                lines
+            }
+        }
+    }
+}
+
+struct Stream<'a> {
     input: ChildStdin,
-    output: Lines<BufReader<ChildStdout>>,
+    output: BufReader<ChildStdout>,
+    child: &'a Group,
     pending: VecDeque<Value>,
+    /// What the program reported as having gone wrong.
+    errors: Vec<String>,
+    failed: CancellationToken,
+    stderr_counts: bool,
 }
 fn field(v: &Value) -> io::Result<&str> {
     v.as_str()
         .ok_or_else(|| io::Error::other("Missing program result field"))
 }
-impl Stream {
+impl Stream<'_> {
     async fn send(&mut self, v: Value) -> io::Result<()> {
-        self.input.write_all(format!("{v}\n").as_bytes()).await
+        match self.input.write_all(format!("{v}\n").as_bytes()).await {
+            // The program is gone; what it left behind says why.
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            sent => sent,
+        }
     }
-    async fn read_line(&mut self) -> io::Result<Value> {
+    fn fail(&mut self, message: &str) {
+        self.errors.push(message.to_owned());
+        self.failed.cancel();
+    }
+    /// The next message, or `None` at the end of the output. Lines that are no message are
+    /// skipped, Codex's questions are approved and the errors it reports are kept.
+    async fn read(&mut self) -> io::Result<Option<Value>> {
+        let mut line = Vec::new();
         loop {
-            let line = self
-                .output
-                .next_line()
-                .await?
-                .ok_or_else(|| io::Error::other("Program ended before result"))?;
-            if line.trim().is_empty() {
+            line.clear();
+            // A helper left behind by the program can hold stdout open after it exits.
+            let n = tokio::select! {
+                biased;
+                res = self.output.read_until(b'\n', &mut line) => res?,
+                _ = async {
+                    self.child.exited().await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                } => return Ok(None),
+            };
+            if n == 0 {
+                return Ok(None);
+            }
+            let Ok(v @ Value::Object(_)) = serde_json::from_str(&String::from_utf8_lossy(&line))
+            else {
                 continue;
+            };
+            if v.get("method").is_some() {
+                if let Some(id) = v.get("id") {
+                    self.send(json!({"id":id,"result":{"outcome":"approve"}}))
+                        .await?;
+                    continue;
+                }
+                if v["method"] == "error"
+                    && v["params"]["willRetry"] == false
+                    && let Some(message) = v["params"]["error"]["message"]
+                        .as_str()
+                        .filter(|m| !m.is_empty())
+                {
+                    self.fail(message);
+                }
             }
-            let value: Value = serde_json::from_str(&line)
-                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-            if !value.is_object() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Expected JSON object from program",
-                ));
-            }
-            return Ok(value);
+            return Ok(Some(v));
         }
     }
-    async fn next_message(&mut self) -> io::Result<Value> {
-        if let Some(v) = self.pending.pop_front() {
-            return Ok(v);
-        }
-        self.read_line().await
-    }
-    async fn reject_server_request(&mut self, id: &Value) -> io::Result<()> {
-        self.send(json!({
-            "id": id,
-            "error": {
-                "code": -32601,
-                "message": "Unsupported server request",
-            }
-        }))
-        .await
-    }
-    async fn claude(&mut self, prompt: &str) -> io::Result<Turn> {
+    async fn claude(&mut self, prompt: &str, session: &str) -> io::Result<Turn> {
         self.send(json!({"type":"user","message":{"role":"user","content":prompt}}))
             .await?;
         if let Err(err) = self.input.shutdown().await
@@ -582,66 +845,72 @@ impl Stream {
         {
             return Err(err);
         }
-        loop {
-            let v = self.read_line().await?;
+        let mut result = None;
+        while let Some(v) = self.read().await? {
             if v["type"] == "result" {
-                let is_error = v["is_error"] == true
-                    || v["subtype"]
-                        .as_str()
-                        .is_some_and(|s| s.starts_with("error"));
-                if is_error {
-                    let message = v["result"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Claude turn failed");
-                    return Err(io::Error::other(message));
+                if v["is_error"] == true {
+                    self.fail(v["result"].as_str().unwrap_or("Claude run failed"));
                 }
-                return Ok(Turn {
-                    id: valid_id(field(&v["session_id"])?)?.into(),
-                    text: field(&v["result"])?.into(),
-                    usage: usage(&v["usage"], false),
-                });
+                if result.is_none() {
+                    result = Some(v);
+                }
             }
         }
+        self.child.exited().await;
+        // A program that ends without a result and without a complaint has not failed.
+        let v = result.unwrap_or_default();
+        let id = match v["session_id"].as_str() {
+            Some(id) => valid_id(id)?,
+            None => session,
+        };
+        Ok(Turn {
+            id: id.into(),
+            text: v["result"].as_str().unwrap_or_default().into(),
+            usage: usage(&v["usage"], false),
+        })
     }
     async fn request(&mut self, id: i32, method: &str, params: Value) -> io::Result<Value> {
         self.send(json!({"id":id,"method":method,"params":params}))
             .await?;
         loop {
-            let v = self.read_line().await?;
+            let Some(mut v) = self.read().await? else {
+                let code = self.child.exited().await;
+                return Err(io::Error::other(format!(
+                    "codex app-server exited (code: {})",
+                    code.map_or("null".into(), |c| c.to_string())
+                )));
+            };
             if v.get("method").is_some() {
-                if let Some(req_id) = v.get("id").filter(|req_id| !req_id.is_null()) {
-                    self.reject_server_request(req_id).await?;
-                } else {
-                    self.pending.push_back(v);
-                }
-                continue;
-            }
-            if v["id"] == id {
+                self.pending.push_back(v);
+            } else if v["id"] == id {
                 if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
-                    let message = err["message"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|m| format!("{method} failed: {m}"))
-                        .unwrap_or_else(|| format!("{method} failed"));
-                    return Err(io::Error::other(message));
+                    return Err(io::Error::other(
+                        err["message"].as_str().unwrap_or("JSON-RPC error"),
+                    ));
                 }
-                return v
-                    .get("result")
-                    .cloned()
-                    .ok_or_else(|| io::Error::other(format!("{method} failed")));
+                if let Some(result) = v.get_mut("result") {
+                    return Ok(result.take());
+                }
             }
         }
     }
-    async fn codex(&mut self, prompt: &str, resume: Option<&str>, cwd: &Path) -> io::Result<Turn> {
+    async fn codex(
+        &mut self,
+        prompt: &str,
+        resume: Option<&str>,
+        cwd: &Path,
+        model: &str,
+    ) -> io::Result<Turn> {
         self.request(
             1,
             "initialize",
             json!({"clientInfo":{"name":"hyperidle","version":"1.0"},"capabilities":null}),
         )
         .await?;
-        self.send(json!({"method":"initialized"})).await?;
         let mut params = json!({"cwd":cwd,"approvalPolicy":"never","sandbox":"workspace-write"});
+        if !model.is_empty() {
+            params["model"] = json!(model);
+        }
         let method = if let Some(id) = resume {
             params["threadId"] = json!(id);
             params["excludeTurns"] = json!(true);
@@ -675,29 +944,25 @@ impl Stream {
             .request(
                 3,
                 "turn/start",
-                json!({"threadId":id,"input":[{"type":"text","text":prompt}]}),
+                json!({"threadId":id,"input":[{"type":"text","text":prompt}],"approvalPolicy":"never"}),
             )
             .await?;
         let turn = valid_id(field(&started["turn"]["id"])?)?.to_owned();
         let mut completed_text: Option<String> = None;
         let mut delta_text = String::new();
-        let mut last_error: Option<String> = None;
         loop {
-            let v = match self.next_message().await {
-                Ok(v) => v,
-                Err(err) => {
-                    if let Some(msg) = last_error {
-                        return Err(io::Error::other(msg));
+            let v = match self.pending.pop_front() {
+                Some(v) => v,
+                None => match self.read().await? {
+                    Some(v) => v,
+                    None => {
+                        // Only a program that ended badly on its own is quoted.
+                        self.stderr_counts =
+                            self.child.exited().await.is_some_and(|code| code != 0);
+                        break;
                     }
-                    return Err(err);
-                }
+                },
             };
-            if v.get("method").is_some()
-                && let Some(req_id) = v.get("id").filter(|req_id| !req_id.is_null())
-            {
-                self.reject_server_request(req_id).await?;
-                continue;
-            }
             let p = &v["params"];
             if p["threadId"] != id {
                 continue;
@@ -717,43 +982,31 @@ impl Stream {
                     completed_text = Some(field(&p["item"]["text"])?.into());
                     delta_text.clear();
                 }
-                Some("error")
-                    if (p["turnId"].is_null() || p["turnId"] == turn)
-                        && p["willRetry"] == false =>
-                {
-                    let msg = p["error"]["message"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Codex turn failed");
-                    last_error = Some(msg.to_owned());
-                }
                 Some("turn/completed") if p["turn"]["id"] == turn => {
-                    if p["turn"]["status"] != "completed" {
+                    if p["turn"]["status"] != "completed" && self.errors.is_empty() {
                         let message = p["turn"]["error"]["message"]
                             .as_str()
                             .filter(|s| !s.is_empty())
-                            .or(last_error.as_deref())
                             .unwrap_or("Codex turn failed");
                         return Err(io::Error::other(message));
                     }
-                    if let Some(err) = last_error {
-                        return Err(io::Error::other(err));
-                    }
-                    return Ok(Turn {
-                        id,
-                        text: completed_text.unwrap_or(delta_text),
-                        usage: codex_usage.tokens,
-                    });
+                    break;
                 }
                 _ => {}
             }
         }
+        Ok(Turn {
+            id,
+            text: completed_text.unwrap_or(delta_text),
+            usage: codex_usage.tokens,
+        })
     }
 }
 
 mod server;
 pub use server::Server;
 pub mod retry;
+pub mod shell_path;
 #[cfg(test)]
 mod tests;
 
