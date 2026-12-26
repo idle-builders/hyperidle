@@ -141,6 +141,12 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .child(text("Page").font(t.t_title))
                 .child(super::gallery_page::states(&state.fields.page)),
         )
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Sidebar").font(t.t_title))
+                .child(super::gallery_nav::states()),
+        )
 }
 
 const RICH: &str = "Went with **Your first bill**, *for now*, see `proration.ts` and [the page](https://x.co/p). @Maya Chen, sign in under [Agent programs](/people/me).\n\nTwo things:\n- one **bold** `code` item\n- a second item that is long enough to go on to a second line in a narrow box, so the indent shows\n> said so, *quietly*, in a quote that also goes on to a second line when the box is narrow\nAfter the quote: ***a** b*, **`x`**, 😀 Zürich 路.";

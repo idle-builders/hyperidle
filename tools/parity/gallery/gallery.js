@@ -452,6 +452,122 @@ const pageParts = () => {
 };
 sections.push(["Page", pageParts]);
 
+// design/gallery_nav.rs: the sidebar, in the classes of Sidebar.tsx.
+const side = (id, inner, css = "") => `<div id="${id}" style="display: flex; flex-direction: column; width: 347px; background: var(--sunk); ${css}">${inner}</div>`;
+const desktop = (inner) => `<div data-shell="desktop" style="display: contents">${inner}</div>`;
+const BELL = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14h3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+const navTop = (id, unread, open) =>
+	`<div class="nav-top"><div class="nav-find"><button type="button" id="${id}-find" class="find-btn"><span>Find or ask…</span><kbd>⌘K</kbd></button><button type="button" id="${id}-bell" class="bell" aria-label="Notifications, ${unread} new" aria-expanded="${open}">${BELL}${unread > 0 ? `<span class="bell-n">${unread}</span>` : ""}</button></div></div>`;
+const spineList = (prefix) =>
+	`<div class="spines nav-spines">${[["a", "Conversations", 2, true], ["b", "Work", 0, false], ["c", "Knowledge", 12, false]].map(([k, words, n, on]) =>
+		`<button type="button" id="${prefix}-${k}" class="spine" aria-current="${on}"><span>${words}</span>${n > 0 ? `<span class="spine-count spine-count--flag">${n}</span>` : ""}</button>`).join("")}</div>`;
+const sepLine = `<hr class="nav-sep">`;
+const modeSwitch = (prefix, label, a, b) =>
+	`<fieldset class="nav-mode" aria-label="${label}"><button type="button" id="${prefix}-mode-a" class="nav-mode-btn" aria-pressed="true">${a}</button><button type="button" id="${prefix}-mode-b" class="nav-mode-btn" aria-pressed="false">${b}</button></fieldset>`;
+const navAdd = (id, on) => `<button type="button" id="${id}" class="nav-add" aria-current="${on}"><span aria-hidden="true">+</span>New conversation</button>`;
+const convBar = (prefix, on) => `<div class="nav-bar">${navAdd(`${prefix}-add`, on)}${modeSwitch(prefix, "Conversations view", "Inbox", "My order")}</div>`;
+const workBar = (prefix, team, open, link, menu = "") =>
+	`<div class="nav-bar nav-bar--work"><div class="team-pick"><button type="button" id="${prefix}-team" class="team-btn" aria-expanded="${open}">${team}<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>${link === null ? "" : `<button type="button" id="${prefix}-link" class="team-link" aria-current="${link}">The team ›</button>`}${menu}</div>${modeSwitch(prefix, "Work view", "Inbox", "My order")}</div>`;
+const workMenu = `<div class="team-menu" role="menu" aria-label="Work of one team">${[["All teams", "12 tasks", true], ["Design", "1 task", false], ["Product", "4 tasks", false]].map((t, i) => teamRow(`v-menu-${i}`, ...t)).join("")}</div>`;
+const item = (title, state, mark, who, age, extra = {}) => ({ title, state, mark, who, age, ...extra });
+const ARCHIVE = `<svg class="nrow-act-ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 3h10v2.2H2zM3 5.2v6.3h8V5.2M5.5 7.8h3" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const GLYPHS_ = { queued: "○", run: "◐", done: "✓", stopped: "■" };
+const rowMark = ({ mark, state }) => {
+	if (!mark) return "";
+	const inside = mark === "input" || mark === "review" ? `<span class="need" title="${state}"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${needSvg[mark]}</svg></span>` : mark === "mention" ? "@" : GLYPHS_[mark];
+	return `<span class="nrow-mark${mark === "mention" ? " nrow-mark--mention" : ""}" role="img" aria-label="${state}" title="${state}">${inside}</span>`;
+};
+const rowOf = (key, it, { current = false, muted = false, act = "", drag = "" } = {}) =>
+	`<div class="nrow-wrap${drag === "over" ? " nrow-wrap--over" : drag === "can" ? " nrow-wrap--drag" : ""}"><button type="button" id="${key}-row" class="nrow${muted ? " nrow--done" : ""}" aria-current="${current}"><span class="nrow-top"><span class="nrow-title${it.yours || it.fresh ? " nrow-title--strong" : ""}">${it.title}</span><span class="nrow-age">${it.age}</span></span>${rowMark(it)}<span class="nrow-sub">${it.mark ? "" : `<span class="nrow-state${it.fresh ? " nrow-state--fresh" : ""}">${it.state}</span>`}<span class="nrow-who">${it.who}</span></span></button>${act ? `<button type="button" id="${key}-act" class="nrow-act" aria-label="${act === "archive" ? "Archive" : "Mark seen"}" title="${act === "archive" ? "Archive" : "Mark seen"}">${act === "archive" ? ARCHIVE : "✓"}</button>` : ""}</div>`;
+const doneItem = item("Choose the colours", "Done", "done", "Ada", "3 Sept");
+const replyItem = item("Onboarding copy", "New reply", null, "Claude for Ada", "12m", { fresh: true });
+const plainItem = item("Release notes", "You:", null, "Looks good to me", "Mon");
+const ROWS = [
+	["v-r-input", item("Which plan should the bill use?", "Needs input", "input", "Claude for Ada asks", "2m", { yours: true })],
+	["v-r-review", item("First bill page", "Needs review", "review", "Finn", "8h", { yours: true })],
+	["v-r-mention", item("Plan names", "Mentioned you", "mention", "Ada", "now", { yours: true })],
+	["v-r-queued", item("Write the launch note", "Queued", "queued", "Ada", "1h")],
+	["v-r-run", item("Draft the pricing page", "3 of 5 done", "run", "Claude for Ada", "4m")],
+	["v-r-done", doneItem],
+	["v-r-stopped", item("Old landing page", "Stopped", "stopped", "", "2 Jan")],
+	["v-r-new", replyItem],
+	["v-r-plain", plainItem],
+	["v-r-long", item("A title that is far too long to fit beside its age in the sidebar at this width", "Claude for Ada:", null, "and a preview of the last message that is long as well and is cut", "yesterday")],
+	["v-r-bare", item("Nothing said yet", "", null, "", "now")],
+	["v-r-current", plainItem, { current: true }],
+	["v-r-muted", doneItem, { muted: true }],
+	["v-r-muted-new", replyItem, { muted: true }],
+	["v-r-archive", plainItem, { act: "archive" }],
+	["v-r-seen", replyItem, { act: "seen" }],
+	["v-r-current-act", plainItem, { current: true, act: "archive" }],
+	["v-r-drag", plainItem, { drag: "can" }],
+	["v-r-over", plainItem, { drag: "over" }],
+	["v-r-over-current", plainItem, { drag: "over", current: true }],
+];
+const foldBtn = (id, words, n, open) => `<button type="button" id="${id}" class="nav-fold" aria-expanded="${open}"><span class="chev" aria-hidden="true">›</span><span>${words}</span><span class="nav-fold-n">${n}</span></button>`;
+const DOC_IC = `<svg class="doc-ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5h5l3 3v8H3z M8 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/></svg>`;
+const TEAM_IC = `<svg class="doc-ic" viewBox="0 0 14 14" aria-hidden="true"><path d="M5 6.2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM1.5 12c0-2 1.6-3.5 3.5-3.5S8.5 10 8.5 12M9.6 6.4a1.7 1.7 0 1 0 0-3.4M10.4 8.6c1.3.3 2.1 1.6 2.1 3.4" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/></svg>`;
+const docRow = (id, title, { space = false, kids = 0, open = false, current = false, icon = "", note = "" } = {}) => {
+	const parent = space || kids > 0;
+	return `<div class="tree-row${space ? " tree-row--space" : ""}" aria-current="${current}">${parent ? `<button type="button" id="tree-${id}-fold" class="tree-fold" aria-expanded="${open}" aria-label="${open ? "Fold" : "Unfold"}"><span class="chev">›</span></button>` : `<span class="tree-fold"></span>`}${space ? `<span class="tree-icon">${TEAM_IC}</span>` : `<button type="button" id="tree-${id}-icon" class="tree-icon" aria-label="Change icon">${icon ? `<span class="emoji">${icon}</span>` : DOC_IC}</button>`}<button type="button" id="tree-${id}-title" class="tree-title"><span class="tree-name">${title}</span></button>${note ? `<span class="tree-note">${note}</span>` : ""}${space ? `<span class="tree-note">space</span>` : ""}${parent && !open ? `<span class="tree-count">${kids}</span>` : ""}<button type="button" id="tree-${id}-add" class="tree-add" aria-label="New document in ${title}" title="New document in ${title}">+</button></div>`;
+};
+const kids = (inner) => `<div class="tree-kids">${inner}</div>`;
+const treeOf = () =>
+	`<section class="tree-wrap" aria-label="All documents"><div class="tree">${[
+		docRow("sp", "Design", { space: true, kids: 1, open: true }),
+		kids([
+			docRow("plans", "Plan names", { icon: "📦", current: true }),
+			docRow("draft", "Pricing calculator", { note: "app · draft" }),
+			docRow("folded", "Handbook", { kids: 2 }),
+			docRow("open", "Launch", { kids: 1, open: true, note: "draft" }),
+			kids(docRow("note", "Launch note")),
+			docRow("long", "A document with a very long title that has to be cut"),
+		].join("")),
+		docRow("sp2", "Product", { space: true }),
+	].join("")}</div></section>`;
+const ICONS = ["", "📦", "💷", "⏳", "📊", "✨", "🛠️", "🚀", "🧭", "💬", "📌", "🧪", "📣", "🔒", "🎯", "📚"];
+const iconPick = `<div class="icon-pick" role="dialog" aria-label="Pick an icon">${ICONS.map((c, i) => `<button type="button" id="v-icon-${i}" aria-pressed="${c === "📦"}">${c ? `<span class="emoji">${c}</span>` : DOC_IC}</button>`).join("")}</div>`;
+const noteOf = (id, title, age, what, unread) =>
+	`<button type="button" id="${id}" class="note"><span class="nrow-top"><span class="nrow-title${unread ? " nrow-title--strong" : ""}">${title}</span><span class="nrow-age">${age}</span></span><span class="note-what${unread ? " note-what--new" : ""}">${what}</span></button>`;
+const bellNotes = (empty) => {
+	const s = empty ? "-empty" : "";
+	const foot = `<footer class="notes-f"><span>You get these for what you follow.</span><button type="button" id="v-change${s}" class="notes-act">Change what you are told about</button></footer>`;
+	return `<div class="notes" role="dialog" aria-label="Notifications"><header class="notes-h"><span>Notifications</span><button type="button" id="v-mark-all${s}" class="notes-act">Mark all read</button><button type="button" id="v-notes-x${s}" class="notes-x" aria-label="Close">✕</button></header>${empty
+		? `<p class="nav-empty">Nothing yet. What happens in what you follow shows up here.</p>`
+		: noteOf("v-note-new", "Draft the pricing page", "2m", "New reply · Claude for Ada", true) + noteOf("v-note-old", "A title that is far too long to fit beside its age in the notifications list", "yesterday", "Task done · Ada", false)}${foot}</div>`;
+};
+const notesBox = (id, height, empty) => `<div id="${id}" style="position: relative; width: 640px; height: ${height}px; background: var(--canvas)">${anchor(0, 0, 240, height, bellNotes(empty))}</div>`;
+const navYou = (id, waiting, on) => `<button type="button" id="${id}" class="nav-you" aria-current="${on}" title="Your page: what waits for you, and your settings"><span class="avatar avatar--human">AL</span><span class="nav-you-name">You</span><span class="nav-you-sub">${waiting} waiting for you</span></button>`;
+const navColumn = () => desktop(`<nav id="v-nav" class="nav nav--rel" aria-label="Sidebar" style="width: 348px; height: 700px">${navTop("v-nav", 3, false)}${spineList("v-nav-spine")}${sepLine}<div class="nav-list">${convBar("v-nav", false)}${ROWS.slice(0, 12).map(([key, it, o]) => rowOf(key.replace("v-r-", "vn-"), it, o)).join("")}</div>${navYou("v-nav-you", 3, false)}</nav>`);
+const sidebar = () => `<div class="g-col" style="gap: var(--sp-4)">${[
+	navColumn(),
+	side("v-top", navTop("v-top", 3, false)),
+	desktop(side("v-top-desktop", navTop("v-top-desktop", 12, true))),
+	side("v-top-quiet", navTop("v-top-quiet", 0, false)),
+	side("v-spines", spineList("v-spine")),
+	side("v-sep", sepLine + `<div style="height: var(--sp-1)"></div>`),
+	side("v-bar", convBar("v-bar", false)),
+	side("v-bar-new", convBar("v-barn", true)),
+	side("v-bar-work", workBar("v-bw", "Design", false, false)),
+	side("v-bar-all", workBar("v-ba", "All teams", true, null)),
+	side("v-bar-on", workBar("v-bo", "Product", false, true)),
+	side("v-bar-end", `<div class="nav-bar nav-bar--end">${modeSwitch("v-be", "Knowledge view", "Inbox", "Tree")}</div>`),
+	side("v-menu", workBar("v-mo", "All teams", true, null, workMenu) + `<div style="height: 150px"></div>`),
+	side("v-new", `<p class="nav-new">3 new since you started · it waits here</p><div style="height: var(--sp-1)"></div>`),
+	side("v-empty", `<p class="nav-empty">No tasks here yet. Hand something to an agent in a conversation and it shows up here.</p>`),
+	side("v-subhead", `<p class="nav-subhead">Pinned</p><hr class="nav-subsep"><p class="nav-subhead">Pinned</p>`),
+	...ROWS.map(([key, it, o]) => side(key, rowOf(key, it, o))),
+	side("v-fold-closed", `<div class="nav-fold-wrap">${foldBtn("v-fold", "Archived", 23, false)}</div>`),
+	side("v-fold-open", `<div class="nav-fold-wrap">${foldBtn("v-fold-o", "Library", 7, true)}<div class="nav-fold-body">${rowOf("v-f1", doneItem, { muted: true })}<button type="button" id="v-more" class="nav-more">Show more (3 left)</button></div></div>`),
+	side("v-tree", treeOf()),
+	side("v-icons", iconPick + `<div style="height: var(--sp-1)"></div>`),
+	notesBox("v-notes", 340, false),
+	notesBox("v-notes-empty", 230, true),
+	side("v-you", navYou("v-you-btn", 3, false)),
+	side("v-you-on", navYou("v-you-on-btn", 0, true)),
+].join("")}</div>`;
+sections.push(["Sidebar", sidebar]);
+
 document.body.insertAdjacentHTML(
 	"afterbegin",
 	el("g-page", "", row("var(--sp-2)", looks) +

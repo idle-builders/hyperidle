@@ -30,6 +30,15 @@ const PRESSABLE = ["c-said-name", "c-said-avatar", "c-opt-a", "c-opt-b", "c-done
 // The page parts. A key with a slash is one that repeats: the old side joins it with a dash.
 const PAGE = ["head", "head-long", "titles", "titles-narrow", "crumbs", "crumbs-narrow", "page", "page-narrow", "doc", "tbox", "who", "who-narrow", "fmt-chat", "fmt-pressed", "fmt-doc", "fmt-narrow", "float", "float-narrow", "box", "box-filled", "box-tall", "box-narrow", "box-record", "box-stopping", "box-call", "box-problem", "box-bare"].map((n) => `p-${n}`);
 const PAGE_PRESS = ["p-crumb-a", "p-crumb-d", "p-act", "p-act-go", "p-link", "p-go", "p-more", "p-who-a", "p-who-b", "p-fmt-chat/format-bold", "p-box-filled-send", "p-box-record-rec"];
+// The sidebar's parts (design/gallery_nav.rs), and the rows' and lists' own states.
+const ROW_KEYS = ["input", "review", "mention", "queued", "run", "done", "stopped", "new", "plain", "long", "bare", "current", "muted", "muted-new", "archive", "seen", "current-act", "drag", "over", "over-current"].map((n) => `v-r-${n}`);
+const NAV = ["v-nav", "v-top", "v-top-desktop", "v-top-quiet", "v-spines", "v-sep", "v-bar", "v-bar-new", "v-bar-work", "v-bar-all", "v-bar-on", "v-bar-end", "v-menu", "v-new", "v-empty", "v-subhead", ...ROW_KEYS, "v-fold-closed", "v-fold-open", "v-tree", "v-icons", "v-notes", "v-notes-empty", "v-you", "v-you-on"];
+const NAV_BUTTONS = ["v-top-find", "v-top-bell", "v-top-desktop-bell", "v-spine-a", "v-spine-b", "v-bar-add", "v-bar-mode-a", "v-bar-mode-b", "v-bw-team", "v-ba-team", "v-bw-link", "v-bo-link", "v-fold", "v-fold-o", "v-more", "tree-sp-fold", "tree-plans-title", "tree-draft-icon", "v-icon-1", "v-icon-2", "v-you-btn", "v-you-on-btn", "v-mark-all", "v-notes-x", "v-note-new", "v-note-old", "v-change"];
+// [the box pictured, what in it is pointed at or focused]
+const ON_NAV = {
+	hover: [["v-r-plain", "v-r-plain-row"], ["v-r-current", "v-r-current-row"], ["v-r-archive", "v-r-archive-row"], ["v-r-archive", "v-r-archive-act"], ["v-r-seen", "v-r-seen-act"], ["v-r-drag", "v-r-drag-row"], ["v-r-over", "v-r-over-row"], ["v-tree", "tree-draft-title"], ["v-tree", "tree-plans-title"], ["v-tree", "tree-draft-add"], ["v-tree", "tree-sp-fold"], ["v-tree", "tree-draft-icon"]],
+	focus: [["v-r-plain", "v-r-plain-row"], ["v-r-current", "v-r-current-row"], ["v-r-archive", "v-r-archive-row"], ["v-r-archive", "v-r-archive-act"], ["v-r-seen", "v-r-seen-act"], ["v-tree", "tree-draft-title"], ["v-tree", "tree-draft-add"], ["v-tree", "tree-sp-fold"], ["v-tree", "tree-draft-icon"]],
+};
 // state, the stage, and what in it is pointed at or focused
 const ON_SURFACES = [
 	["hover", [["s-menu", "s-team-1"], ["s-dialog", "s-quiet"], ["s-dialog", "dialog-done"], ["s-picker", "s-who-0"], ["s-failed", "failed-retry"], ["s-hint-skip", "s-hint-skip-it"]]],
@@ -38,15 +47,15 @@ const ON_SURFACES = [
 ];
 // state, the controls and marks it is pictured on
 const STATES = [
-	["rest", [...MARKS, ...NODES, ...CONTENT, ...PAGE]],
-	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES, ...PRESSABLE, ...PAGE_PRESS, "p-who-off"]],
-	["pressed", [...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open", "c-said-name", "c-opt-a", "c-app", "c-made-doc", "c-look", "p-act-go", "p-who-a", "p-fmt-chat/format-bold"]],
-	["focus", [...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more", ...PRESSABLE.filter((id) => !id.startsWith("c-done") && id !== "c-said-avatar"), ...PAGE_PRESS]],
+	["rest", [...MARKS, ...NODES, ...CONTENT, ...PAGE, ...NAV]],
+	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES, ...PRESSABLE, ...PAGE_PRESS, "p-who-off", ...NAV_BUTTONS]],
+	["pressed", ["v-top-find", "v-top-bell", "v-spine-b", "v-bar-add", "v-you-btn", ...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open", "c-said-name", "c-opt-a", "c-app", "c-made-doc", "c-look", "p-act-go", "p-who-a", "p-fmt-chat/format-bold"]],
+	["focus", [...NAV_BUTTONS, ...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more", ...PRESSABLE.filter((id) => !id.startsWith("c-done") && id !== "c-said-avatar"), ...PAGE_PRESS]],
 	["click", [...FIELDS.filter((id) => id !== "c-select"), "p-box-field", "p-box-filled-field"]],
 	["select", ["c-text"]],
 ];
 const PAD = 6;
-const { browser, page } = await open(old, { ...size, height: 24000 }, 2); // a browser's window holds it whole
+const { browser, page } = await open(old, { ...size, height: 32000 }, 2); // a browser's window holds it whole
 const media = await page.context().newCDPSession(page);
 const data = (png) => `data:image/png;base64,${png.toString("base64")}`;
 const around = ({ x, y, width, height }) => ({ x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD });
@@ -170,13 +179,14 @@ for (const scheme of ["light", "dark"]) {
 		}
 		if (rows.length) await sheet(join(out, `${name}-${scheme}.png`), rows);
 	}
-	for (const [state, pairs] of ON_SURFACES) {
+	const lists = [...ON_SURFACES.map((p) => ["surfaces", ...p]), ...Object.entries(ON_NAV).map((p) => ["nav", ...p])];
+	for (const [kind, state, pairs] of lists) {
 		const rows = [];
 		for (const [id, on] of pairs.filter(([id]) => wanted(id))) {
 			const shot = nativeRun(scheme, state, id, on);
 			rows.push([`${state} ${on}`, await oldShot(scheme, state, id, on), await cut(shot.png, shot.box)]);
 		}
-		if (rows.length) await sheet(join(out, `surfaces-${state}-${scheme}.png`), rows);
+		if (rows.length) await sheet(join(out, `${kind}-${state}-${scheme}.png`), rows);
 	}
 }
 await browser.close();

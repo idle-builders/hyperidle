@@ -12,11 +12,15 @@ pub mod controls;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;
 #[cfg(any(debug_assertions, test))]
+mod gallery_nav;
+#[cfg(any(debug_assertions, test))]
 mod gallery_page;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod icons;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod marks;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod nav;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod page;
 #[cfg(test)]

@@ -52,7 +52,7 @@ fn clipped(radius: f32, children: impl IntoIterator<Item = El>) -> El {
 }
 
 /// A rule along one side, `[top, right, bottom, left]`.
-fn ruled(part: El, sides: [f32; 4]) -> El {
+pub(super) fn ruled(part: El, sides: [f32; 4]) -> El {
     part.border_sides(sides, theme().line).border_layout()
 }
 
