@@ -1275,8 +1275,7 @@ pub fn view(state: &State, mut base: El) -> El {
                 .gap(crate::design::theme().sp_2)
                 .child(button("you-people", "People").on_press(State::open_people))
                 .child(button("you-plugins", "Plugins").on_press(State::open_plugins))
-                .child(button("you-workflows", "Workflows").on_press(State::open_routines))
-                .child(button("you-inbox", "Inbox").on_press(State::open_inbox)),
+                .child(button("you-workflows", "Workflows").on_press(State::open_routines)),
         );
     }
     base = base.child(

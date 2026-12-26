@@ -547,8 +547,8 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["task:part-2", "task:root-1", "users", "thread:th-w"])
     );
 
-    // 8. Inbox
-    state.navigation.destination = Destination::Inbox;
+    // 8. Follows
+    state.navigation.destination = Destination::Follows;
     assert_eq!(state.topics(), topics(&["user:ada"]));
 
     // 9. People list vs person detail (no extra tasks on list; no sessions/conversations/user on detail)

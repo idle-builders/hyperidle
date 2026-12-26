@@ -407,8 +407,6 @@ pub struct Panel {
     preview_notice: Option<&'static str>,
     #[cfg(all(test, target_os = "macos"))]
     preview_opener: Option<PreviewOpener>,
-    seen: Option<(String, navigation::Pending<()>)>,
-    seen_notice: Option<&'static str>,
     pub(crate) discussion: crate::discussion::Panel,
     pending: Option<Pending<Vec<Document>>>,
     list_again: navigation::Again<Vec<Document>>,
@@ -565,36 +563,6 @@ impl State {
         }
     }
 
-    pub fn mark_document_seen(&mut self, tx: &mut Tx) {
-        if self.navigation.destination != Destination::Knowledge {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            tx.clear_text_selection();
-            return;
-        }
-        let p = &mut self.navigation.knowledge;
-        if p.seen.is_some() {
-            return;
-        }
-        let Some(doc_id) = p.opened.as_ref().map(|doc| doc.id.clone()) else {
-            return;
-        };
-        p.seen_notice = None;
-        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.seen = navigation::dispatch(
-                commands,
-                session,
-                crate::seen::Mark("document", doc_id.clone()),
-            )
-            .map(|pending| (doc_id, pending));
-        }
-        if p.seen.is_none() {
-            p.seen_notice = Some(crate::seen::ERROR);
-        }
-    }
-
     pub fn open_knowledge_document(&mut self, id: String, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
@@ -604,12 +572,9 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        self.navigation.marked_open = None;
         let p = &mut self.navigation.knowledge;
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();
-        p.seen = None;
-        p.seen_notice = None;
         p.discussion.leave();
         p.opening = None;
         p.close_preview();
@@ -652,8 +617,6 @@ impl State {
         p.selected = None;
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();
-        p.seen = None;
-        p.seen_notice = None;
         p.discussion.leave();
         p.opening = None;
         p.close_preview();
@@ -705,7 +668,7 @@ impl State {
             changed = rows != p.rows;
             p.rows = rows;
         }
-        if p.opening.is_some() || saving || p.seen.is_some() {
+        if p.opening.is_some() || saving {
             return changed;
         }
         let Some(id) = p.opened.as_ref().map(|d| d.id.clone()) else {
@@ -746,20 +709,12 @@ impl State {
         if p.pending.is_some() || saving {
             p.list_again.put_off();
         }
-        if p.opening.is_some() || saving || p.seen.is_some() {
+        if p.opening.is_some() || saving {
             p.doc_again.put_off();
         }
         let mut changed =
             self.poll_discussion(tx) | documents::poll(self, tx) | self.poll_sharing(tx);
         let p = &mut self.navigation.knowledge;
-        changed |= crate::seen::poll(
-            &mut p.seen,
-            |id| {
-                p.opened.as_ref().is_some_and(|d| d.id == *id)
-                    && p.selected.as_deref() == Some(id.as_str())
-            },
-            &mut p.seen_notice,
-        );
         if let Some(result) = Pending::poll(&mut p.opening, UNAVAILABLE) {
             match result {
                 Ok(OpenOutcome::Opened(doc)) => {
@@ -819,17 +774,6 @@ fn detail_view(panel: &Panel) -> El {
     let mut detail = col().key("knowledge-detail-body").gap(8.).w_full().child(
         button("knowledge-close-doc", "Close document").on_press(State::close_knowledge_document),
     );
-    if panel.opened.is_some() {
-        detail = detail.child(
-            button("document-mark-seen", "Mark seen")
-                .aria_off(panel.seen.is_some())
-                .press_on_return()
-                .on_press(State::mark_document_seen),
-        );
-        if let Some(notice) = panel.seen_notice {
-            detail = detail.child(text(notice).key("document-seen-notice").color(muted).wrap());
-        }
-    }
     if panel.opening.is_some() {
         return detail.child(
             text("Loading document…")
@@ -1699,67 +1643,6 @@ pub(crate) mod tests {
         server.join().unwrap();
     }
 
-    #[test]
-    fn mark_document_seen_keyboard_no_repeats_and_stale_guards() {
-        let press = |rt: &mut Runtime<State>, key| {
-            let ev = KeyEvent {
-                key,
-                mods: Mods::default(),
-            };
-            rt.key(ev.clone());
-            rt.key_up(ev);
-            rt.frame(1. / 60.);
-        };
-        let (commands, jobs) = mpsc::channel();
-        let s1 = session("w", "u", 1);
-        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
-        rt.state.navigation.knowledge.pending = None;
-        let open_doc = |rt: &mut Runtime<State>| {
-            let d = crate::local::json(REAL_OPEN_RESPONSE).unwrap();
-            let id = "3a78fa2d-7bb5-4ff8-b9c2-0ca327990104";
-            let p = &mut rt.state.navigation.knowledge;
-            p.selected = Some(id.into());
-            p.opened = Some(DocumentView::parse(d.get("data").unwrap(), id).unwrap());
-            rt.frame(1. / 60.);
-        };
-        open_doc(&mut rt);
-
-        rt.update(|_, tx| tx.focus("document-mark-seen", false));
-        rt.frame(1. / 60.);
-        press(&mut rt, Key::Enter);
-        let Command::Screen(_, first_job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        for k in [Key::Text(" ".into()), Key::Enter] {
-            press(&mut rt, k);
-        }
-        assert!(
-            jobs.try_recv().is_err() && focused_key(&rt).as_deref() == Some("document-mark-seen")
-        );
-
-        rt.state.navigation.destination = Destination::Home;
-        first_job(&no_proxy_client(), &s1, &|| false);
-        rt.update(|s, tx| assert!(!s.poll_knowledge(tx)));
-        assert!(rt.state.navigation.knowledge.seen_notice.is_none());
-        rt.state.navigation.destination = Destination::Knowledge;
-        rt.update(|s, tx| s.close_knowledge_document(tx));
-        rt.update(|s, tx| assert!(!s.poll_knowledge(tx)));
-        assert!(rt.state.navigation.knowledge.seen_notice.is_none());
-
-        open_doc(&mut rt);
-        drop(jobs);
-        rt.update(|_, tx| tx.focus("document-mark-seen", false));
-        rt.frame(1. / 60.);
-        press(&mut rt, Key::Text(" ".into()));
-        assert!(rt.state.navigation.knowledge.seen_notice.is_some());
-        rt.state.status = Ok(session("w", "other", 1));
-        press(&mut rt, Key::Text(" ".into()));
-        assert_eq!(rt.state.navigation.destination, Destination::Home);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn html_preview_failure_keeps_detail_and_stale_session_suspends() {
@@ -1982,8 +1865,6 @@ impl Panel {
     pub(crate) fn drop_denied_document(&mut self, id: &str, tx: &mut Tx) {
         self.close_preview();
         self.discussion = Default::default();
-        self.seen = None;
-        self.seen_notice = None;
         (self.sharing, self.opening, self.opened, self.selected) = Default::default();
         self.rows.retain(|row| row.id != id);
         self.doc_notice = Some(DENIED);

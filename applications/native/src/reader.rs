@@ -897,7 +897,6 @@ pub type Reply = Sender<Result<Output, Failure>>;
 
 #[derive(Default)]
 pub struct Reader {
-    pub(crate) marked_open: Option<crate::seen::Opened>,
     #[cfg(target_os = "macos")]
     pub(crate) wake: Option<rune::Waker>,
     #[cfg(target_os = "macos")]
@@ -933,11 +932,6 @@ impl Reader {
     fn begin_detail(&mut self, session: &app::Session) {
         self.detail_session = Some(session.clone());
         self.close_proposal();
-    }
-
-    pub(crate) fn loaded_thread(&self) -> Option<&str> {
-        self.page.as_ref()?;
-        self.thread_id()
     }
 
     pub fn thread_id(&self) -> Option<&str> {

@@ -114,7 +114,7 @@
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
 | C53 | Thread readability/writability by host kind (`team`/`factory` any signed-in user; `user`/`agent` members only; `document` current doc readers) and system actor posting | `docs/objects/thread.md:9-20,86-88` | `crates/server/src/visibility.rs`, `crates/server/src/send.rs` | `same` | | low |
-| C54 | `"Conversation details"` screen: edit/clear custom title (512 UTF-16 limit), view participants, add/remove members on private threads (cannot remove self), Follow/Unfollow (`thread.message`) with muted-follows notice, manual `"Mark seen"` | `none` (API-only in `docs/objects/thread.md`; no UI in `Thread.tsx`) | `applications/native/src/threads.rs:914-1215` | `extra` | Native exposes all thread metadata controls in `"Conversation details"`. | low |
+| C54 | `"Conversation details"` screen: edit/clear custom title (512 UTF-16 limit), view participants, add/remove members on private threads (cannot remove self), Follow/Unfollow (`thread.message`) with muted-follows notice | `none` (API-only in `docs/objects/thread.md`; no UI in `Thread.tsx`) | `applications/native/src/threads.rs:914-1215` | `extra` | Native exposes all thread metadata controls in `"Conversation details"`. | low |
 
 ### Huddles and dictation
 
@@ -187,6 +187,6 @@ Every test scenario in the old Area C test files, paired with the Rust test cove
 ## Not covered
 
 - Full review-judging screen internals (`Judge.tsx` / `ReviewPart.tsx` vs `you.rs` / `you/pins.rs`) beyond the in-timeline review card and `"Open review"` / `"Show <label> in preview"` entry points (owned by the reviews area).
-- Sidebar conversation list ordering, unread badges, and sidebar archive actions (`Sidebar.tsx` / `sidebar-lists.ts` vs `ordering.rs` / `inbox.rs`) beyond thread-screen header actions (owned by the navigation/sidebar area).
+- Sidebar conversation list ordering, unread badges, and sidebar archive actions (`Sidebar.tsx` / `sidebar-lists.ts` vs `ordering.rs`) beyond thread-screen header actions (owned by the navigation/sidebar area).
 - Deep server-side wake-rule, notification fan-out, and runner session-delivery internals (`crates/server/src/send.rs` wake logic, `crates/runner/`) beyond how they surface on the conversation screen.
 - Visual styling tokens, spacing, typography, and Paper CSS layout (`app.css` / `tokens.css` vs Rune styles) except where functional UI elements (chips, icons, separators, thumbnails, avatars) are present or absent.

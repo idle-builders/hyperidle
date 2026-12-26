@@ -558,7 +558,7 @@ mod tests {
             crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let _ = crate::inbox::tests::read_http(&mut s);
+            let _ = crate::follows::tests::read_http(&mut s);
             let b = r#"{"ok":false,"problems":[{"code":"not_found","message":"nope"}]}"#;
             write!(s, "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).unwrap();
             let _ = s.flush();

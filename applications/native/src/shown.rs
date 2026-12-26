@@ -10,7 +10,7 @@ enum Part {
     Reader,
     You,
     Work,
-    Inbox,
+    Follows,
     People,
     Person,
     Plugins,
@@ -55,7 +55,7 @@ impl State {
                 vec![(Part::Reader, topics)]
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
-            Destination::Inbox => vec![(Part::Inbox, vec![me])],
+            Destination::Follows => vec![(Part::Follows, vec![me])],
             Destination::People => {
                 let mut parts = vec![(Part::People, named(&["users"]))];
                 if self.navigation.people.has_detail() {
@@ -95,7 +95,7 @@ impl State {
             Part::Reader => self.reader.refresh_now(),
             Part::You => self.you.refresh_now(),
             Part::Work => self.navigation.work.reread(),
-            Part::Inbox => self.navigation.inbox.reread(),
+            Part::Follows => self.navigation.follows.reread(),
             Part::People => self.navigation.people.reread_list(),
             Part::Person => self.navigation.people.reread_person(),
             Part::Plugins => self.navigation.plugins.reread(),

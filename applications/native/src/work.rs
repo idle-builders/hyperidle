@@ -604,11 +604,6 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub(crate) fn opened_task(&self) -> Option<&str> {
-        let id = self.selected.as_deref()?;
-        self.detail.as_ref().filter(|d| d.task.id == id).map(|_| id)
-    }
-
     /// A save is in flight or unconfirmed, so the screen stays.
     pub(crate) fn held(&self) -> bool {
         self.writing()
@@ -848,7 +843,6 @@ impl State {
         if p.writing() {
             return;
         }
-        self.navigation.marked_open = None;
         p.put_off();
         p.references = Default::default();
         p.pending = None;
@@ -1554,12 +1548,8 @@ pub(crate) mod tests {
             };
             load(&client, &session, &|| true);
             assert!(s.poll_work(&mut tx));
-            assert_eq!(s.navigation.work.opened_task().is_some(), opened);
+            assert_eq!(s.navigation.work.detail.is_some(), opened);
             jobs.try_iter().count();
-            for expected in [usize::from(opened), 0] {
-                s.sync_opened_notifications(&tx);
-                assert_eq!(jobs.try_iter().count(), expected);
-            }
         }
         // Its request was dropped, so running it reaches neither the server nor the screen.
         replaced(&client, &session, &|| panic!("replaced open ran"));

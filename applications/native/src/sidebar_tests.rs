@@ -15,6 +15,9 @@ use std::{
 #[path = "sidebar_knowledge_tests.rs"]
 mod knowledge_list;
 
+#[path = "sidebar_bell_tests.rs"]
+mod bell_list;
+
 const MOMENT: &str = "2030-01-07T10:00:00Z";
 
 fn thread_row(id: &str, title: &str, at: &str, more: &str) -> String {
@@ -522,11 +525,12 @@ fn the_sidebar_says_what_each_part_is_and_the_keyboard_reaches_it() {
         assert_eq!(live.focused().as_deref(), Some(expected));
     }
 
-    // The bell opens the Inbox screen and closes it again.
+    // The bell's list lies over the page; the page stays.
     live.click("bell");
-    assert_eq!(live.rt.state.navigation.destination, Destination::Inbox);
-    live.click("bell");
+    assert!(live.rt.find("notes").is_some());
     assert_eq!(live.rt.state.navigation.destination, Destination::Home);
+    live.click("bell");
+    assert!(live.rt.find("notes").is_none());
     assert_eq!(address(&live), "/conversations/th-ask");
 }
 
@@ -581,7 +585,6 @@ fn your_page_leads_to_the_screens_the_sidebar_does_not_hold() {
         ("you-people", Destination::People),
         ("you-plugins", Destination::Plugins),
         ("you-workflows", Destination::Workflows),
-        ("you-inbox", Destination::Inbox),
     ] {
         live.click("open-you");
         live.poll();
@@ -1536,6 +1539,9 @@ fn archiving_open_row_keeps_it_open_captures_unread_before_write_and_handles_rep
     live.click("row-th-new");
     assert_eq!(address(&live), "/conversations/th-new");
     assert!(!fold(&live).open);
+    // Opening it reads what you were told about it.
+    until(&mut live, &sent, |s| at(s, "edit_user").is_some());
+    sent.lock().unwrap().clear();
     live.answer(
         "search_threads",
         &demo_threads().replace(
@@ -1553,18 +1559,28 @@ fn archiving_open_row_keeps_it_open_captures_unread_before_write_and_handles_rep
     // Second press while first is under way queues safely.
     press_act(&mut live, "th-new");
     assert_eq!(sidebar(&live).writes.len(), 2);
+    let edits = |s: &[String]| s.iter().filter(|l| l.starts_with("edit_user")).count();
     until(&mut live, &sent, |s| {
-        s.iter().filter(|l| l.starts_with("adjust_thread")).count() >= 2
-            && at(s, "edit_user").is_some()
+        s.iter().filter(|l| l.starts_with("adjust_thread")).count() >= 2 && edits(s) >= 3
     });
-    // First archive marked only n2 (known before its write).
-    let first_edit = sent_writes(&sent)
+    // Each archive marks only what was known before its write; the open page reads the new one.
+    let mut marked: Vec<_> = sent_writes(&sent)
         .into_iter()
-        .find(|(name, _)| name == "edit_user")
-        .unwrap();
+        .filter(|(name, _)| name == "edit_user")
+        .map(|(_, body)| body.to_string())
+        .collect();
+    marked.sort_by_key(String::len);
+    let read = |ids: &str| {
+        call(
+            "edit_user",
+            &format!(r#"{{"id":"u","inbox":{{"read":{ids}}}}}"#),
+        )
+        .1
+        .to_string()
+    };
     assert_eq!(
-        first_edit,
-        call("edit_user", r#"{"id":"u","inbox":{"read":["n2"]}}"#)
+        marked,
+        [read(r#"["n2"]"#), read(r#"["n2"]"#), read(r#"["n2","n3"]"#)]
     );
     // Once notifications are read, th-new enters Archived and unfolds while staying open.
     live.answer(
@@ -2173,6 +2189,8 @@ fn archiving_work_marks_nothing_read_and_reads_the_tasks_again() {
         // b is unread (fresh) so it opens first and is archivable; a is not done.
         assert_eq!(address(&live), "/work/b");
         assert!(live.rt.find("act-b").is_some() && live.rt.find("act-a").is_none());
+        // Opening it reads it; what follows is about archiving.
+        until(&mut live, &sent, |s| at(s, "edit_user").is_some());
         sent.lock().unwrap().clear();
 
         if refused {

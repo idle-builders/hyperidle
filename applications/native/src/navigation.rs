@@ -125,7 +125,7 @@ pub enum Destination {
     Plugins,
     Work,
     Workflows,
-    Inbox,
+    Follows,
     Knowledge,
 }
 
@@ -152,7 +152,7 @@ fn screen_of(page: &Page, me: &str) -> Destination {
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
         Page::Person { id, open } if id == "me" || id == me => {
             if open.as_deref() == Some("start") {
-                Destination::Inbox
+                Destination::Follows
             } else {
                 Destination::Home
             }
@@ -170,12 +170,11 @@ pub struct Navigation {
     pub(crate) finder: Option<(std::path::PathBuf, crate::local::WindowLock)>,
     #[cfg(target_os = "macos")]
     pub(crate) welcome: Option<crate::onboarding::Welcome>,
-    pub(crate) marked_open: Option<crate::seen::Opened>,
     pub destination: Destination,
     owner: Option<(String, String)>,
     pub(crate) places: Places,
     pub(crate) routines: crate::routines::Panel,
-    pub(crate) inbox: crate::inbox::Panel,
+    pub(crate) follows: crate::follows::Panel,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
@@ -320,10 +319,14 @@ impl State {
         if !self.adopt_history() {
             return false;
         }
-        // The same page, with an app beside it or not, is not left when it is what is shown.
+        // The same page with another app beside it, or the same document, is not left when it is
+        // what is shown.
         let current = self.navigation.places.history.current();
         if !self.overlaid()
-            && target.is_some_and(|t| t.page == current.page && t.app != current.app)
+            && target.is_some_and(|t| match (&t.page, &current.page) {
+                (Page::Document { id, .. }, Page::Document { id: open, .. }) => id == open,
+                (page, open) => page == open && t.app != current.app,
+            })
         {
             self.keep_place();
             return true;
@@ -599,7 +602,7 @@ impl State {
                 }
                 self.inspect_person(id, tx);
             }
-            Page::Person { .. } => self.open_inbox(tx),
+            Page::Person { .. } => self.open_follows(tx),
             Page::Team { .. } => self.open_people(tx),
             Page::Task { id, part } => {
                 let task = part.unwrap_or(id);
@@ -669,9 +672,9 @@ impl State {
         }
     }
 
-    pub fn open_inbox(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Inbox, "inbox-back", tx) {
-            self.refresh_inbox();
+    pub fn open_follows(&mut self, tx: &mut Tx) {
+        if self.open_destination(Destination::Follows, "follows-back", tx) {
+            self.refresh_follows();
         }
     }
 
@@ -694,7 +697,7 @@ impl State {
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx) | self.reread_work(tx),
             Destination::Workflows => self.poll_routines(tx),
-            Destination::Inbox => self.poll_inbox(tx) | self.reread_inbox(tx),
+            Destination::Follows => self.poll_follows(tx) | self.reread_follows(),
             Destination::Knowledge => self.poll_knowledge(tx),
         }
     }
@@ -716,7 +719,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
-        Destination::Inbox => crate::inbox::view(state, base),
+        Destination::Follows => crate::follows::view(state, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
     }
 }
@@ -1040,7 +1043,7 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Home, Inbox, Knowledge, People, Plugins, Work, Workflows};
+        use Destination::{Follows, Home, Knowledge, People, Plugins, Work, Workflows};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
@@ -1049,7 +1052,7 @@ mod walk_tests {
             ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", People),
             ("/workflows/w1", "/workflows/w1", Workflows),
             ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
-            ("/people/me?open=start", "/people/me?open=start", Inbox),
+            ("/people/me?open=start", "/people/me?open=start", Follows),
             (
                 "/conversations/th?app=task%3At1",
                 "/conversations/th?app=task%3At1",
@@ -1092,7 +1095,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_inbox(tx);
+            s.open_follows(tx);
             assert!(s.back(tx));
         });
         assert_eq!(

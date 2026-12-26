@@ -115,10 +115,6 @@ pub struct DocRow<'a> {
 }
 
 /// What a notification is about.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
-)]
 #[derive(Clone, Copy, Default)]
 pub struct Change<'a> {
     /// "task", "thread", "document" or "user".
@@ -700,10 +696,6 @@ pub fn first_doc(tree: &[Doc]) -> Option<&str> {
 }
 
 /// Whether a message names you with an @mention.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
-)]
 fn mentions(change: &Change, you: &str) -> bool {
     change.refs.and_then(Value::as_array).is_some_and(|refs| {
         refs.iter()
@@ -712,10 +704,6 @@ fn mentions(change: &Change, you: &str) -> bool {
 }
 
 /// What a notification says happened, in words.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
-)]
 pub fn note_what(change: &Change, names: &Names, you: &str) -> String {
     let who = names.get(change.actor).map_or("Someone", String::as_str);
     let message = change.kind == "message";

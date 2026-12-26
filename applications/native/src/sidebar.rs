@@ -1,6 +1,7 @@
 //! The one sidebar on every screen (the old `Sidebar.tsx`): find, the bell, the three sections,
 //! the chosen section's list and your own page. The address decides the section shown.
 
+mod bell;
 mod conversations;
 mod knowledge;
 mod work;
@@ -299,6 +300,8 @@ struct Cache {
     new: usize,
     unread: usize,
     waiting: usize,
+    /// The bell's list, newest first.
+    notes: Vec<bell::Row>,
 }
 
 pub struct Sidebar {
@@ -323,6 +326,10 @@ pub struct Sidebar {
     shelf: knowledge::Shelf,
     /// Documents being made, with the tree row each was asked from.
     adding: Vec<(Option<Pending<String>>, String)>,
+    /// The bell's list, while it is open.
+    notes: Option<bell::Notes>,
+    /// The unread notifications about the open page that were last marked.
+    read_here: Vec<String>,
 }
 
 impl Sidebar {
@@ -344,6 +351,8 @@ impl Sidebar {
             writes: Vec::new(),
             shelf: Default::default(),
             adding: Vec::new(),
+            notes: None,
+            read_here: Vec::new(),
         }
     }
 
@@ -432,6 +441,7 @@ impl Sidebar {
             }),
             unread: data.unread(),
             waiting: data.waiting(),
+            notes: bell::rows(&inbox, &names, you, clock),
         };
         true
     }
@@ -713,11 +723,39 @@ impl State {
             changed = true;
         }
         changed |= self.start_at(tx);
+        self.read_open_page();
+        self.sync_notes();
+        if let Some(notes) = self.sidebar.as_mut().and_then(|s| s.notes.as_mut()) {
+            changed |= notes.poll();
+        }
         if let Some(sidebar) = &mut self.sidebar {
             let page = &self.navigation.places.history.current().page;
             changed |= sidebar.unfold(page) | sidebar.shelve(page);
         }
         changed
+    }
+
+    /// Opening something reads what you were told about it, and what arrives while it is open
+    /// (Sidebar.tsx `readHere`). A refused call is made again only when those rows change.
+    fn read_open_page(&mut self) {
+        let Some(sidebar) = &mut self.sidebar else {
+            return;
+        };
+        if sidebar.data.you().is_empty() {
+            return;
+        }
+        let here = match &self.navigation.places.history.current().page {
+            Page::Conversation { id, .. } => Some(("thread", id)),
+            Page::Task { id, .. } => Some(("task", id)),
+            Page::Document { id, .. } => Some(("document", id)),
+            Page::Person { id, .. } => Some(("user", id)),
+            _ => None,
+        };
+        let unread = here.map_or_else(Vec::new, |(object, id)| sidebar.unread_about(object, id));
+        if sidebar.read_here != unread {
+            sidebar.read_here.clone_from(&unread);
+            self.mark_read(unread);
+        }
     }
 
     fn writing(&self) -> bool {
@@ -820,18 +858,6 @@ impl State {
         if let Some(sidebar) = &mut self.sidebar {
             *sidebar.views.get(spine) = other;
             sidebar.views.save(&self.profile);
-        }
-    }
-
-    /// Until the bell has its own list, it opens and closes the Inbox screen.
-    fn toggle_bell(&mut self, tx: &mut Tx) {
-        if self.find.active {
-            self.close_find(tx);
-        }
-        if self.navigation.destination == Destination::Inbox {
-            self.close_screen(tx);
-        } else {
-            self.open_inbox(tx);
         }
     }
 }
@@ -1142,8 +1168,8 @@ pub fn view(state: &State, sidebar: &Sidebar) -> El {
     let picked = picked(&route.page, spine);
 
     let find = nav::find_btn("open-find").on_press(State::show_find);
-    let open = state.navigation.destination == Destination::Inbox && !state.find.active;
-    let bell = nav::bell("bell", sidebar.cache.unread, open).on_press(State::toggle_bell);
+    let bell = nav::bell("bell", sidebar.cache.unread, sidebar.notes.is_some())
+        .on_press(State::toggle_bell);
     let spines = Spine::ALL.map(|s| {
         let yours = sidebar.yours(s);
         let key = format!("spine-{}", s.name().to_lowercase());
@@ -1163,13 +1189,18 @@ pub fn view(state: &State, sidebar: &Sidebar) -> El {
         me,
     )
     .on_press(State::open_your_page);
-    nav::nav([
-        nav::nav_top(true, find, bell),
-        nav::spines(spines),
-        nav::nav_sep(),
-        nav::nav_list(list),
-        you,
-    ])
+    let notes = sidebar.notes.as_ref();
+    let notes = notes.map(|notes| bell::view(sidebar, notes));
+    nav::nav(
+        [
+            nav::nav_top(true, find, bell),
+            nav::spines(spines),
+            nav::nav_sep(),
+        ]
+        .into_iter()
+        .chain(notes)
+        .chain([nav::nav_list(list), you]),
+    )
     .w(theme().w_queue)
     .h_full()
 }

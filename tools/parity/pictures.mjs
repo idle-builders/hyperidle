@@ -122,12 +122,15 @@ function start(program, args, options) {
 const env = (more) => ({ HOME: TEMP, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, ...more });
 
 /** A folder holding the demo company, or with `empty`, nothing yet. */
-async function profile(name, empty) {
+async function profile(name, empty, inbox = "") {
 	const dir = path.join(TEMP, name);
 	fs.mkdirSync(dir, { mode: 0o700 });
 	if (!empty) {
 		const child = start(path.join(bin, "hyperidle-parity"), [dir, MOMENT], {
-			env: env({ HYPERIDLE_PG_BIN: process.env.HYPERIDLE_PG_BIN }),
+			env: env({
+				HYPERIDLE_PG_BIN: process.env.HYPERIDLE_PG_BIN,
+				HYPERIDLE_PARITY_INBOX: inbox,
+			}),
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		let log = "";
@@ -308,11 +311,12 @@ function setupOf(screen) {
 	return target.setup;
 }
 
+/** A setup entry's third part is the key of who makes the call, else Finn. */
 async function applySetup(port, setup) {
-	for (const [action, body] of setup) {
+	for (const [action, body, key = FINN_KEY] of setup) {
 		const res = await fetch(`http://127.0.0.1:${port}/api/actions/${action}`, {
 			method: "POST",
-			headers: { "X-API-Key": FINN_KEY, "Content-Type": "application/json" },
+			headers: { "X-API-Key": key, "Content-Type": "application/json" },
 			body: JSON.stringify(body),
 		});
 		const data = await res.json();
@@ -324,10 +328,11 @@ function groupsOf(list) {
 	const groups = new Map();
 	for (const screen of list) {
 		const setup = setupOf(screen);
-		const key = JSON.stringify({ empty: Boolean(screen.empty), setup });
+		const inbox = screen.inbox ?? "";
+		const key = JSON.stringify({ empty: Boolean(screen.empty), setup, inbox });
 		let group = groups.get(key);
 		if (!group) {
-			group = { key, empty: Boolean(screen.empty), setup, screens: [] };
+			group = { key, empty: Boolean(screen.empty), setup, inbox, screens: [] };
 			groups.set(key, group);
 		}
 		group.screens.push(screen);
@@ -340,11 +345,18 @@ async function oldSide(browser) {
 	const dist = await webBuild(vite);
 	let setupN = 0;
 	for (const group of groupsOf(screens)) {
-		const tag = group.empty ? "old-empty" : group.setup ? `old-setup-${setupN++}` : "full";
+		const changed = group.setup || group.inbox;
+		const tag = group.empty ? "old-empty" : changed ? `old-setup-${setupN++}` : "full";
 		const dir = path.join(TEMP, tag);
 		if (tag !== "full") {
 			fs.mkdirSync(dir);
-			fs.copyFileSync(path.join(TEMP, "full/world.json"), path.join(dir, "world.json"));
+			const world = JSON.parse(fs.readFileSync(path.join(TEMP, "full/world.json"), "utf-8"));
+			// As HYPERIDLE_PARITY_INBOX does for the native side.
+			if (group.inbox === "none") delete world.workspace.inbox;
+			if (group.inbox === "read") {
+				for (const row of world.workspace.inbox) row.read_at = row.created_at;
+			}
+			fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
 		}
 		const say = await oldServer(dir);
 		const port = await say(group.empty ? "empty" : "seeded");
@@ -501,8 +513,8 @@ async function nativeSide() {
 	for (const group of groupsOf(screens.filter(hasNative))) {
 		const dir = group.empty
 			? await profile("new", true)
-			: group.setup
-				? await profile(`native-setup-${setupN++}`, false)
+			: group.setup || group.inbox
+				? await profile(`native-setup-${setupN++}`, false, group.inbox)
 				: path.join(TEMP, "full");
 		await host(dir);
 		if (group.setup) {

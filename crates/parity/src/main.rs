@@ -60,7 +60,23 @@ fn main() -> Result {
             .open(profile.join(name))?
             .write_all(text.as_bytes())?;
     }
-    let world = world(moment.unwrap_or_else(OffsetDateTime::now_utc), &profile)?;
+    let mut world = world(moment.unwrap_or_else(OffsetDateTime::now_utc), &profile)?;
+    // Pictures of the bell's list: nothing in it unread, or nothing in it.
+    match env::var("HYPERIDLE_PARITY_INBOX").as_deref() {
+        Ok("read") => {
+            for row in world["workspace"]["inbox"]
+                .as_array_mut()
+                .ok_or("No inbox")?
+            {
+                row["read_at"] = row["created_at"].clone();
+            }
+        }
+        Ok("none") => {
+            let tables = world["workspace"].as_object_mut().ok_or("No workspace")?;
+            tables.remove("inbox");
+        }
+        _ => {}
+    }
     write_files(&world, &profile)?;
     let cluster = Cluster::start(&postgres, &profile, Mode::Local)?;
     for (database, store, folder, mut client) in [
