@@ -29,7 +29,7 @@ pub(crate) fn marker(profile: &Path) -> Option<String> {
     uuid(id).then(|| id.to_owned())
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Connection {
     pub workspace: String,
     pub(crate) boot: String,
@@ -37,7 +37,7 @@ pub struct Connection {
     pub key: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Endpoint {
     Local(u16),
     Joined { base: String, person: String },

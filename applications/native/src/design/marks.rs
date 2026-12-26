@@ -271,6 +271,8 @@ pub enum NeedBox {
     Attached,
     /// app.css `.nd-in .need`.
     Inside,
+    /// app.css `.loop-mark .need`.
+    Loop,
 }
 
 /// NeedIcon.tsx, with its words to read on hover.
@@ -280,6 +282,7 @@ pub fn need(kind: Need, place: NeedBox) -> El {
         NeedBox::Row => (16., 14.),      // app.css .nrow-mark .need
         NeedBox::Attached => (20., 14.), // app.css .att .need
         NeedBox::Inside => (16., 11.),   // app.css .nd-in .need
+        NeedBox::Loop => (20., 14.),     // app.css .loop-mark .need
     };
     let words = match kind {
         Need::Input => "Needs input",

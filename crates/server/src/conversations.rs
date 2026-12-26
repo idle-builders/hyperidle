@@ -1,4 +1,5 @@
 use crate::input::{Field, Rule, validate};
+use hyperidle_domain::app_page;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tokio_postgres::{Error, Transaction};
@@ -45,7 +46,7 @@ pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
 
 fn app_shows(row: &Value, needle: &str) -> bool {
     let html = row["text"].as_str().unwrap_or_default();
-    [crate::app_page::summary(html), crate::app_page::title(html)]
+    [app_page::summary(html), app_page::title(html)]
         .into_iter()
         .flatten()
         .any(|s| s.to_lowercase().contains(needle))
@@ -208,7 +209,7 @@ pub async fn search(
         if let Some(r) = last.get(id) {
             sender = Some(r.try_get::<_, &str>("sender_id")?);
             let raw = r.try_get::<_, &str>("payload")?;
-            (preview, mentions) = crate::app_page::preview(raw, actor);
+            (preview, mentions) = app_page::preview(raw, actor);
         }
         thread["lastSenderId"] = json!(sender);
         thread["lastMessagePreview"] = json!(preview);

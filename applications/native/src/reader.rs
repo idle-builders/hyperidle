@@ -1,7 +1,10 @@
 #[cfg(target_os = "macos")]
 mod huddle;
-mod rich;
-use crate::design::controls::{Css, button};
+use crate::design::{
+    content,
+    controls::{Css, button},
+    theme,
+};
 use crate::{
     State, app,
     local::{Connection, json},
@@ -45,6 +48,105 @@ fn request_label(row: &Value) -> Option<&'static str> {
         Some("review") => Some("Open review"),
         _ => None,
     }
+}
+
+/// A message's text: formatted when it is a plain message's own words, as they are otherwise.
+fn body(state: &State, row: &Value, id: &str) -> El {
+    let raw = details(row);
+    let t = theme();
+    let ink = Color::srgb(INK);
+    let key = format!("body-{id}");
+    let payload = row.get("payload").filter(|p| {
+        string(row, "type") == Some("plain")
+            && !redacted(row)
+            && matches!(string(p, "format"), None | Some("markdown"))
+            && string(p, "text") == Some(raw.as_str())
+    });
+    let plain = |key: String| {
+        text(raw.clone())
+            .key(key)
+            .font(t.t_lead)
+            .color(ink)
+            .w_full()
+            .wrap()
+            .select_text()
+    };
+    let Some(payload) = payload else {
+        return plain(key);
+    };
+    let names: Vec<&str> = payload
+        .get("refs")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| string(r, "kind") == Some("mention"))
+        .filter_map(|r| string(r, "sourceText"))
+        .filter(|n| n.starts_with('@'))
+        .collect();
+    let (Ok(session), Some(thread)) = (&state.status, string(row, "threadId")) else {
+        return plain(key);
+    };
+    // The accent stands for light or dark.
+    let version = (t.accent.r.to_bits(), &raw, &names, thread, session);
+    rune::memo(key.clone(), version, || {
+        let (session, thread, message) = (session.clone(), thread.to_owned(), id.to_owned());
+        let shown = raw.clone();
+        let follow = move |s: &mut State, href: &str, tx: &mut Tx| {
+            if session.user.is_empty()
+                || s.status.as_ref().ok() != Some(&session)
+                || !s.navigation.is_home()
+                || s.find.active
+                || s.you.open
+                || s.reader.controls.open
+                || s.tasks.is_open()
+                || s.conversation.open
+                || s.messages.is_open()
+                || !s.reader.message_row(&thread, &message).is_some_and(|r| {
+                    !redacted(r) && string(r, "deletedAt").is_none() && details(r) == shown
+                })
+            {
+                return;
+            }
+            if let Some(task) = task_link(href) {
+                if s.open_source_work(task.into(), tx) {
+                    s.navigation.work.from_message = true;
+                }
+            } else if href == "/people/me" {
+                s.open_people(tx);
+                s.edit_profile(Some(session.user.clone()), false);
+            } else if web_link(href) {
+                let _ = tx.open_url(href);
+            }
+        };
+        content::prose(content::rich_text(
+            &key, &raw, &names, t.t_lead, ink, follow,
+        ))
+        .key(key.clone())
+    })
+}
+
+/// The task an in-app address names.
+fn task_link(href: &str) -> Option<&str> {
+    href.strip_prefix("/work/").filter(|id| {
+        !id.is_empty()
+            && *id != "."
+            && *id != ".."
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._~-".contains(&c))
+    })
+}
+
+/// A web address that may be opened: one with a sign-in part can disguise the real host.
+fn web_link(href: &str) -> bool {
+    let Some(rest) = href
+        .strip_prefix("https://")
+        .or_else(|| href.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.contains('@')
 }
 
 fn redacted(row: &Value) -> bool {
@@ -1612,14 +1714,7 @@ pub fn view(state: &State, base: El) -> El {
                     .wrap(),
             );
         }
-        item = item.child(
-            rich::render(state, message)
-                .key(format!("body-{id}"))
-                .select_text()
-                .w_full()
-                .wrap()
-                .color(Color::srgb(INK)),
-        );
+        item = item.child(body(state, message, id));
         if reader.matched.as_deref() == Some(id) {
             item = item.fill(Color::srgb(0xffedb4));
         }
@@ -2249,11 +2344,11 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
     }
     assert_eq!(label_of(&rt, "fold-h1").as_deref(), Some("Hide transcript"));
     assert_eq!(
-        text_of(&rt, "body-p1").as_deref(),
+        text_of(&rt, "body-p1-0").as_deref(),
         Some("First huddle line")
     );
     assert_eq!(
-        text_of(&rt, "body-p2").as_deref(),
+        text_of(&rt, "body-p2-0").as_deref(),
         Some("Second huddle line")
     );
     let p1_rect = rect_of(&rt, "message-p1").unwrap();
@@ -2952,10 +3047,10 @@ fn rich_message_opens_task_and_preserves_reading_position() {
         let body = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("body-m1"))
+            .find(|e| e.key.as_deref() == Some("body-m1-0"))
             .unwrap();
         assert_eq!(body.text.as_deref(), Some("Ship today"));
-        let (x, y) = rt.find("body-m1").unwrap();
+        let (x, y) = rt.find("body-m1-0").unwrap();
         let x = x - body.rect[2] / 2. + 10.;
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);

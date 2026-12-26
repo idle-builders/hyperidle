@@ -3,6 +3,7 @@
 //! old css; a section added here gets one there. Where CSS sizes a box around its border, the
 //! border needs `border_layout()`.
 
+use super::content::{self, Msg, Place};
 use super::controls::{self, Css, Kind, Size};
 use super::icons::{self, Format, Thing};
 use super::marks::{self, AvatarSize, Chip, Dot, Face, Need, NeedBox, Node, NodeMark};
@@ -126,6 +127,286 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .child(text("Surfaces").font(t.t_title))
                 .child(surface_states(t, &state.fields)),
         )
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Content").font(t.t_title))
+                .child(content_states(t)),
+        )
+}
+
+const RICH: &str = "Went with **Your first bill**, *for now*, see `proration.ts` and [the page](https://x.co/p). @Maya Chen, sign in under [Agent programs](/people/me).\n\nTwo things:\n- one **bold** `code` item\n- a second item that is long enough to go on to a second line in a narrow box, so the indent shows\n> said so, *quietly*, in a quote that also goes on to a second line when the box is narrow\nAfter the quote: ***a** b*, **`x`**, 😀 Zürich 路.";
+const LONG: &str = "Supercalifragilisticexpialidocious_proration_engine_configuration_value and [a link](https://example.com/a/very/long/path/that/keeps/going?with=query&and=more) after `an_extremely_long_code_word_that_cannot_break_anywhere_at_all`";
+
+/// Formatted text, messages, the cards, the loop and made things, keyed for the pictures.
+fn content_states(t: Theme) -> El {
+    let none = |_: &mut Gallery, _: &mut Tx| {};
+    let follow = |_: &mut Gallery, _: &str, _: &mut Tx| {};
+    let said = |key: &str, words: &str| {
+        content::rich_text(key, words, &["@Maya Chen"], t.t_lead, t.ink_2, follow)
+    };
+    let shown = |key: &'static str, width: f32, children: Vec<El>| {
+        col().key(key).w(width).fill(t.canvas).children(children)
+    };
+    let rich = |key: &'static str, width: f32, words: &str| {
+        shown(key, width, vec![content::prose(said(key, words))])
+    };
+    let claude = || Msg {
+        face: Face::Claude,
+        who: "CL",
+        name: "Claude for Ada",
+        about: "review",
+        at: "12:04",
+    };
+    let finn = |name: &'static str| Msg {
+        face: Face::Person,
+        who: "FO",
+        name,
+        about: "",
+        at: "09:10",
+    };
+    let msg = shown(
+        "c-msg",
+        560.,
+        vec![content::msg(
+            "c-said",
+            claude(),
+            Some(none),
+            [content::prose(
+                said("c-said-1", "I split the bill in two.")
+                    .into_iter()
+                    .chain(said("c-said-2", "The second half is **pro rata**.")),
+            )],
+        )],
+    );
+    let msg_plain = shown(
+        "c-msg-plain",
+        560.,
+        vec![content::msg(
+            "c-plain",
+            finn("Finn Olsen"),
+            None::<fn(&mut Gallery, &mut Tx)>,
+            [content::prose([content::msg_gone()])],
+        )],
+    );
+    let msg_narrow = shown(
+        "c-msg-narrow",
+        260.,
+        vec![content::msg(
+            "c-long",
+            finn("Finnegan Olsen-Haraldsdottir the Third"),
+            Some(none),
+            [content::prose(said(
+                "c-long-1",
+                "A narrow window, so the words go on to more lines.",
+            ))],
+        )],
+    );
+    let event = shown(
+        "c-event",
+        560.,
+        vec![content::event("Ada added Finn Olsen · 09:12")],
+    );
+    let question = |answered: bool| {
+        let opt = |key: &str, label: &str, pressed: bool, by: Option<&str>| {
+            content::opt(key, label, pressed, answered, by).on_press(none)
+        };
+        let prefix = if answered { "c-done" } else { "c-opt" };
+        content::card([
+            content::card_head([if answered {
+                marks::chip(Chip::Quiet, "Answered")
+            } else {
+                marks::chip(Chip::Flag, "Needs input")
+            }]),
+            content::card_question("Which plan should the first bill use?"),
+            content::card_why(content::rich_text(
+                prefix,
+                "Both are built. **Monthly** is what the page says today.\n- it can change later",
+                &[],
+                t.t_body,
+                t.ink_2,
+                follow,
+            )),
+            content::card_opts([
+                opt(&format!("{prefix}-a"), "Monthly", false, None),
+                opt(
+                    &format!("{prefix}-b"),
+                    "Yearly",
+                    true,
+                    answered.then_some("Finn Olsen"),
+                ),
+                opt(
+                    &format!("{prefix}-c"),
+                    "Ask the three customers who are on the old plan first",
+                    false,
+                    None,
+                ),
+            ]),
+        ])
+    };
+    let narrow_card = content::card([
+        content::card_question(
+            "A question whose words are Supercalifragilisticexpialidocious_and_more",
+        ),
+        content::card_opts([content::opt(
+            "c-narrow-a",
+            "A long answer that does not wrap",
+            true,
+            false,
+            Some("someone with a long name"),
+        )]),
+    ]);
+    let review = |theirs: bool, title: &str, owner: Vec<El>, parts: Vec<El>, foot: Vec<El>| {
+        let kind = marks::chip(Chip::Quiet, "Review");
+        let mut all = vec![content::review_head(kind, title, owner)];
+        all.extend(parts);
+        all.push(content::review_foot(foot));
+        content::review(theirs, all)
+    };
+    let told = || {
+        vec![
+            marks::avatar(Face::Person, "FO", AvatarSize::Message),
+            content::review_note("Finn Olsen · told 09:10"),
+        ]
+    };
+    let first = "The totals on page two now come from the same rows as the summary, so they agree.";
+    let reviews = content::reviews([
+        review(
+            false,
+            "First bill page",
+            vec![marks::chip(Chip::Flag, "Needs review")],
+            vec![
+                content::review_first(first),
+                content::review_meta("3 files changed"),
+                content::review_thumb(el().h(100.).fill(t.surface)),
+            ],
+            vec![controls::accent("c-look", "Look at it").on_press(none)],
+        ),
+        review(
+            true,
+            "Proration",
+            told(),
+            vec![content::review_first(first)],
+            vec![
+                controls::button("c-look-theirs", "Look at it").on_press(none),
+                content::review_note("Needs review by Finn"),
+            ],
+        ),
+        review(
+            true,
+            "Trial length",
+            vec![marks::chip(Chip::Quiet, "Approved")],
+            vec![content::review_body([marks::meta(
+                "What a review's body holds.",
+            )])],
+            vec![
+                controls::button("c-look-done", "Look at it").on_press(none),
+                content::review_note("Ship it."),
+            ],
+        ),
+    ]);
+    let narrow_review = content::reviews([review(
+        false,
+        "A review with a title long enough to wrap",
+        told(),
+        vec![content::review_first(first)],
+        vec![controls::accent("c-look-narrow", "Look at it").on_press(none)],
+    )]);
+    let session = content::session([
+        "read layers/billing/proration.ts",
+        "ran npm run test — 214 passed",
+        "a line so long that it has to go on to the next one, as the log of a run often does",
+    ]);
+    let row = |json: &str| crate::local::json(json).unwrap();
+    let why = [
+        r#"{"kind":"decision","what":"Which plan the first bill uses","state":"waiting","why":"asked Ada"}"#,
+        r#"{"kind":"decision","what":"Bill monthly","state":"made","why":"Ada, in the thread"}"#,
+        r#"{"kind":"assumption","what":"Trials are 14 days","state":"held","why":"read in the settings"}"#,
+        r#"{"kind":"assumption","what":"Nobody pays yearly","state":"broke","why":"one customer does, found in the export of last month's payments"}"#,
+        r#"{"kind":"assumption","what":"Cards only","state":"open","why":"will ask"}"#,
+    ]
+    .map(|json| content::to_reason(&row(json)));
+    let done = [
+        r#"{"what":"The totals match the rows","by":"check","state":"met","how":"billing test 39faec7d-0251-4f7a-b1c2-9876543210ab passes"}"#,
+        r#"{"what":"The page fits a narrow window","by":"check","state":"failed","how":"screenshots at two widths"}"#,
+        r#"{"what":"The words read well","by":"review","state":"open","how":"Finn reads it"}"#,
+        r#"{"what":"Nothing else changed","by":"check","state":"open","how":"the diff"}"#,
+    ]
+    .map(|json| content::to_close(&row(json)));
+    let app = r#"<title>Trial calculator</title><meta name="description" content="Seats and plan to a monthly price">"#;
+    let made = vec![
+        content::app_card("c-app", app, true).on_press(none),
+        content::app_card("c-app-bare", "<p>hi</p>", true).on_press(none),
+        content::made_card("c-made-app", "Price calculator", true, app).on_press(none),
+        content::made_card(
+            "c-made-doc",
+            "Launch note",
+            false,
+            "# What changes on Monday\nMore.",
+        )
+        .on_press(none),
+    ];
+    let made_narrow = vec![
+        content::made_card(
+            "c-made-long",
+            "A document with a very long title that has to wrap",
+            false,
+            "And a first line that is long as well, so the card grows downwards.",
+        )
+        .on_press(none),
+    ];
+    let pane = |key: &'static str, width: f32, title: &str, body: El| {
+        col().key(key).size(width, 220.).child(content::app_pane(
+            title,
+            [
+                controls::tool(format!("{key}-open"), "Open as a page", false),
+                controls::tool(format!("{key}-close"), "Close", false),
+            ],
+            body,
+        ))
+    };
+
+    let parts = [
+        rich("c-rich", 560., RICH),
+        rich("c-rich-narrow", 300., RICH),
+        rich("c-rich-long", 300., LONG),
+        msg,
+        msg_plain,
+        msg_narrow,
+        event,
+        shown("c-card", 640., vec![question(false)]),
+        shown("c-card-answered", 640., vec![question(true)]),
+        shown("c-card-narrow", 300., vec![narrow_card]),
+        shown("c-reviews", 640., vec![reviews]),
+        shown("c-reviews-narrow", 340., vec![narrow_review]),
+        shown("c-session", 640., vec![session]),
+        shown("c-loop", 760., vec![content::reasons(Place::Task, &why)]),
+        shown(
+            "c-loop-closes",
+            760.,
+            vec![content::closes(Place::Task, "Done when", &done)],
+        ),
+        shown(
+            "c-loop-review",
+            340.,
+            vec![content::closes(Place::Review, "How this closes", &done)],
+        ),
+        shown("c-made", 640., made),
+        shown("c-made-narrow", 280., made_narrow),
+        pane(
+            "c-pane",
+            420.,
+            "Trial calculator",
+            content::app_pane_none("“Launch note” is a document, not an app."),
+        ),
+        pane(
+            "c-pane-failed",
+            360.,
+            "An app with a title too long for the pane's head",
+            surfaces::failed("This app", None, false, none),
+        ),
+    ];
+    col().gap(t.sp_4).items_start().children(parts)
 }
 
 const OPTIONS: [&str; 3] = ["day", "week", "month"];

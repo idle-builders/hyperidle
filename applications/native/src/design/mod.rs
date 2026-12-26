@@ -2,6 +2,10 @@
 
 // The screens rebuilt later take up the controls only the gallery draws today.
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+pub mod content;
+#[cfg(test)]
+mod content_tests;
+#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod controls;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;

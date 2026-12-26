@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Hash)]
 pub struct Session {
     pub(crate) link: Connection,
     pub user: String,

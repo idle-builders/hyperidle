@@ -24,6 +24,9 @@ const MARKS = [
 ];
 // What floats, each with its patch of page.
 const SURFACES = ["menu", "for", "dialog", "dialog-problem", "reject", "reject-filled", "picker", "picker-inline", "pal", "notes", "pop", "icons", "link", "hint", "hint-skip", "failed", "failed-tried"].map((n) => `s-${n}`);
+// Formatted text, messages, cards, the loop and made things.
+const CONTENT = ["rich", "rich-narrow", "rich-long", "msg", "msg-plain", "msg-narrow", "event", "card", "card-answered", "card-narrow", "reviews", "reviews-narrow", "session", "loop", "loop-closes", "loop-review", "made", "made-narrow", "pane", "pane-failed"].map((n) => `c-${n}`);
+const PRESSABLE = ["c-said-name", "c-said-avatar", "c-opt-a", "c-opt-b", "c-done-a", "c-done-b", "c-app", "c-made-doc", "c-look"];
 // state, the stage, and what in it is pointed at or focused
 const ON_SURFACES = [
 	["hover", [["s-menu", "s-team-1"], ["s-dialog", "s-quiet"], ["s-dialog", "dialog-done"], ["s-picker", "s-who-0"], ["s-failed", "failed-retry"], ["s-hint-skip", "s-hint-skip-it"]]],
@@ -32,15 +35,15 @@ const ON_SURFACES = [
 ];
 // state, the controls and marks it is pictured on
 const STATES = [
-	["rest", [...MARKS, ...NODES]],
-	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES]],
-	["pressed", [...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open"]],
-	["focus", [...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more"]],
+	["rest", [...MARKS, ...NODES, ...CONTENT]],
+	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES, ...PRESSABLE]],
+	["pressed", [...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open", "c-said-name", "c-opt-a", "c-app", "c-made-doc", "c-look"]],
+	["focus", [...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more", ...PRESSABLE.filter((id) => !id.startsWith("c-done") && id !== "c-said-avatar")]],
 	["click", FIELDS.filter((id) => id !== "c-select")],
 	["select", ["c-text"]],
 ];
 const PAD = 6;
-const { browser, page } = await open(old, { ...size, height: 12000 }, 2); // a browser's window holds it whole
+const { browser, page } = await open(old, { ...size, height: 16000 }, 2); // a browser's window holds it whole
 const media = await page.context().newCDPSession(page);
 const data = (png) => `data:image/png;base64,${png.toString("base64")}`;
 const around = ({ x, y, width, height }) => ({ x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD });
@@ -71,8 +74,8 @@ const oldShot = async (scheme, state, id, on = id, solid = false) => {
 	return png;
 };
 
-const script = (state, key, below) => {
-	const scroll = below ? [{ t: 0.05, type: "wheel", x: 10, y: 10, dy: -100000 }] : [];
+const script = (state, key, down) => {
+	const scroll = down ? [{ t: 0.05, type: "wheel", x: 10, y: 10, dy: -down }] : [];
 	const end = { t: 1, type: "mark", name: "end" };
 	if (state === "rest") return [...scroll, end];
 	if (state === "focus") return [...scroll, { t: 0.1, focus_key: key }, end];
@@ -82,17 +85,28 @@ const script = (state, key, below) => {
 
 // At rest one picture serves every id.
 const resting = new Map();
-const nativeSnap = (scheme, state, id, solid, below) => {
+const nativeSnap = (scheme, state, id, solid, down) => {
 	const [png, tree, steps] = ["shot.png", "tree.json", "steps.json"].map((f) => join(tmp, f));
-	writeFileSync(steps, JSON.stringify(script(state, id, below)));
+	writeFileSync(steps, JSON.stringify(script(state, id, down)));
 	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: "ignore" });
 	return { png: readFileSync(png), elements: JSON.parse(readFileSync(tree)).elements };
 };
+// Where everything is before any scrolling, to reach what lies below the window.
+const places = new Map();
+const scrollFor = (scheme, id) => {
+	if (!places.has(scheme)) places.set(scheme, nativeSnap(scheme, "rest", id, false, 0).elements);
+	const found = places.get(scheme).find((e) => e.path.split("/").at(-1) === id);
+	if (!found) throw new Error(`the native gallery has no ${id}`);
+	const [, y, , height] = found.rect;
+	if (y + height + PAD <= size.height) return 0;
+	const band = Math.max(0, Math.floor((y - 100) / 4000) * 4000);
+	return y + height + PAD <= band + size.height ? band : Math.round(y - 100);
+};
 const nativeRun = (scheme, state, id, on = id, solid = false) => {
-	const below = id.startsWith("s-");
-	const kept = `${scheme} ${solid} ${below}`;
-	if (state === "rest" && !resting.has(kept)) resting.set(kept, nativeSnap(scheme, state, on, solid, below));
-	const { png, elements } = state === "rest" ? resting.get(kept) : nativeSnap(scheme, state, on, solid, below);
+	const down = scrollFor(scheme, id);
+	const kept = `${scheme} ${solid} ${down}`;
+	if (state === "rest" && !resting.has(kept)) resting.set(kept, nativeSnap(scheme, state, on, solid, down));
+	const { png, elements } = state === "rest" ? resting.get(kept) : nativeSnap(scheme, state, on, solid, down);
 	const found = elements.find((e) => e.path.split("/").at(-1) === id);
 	if (!found) throw new Error(`the native gallery has no ${id}`);
 	const [x, y, width, height] = found.rect;

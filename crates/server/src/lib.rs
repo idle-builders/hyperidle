@@ -2,7 +2,6 @@
 mod actions;
 mod adjust;
 mod adjust_message;
-mod app_page;
 mod changes;
 pub mod clock;
 mod concerned;

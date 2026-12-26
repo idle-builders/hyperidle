@@ -1,3 +1,5 @@
+//! What an app says about itself, read from its page without running it, and the
+//! line a conversation shows of its last message.
 use serde_json::Value;
 
 pub fn title(html: &str) -> Option<String> {

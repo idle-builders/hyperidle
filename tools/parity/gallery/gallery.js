@@ -275,6 +275,87 @@ const surfaces = () =>
 	].join("")}</div>`;
 sections.push(["Surfaces", surfaces]);
 
+// design/gallery.rs content_states: the old markup of RichText, Msg, the cards, Loop and Apps.
+const rich = (blocks) => blocks.map(([kind, inner]) => kind === "list" ? `<ul class="msg-list">${inner.map((i) => `<li>${i}</li>`).join("")}</ul>` : `<p class="${kind === "quote" ? "quote" : "msg-para"}">${inner}</p>`).join("");
+const lnk = (href, words) => `<a class="lnk" href="${href}">${words}</a>`;
+const RICH = rich([
+	["para", `Went with <strong>Your first bill</strong>, <em>for now</em>, see <code>proration.ts</code> and ${lnk("https://x.co/p", "the page")}. <strong>@Maya Chen</strong>, sign in under ${lnk("/people/me", "Agent programs")}.`],
+	["para", "Two things:"],
+	["list", ["one <strong>bold</strong> <code>code</code> item", "a second item that is long enough to go on to a second line in a narrow box, so the indent shows"]],
+	["quote", "said so, <em>quietly</em>, in a quote that also goes on to a second line when the box is narrow"],
+	["para", "After the quote: <strong>*a</strong> b*, <strong><code>x</code></strong>, 😀 Zürich 路."],
+]);
+// `***a** b*` is, as old parseRich reads it, bold `*a` and then ` b*`.
+const LONG = rich([["para", `Supercalifragilisticexpialidocious_proration_engine_configuration_value and ${lnk("https://example.com/a", "a link")} after <code>an_extremely_long_code_word_that_cannot_break_anywhere_at_all</code>`]]);
+const shown = (id, width, inner, css = "") => `<div id="${id}" style="display: flex; flex-direction: column; width: ${width}px; background: var(--canvas); ${css}">${inner}</div>`;
+const body = (inner) => `<div class="msg-body">${inner}</div>`;
+// A message body by itself, without the room it keeps from the name above it.
+const alone = (inner) => `<div class="msg-body" style="margin-top: 0">${inner}</div>`;
+const para = (words) => `<p class="msg-para">${words}</p>`;
+const avatarOf = (face, who) => `<span class="avatar avatar--${face}">${who}</span>`;
+const msg = (face, who, name, about, at, open, words, key) =>
+	`<article class="msg">${open ? `<button type="button" class="msg-avatar" id="${key}-avatar" aria-label="Open ${name}" tabindex="-1">${avatarOf(face, who)}</button>` : avatarOf(face, who)}<div><div class="msg-who">${open ? `<button type="button" class="msg-name msg-name--link" id="${key}-name">${name}</button>` : `<span class="msg-name">${name}</span>`}${about && `<span class="meta">${about}</span>`}<span class="meta">${at}</span></div>${body(words)}</div></article>`;
+const chipOf = (kind, words) => `<span class="chip ${kind}">${words}</span>`;
+const question = (answered) => {
+	const prefix = answered ? "c-done" : "c-opt";
+	const opt = (key, label, pressed, by) => `<button type="button" class="opt" id="${prefix}-${key}" aria-pressed="${pressed}"${answered ? " disabled" : ""}><b>${label}</b>${by ? `<span>chosen by ${by}</span>` : ""}</button>`;
+	return `<div class="card"><div class="card-head">${answered ? chipOf("chip--quiet", "Answered") : chipOf("chip--flag", "Needs input")}</div><p class="card-q">Which plan should the first bill use?</p><div class="card-why">${para("Both are built. <strong>Monthly</strong> is what the page says today.")}<ul class="msg-list"><li>it can change later</li></ul></div><div class="card-opts">${opt("a", "Monthly", false)}${opt("b", "Yearly", true, answered && "Finn Olsen")}${opt("c", "Ask the three customers who are on the old plan first", false)}</div></div>`;
+};
+const review = (theirs, title, owner, parts, foot) => `<div class="review${theirs ? " review--theirs" : ""}"><div class="review-head">${chipOf("chip--quiet", "Review")}<span class="review-what">${title}</span><span class="review-owner">${owner}</span></div>${parts}<div class="review-foot">${foot}</div></div>`;
+const FIRST = `<p class="review-first">The totals on page two now come from the same rows as the summary, so they agree.</p>`;
+const told = `${avatarOf("human", "FO")}Finn Olsen · told 09:10`;
+const look = (id, accent) => `<button type="button" class="btn${accent ? " btn--accent" : ""}" id="${id}">Look at it</button>`;
+const note = (words) => `<span class="review-note">${words}</span>`;
+const needSvg = {
+	input: `<circle cx="8" cy="8" r="6.6"/><path d="M6.2 6.3a1.85 1.85 0 1 1 2.7 1.65c-.55.3-.9.65-.9 1.3"/><circle cx="8" cy="11.3" r="0.6" fill="currentColor"/>`,
+	review: `<path d="M1.5 8s2.4-4.3 6.5-4.3S14.5 8 14.5 8s-2.4 4.3-6.5 4.3S1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.8"/>`,
+};
+const loopNeed = (kind) => `<span class="need"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${needSvg[kind]}</svg></span>`;
+const loop = (rows) => `<div class="loop">${rows.map(([mark, what, kind, rest]) => `<div class="loop-row"><span class="loop-mark">${mark}</span><span class="loop-text"><span class="loop-what">${what}</span><span class="loop-why"><b>${kind}</b> ${rest}</span></span></div>`).join("")}</div>`;
+const WHY = loop([
+	[loopNeed("input"), "Which plan the first bill uses", "Decision", "· waits for an answer · asked Ada"],
+	["◆", "Bill monthly", "Decision", "· Ada, in the thread"],
+	["✓", "Trials are 14 days", "Assumption", "· held · read in the settings"],
+	["✗", "Nobody pays yearly", "Assumption", "· did not hold · one customer does, found in the export of last month's payments"],
+	["○", "Cards only", "Assumption", "· not checked yet · will ask"],
+]);
+const DONE = loop([
+	["✓", "The totals match the rows", "Checks itself", "· billing test passes"],
+	["✗", "The page fits a narrow window", "Checks itself", "· screenshots at two widths"],
+	[loopNeed("review"), "The words read well", "A person reviews", "· Finn reads it"],
+	["○", "Nothing else changed", "Checks itself", "· the diff"],
+]);
+const WHY_HEAD = `<h3>Decisions and assumptions <span>1 held · 1 not checked yet · 1 did not hold</span></h3>`;
+const closeHead = (title) => `<h3>${title} <span>3 check themselves · 1 needs a review</span></h3>`;
+const task = (inner) => `<div class="tk-main"><div class="tk-part">${inner}</div></div>`;
+const made = (id, title, chip, line, open, inline) => `<button type="button" id="${id}" class="made${inline ? " made--inline" : ""}"><span class="made-head"><span class="made-title">${title}</span>${chip === "App" ? chipOf("chip--app", "App") : chipOf("chip--quiet", "Document")}</span>${line ? `<span class="made-line">${line}</span>` : ""}<span class="made-open">${open}</span></button>`;
+const pane = (id, width, title, inner) => shown(id, width, `<aside class="app-pane" style="height: 220px">${`<header class="app-pane-head">${chipOf("chip--app", "App")}<h3>${title}</h3><button type="button" class="tool">Open as a page</button><button type="button" class="tool">Close</button></header>`}${inner}</aside>`);
+const inBlock = (inner) => `<div>${inner}</div>`;
+const content = () =>
+	`<div class="g-col" style="gap: var(--sp-4)">${[
+		shown("c-rich", 560, alone(RICH)),
+		shown("c-rich-narrow", 300, alone(RICH)),
+		shown("c-rich-long", 300, alone(LONG)),
+		shown("c-msg", 560, msg("claude", "CL", "Claude for Ada", "review", "12:04", true, para("I split the bill in two.") + para("The second half is <strong>pro rata</strong>."), "c-said")),
+		shown("c-msg-plain", 560, msg("human", "FO", "Finn Olsen", "", "09:10", false, `<p class="msg-para msg-gone">This message was removed.</p>`, "c-plain")),
+		shown("c-msg-narrow", 260, msg("human", "FO", "Finnegan Olsen-Haraldsdottir the Third", "", "09:10", true, para("A narrow window, so the words go on to more lines."), "c-long")),
+		shown("c-event", 560, `<div class="event"><span>Ada added Finn Olsen · 09:12</span><span class="event-line"></span></div>`),
+		shown("c-card", 640, question(false)),
+		shown("c-card-answered", 640, question(true)),
+		shown("c-card-narrow", 300, `<div class="card"><p class="card-q">A question whose words are Supercalifragilisticexpialidocious_and_more</p><div class="card-opts"><button type="button" class="opt" aria-pressed="true"><b>A long answer that does not wrap</b><span>chosen by someone with a long name</span></button></div></div>`),
+		shown("c-reviews", 640, `<div class="reviews">${review(false, "First bill page", chipOf("chip--flag", "Needs review"), `${FIRST}<div class="review-meta"><span class="review-files">3 files changed</span></div><div class="review-thumb"><div style="height: 100px; background: var(--surface)"></div></div>`, look("c-look", true))}${review(true, "Proration", told, FIRST, look("c-look-theirs") + note("Needs review by Finn"))}${review(true, "Trial length", chipOf("chip--quiet", "Approved"), `<div class="review-body"><p class="meta">What a review's body holds.</p></div>`, look("c-look-done") + note("Ship it."))}</div>`),
+		shown("c-reviews-narrow", 340, `<div class="reviews">${review(false, "A review with a title long enough to wrap", told, FIRST, look("c-look-narrow", true))}</div>`),
+		shown("c-session", 640, `<ul class="session"><li>read layers/billing/proration.ts</li><li>ran npm run test — 214 passed</li><li>a line so long that it has to go on to the next one, as the log of a run often does</li></ul>`),
+		shown("c-loop", 760, task(WHY_HEAD + WHY)),
+		shown("c-loop-closes", 760, task(closeHead("Done when") + DONE)),
+		shown("c-loop-review", 340, `<div class="rev-loop" style="display: block; border: 0; padding: 0">${closeHead("How this closes")}${DONE}</div>`),
+		shown("c-made", 640, `${inBlock(made("c-app", "Trial calculator", "App", "Seats and plan to a monthly price", "Open beside →", true))}${inBlock(made("c-app-bare", "An app", "App", "", "Open beside →", true))}${made("c-made-app", "Price calculator", "App", "Seats and plan to a monthly price", "Open beside →")}${made("c-made-doc", "Launch note", "Document", "What changes on Monday", "Open →")}`),
+		shown("c-made-narrow", 280, made("c-made-long", "A document with a very long title that has to wrap", "Document", "And a first line that is long as well, so the card grows downwards.", "Open →")),
+		pane("c-pane", 420, "Trial calculator", `<p class="app-pane-none">“Launch note” is a document, not an app.</p>`),
+		pane("c-pane-failed", 360, "An app with a title too long for the pane's head", `<div class="failed" role="alert"><span>This app did not load.<span class="failed-why">The server did not answer.</span></span><button type="button" class="tbox-more">Try again</button></div>`),
+	].join("")}</div>`;
+sections.push(["Content", content]);
+
 document.body.insertAdjacentHTML(
 	"afterbegin",
 	el("g-page", "", row("var(--sp-2)", looks) +

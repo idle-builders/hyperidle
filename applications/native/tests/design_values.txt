@@ -19,7 +19,6 @@ src/people.rs 6
 src/plugins.rs 9
 src/reader.rs 24
 src/reader/huddle.rs 1
-src/reader/rich.rs 5
 src/references.rs 4
 src/routines.rs 6
 src/settings.rs 1

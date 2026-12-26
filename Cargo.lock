@@ -1023,6 +1023,7 @@ dependencies = [
  "base64 0.22.1",
  "hyperidle-audio",
  "hyperidle-connect",
+ "hyperidle-domain",
  "hyperidle-login",
  "hyperidle-profile",
  "hyperidle-viewer",

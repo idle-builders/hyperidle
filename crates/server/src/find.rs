@@ -1,5 +1,5 @@
 use crate::{
-    AuthenticatedUser, Failure, Workspace, app_page,
+    AuthenticatedUser, Failure, Workspace,
     conversation_hits::{Mode, page},
     excerpt::{excerpt, trim},
 };
@@ -8,6 +8,7 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
 };
+use hyperidle_domain::app_page;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio_postgres::{Error, Transaction};
