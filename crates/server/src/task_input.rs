@@ -82,14 +82,7 @@ const EDIT_TASK: Rule = Object(
             ]),
             false,
         ),
-        Field(
-            "position",
-            Integer {
-                min: 0,
-                max: Some(i32::MAX as i64),
-            },
-            false,
-        ),
+        Field("position", Integer { min: 0, max: None }, false),
         Field("reasons", Array(&REASON, false), false),
         Field("paused", Nullable(&Enum(&["hold", "stopped"])), false),
         Field("dependencies", Nullable(&Array(&String, false)), false),

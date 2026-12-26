@@ -251,7 +251,9 @@ pub(crate) fn task(data: &Value, thread_id: &str) -> Option<Task> {
         state: state.into(),
         paused,
         need: nullable(data, "need")?,
-        review_message_id: nullable(data, "reviewMessageId")?,
+        review_message_id: (state == "review")
+            .then_some(nullable(data, "reviewMessageId")?)
+            .flatten(),
     })
 }
 

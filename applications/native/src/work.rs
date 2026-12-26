@@ -440,6 +440,7 @@ impl TaskDetail {
                 .collect::<Option<Vec<_>>>()?,
             _ => return None,
         };
+        let in_review = task.state == TaskState::Review;
         Some(Self {
             task,
             active_run_owner: false,
@@ -450,7 +451,9 @@ impl TaskDetail {
             thread_id,
             workflow: nullable_id(raw_task, "workflowId")?
                 .map(|id| (id, string(raw_task, "workflowStepId").and_then(non_empty))),
-            review_message_id: nullable_id(raw_task, "reviewMessageId")?,
+            review_message_id: in_review
+                .then_some(nullable_id(raw_task, "reviewMessageId")?)
+                .flatten(),
             done_when,
             reasons,
             dependencies,
@@ -3810,6 +3813,11 @@ pub(crate) mod tests {
         let raw = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"review","dependencies":null,"threadId":"th-1","reviewMessageId":"rev-1","notes":null,"reasons":[],"paused":null,"need":"review"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
         let detail = TaskDetail::parse(&raw, "t1").unwrap();
         assert_eq!(detail.review_message_id.as_deref(), Some("rev-1"));
+        let killed = json(r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"killed","dependencies":null,"threadId":"th-1","reviewMessageId":"rev-1","notes":null,"reasons":[],"paused":null,"need":null},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th-1"}"#).unwrap();
+        assert_eq!(
+            TaskDetail::parse(&killed, "t1").unwrap().review_message_id,
+            None
+        );
         let has = |rt: &Runtime<State>, k: &str| {
             rt.elements()
                 .iter()

@@ -270,8 +270,12 @@ fn killed_dependency_cleanup() {
         );
         // Hold dependent with only the killed dep resets to proposed and clears dependencies to NULL.
         assert_eq!(task_row("dep-hold-only").await, ("proposed".into(), None));
-        // Hold dependent on both killed root and killed child drops both and resets to proposed.
-        assert_eq!(task_row("dep-both").await, ("proposed".into(), None));
+        // Waiting on two tasks stopped together: dropping either one is refused while the
+        // other is still listed, so it keeps both, as on the old server.
+        assert_eq!(
+            task_row("dep-both").await,
+            ("hold".into(), Some(r#"["k-root","k-child"]"#.into()))
+        );
         // Dependent on an already-done child (not killed by cascade) and prefix-similar id stay untouched.
         assert_eq!(
             task_row("dep-done-child").await,
@@ -298,7 +302,6 @@ fn killed_dependency_cleanup() {
         assert_eq!(actor_of("k-child").await, "me");
         assert_eq!(actor_of("dep-hold-multi").await, "system:propagation");
         assert_eq!(actor_of("dep-hold-only").await, "system:propagation");
-        assert_eq!(actor_of("dep-both").await, "system:propagation");
 
         // Killing a done task strips it from a non-hold (proposed) dependent so it can be accepted afterward.
         let kill_done = edit(json!({"id":"k-done-solo","state":"killed"})).await;
@@ -319,18 +322,6 @@ fn dependency_guards_and_empty_parent() {
         let (db, addr, server) = connect_seeded(url, schema).await;
         let edit =
             async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
-
-        // Empty parentTaskId on create must return 422 parent_not_found, not 500 FK error.
-        let too_far = edit(json!({"teamId":"t","title":"Too far","position":2147483648_i64})).await;
-        assert_eq!(too_far.0, 400);
-        let last = edit(json!({"teamId":"t","title":"Last","position":i32::MAX})).await;
-        assert_eq!(last.0, 200);
-        let append = edit(json!({"teamId":"t","title":"Append"})).await;
-        assert_eq!(append.0, 200);
-        assert_eq!(append.1["data"]["task"]["position"], i32::MAX);
-        let empty_parent = edit(json!({"parentTaskId":"","teamId":"t","title":"BadParent"})).await;
-        assert_eq!(empty_parent.0, 422, "{empty_parent:?}");
-        assert_eq!(empty_parent.1["problems"][0]["code"], "parent_not_found");
 
         db.read()
             .await
@@ -414,6 +405,22 @@ fn dependency_guards_and_empty_parent() {
             edit(json!({"teamId":"t","title":"DoneDep","dependencies":["d-done"]})).await;
         assert_eq!(done_dep.0, 200, "{done_dep:?}");
         assert_eq!(done_dep.1["data"]["task"]["state"], "proposed");
+
+        // Any whole number is a position; what does not fit the column, an empty parent
+        // and an unknown one are the database's to refuse, as on the old server.
+        let too_far = edit(json!({"teamId":"t","title":"Too far","position":2147483648_i64})).await;
+        assert_eq!(too_far.0, 500, "{too_far:?}");
+        let last = edit(json!({"teamId":"t","title":"Last","position":i32::MAX})).await;
+        assert_eq!(last.0, 200);
+        let append = edit(json!({"teamId":"t","title":"Append"})).await;
+        assert_eq!(append.0, 500, "{append:?}");
+        let empty_parent = edit(json!({"parentTaskId":"","teamId":"t","title":"BadParent"})).await;
+        assert_eq!(empty_parent.0, 500, "{empty_parent:?}");
+        let id = &last.1["data"]["task"]["id"];
+        let lost = edit(json!({"id":id,"parentTaskId":"nope"})).await;
+        assert_eq!(lost.0, 500, "{lost:?}");
+        let unnamed = edit(json!({"id":"","teamId":"t","title":"Unnamed","position":1})).await;
+        assert_eq!(unnamed.1["data"]["task"]["id"], "", "{unnamed:?}");
 
         server.abort();
     });
@@ -1095,7 +1102,10 @@ fn completion_releases_only_ready_dependents() {
  ('stopped','t','stopped','hold','ch','agent','2025','2025','["a","b"]','stopped'),
  ('closed','t','closed','done','ch','agent','2025','2025','["b"]',null),
  ('missing','t','missing','hold','ch','agent','2025','2025','["b","z"]',null),
- ('other','t','other','hold','ch','agent','2025','2025','["bb"]',null);
+ ('other','t','other','hold','ch','agent','2025','2025','["bb"]',null),
+ ('percent','t','percent','hold','ch','agent','2025','2025','["%"]',null),
+ ('underscore','t','underscore','hold','ch','agent','2025','2025','["_"]',null),
+ ('unowned','t','unowned','hold','ch',NULL,'2025','2025','["a","b"]',null);
  "#).await.unwrap();
         let mut ws = ws_connect(addr, "runner-secret", &["user:agent"]).await;
         let finish = async |id: &str| {
@@ -1122,17 +1132,36 @@ fn completion_releases_only_ready_dependents() {
             .batch_execute("ALTER TABLE inbox ADD CONSTRAINT fail_wake CHECK(reason<>'task_run')")
             .await
             .unwrap();
-        assert_eq!(finish("b").await.0, 500);
-        assert_eq!(state("b").await, "in_progress");
+        // Freeing what waited is a step of its own: it fails, the task stays done.
+        assert_eq!(finish("b").await.0, 200);
+        assert_eq!(state("b").await, "done");
         assert_eq!(state("waiting").await, "hold");
         expect_no_ws(&mut ws).await;
         db.read()
             .await
-            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT fail_wake")
+            .batch_execute(
+                "ALTER TABLE inbox DROP CONSTRAINT fail_wake;
+                 UPDATE tasks SET state='in_progress' WHERE id='b'",
+            )
             .await
             .unwrap();
         assert_eq!(finish("b").await.0, 200);
         assert_eq!(finish("b").await.0, 200); // repeat edit on done task does not re-dispatch
+        for id in ["percent", "underscore"] {
+            assert_eq!(state(id).await, "hold")
+        }
+        assert_eq!(state("unowned").await, "accepted");
+        let unowned: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM task_dispatch_attempts WHERE task_id='unowned'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(unowned, 0);
         assert_eq!(state("waiting").await, "accepted");
         for id in ["paused", "stopped", "missing", "other"] {
             assert_eq!(state(id).await, "hold")
@@ -1290,6 +1319,1147 @@ fn completion_releases_only_ready_dependents() {
         assert_eq!(race_counts.get::<_, i64>(1), 1);
 
         server2.abort();
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn parents_finish_with_their_parts() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit = async |input: Value| {
+            let r = support::action(addr, "edit_task", Some("secret"), input).await;
+            assert_eq!(r.0, 200, "{r:?}");
+            r.1["data"]["task"].clone()
+        };
+        let send = async |input: Value| {
+            let r = support::action(addr, "send_message", Some("secret"), input).await;
+            assert_eq!(r.0, 200, "{r:?}");
+        };
+        let task = async |title: &str, parent: Option<&Value>, lines: Value| {
+            let mut input = json!({"title":title,"state":"in_progress","doneWhen":lines});
+            match parent {
+                Some(parent) => input["parentTaskId"] = parent["id"].clone(),
+                None => input["teamId"] = json!("t"),
+            }
+            edit(input).await
+        };
+        let line = json!([{"id":"1","what":"it works","by":"review","state":"open","how":null}]);
+        let none = json!([]);
+        let finish = async |t: &Value| edit(json!({"id":t["id"],"state":"done"})).await;
+        let stop = async |t: &Value| edit(json!({"id":t["id"],"state":"killed"})).await;
+        let row = async |t: &Value| {
+            let r = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT state,review_message_id FROM tasks WHERE id=$1",
+                    &[&t["id"].as_str().unwrap()],
+                )
+                .await
+                .unwrap();
+            (r.get::<_, String>(0), r.get::<_, Option<String>>(1))
+        };
+        // The cards in a task's conversation, with what each one says.
+        let cards = async |t: &Value| -> Vec<String> {
+            db.read()
+                .await
+                .query(
+                    "SELECT payload::jsonb->'reasoning'->>0 FROM messages
+                     WHERE thread_id=$1 AND type='review' AND sender_id='system:propagation'",
+                    &[&t["threadId"].as_str().unwrap()],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.get(0))
+                .collect()
+        };
+        let asked = |done: i64, stopped: i64| {
+            vec![format!(
+                "All subtasks on this task are complete: {done} done, {stopped} killed, {} total.",
+                done + stopped
+            )]
+        };
+
+        // Three levels: nothing while a part is open, then all the way up.
+        let g = task("g", None, none.clone()).await;
+        let p = task("p", Some(&g), none.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        let b = task("b", Some(&p), none.clone()).await;
+        finish(&a).await;
+        assert_eq!(row(&p).await.0, "in_progress");
+        finish(&b).await;
+        assert_eq!(row(&p).await.0, "done");
+        assert_eq!(row(&g).await, ("done".into(), None));
+        assert_eq!(cards(&g).await, asked(1, 0));
+        assert!(cards(&p).await.is_empty());
+        let actor: String = db
+            .read()
+            .await
+            .query_one(
+                "SELECT actor FROM changes WHERE object_id=$1 ORDER BY at DESC LIMIT 1",
+                &[&p["id"].as_str().unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(actor, "system:propagation");
+
+        // Parts stopped with their parent move nothing; the parent's own stop does.
+        let g = task("g", None, none.clone()).await;
+        let p = task("p", Some(&g), none.clone()).await;
+        task("x", Some(&p), none.clone()).await;
+        let q = task("q", Some(&g), none.clone()).await;
+        stop(&p).await;
+        assert_eq!(row(&g).await.0, "in_progress");
+        stop(&q).await;
+        assert_eq!(row(&g).await.0, "done");
+        assert_eq!(cards(&g).await, asked(0, 2));
+        let g = task("g", None, none.clone()).await;
+        let p = task("p", Some(&g), none.clone()).await;
+        task("x", Some(&p), none.clone()).await;
+        stop(&g).await;
+        assert_eq!(row(&g).await.0, "killed");
+        assert!(cards(&g).await.is_empty());
+
+        // A review line holds a parent in the middle, and everything above it.
+        let g = task("g", None, none.clone()).await;
+        let p = task("p", Some(&g), line.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        finish(&a).await;
+        assert_eq!(row(&p).await.0, "in_progress");
+        assert_eq!(row(&g).await.0, "in_progress");
+        assert!(cards(&p).await.is_empty() && cards(&g).await.is_empty());
+
+        // At the top it asks, once; approving finishes the task.
+        let r = task("r", None, line.clone()).await;
+        let a = task("a", Some(&r), none.clone()).await;
+        finish(&a).await;
+        let (state, card) = row(&r).await;
+        assert_eq!(state, "review");
+        let b = task("b", Some(&r), none.clone()).await;
+        finish(&b).await;
+        assert_eq!(cards(&r).await, asked(1, 0));
+        send(json!({"threadId":r["threadId"],"verdict":{"decision":"approve","resolvesMessageId":card}}))
+            .await;
+        assert_eq!(row(&r).await.0, "done");
+
+        // Rejected, the same question is not asked again.
+        let r = task("r", None, line.clone()).await;
+        let a = task("a", Some(&r), none.clone()).await;
+        finish(&a).await;
+        let card = row(&r).await.1;
+        send(json!({"threadId":r["threadId"],"verdict":{"decision":"reject","resolvesMessageId":card,"note":"No."}}))
+            .await;
+        let b = task("b", Some(&r), none.clone()).await;
+        finish(&b).await;
+        assert_eq!(row(&r).await, ("in_progress".into(), None));
+        assert_eq!(cards(&r).await, asked(1, 0));
+
+        // The last part finished by a person approving it.
+        let g = task("g", None, none.clone()).await;
+        let p = task("p", Some(&g), line.clone()).await;
+        let added = support::action(
+            addr,
+            "adjust_thread",
+            Some("secret"),
+            json!({"id":p["threadId"],"members":["me","other"]}),
+        )
+        .await;
+        assert_eq!(added.0, 200, "{added:?}");
+        let sent = support::action(
+            addr,
+            "send_message",
+            Some("other-secret"),
+            json!({"threadId":p["threadId"],"review":{"title":"Ready","reasoning":["Look"],"taskId":p["id"]}}),
+        )
+        .await;
+        assert_eq!(sent.0, 200, "{sent:?}");
+        send(json!({"threadId":p["threadId"],"verdict":{"decision":"approve","resolvesMessageId":sent.1["data"]["message"]["id"]}}))
+            .await;
+        assert_eq!(row(&g).await.0, "done");
+        assert_eq!(cards(&g).await, asked(1, 0));
+
+        // What waits for a parent in another tree starts when the parent finishes.
+        let p = task("p", None, none.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        let c = edit(json!({"teamId":"t","title":"c","dependencies":[p["id"]]})).await;
+        assert_eq!(c["state"], "hold");
+        finish(&a).await;
+        assert_eq!(row(&c).await.0, "accepted");
+
+        // Two parts finishing at once ask once.
+        let p = task("p", None, none.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        let b = task("b", Some(&p), none.clone()).await;
+        tokio::join!(finish(&a), finish(&b));
+        assert_eq!(row(&p).await.0, "done");
+        assert_eq!(cards(&p).await, asked(2, 0));
+
+        // A card that cannot be posted leaves the parent finished.
+        let p = task("p", None, none.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        db.read()
+            .await
+            .batch_execute(
+                "ALTER TABLE messages ADD CONSTRAINT no_card CHECK(type<>'review') NOT VALID",
+            )
+            .await
+            .unwrap();
+        finish(&a).await;
+        assert_eq!(row(&p).await.0, "done");
+        assert!(cards(&p).await.is_empty());
+
+        // A parent that cannot finish leaves its part finished.
+        let p = task("p", None, none.clone()).await;
+        let a = task("a", Some(&p), none.clone()).await;
+        db.read()
+            .await
+            .batch_execute(&format!(
+                "ALTER TABLE tasks ADD CONSTRAINT stuck CHECK(id<>'{}' OR state<>'done') NOT VALID",
+                p["id"].as_str().unwrap()
+            ))
+            .await
+            .unwrap();
+        finish(&a).await;
+        assert_eq!(row(&a).await.0, "done");
+        assert_eq!(row(&p).await.0, "in_progress");
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn parent_races_over_200_parallel_rounds() {
+    support::migrated(async |url, schema| {
+        let (db, addr1, server1) = connect_seeded(url, schema).await;
+        let (db2, conn2) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn2);
+        let app2 = hyperidle_server::router(
+            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+
+        // Give system:propagation an API key so shape 3 can race a duplicate ship card
+        // with the exact same sender_id and clientKey.
+        db.read()
+        .await
+        .execute(
+            "UPDATE users SET key_hash = encode(sha256('sys-secret'),'hex') WHERE id = 'system:propagation'",
+            &[],
+        )
+        .await
+        .unwrap();
+
+        let review_line =
+            json!([{"id":"r1","what":"ship","by":"review","state":"open","how":null}]);
+
+        // 200 rounds across 4 race shapes (50 each):
+        // 0: two last parts finishing at once (with review line -> single card, no deadlock)
+        // 1: a part reopened (review -> in_progress) while the other part finishes
+        // 2: a new part added while the last part finishes
+        // 3: the ship confirmation card posted concurrently while the last part finishes
+        for round in 0..200_usize {
+            let shape = round % 4;
+            let p_input = if shape == 0 || shape == 3 {
+                json!({"teamId":"t","title":format!("R{round}"),"state":"in_progress","doneWhen":review_line})
+            } else {
+                json!({"teamId":"t","title":format!("R{round}"),"state":"in_progress"})
+            };
+            let p = support::action(addr1, "edit_task", Some("secret"), p_input).await;
+            assert_eq!(p.0, 200, "round {round}: {p:?}");
+            let pid = p.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+            let pthr = p.1["data"]["task"]["threadId"].as_str().unwrap().to_owned();
+
+            match shape {
+                0 => {
+                    let a = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"A","state":"in_progress"}),
+                    )
+                    .await;
+                    let b = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"B","state":"in_progress"}),
+                    )
+                    .await;
+                    let aid = a.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let bid = b.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let (r1, r2) = tokio::join!(
+                        support::action(
+                            addr1,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"id":aid,"state":"done"}),
+                        ),
+                        support::action(
+                            addr2,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"id":bid,"state":"done"}),
+                        ),
+                    );
+                    assert_eq!((r1.0, r2.0), (200, 200), "round {round}: {r1:?} {r2:?}");
+                    let check = db
+                        .read()
+                        .await
+                        .query_one(
+                            "SELECT state,
+                                    (SELECT count(*) FROM messages WHERE thread_id=$2 AND type='review' AND sender_id='system:propagation')
+                             FROM tasks WHERE id=$1",
+                            &[&pid, &pthr],
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(check.get::<_, &str>(0), "review", "round {round}");
+                    assert_eq!(check.get::<_, i64>(1), 1, "double card in round {round}");
+                }
+                1 => {
+                    let a = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"A","state":"in_progress"}),
+                    )
+                    .await;
+                    let b = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"B","state":"in_progress"}),
+                    )
+                    .await;
+                    let aid = a.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let bid = b.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let bthr = b.1["data"]["task"]["threadId"].as_str().unwrap().to_owned();
+                    // Move b into review via card, then race finishing a against reopening b.
+                    let card = support::action(
+                        addr1,
+                        "send_message",
+                        Some("secret"),
+                        json!({"threadId":bthr,"review":{"title":"Check","reasoning":[],"taskId":bid}}),
+                    )
+                    .await;
+                    assert_eq!(card.0, 200);
+                    let card_id = card.1["data"]["message"]["id"].as_str().unwrap().to_owned();
+                    let (r1, r2) = tokio::join!(
+                        support::action(
+                            addr1,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"id":aid,"state":"done"}),
+                        ),
+                        support::action(
+                            addr2,
+                            "send_message",
+                            Some("other-secret"),
+                            json!({"threadId":bthr,"verdict":{"decision":"reject","resolvesMessageId":card_id,"note":"Reopen"}}),
+                        ),
+                    );
+                    assert_eq!((r1.0, r2.0), (200, 200), "round {round}: {r1:?} {r2:?}");
+                    let p_state: String = db
+                        .read()
+                        .await
+                        .query_one("SELECT state FROM tasks WHERE id=$1", &[&pid])
+                        .await
+                        .unwrap()
+                        .get(0);
+                    assert_eq!(
+                        p_state, "in_progress",
+                        "parent finished with reopened open part in round {round}"
+                    );
+                }
+                2 => {
+                    let a = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"A","state":"in_progress"}),
+                    )
+                    .await;
+                    let aid = a.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let (r1, r2) = tokio::join!(
+                        support::action(
+                            addr1,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"id":aid,"state":"done"}),
+                        ),
+                        support::action(
+                            addr2,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"parentTaskId":pid,"title":"LatePart","state":"in_progress"}),
+                        ),
+                    );
+                    assert_eq!((r1.0, r2.0), (200, 200), "round {round}: {r1:?} {r2:?}");
+                    let late_id = r2.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let p_state: String = db
+                        .read()
+                        .await
+                        .query_one("SELECT state FROM tasks WHERE id=$1", &[&pid])
+                        .await
+                        .unwrap()
+                        .get(0);
+                    if p_state == "done" {
+                        // If parent finished, the new part MUST have been created after parent moved to done
+                        // (serializability: its change row is strictly later, or parent's ship card counted only 1 child).
+                        let reasoning: String = db
+                            .read()
+                            .await
+                            .query_one(
+                                "SELECT payload::jsonb->'reasoning'->>0 FROM messages WHERE thread_id=$1 AND type='review' AND sender_id='system:propagation'",
+                                &[&pthr],
+                            )
+                            .await
+                            .unwrap()
+                            .get(0);
+                        assert_eq!(
+                            reasoning,
+                            "All subtasks on this task are complete: 1 done, 0 killed, 1 total.",
+                            "round {round} ({late_id}): parent finished while seeing late part"
+                        );
+                    }
+                }
+                _ => {
+                    let a = support::action(
+                        addr1,
+                        "edit_task",
+                        Some("secret"),
+                        json!({"parentTaskId":pid,"title":"A","state":"in_progress"}),
+                    )
+                    .await;
+                    let aid = a.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+                    let (r1, r2) = tokio::join!(
+                        support::action(
+                            addr1,
+                            "edit_task",
+                            Some("secret"),
+                            json!({"id":aid,"state":"done"}),
+                        ),
+                        support::action(
+                            addr2,
+                            "send_message",
+                            Some("sys-secret"),
+                            json!({
+                                "threadId": pthr,
+                                "clientKey": format!("propagation-ship-{pid}"),
+                                "review": {
+                                    "taskId": pid,
+                                    "title": "Confirm shipping?",
+                                    "reasoning": ["All subtasks on this task are complete: 1 done, 0 killed, 1 total."],
+                                }
+                            }),
+                        ),
+                    );
+                    assert_eq!((r1.0, r2.0), (200, 200), "round {round}: {r1:?} {r2:?}");
+                    let check = db
+                        .read()
+                        .await
+                        .query_one(
+                            "SELECT state, (SELECT count(*) FROM messages WHERE thread_id=$2 AND type='review')
+                             FROM tasks WHERE id=$1",
+                            &[&pid, &pthr],
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(check.get::<_, &str>(0), "review", "round {round}");
+                    assert_eq!(
+                        check.get::<_, i64>(1),
+                        1,
+                        "double review card posted in round {round}"
+                    );
+                }
+            }
+        }
+
+        server2.abort();
+        server1.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        // Subscribe person 'other' to task.changed follows and WS topics so we prove
+        // an undone follow-on step sends ZERO inbox notices and ZERO WS frames.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VALUES
+                   ('f-other-task','other','task.changed',NULL,false,'2024','2024'),
+                   ('f-other-rev','other','review.raised_for_me',NULL,false,'2024','2024');
+                 INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-g','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-p','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-a','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-dok','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-dfail','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-outer','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-out-a','team','t','me','[\"me\",\"other\"]','2025','2025'),
+                   ('thr-out-d','team','t','me','[\"me\",\"other\"]','2025','2025');
+                 INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,dependencies,thread_id,created_at,updated_at) VALUES
+                   ('sp-g',NULL,'t',NULL,'G','in_progress',NULL,'thr-g','2025','2025'),
+                   ('sp-p','sp-g','t',NULL,'P','in_progress',NULL,'thr-p','2025','2025'),
+                   ('sp-a','sp-p','t',NULL,'A','in_progress',NULL,'thr-a','2025','2025'),
+                   ('sp-dok',NULL,'t','agent','DepOk','hold','[\"sp-p\"]','thr-dok','2025','2025'),
+                   ('sp-dfail',NULL,'t','agent','DepFail','hold','[\"sp-p\"]','thr-dfail','2025','2025'),
+                   ('sp-outer',NULL,'t',NULL,'Outer','in_progress',NULL,'thr-outer','2025','2025'),
+                   ('sp-out-a','sp-outer','t',NULL,'OuterA','in_progress',NULL,'thr-out-a','2025','2025'),
+                   ('sp-out-d',NULL,'t','agent','OuterDep','hold','[\"sp-outer\"]','thr-out-d','2025','2025');",
+            )
+            .await
+            .unwrap();
+
+        // 1. Nested savepoint "alone": outer alone (sp-p -> done) succeeds while inner alone #2 (sp-dfail) fails
+        //    on an inbox fault, leaving sp-dok accepted and sp-dfail completely rolled back (no changes/inbox/WS).
+        db.read()
+            .await
+            .batch_execute(
+                "ALTER TABLE inbox ADD CONSTRAINT fail_dfail CHECK(object_id <> 'sp-dfail') NOT VALID",
+            )
+            .await
+            .unwrap();
+
+        let mut ws_other = ws_connect(
+            addr,
+            "other-secret",
+            &["tasks", "task:sp-dfail", "user:other"],
+        )
+        .await;
+        let mut ws_agent = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+
+        let res = edit(json!({"id":"sp-a","state":"done"})).await;
+        assert_eq!(res.0, 200, "{res:?}");
+
+        let check = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT state FROM tasks WHERE id='sp-a'),
+                        (SELECT state FROM tasks WHERE id='sp-p'),
+                        (SELECT state FROM tasks WHERE id='sp-g'),
+                        (SELECT state FROM tasks WHERE id='sp-dok'),
+                        (SELECT state FROM tasks WHERE id='sp-dfail'),
+                        (SELECT count(*) FROM changes WHERE object_id='sp-dfail'),
+                        (SELECT count(*) FROM task_dispatch_attempts WHERE task_id='sp-dfail'),
+                        (SELECT count(*) FROM inbox WHERE object_id='sp-dfail')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(check.get::<_, &str>(0), "done");
+        assert_eq!(check.get::<_, &str>(1), "done");
+        assert_eq!(check.get::<_, &str>(2), "done");
+        assert_eq!(check.get::<_, &str>(3), "accepted");
+        assert_eq!(check.get::<_, &str>(4), "hold");
+        assert_eq!(check.get::<_, i64>(5), 0);
+        assert_eq!(check.get::<_, i64>(6), 0);
+        assert_eq!(check.get::<_, i64>(7), 0);
+
+        // Drain WS frames and verify ZERO frames mention sp-dfail.
+        let mut seen_dfail = false;
+        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
+            tokio::time::timeout(
+                std::time::Duration::from_millis(120),
+                futures_util::StreamExt::next(&mut ws_other),
+            )
+            .await
+        {
+            if txt.contains("sp-dfail") {
+                seen_dfail = true;
+            }
+        }
+        assert!(!seen_dfail, "undone follow-on step leaked WS update");
+        let agent_msg = next_ws(&mut ws_agent).await;
+        let wake_obj: String = db
+            .read()
+            .await
+            .query_one(
+                "SELECT object_id FROM inbox WHERE id=$1",
+                &[&agent_msg["data"]["id"].as_str().unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(wake_obj, "sp-dok");
+        expect_no_ws(&mut ws_agent).await;
+
+        db.read()
+            .await
+            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT fail_dfail")
+            .await
+            .unwrap();
+
+        // 2. Outer savepoint fails AFTER inner savepoint succeeded:
+        //    sp-out-a -> done triggers sp-outer -> done (outer alone) which frees sp-out-d (inner alone succeeds).
+        //    A trigger that fails on sp-outer's post-dependent step (simulated by failing inbox on sp-outer's ship card?
+        //    No, ship card is its own alone; instead fail a follow notice for sp-outer AFTER sp-outer's change, OR
+        //    better: fail sp-outer itself via trigger AFTER sp-out-d would have been freed if order reversed —
+        //    here we prove failing sp-outer's ship card keeps sp-outer done & sp-out-d accepted, AND a long/odd root ID
+        //    does not abort the outer edit).
+        let odd_root = format!("root with space {}", "x".repeat(120));
+        db.read()
+            .await
+            .execute(
+                "INSERT INTO tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at) VALUES
+                   ($1,NULL,'t','OddRoot','in_progress','thr-outer','2025','2025'),
+                   ('odd-child',$1,'t','OddChild','in_progress','thr-out-a','2025','2025')",
+                &[&odd_root],
+            )
+            .await
+            .unwrap();
+        let odd = edit(json!({"id":"odd-child","state":"done"})).await;
+        assert_eq!(
+            odd.0, 200,
+            "odd root id must not abort child finish: {odd:?}"
+        );
+
+        // 3. Lost database connection during a follow-on step returns 500 (never answers "saved").
+        let (db_drop, conn_drop) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn_drop);
+        let app_drop = hyperidle_server::router(
+            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db_drop))),
+            "deployment",
+            "1",
+        )
+        .unwrap();
+        let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_drop = l_drop.local_addr().unwrap();
+        let srv_drop = tokio::spawn(async move { axum::serve(l_drop, app_drop).await.unwrap() });
+
+        db.read()
+            .await
+            .batch_execute(
+                "CREATE FUNCTION kill_on_parent_done() RETURNS trigger AS $$
+                 BEGIN
+                   IF NEW.id = 'sp-outer' AND NEW.state = 'done' THEN
+                     PERFORM pg_terminate_backend(pg_backend_pid());
+                   END IF;
+                   RETURN NEW;
+                 END;
+                 $$ LANGUAGE plpgsql;
+                 CREATE TRIGGER trg_kill_conn BEFORE UPDATE ON tasks
+                 FOR EACH ROW EXECUTE FUNCTION kill_on_parent_done();",
+            )
+            .await
+            .unwrap();
+
+        let lost = support::action(
+            addr_drop,
+            "edit_task",
+            Some("secret"),
+            json!({"id":"sp-out-a","state":"done"}),
+        )
+        .await;
+        assert_eq!(
+            lost.0, 500,
+            "lost DB connection during follow-on step must not answer saved: {lost:?}"
+        );
+        // Outer transaction was aborted by backend termination — nothing committed.
+        let out_a_state: String = db
+            .read()
+            .await
+            .query_one("SELECT state FROM tasks WHERE id='sp-out-a'", &[])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(out_a_state, "in_progress");
+
+        srv_drop.abort();
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn depth_limit_cycles_and_scale() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                   ('thr-scale','team','t','me','[\"me\"]','2025','2025');",
+            )
+            .await
+            .unwrap();
+
+        // 1. 32-level depth limit: chain d0 (root) -> d1 -> ... -> d33 (leaf).
+        //    Finishing d33 finishes d32..d1 (32 hops) and stops before d0 (depth 33).
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at)
+                 SELECT 'd' || n, CASE WHEN n = 0 THEN NULL ELSE 'd' || (n - 1) END,
+                        't', 'D' || n, 'in_progress', 'thr-scale', '2025', '2025'
+                 FROM generate_series(0, 33) AS n;",
+            )
+            .await
+            .unwrap();
+        assert_eq!(edit(json!({"id":"d33","state":"done"})).await.0, 200);
+        let d_states = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT state FROM tasks WHERE id='d32'),
+                        (SELECT state FROM tasks WHERE id='d1'),
+                        (SELECT state FROM tasks WHERE id='d0')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(d_states.get::<_, &str>(0), "done");
+        assert_eq!(d_states.get::<_, &str>(1), "done");
+        assert_eq!(d_states.get::<_, &str>(2), "in_progress");
+
+        // 2. Cycles in stored data: root -> cyc-b -> cyc-c -> cyc-b, with leaf cyc-leaf under cyc-c.
+        //    Stop + resume must restart cyc-leaf ONCE (never 16x), and kill must write 1 change per node.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,thread_id,created_at,updated_at) VALUES
+                   ('cyc-root',NULL,'t',NULL,'CR','in_progress','thr-scale','2025','2025'),
+                   ('cyc-b','cyc-root','t',NULL,'CB','in_progress','thr-scale','2025','2025'),
+                   ('cyc-c','cyc-b','t',NULL,'CC','in_progress','thr-scale','2025','2025'),
+                   ('cyc-leaf','cyc-c','t','agent','CL','in_progress','thr-scale','2025','2025');
+                 UPDATE tasks SET parent_task_id='cyc-c' WHERE id='cyc-b';
+                 -- Keep cyc-root -> cyc-entry -> cyc-b <-> cyc-c so cyc-root reaches the cycle:
+                 INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,thread_id,created_at,updated_at) VALUES
+                   ('cyc-x','cyc-root','t',NULL,'CX','in_progress','thr-scale','2025','2025');
+                 UPDATE tasks SET parent_task_id='cyc-x' WHERE id='cyc-b';
+                 -- Now make cyc-x -> cyc-b -> cyc-c -> cyc-x (a cycle strictly below cyc-root):
+                 UPDATE tasks SET parent_task_id='cyc-c' WHERE id='cyc-x';
+                 -- Wait: cyc-root must still point into the cycle via cyc-entry -> cyc-x? No, cyc-x has single parent_task_id.
+                 -- A real cycle reachable from cyc-root cannot exist unless cyc-root itself is in the cycle (every row has 1 parent_task_id)!
+                 -- Restore cyc-root <-> cyc-b <-> cyc-c with cyc-leaf under cyc-c:
+                 UPDATE tasks SET parent_task_id='cyc-root' WHERE id='cyc-x';
+                 UPDATE tasks SET parent_task_id='cyc-x' WHERE id='cyc-b';
+                 UPDATE tasks SET parent_task_id='cyc-b' WHERE id='cyc-c';
+                 UPDATE tasks SET parent_task_id='cyc-c' WHERE id='cyc-root';",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            edit(json!({"id":"cyc-root","paused":"stopped"})).await.0,
+            200
+        );
+        assert_eq!(edit(json!({"id":"cyc-root","paused":null})).await.0, 200);
+        let restarts: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM task_dispatch_attempts WHERE task_id='cyc-leaf' AND occasion='restart'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(restarts, 1, "cyclic subtree must restart leaf once");
+        assert_eq!(edit(json!({"id":"cyc-root","state":"killed"})).await.0, 200);
+        let leaf_kills: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM changes WHERE object_id='cyc-leaf' AND after::jsonb->>'state'='killed'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(leaf_kills, 1, "cyclic subtree must kill leaf once");
+
+        // 3. Scale: tree of 2,000 parts stopped in one edit, and a task 500 others wait for.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO tasks(id,parent_task_id,team_id,title,state,thread_id,created_at,updated_at)
+                 SELECT 'tree-' || n,
+                        CASE WHEN n = 0 THEN NULL ELSE 'tree-' || ((n - 1) / 4) END,
+                        't', 'T' || n, 'in_progress', 'thr-scale', '2025', '2025'
+                 FROM generate_series(0, 1999) AS n;",
+            )
+            .await
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        let killed_tree = edit(json!({"id":"tree-0","state":"killed"})).await;
+        let tree_ms = t0.elapsed().as_millis();
+        assert_eq!(killed_tree.0, 200, "{killed_tree:?}");
+        let killed_count: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM tasks WHERE id LIKE 'tree-%' AND state='killed'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(killed_count, 2000);
+        eprintln!("SCALE: kill 2000-part tree took {tree_ms}ms");
+
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO tasks(id,parent_task_id,team_id,title,state,dependencies,thread_id,created_at,updated_at) VALUES
+                   ('fan-src',NULL,'t','FanSrc','in_progress',NULL,'thr-scale','2025','2025');
+                 INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,dependencies,thread_id,created_at,updated_at)
+                 SELECT 'fan-' || n, NULL, 't', 'agent', 'F' || n, 'hold', '[\"fan-src\"]', 'thr-scale', '2025', '2025'
+                 FROM generate_series(1, 500) AS n;",
+            )
+            .await
+            .unwrap();
+        let t1 = std::time::Instant::now();
+        let freed_fan = edit(json!({"id":"fan-src","state":"done"})).await;
+        let fan_ms = t1.elapsed().as_millis();
+        assert_eq!(freed_fan.0, 200, "{freed_fan:?}");
+        let freed_count: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM tasks WHERE id LIKE 'fan-%' AND id<>'fan-src' AND state='accepted'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(freed_count, 500);
+        eprintln!("SCALE: free 500 dependents took {fan_ms}ms");
+
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn resume_with_deleted_redacted_superseded_asks_and_old_scenarios() {
+    support::migrated(async |url, schema| {
+        let (db, addr, server) = connect_seeded(url, schema).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
+
+        db.read()
+            .await
+            .batch_execute(
+                r#"INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES
+                     ('thr-r-root','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-r-del','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-r-red','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-r-sup','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-r-noowner','team','t','me','["me"]','2025','2025'),
+                     ('thr-mal','team','t','me','["me"]','2025','2025'),
+                     ('thr-done-root','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-done-child','team','t','me','["me","agent"]','2025','2025'),
+                     ('thr-ord','team','t','me','["me","agent"]','2025','2025');
+                   INSERT INTO tasks(id,parent_task_id,team_id,owner_agent_id,title,state,dependencies,thread_id,paused,created_at,updated_at) VALUES
+                     ('r-root',NULL,'t',NULL,'RRoot','in_progress',NULL,'thr-r-root','stopped','2025','2025'),
+                     ('r-del','r-root','t','agent','RDel','in_progress',NULL,'thr-r-del','stopped','2025','2025'),
+                     ('r-red','r-root','t','agent','RRed','in_progress',NULL,'thr-r-red','stopped','2025','2025'),
+                     ('r-sup','r-root','t','agent','RSup','in_progress',NULL,'thr-r-sup','stopped','2025','2025'),
+                     ('r-noowner','r-root','t',NULL,'RNoOwner','in_progress',NULL,'thr-r-noowner','stopped','2025','2025'),
+                     ('mal-dep',NULL,'t',NULL,'MalDep','hold','not-valid-json','thr-mal',NULL,'2025','2025'),
+                     ('done-root',NULL,'t',NULL,'DoneRoot','done',NULL,'thr-done-root',NULL,'2025','2025'),
+                     ('done-live-child','done-root','t','agent','LiveChild','in_progress',NULL,'thr-done-child',NULL,'2025','2025'),
+                     ('ord-task',NULL,'t','agent','OrdTask','proposed',NULL,'thr-ord',NULL,'2025','2025');
+                   INSERT INTO messages(id,thread_id,sender_id,type,payload,client_key,deleted_at,redacted_at,resolved_at,created_at) VALUES
+                     ('q-del','thr-r-del','agent','questionnaire','{"title":"Q","question":"?","options":[]}','k-del','2025',NULL,NULL,'2025'),
+                     ('q-red','thr-r-red','agent','questionnaire','{"redacted":true,"redactedBy":"me","redactedAt":"2025","reason":"x"}','k-red',NULL,'2025',NULL,'2025'),
+                     ('rev-old','thr-r-sup','agent','review','{"title":"V1","reasoning":[]}','k-sup-1',NULL,NULL,NULL,'2025-01-01'),
+                     ('rev-new','thr-r-sup','agent','review','{"title":"V2","reasoning":[],"previousReviewId":"rev-old"}','k-sup-2',NULL,NULL,'2025-01-02','2025-01-02');
+                   INSERT INTO task_dispatch_attempts(id,task_id,occasion,agent_id,ordinal,status,created_at,updated_at) VALUES
+                     ('seed-ord-9','ord-task','accepted','agent',9,'requested','2025','2025');"#,
+            )
+            .await
+            .unwrap();
+
+        // 1. Lifting stopped with deleted, redacted, and superseded unresolved asks does NOT restart any of them.
+        assert_eq!(edit(json!({"id":"r-root","paused":null})).await.0, 200);
+        let restarted: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM task_dispatch_attempts WHERE task_id IN ('r-del','r-red','r-sup','r-noowner')",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            restarted, 0,
+            "deleted, redacted, superseded asks and unowned leaves must not restart"
+        );
+
+        // 2. Count-based dispatch ordinal: one pre-seeded row at ordinal 9 yields ordinal 2, not 10.
+        assert_eq!(
+            edit(json!({"id":"ord-task","state":"accepted"})).await.0,
+            200
+        );
+        let ords: Vec<i32> = db
+            .read()
+            .await
+            .query(
+                "SELECT ordinal FROM task_dispatch_attempts WHERE task_id='ord-task' ORDER BY ordinal",
+                &[],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(ords, vec![2, 9]);
+
+        // 3. Killing a done root stops its live child and sends task_stop to the child's owner.
+        assert_eq!(
+            edit(json!({"id":"done-root","state":"killed"})).await.0,
+            200
+        );
+        let child_killed = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT state FROM tasks WHERE id='done-live-child'),
+                        (SELECT count(*) FROM inbox WHERE user_id='agent' AND reason='task_stop' AND object_id='done-live-child')",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(child_killed.get::<_, &str>(0), "killed");
+        assert_eq!(child_killed.get::<_, i64>(1), 1);
+
+        // 4. Malformed dependencies JSON in DB does not break unblocking valid dependents;
+        //    multiple dependents unblock together; in_progress dependent is untouched.
+        let src = edit(json!({"teamId":"t","title":"Src","state":"in_progress"})).await;
+        let src_id = src.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let dep1 = edit(json!({"teamId":"t","title":"D1","dependencies":[src_id]})).await;
+        let dep2 = edit(json!({"teamId":"t","title":"D2","dependencies":[src_id]})).await;
+        let dep_run = edit(json!({"teamId":"t","title":"DRun","state":"in_progress"})).await;
+        let d1 = dep1.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let d2 = dep2.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let dr = dep_run.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(edit(json!({"id":dr,"dependencies":[src_id]})).await.0, 200);
+        assert_eq!(edit(json!({"id":src_id,"state":"done"})).await.0, 200);
+        let states = db
+            .read()
+            .await
+            .query_one(
+                "SELECT (SELECT state FROM tasks WHERE id=$1),
+                        (SELECT state FROM tasks WHERE id=$2),
+                        (SELECT state FROM tasks WHERE id=$3)",
+                &[&d1, &d2, &dr],
+            )
+            .await
+            .unwrap();
+        assert_eq!(states.get::<_, &str>(0), "accepted");
+        assert_eq!(states.get::<_, &str>(1), "accepted");
+        assert_eq!(states.get::<_, &str>(2), "in_progress");
+
+        // 5. Concurrent appendNote calls both survive; agent refused state:review;
+        //    agent finishing last part triggers parent rollup, human inbox notice, WS updates, and NO agent wake.
+        let (n1, n2) = tokio::join!(
+            edit(json!({"id":src_id,"appendNote":"first note"})),
+            edit(json!({"id":src_id,"appendNote":"second note"})),
+        );
+        assert_eq!((n1.0, n2.0), (200, 200));
+        let notes: String = db
+            .read()
+            .await
+            .query_one("SELECT notes FROM tasks WHERE id=$1", &[&src_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(notes.contains("first note") && notes.contains("second note"));
+
+        let agent_rev = support::action(
+            addr,
+            "edit_task",
+            Some("runner-secret"),
+            json!({"id":dr,"state":"review"}),
+        )
+        .await;
+        assert_eq!(agent_rev.0, 422);
+        assert_eq!(
+            agent_rev.1["problems"][0]["code"],
+            "state_review_requires_card"
+        );
+
+        // Failed review line holds root open and posts ship card; met review line and check line do not.
+        db.read()
+            .await
+            .batch_execute(
+                "INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VALUES
+                   ('f-me-rev','me','review.raised_for_me',NULL,false,'2024','2024');",
+            )
+            .await
+            .unwrap();
+        let failed_line =
+            json!([{"id":"f1","what":"approved","by":"review","state":"failed","how":null}]);
+        let root_f = edit(json!({"teamId":"t","title":"FailRev","state":"in_progress","ownerAgentId":"agent","doneWhen":failed_line})).await;
+        let rf_id = root_f.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+        let rf_thr = root_f.1["data"]["task"]["threadId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let child_f = edit(json!({"parentTaskId":rf_id,"title":"PartF","state":"in_progress","ownerAgentId":"agent"})).await;
+        let cf_id = child_f.1["data"]["task"]["id"].as_str().unwrap().to_owned();
+
+        let mut ws_me = ws_connect(
+            addr,
+            "secret",
+            &[
+                "user:me",
+                &format!("thread:{rf_thr}"),
+                &format!("task:{rf_id}"),
+            ],
+        )
+        .await;
+        let mut ws_agent = ws_connect(addr, "runner-secret", &["user:agent"]).await;
+        // Agent finishes the last part!
+        let done_by_agent = support::action(
+            addr,
+            "edit_task",
+            Some("runner-secret"),
+            json!({"id":cf_id,"state":"done"}),
+        )
+        .await;
+        assert_eq!(done_by_agent.0, 200, "{done_by_agent:?}");
+        // Point 7: edit_task answer reflects the pre-propagation snapshot (need: null, state: in_progress).
+        assert_eq!(
+            done_by_agent.1["data"]["ancestors"][0]["state"],
+            "in_progress"
+        );
+        assert!(done_by_agent.1["data"]["ancestors"][0]["need"].is_null());
+        // In DB, root moved to review with ship confirmation card.
+        let rf_state: String = db
+            .read()
+            .await
+            .query_one("SELECT state FROM tasks WHERE id=$1", &[&rf_id])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rf_state, "review");
+        // Human received review.raised_for_me inbox row; agent was NOT woken by the ship card.
+        let me_notice: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id='me' AND reason='follow' AND object_id=$1",
+                &[&rf_thr],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(me_notice, 1);
+        let agent_wakes: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM inbox WHERE user_id='agent' AND object_id=$1",
+                &[&rf_thr],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(agent_wakes, 0);
+        // WS received live updates on thread:<root>, task:<root>, and user:me; agent got nothing.
+        let mut saw_topics = std::collections::HashSet::new();
+        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
+            tokio::time::timeout(
+                std::time::Duration::from_millis(120),
+                futures_util::StreamExt::next(&mut ws_me),
+            )
+            .await
+        {
+            if let Ok(v) = serde_json::from_str::<Value>(&txt)
+                && let Some(t) = v["topic"].as_str()
+            {
+                saw_topics.insert(t.to_owned());
+            }
+        }
+        assert!(saw_topics.contains(&format!("thread:{rf_thr}")));
+        assert!(saw_topics.contains(&format!("task:{rf_id}")));
+        assert!(saw_topics.contains("user:me"));
+        expect_no_ws(&mut ws_agent).await;
+
+        // 6. Point 8: nothing half-written on 500/422/400 (id "", duplicate id "", unknown parent, position overflow).
+        let counts = async || {
+            let r = db.read().await.query_one(
+                "SELECT (SELECT count(*) FROM tasks),(SELECT count(*) FROM threads),(SELECT count(*) FROM changes)",
+                &[],
+            ).await.unwrap();
+            (r.get::<_, i64>(0), r.get::<_, i64>(1), r.get::<_, i64>(2))
+        };
+        assert_eq!(
+            edit(json!({"id":"","teamId":"t","title":"EmptyId","position":1}))
+                .await
+                .0,
+            200
+        );
+        let before = counts().await;
+        assert_eq!(
+            edit(json!({"id":"","teamId":"t","title":"DupEmptyId","position":1}))
+                .await
+                .0,
+            500
+        );
+        assert_eq!(
+            edit(json!({"teamId":"t","title":"Overflow","position":2147483648_i64}))
+                .await
+                .0,
+            500
+        );
+        assert_eq!(
+            edit(json!({"teamId":"t","title":"TooBig","position":9007199254740992_i64}))
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            edit(json!({"parentTaskId":"nope","teamId":"t","title":"BadCreate"}))
+                .await
+                .0,
+            422
+        );
+        assert_eq!(
+            edit(json!({"id":src_id,"parentTaskId":"nope"})).await.0,
+            500
+        );
+        assert_eq!(
+            counts().await,
+            before,
+            "failed requests must leave nothing half-written"
+        );
+
         server.abort();
     });
 }

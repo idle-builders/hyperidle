@@ -1,7 +1,13 @@
 use crate::changes::{Error, Saved, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use tokio_postgres::Transaction;
+
+mod parents;
+
+/// Who makes the edits that follow from somebody else's.
+const SYSTEM: &str = "system:propagation";
 
 fn issue(code: &str, message: impl AsRef<str>, path: &str) -> Value {
     json!({"code":code,"message":message.as_ref(),"path":path})
@@ -27,6 +33,7 @@ pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
+/// What follows from a task finished outside `edit_task`, by an approved review.
 pub async fn completed(
     tx: &Transaction<'_>,
     id: &str,
@@ -34,17 +41,43 @@ pub async fn completed(
     events: &mut Vec<crate::changes::Event>,
     nudges: &mut Vec<(String, String)>,
 ) -> Result<(), Error> {
+    lock_graph(tx).await?;
     let mut graph = Graph {
         tx,
-        actor: "system:propagation",
+        actor: SYSTEM,
         now,
         events: vec![],
         nudges: vec![],
     };
-    graph.dependents(&[id.to_owned()], false).await?;
+    graph.dependents(id, false).await?;
+    graph.finish_parents(id).await?;
     events.extend(graph.events);
     nudges.extend(graph.nudges);
     Ok(())
+}
+
+/// Runs a step that follows from a change already made. The old server committed
+/// each such step by itself: one that fails is logged and takes nothing back.
+async fn alone<T>(
+    tx: &Transaction<'_>,
+    step: impl Future<Output = Result<T, Error>>,
+) -> Result<Option<T>, Error> {
+    tx.batch_execute("SAVEPOINT alone").await?;
+    match step.await {
+        Ok(value) => {
+            tx.batch_execute("RELEASE SAVEPOINT alone").await?;
+            Ok(Some(value))
+        }
+        Err(e) => {
+            tx.batch_execute("ROLLBACK TO SAVEPOINT alone; RELEASE SAVEPOINT alone")
+                .await?;
+            // An unavailable database has logged its cause already.
+            if let Error::Problems(problems) = e {
+                eprintln!("WARN [task.follow] refused: {}", json!(problems));
+            }
+            Ok(None)
+        }
+    }
 }
 
 impl Graph<'_> {
@@ -76,8 +109,6 @@ impl Graph<'_> {
             if id==parent{issues.push(issue("cycle","A task cannot be its own parent.","parentTaskId"))}
     else if self.tx.query_opt("WITH RECURSIVE chain AS (SELECT id,parent_task_id FROM tasks WHERE id=$1 UNION SELECT t.id,t.parent_task_id FROM tasks t JOIN chain c ON c.parent_task_id=t.id) SELECT 1 FROM chain WHERE id=$2",&[&parent,&id]).await?.is_some(){
       issues.push(issue("cycle","That would make the task its own ancestor.","parentTaskId"))
-    }else if self.tx.query_opt("SELECT 1 FROM tasks WHERE id=$1",&[&parent]).await?.is_none(){
-      issues.push(issue("parent_not_found","Parent task not found","parentTaskId"))
     }
         }
         if let Some(deps) = input["dependencies"].as_array() {
@@ -201,30 +232,49 @@ impl Graph<'_> {
             .await?;
         Ok(Some(attempt))
     }
-    async fn dependents(&mut self, ids: &[String], killed: bool) -> Result<(), Error> {
-        if ids.is_empty() {
-            return Ok(());
+    /// An edit that follows from this one, made and refused on its own.
+    async fn follow(&mut self, actor: &str, input: Value, now: &str) -> Result<bool, Error> {
+        let mut next = Graph {
+            tx: self.tx,
+            actor,
+            now,
+            events: vec![],
+            nudges: vec![],
+        };
+        let done = alone(self.tx, Box::pin(next.edit(&input, false))).await?;
+        if done.is_some() {
+            self.events.append(&mut next.events);
+            self.nudges.append(&mut next.nudges);
         }
+        Ok(done.is_some())
+    }
+    /// Frees what waited for a finished task, or drops a stopped one from
+    /// everything that waited for it.
+    async fn dependents(&mut self, id: &str, killed: bool) -> Result<(), Error> {
         let rows = self
             .tx
             .query(
                 "SELECT id,state,dependencies FROM tasks
            WHERE ($2 OR state='hold') AND dependencies IS NOT NULL
            AND CASE WHEN pg_input_is_valid(dependencies,'jsonb') THEN
-              jsonb_typeof(dependencies::jsonb)='array' AND dependencies::jsonb ?| $1
+              jsonb_typeof(dependencies::jsonb)='array' AND dependencies::jsonb ? $1
            ELSE false END ORDER BY position,created_at,id",
-                &[&ids, &killed],
+                &[&id, &killed],
             )
             .await?;
+        // Stopping is part of the request; freeing happens at a moment of its own,
+        // one for everything it frees.
+        let now = if killed {
+            self.now.to_owned()
+        } else {
+            crate::timestamp(OffsetDateTime::now_utc())
+        };
         for r in rows {
             let task: &str = r.try_get(0)?;
-            let deps = parse_task_dependencies(r.try_get(2)?).unwrap_or_default();
-            if !deps.iter().any(|dep| ids.contains(dep)) {
-                continue;
-            }
+            let mut deps = parse_task_dependencies(r.try_get(2)?).unwrap_or_default();
             let patch = if killed {
-                let remaining: Vec<_> = deps.into_iter().filter(|dep| !ids.contains(dep)).collect();
-                let mut patch = json!({"id":task,"dependencies":if remaining.is_empty(){Value::Null}else{json!(remaining)}});
+                deps.retain(|dep| dep != id);
+                let mut patch = json!({"id":task,"dependencies":if deps.is_empty(){Value::Null}else{json!(deps)}});
                 if r.try_get::<_, &str>(1)? == "hold" {
                     patch["state"] = json!("proposed");
                 }
@@ -235,53 +285,73 @@ impl Graph<'_> {
                 }
                 json!({"id":task,"state":"accepted"})
             };
-            let mut dep_graph = Graph {
-                tx: self.tx,
-                actor: "system:propagation",
-                now: self.now,
-                events: vec![],
-                nudges: vec![],
-            };
-            match Box::pin(dep_graph.edit(&patch, false)).await {
-                Ok(_) => {
-                    self.events.extend(dep_graph.events);
-                    self.nudges.extend(dep_graph.nudges);
-                }
-                Err(Error::Problems(_)) => {}
-                Err(e) => return Err(e),
+            self.follow(SYSTEM, patch, &now).await?;
+        }
+        Ok(())
+    }
+    /// Starts the parts that stopped waiting while they were held or stopped.
+    async fn release(&mut self, id: &str) -> Result<(), Error> {
+        let rows = self
+            .tx
+            .query(
+                "WITH RECURSIVE parts AS (
+                   SELECT id,0 depth,ARRAY[id] visited FROM tasks WHERE id=$1
+                   UNION ALL
+                   SELECT t.id,p.depth+1,p.visited||t.id FROM parts p JOIN tasks t ON t.parent_task_id=p.id
+                   WHERE p.depth<32 AND NOT (t.id=ANY(p.visited))
+                 )
+                 SELECT id,dependencies FROM tasks WHERE state='hold' AND id IN (SELECT id FROM parts)
+                 ORDER BY position,created_at,id",
+                &[&id],
+            )
+            .await?;
+        for r in rows {
+            let deps = parse_task_dependencies(r.try_get(1)?).unwrap_or_default();
+            if !deps.is_empty() && !self.waits(&deps).await? {
+                let input = json!({"id":r.try_get::<_,&str>(0)?,"state":"accepted"});
+                self.follow(self.actor, input, self.now).await?;
             }
         }
         Ok(())
     }
-    async fn cascade(&mut self, prev: &Value, next: &Value) -> Result<(), Error> {
+    /// Stops or pauses the parts with their task. Returns everything this
+    /// stopped, deepest first and the task itself last.
+    async fn cascade(&mut self, prev: &Value, next: &Value) -> Result<Vec<String>, Error> {
         let id = next["id"]
             .as_str()
             .ok_or_else(|| crate::changes::unavailable("task cascade: missing id"))?;
         let kill = next["state"] == "killed" && prev["state"] != "killed";
         let pause = !prev.is_null() && prev["paused"] != next["paused"];
-        if !kill && !pause {
-            return Ok(());
-        }
-        let rows=self.tx.query("WITH RECURSIVE parts AS (SELECT id,0 depth FROM tasks WHERE id=$1 UNION ALL SELECT t.id,p.depth+1 FROM parts p JOIN tasks t ON t.parent_task_id=p.id WHERE p.depth<32 AND t.id<>$1)
- SELECT t.id,state,paused,review_message_id,owner_agent_id,thread_id,NOT EXISTS(SELECT 1 FROM tasks c WHERE c.parent_task_id=t.id),dependencies FROM parts p JOIN tasks t ON t.id=p.id ORDER BY depth DESC,t.id FOR UPDATE OF t",&[&id]).await?;
         let mut killed = vec![];
+        if !kill && !pause {
+            return Ok(killed);
+        }
+        // A part with an unanswered question or an undecided review waits for that,
+        // even one that was deleted or that the person resuming cannot read.
+        let rows=self.tx.query("WITH RECURSIVE parts AS (
+ SELECT id,0 depth,ARRAY[id] visited FROM tasks WHERE id=$1
+ UNION ALL
+ SELECT t.id,p.depth+1,p.visited||t.id FROM parts p JOIN tasks t ON t.parent_task_id=p.id
+ WHERE p.depth<32 AND NOT (t.id=ANY(p.visited)))
+ SELECT t.id,state,paused,owner_agent_id,NOT EXISTS(SELECT 1 FROM tasks c WHERE c.parent_task_id=t.id),
+ EXISTS(SELECT 1 FROM messages m WHERE m.thread_id=t.thread_id AND m.type IN ('review','questionnaire') AND m.resolved_at IS NULL)
+ FROM parts p JOIN tasks t ON t.id=p.id ORDER BY CASE WHEN $2 THEN depth END DESC,position,created_at,t.id FOR UPDATE OF t",&[&id,&kill]).await?;
         for r in rows {
             let part: &str = r.try_get(0)?;
             let state: &str = r.try_get(1)?;
             let old: Option<&str> = r.try_get(2)?;
-            let owner: Option<&str> = r.try_get(4)?;
+            let owner: Option<&str> = r.try_get(3)?;
             let closed = matches!(state, "done" | "killed");
             let paused = next["paused"].as_str();
             if kill && (part == id || !closed) {
                 killed.push(part.to_owned());
                 if part != id {
-                    self.tx.execute("UPDATE tasks SET state='killed',review_message_id=NULL,updated_at=$2 WHERE id=$1",&[&part,&self.now]).await?;
-                    let mut before = json!({"id":part,"state":state});
-                    let mut after = json!({"id":part,"state":"killed"});
-                    if let Some(card) = r.try_get::<_, Option<&str>>(3)? {
-                        before["reviewMessageId"] = json!(card);
-                        after["reviewMessageId"] = Value::Null
-                    }
+                    self.tx
+                        .execute(
+                            "UPDATE tasks SET state='killed',updated_at=$2 WHERE id=$1",
+                            &[&part, &self.now],
+                        )
+                        .await?;
                     self.events.push(
                         record_change(
                             "task",
@@ -289,8 +359,8 @@ impl Graph<'_> {
                             self.actor,
                             self.now,
                             "changed",
-                            Some(before),
-                            after,
+                            Some(json!({"id":part,"state":state})),
+                            json!({"id":part,"state":"killed"}),
                         )
                         .await?,
                     );
@@ -323,36 +393,9 @@ impl Graph<'_> {
                     .await?,
                 );
             }
-            if kill {
+            let Some(agent) = owner.filter(|_| !kill) else {
                 continue;
-            }
-            if paused.is_none() && state == "hold" {
-                let deps = parse_task_dependencies(r.try_get(7)?).unwrap_or_default();
-                if !deps.is_empty() && !self.waits(&deps).await? {
-                    self.tx
-                        .execute(
-                            "UPDATE tasks SET state='accepted',updated_at=$2 WHERE id=$1",
-                            &[&part, &self.now],
-                        )
-                        .await?;
-                    let event = record_change(
-                        "task",
-                        self.tx,
-                        self.actor,
-                        self.now,
-                        "changed",
-                        Some(json!({"id":part,"state":"hold"})),
-                        json!({"id":part,"state":"accepted"}),
-                    )
-                    .await?;
-                    if let Some(agent) = owner {
-                        self.dispatch(part, agent, "retry", event.data["id"].as_str())
-                            .await?;
-                    }
-                    self.events.push(event);
-                }
-            }
-            let Some(agent) = owner else { continue };
+            };
             if paused == Some("stopped") {
                 self.tell(
                     agent,
@@ -365,14 +408,13 @@ impl Graph<'_> {
             } else if paused.is_none()
                 && prev["paused"] == "stopped"
                 && matches!(state, "accepted" | "in_progress")
-                && r.try_get::<_, bool>(6)?
-                && !crate::conversations::has_active(self.tx, r.try_get(5)?).await?
+                && r.try_get::<_, bool>(4)?
+                && !r.try_get::<_, bool>(5)?
             {
                 self.dispatch(part, agent, "restart", None).await?;
             }
         }
-        self.dependents(&killed, true).await?;
-        Ok(())
+        Ok(killed)
     }
 
     async fn thread(&mut self, prev: &Value, input: &Value, next: &Value) -> Result<String, Error> {
@@ -426,8 +468,11 @@ impl Graph<'_> {
         if create {
             next["startedBy"] = json!(self.actor);
             next["createdAt"] = json!(self.now);
+            // A new task takes neither from the request.
+            next["archivedAt"] = Value::Null;
+            next["tokensActualJson"] = Value::Null;
             if next["position"].as_f64() == Some(0.0) {
-                next["position"]=json!(self.tx.query_one("SELECT LEAST(COALESCE(MAX(position),-1)::bigint+1,2147483647)::int FROM tasks WHERE parent_task_id IS NOT DISTINCT FROM $1 AND team_id=$2",&[&parent,&team]).await?.try_get::<_,i32>(0)?)
+                next["position"]=json!(self.tx.query_one("SELECT COALESCE(MAX(position),-1)::bigint+1 FROM tasks WHERE parent_task_id IS NOT DISTINCT FROM $1 AND team_id=$2",&[&parent,&team]).await?.try_get::<_,i64>(0)?)
             }
         } else if let Some(out) = input.get("outcome") {
             next["outcomeVerdict"] = out["verdict"].clone();
@@ -528,7 +573,9 @@ impl Graph<'_> {
         .await
     }
 
-    async fn edit(&mut self, input: &Value, internal: bool) -> Result<String, Error> {
+    /// Makes one edit and what it causes. Returns the task, and whether the edit
+    /// moved it to done or stopped.
+    async fn edit(&mut self, input: &Value, internal: bool) -> Result<(String, bool), Error> {
         if !internal
             && ["workflowId", "workflowStepId", "reviewMessageId"]
                 .iter()
@@ -540,7 +587,6 @@ impl Graph<'_> {
                 "workflowId",
             )));
         }
-        lock_graph(self.tx).await?;
         let mut input = input.clone();
         let prev = if let Some(id) = field(&input, "id") {
             let missing =
@@ -554,12 +600,15 @@ impl Graph<'_> {
                 .pop()
                 .ok_or_else(missing)?
         } else {
-            input["id"] = json!(
-                self.tx
-                    .query_one("SELECT gen_random_uuid()::text", &[])
-                    .await?
-                    .try_get::<_, String>(0)?
-            );
+            // A new task takes an empty id as it is given.
+            if input.get("id").is_none() {
+                input["id"] = json!(
+                    self.tx
+                        .query_one("SELECT gen_random_uuid()::text", &[])
+                        .await?
+                        .try_get::<_, String>(0)?
+                );
+            }
             Value::Null
         };
         let create = prev.is_null();
@@ -567,7 +616,7 @@ impl Graph<'_> {
             .as_str()
             .ok_or_else(|| crate::changes::unavailable("task write: missing id"))?
             .to_owned();
-        if create && let Some(parent) = input["parentTaskId"].as_str() {
+        if create && let Some(parent) = field(&input, "parentTaskId") {
             let row = self
                 .tx
                 .query_opt("SELECT team_id,paused FROM tasks WHERE id=$1", &[&parent])
@@ -683,7 +732,7 @@ impl Graph<'_> {
         let event = self.persist(&input, &prev, &mut next).await?;
         let change = event.data["id"].clone();
         self.events.push(event);
-        self.cascade(&prev, &next).await?;
+        let killed = self.cascade(&prev, &next).await?;
         let active = matches!(old, Some("accepted" | "in_progress"));
         let handoff = active
             && (run || field(&input, "ownerAgentId").is_some())
@@ -730,10 +779,36 @@ impl Graph<'_> {
             )
             .await?;
         }
-        if !create && state == "done" && old != Some("done") {
-            self.dependents(&[id.clone()], false).await?;
+        if !create && next["paused"].is_null() && !prev["paused"].is_null() {
+            self.release(&id).await?;
         }
-        Ok(id)
+        if !killed.is_empty() {
+            // One look for all of them: most stopped tasks have nothing waiting. The rest
+            // are dropped one by one, so a task waiting on two of them keeps both.
+            let waited: std::collections::HashSet<String> = self
+                .tx
+                .query(
+                    "SELECT DISTINCT dep FROM tasks,jsonb_array_elements_text(CASE
+                       WHEN NOT pg_input_is_valid(dependencies,'jsonb') THEN '[]'
+                       WHEN jsonb_typeof(dependencies::jsonb)='array' THEN dependencies::jsonb
+                       ELSE '[]' END) dep WHERE dep=ANY($1)",
+                    &[&killed],
+                )
+                .await?
+                .into_iter()
+                .map(|r| r.try_get(0))
+                .collect::<Result<_, _>>()?;
+            for part in killed {
+                if waited.contains(&part) {
+                    self.dependents(&part, true).await?;
+                }
+            }
+        }
+        let finished = !create && state != old.unwrap_or_default();
+        if finished && state == "done" {
+            self.dependents(&id, false).await?;
+        }
+        Ok((id, finished && matches!(state, "done" | "killed")))
     }
 }
 
@@ -756,6 +831,7 @@ pub async fn stage(
     now: &str,
     internal: bool,
 ) -> Result<Written, Error> {
+    lock_graph(tx).await?;
     let mut graph = Graph {
         tx,
         actor,
@@ -763,10 +839,14 @@ pub async fn stage(
         events: vec![],
         nudges: vec![],
     };
-    let id = graph.edit(input, internal).await?;
+    let (id, finished) = graph.edit(input, internal).await?;
     let view = crate::task_view::open(tx.client(), actor, &id)
         .await?
         .ok_or_else(|| crate::changes::unavailable("edit_task: saved task missing from view"))?;
+    // The old server answered first and finished the parents after.
+    if finished {
+        graph.finish_parents(&id).await?;
+    }
     Ok(Written {
         saved: Saved {
             view,

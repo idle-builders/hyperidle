@@ -697,7 +697,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn approved_review_releases_ready_dependents_with_rollback_and_races() {
+fn approved_review_releases_ready_dependents_alone_and_in_races() {
     support::migrated(async |url, schema| {
         let (db, conn) = url
             .parse::<tokio_postgres::Config>()
@@ -764,7 +764,7 @@ fn approved_review_releases_ready_dependents_with_rollback_and_races() {
 
         let mut ws_bot = ws_connect(addr1, "bot-secret", &["user:bot"]).await;
 
-        // Submit review on 'a', then inject inbox failure on task_run and verify full rollback.
+        // A wake that fails takes back the freeing of the dependent, not the verdict.
         let (st, rev_a) = support::action(
             addr1,
             "send_message",
@@ -782,43 +782,46 @@ fn approved_review_releases_ready_dependents_with_rollback_and_races() {
             )
             .await
             .unwrap();
-        let (st, failed) = support::action(
+        let (st, ok) = support::action(
             addr1,
             "send_message",
             Some("other-secret"),
             json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_a_id}}),
         )
         .await;
-        assert_eq!(st, 500, "{failed}");
-        let rb = db
+        assert_eq!(st, 200, "{ok}");
+        let kept = db
             .read()
             .await
             .query_one(
-                "SELECT m.resolved_at IS NULL, a.state='review', u.status='active', r.state='hold',
+                "SELECT a.state='done', u.status='retired', r.state='hold',
                         NOT EXISTS(SELECT 1 FROM task_dispatch_attempts WHERE task_id='ready'),
-                        NOT EXISTS(SELECT 1 FROM inbox WHERE object_id IN ('a','ready'))
-                 FROM messages m, tasks a, users u, tasks r
-                 WHERE m.id=$1 AND a.id='a' AND u.id='run_a' AND r.id='ready'",
-                &[&rev_a_id],
+                        NOT EXISTS(SELECT 1 FROM inbox WHERE object_id='ready')
+                 FROM tasks a, users u, tasks r
+                 WHERE a.id='a' AND u.id='run_a' AND r.id='ready'",
+                &[],
             )
             .await
             .unwrap();
-        for i in 0..6 {
-            assert!(rb.get::<_, bool>(i), "rollback invariant {i} violated");
+        for i in 0..5 {
+            assert!(kept.get::<_, bool>(i), "invariant {i} violated");
         }
         expect_no_ws(&mut ws_bot).await;
 
-        // Drop fault -> approve succeeds, releases ONLY ready unpaused hold dependent once.
+        // Without the fault, finishing 'a' again releases ONLY the ready unpaused hold dependent once.
         db.read()
             .await
-            .batch_execute("ALTER TABLE inbox DROP CONSTRAINT fail_wake")
+            .batch_execute(
+                "ALTER TABLE inbox DROP CONSTRAINT fail_wake;
+                 UPDATE tasks SET state='in_progress' WHERE id='a'",
+            )
             .await
             .unwrap();
         let (st, ok) = support::action(
             addr1,
-            "send_message",
-            Some("other-secret"),
-            json!({"threadId":"thr","verdict":{"decision":"approve","resolvesMessageId":rev_a_id}}),
+            "edit_task",
+            Some("secret"),
+            json!({"id":"a","state":"done"}),
         )
         .await;
         assert_eq!(st, 200, "{ok}");

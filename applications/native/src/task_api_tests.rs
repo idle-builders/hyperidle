@@ -481,7 +481,7 @@ fn stop_and_start_mutations_use_authenticated_wire_contract_once() {
         );
     }
 
-    let ok_task = r#"{"ok":true,"data":{"task":{"id":"t1","threadId":"thread","title":"Task","ownerAgentId":"run-1","state":"accepted","paused":null,"need":null,"reviewMessageId":null}}}"#;
+    let ok_task = r#"{"ok":true,"data":{"task":{"id":"t1","threadId":"thread","title":"Task","ownerAgentId":"run-1","state":"accepted","paused":null,"need":null,"reviewMessageId":"stale-card"}}}"#;
     let started = serve_action(
         "edit_task",
         r#"{"id":"t1","program":"codex","startRun":true}"#,
@@ -490,6 +490,7 @@ fn stop_and_start_mutations_use_authenticated_wire_contract_once() {
     )
     .unwrap();
     assert_eq!(started.owner_id.as_deref(), Some("run-1"));
+    assert_eq!(started.review_message_id, None);
     let accepted = serve_action(
         "edit_task",
         r#"{"id":"t1","program":"claude","startRun":true,"state":"accepted"}"#,
