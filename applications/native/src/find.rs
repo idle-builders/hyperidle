@@ -5,7 +5,7 @@ use crate::{
     State, app,
     local::{Connection, json},
     reader::{Failure, Output, Query},
-    route::Route,
+    route::{AppRef, Page, Route},
 };
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request};
@@ -40,6 +40,8 @@ enum Target {
     Conversation(String, Option<String>),
     Work(String),
     Document(String),
+    /// Beside the conversation or task it was made in.
+    App(Route),
 }
 
 #[derive(Debug, PartialEq)]
@@ -58,6 +60,13 @@ impl Hit {
                 format!("{prefix}-{id}-{}", msg.as_deref().unwrap_or(""))
             }
             Target::Work(id) | Target::Document(id) => format!("{prefix}-{id}-"),
+            Target::App(route) => match (&route.app, &route.page) {
+                (Some(AppRef::Message { thread, id }), _) => format!("{prefix}-{thread}-{id}"),
+                (Some(AppRef::Document(id)), _) | (_, Page::Document { id, .. }) => {
+                    format!("{prefix}-{id}-")
+                }
+                _ => prefix.to_owned(),
+            },
         }
     }
 
@@ -69,6 +78,7 @@ impl Hit {
                 msg.clone().map_or(Window::Latest, Window::Match),
             ),
             Target::Work(id) | Target::Document(id) => Query::Window(id.clone(), Window::Latest),
+            Target::App(route) => panic!("{route} is not a conversation"),
         }
     }
 
@@ -140,26 +150,41 @@ fn parse_hits(data: &Value) -> Result<Vec<Hit>, Failure> {
                 "documents" => (Category::Document, Target::Document(id)),
                 "apps" => match str_field(value, "kind").as_deref() {
                     Some("document") => {
-                        match value.get("on") {
-                            None | Some(Value::Null) => {}
-                            Some(on)
-                                if matches!(
-                                    str_field(on, "kind").as_deref(),
-                                    Some("thread" | "task")
-                                ) && str_field(on, "id").is_some_and(|s| !s.is_empty()) => {}
-                            _ => return Err(Failure::Other),
-                        }
-                        (Category::App, Target::Document(id))
+                        let route = match value.get("on") {
+                            None | Some(Value::Null) => Route::document(id),
+                            Some(on) => {
+                                let at = str_field(on, "id")
+                                    .filter(|s| !s.is_empty())
+                                    .ok_or(Failure::Other)?;
+                                let beside = match str_field(on, "kind").as_deref() {
+                                    Some("thread") => Route::conversation(at),
+                                    Some("task") => Route::task(at),
+                                    _ => return Err(Failure::Other),
+                                };
+                                Route {
+                                    app: Some(AppRef::Document(id)),
+                                    ..beside
+                                }
+                            }
+                        };
+                        (Category::App, Target::App(route))
                     }
                     Some("message") => {
                         let on = value.get("on").ok_or(Failure::Other)?;
                         if str_field(on, "kind").as_deref() != Some("thread") {
                             return Err(Failure::Other);
                         }
-                        let thread_id = str_field(on, "id")
+                        let thread = str_field(on, "id")
                             .filter(|s| !s.is_empty())
                             .ok_or(Failure::Other)?;
-                        (Category::App, Target::Conversation(thread_id, Some(id)))
+                        let route = Route {
+                            app: Some(AppRef::Message {
+                                thread: thread.clone(),
+                                id,
+                            }),
+                            ..Route::conversation(thread)
+                        };
+                        (Category::App, Target::App(route))
                     }
                     _ => return Err(Failure::Other),
                 },
@@ -309,6 +334,11 @@ impl State {
                 self.go(Route::document(id), tx);
             }
             Target::Conversation(thread_id, message) => self.go_to_message(thread_id, message, tx),
+            Target::App(route) => {
+                // Find lies over the page: put away, the page is as it was, with the app beside it.
+                self.find = Find::default();
+                self.go(route, tx);
+            }
         }
     }
 }
@@ -401,10 +431,13 @@ mod tests {
     fn parses_all_sources_and_exact_app_message() {
         let hits = parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"document","id":"a","title":"App Doc","snippet":"doc","on":{"kind":"task","id":"w"}},{"kind":"message","id":"m","title":"App","snippet":"metadata","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap();
         assert_eq!(hits.len(), 5);
-        assert_eq!(
-            hits[4].window(),
-            Query::Window("t".into(), Window::Match("m".into()))
-        );
+        // An app opens beside where it was made, else as its own page.
+        let at = |hit: &Hit| match &hit.target {
+            Target::App(route) => route.to_string(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(at(&hits[3]), "/work/w?app=a");
+        assert_eq!(at(&hits[4]), "/conversations/t?app=message%3At%3Am");
         // Conversation hit and app message hit on the same thread+message keep distinct keys.
         assert_ne!(hits[0].key(), hits[4].key());
         assert_ne!(hits[2].key(), hits[3].key());
@@ -450,6 +483,7 @@ mod tests {
             live: None,
             sidebar: None,
             wake: None,
+            pane: None,
             moment: None,
         };
         let focused = |rt: &Runtime<State>| {
@@ -488,6 +522,21 @@ mod tests {
 
         let address =
             |rt: &Runtime<State>| rt.state.navigation.places.history.current().to_string();
+
+        // An app hit goes beside where it was made, with Find put away.
+        rt.update(|s, tx| {
+            let route = Route {
+                app: Some(AppRef::Document("d".into())),
+                ..Route::conversation("t")
+            };
+            s.open_find_hit(Target::App(route), tx);
+        });
+        assert_eq!(address(&rt), "/conversations/t?app=d");
+        assert!(!rt.state.find.active);
+        rt.update(|s, tx| assert!(s.back(tx)));
+        rt.update(|s, tx| s.show_find(tx));
+        let _ = jobs.try_iter().count();
+        rt.frame(1. / 60.);
 
         // Find lies over the page, so Back from a hit leaves to where Find was opened.
         rt.update(|s, tx| s.open_find_hit(Target::Work("w".into()), tx));

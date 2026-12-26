@@ -8,6 +8,7 @@ use crate::design::{
 use crate::{
     State, app,
     local::{Connection, json},
+    route::AppRef,
 };
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::{Client, Request};
@@ -825,7 +826,6 @@ pub enum Output {
     Found(Vec<crate::find::Hit>),
     Page(Page),
     Detail(String, Option<crate::discussion::Proposal>),
-    App(String),
 }
 
 impl Query {
@@ -884,14 +884,6 @@ impl Query {
                 if redacted(message) || string(message, "deletedAt").is_some() {
                     return Err(Failure::Denied);
                 }
-                if app_message(message) {
-                    let html = message
-                        .get("payload")
-                        .and_then(|p| string(p, "text"))
-                        .filter(|s| !s.trim().is_empty())
-                        .ok_or(Failure::Other)?;
-                    return Ok(Output::App(html.into()));
-                }
                 Ok(Output::Detail(
                     details(message),
                     crate::discussion::Proposal::read(&data),
@@ -920,50 +912,12 @@ pub struct Reader {
     page: Option<Page>,
     detail: Option<(String, String, Option<crate::discussion::Proposal>)>,
     detail_session: Option<app::Session>,
-    #[cfg(target_os = "macos")]
-    app: Option<MessageApp>,
     pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
     queued: Option<Query>,
     /// What is shown has been asked for, and nothing has changed since.
     current: bool,
     pub(crate) focus_controls: bool,
     notice: Option<&'static str>,
-}
-
-#[cfg(target_os = "macos")]
-struct MessageApp {
-    session: app::Session,
-    thread: String,
-    id: String,
-    open: Option<(String, hyperidle_viewer::Window)>,
-}
-
-#[cfg(target_os = "macos")]
-impl State {
-    fn can_view_app(&self, session: &app::Session, thread: &str, id: &str) -> bool {
-        self.status.as_ref() == Ok(session)
-            && !session.user.is_empty()
-            && self.navigation.is_home()
-            && !self.you.open
-            && !self.conversation.open
-            && !self.find.active
-            && !self.reader.controls.open
-            && !self.tasks.is_open()
-            && !self.messages.is_open()
-            && self.reader.message_row(thread, id).is_some_and(app_message)
-    }
-
-    pub(crate) fn reconcile_message_app(&mut self) -> bool {
-        if let Some(app) = &self.reader.app
-            && (!self.can_view_app(&app.session, &app.thread, &app.id)
-                || app.open.as_ref().is_some_and(|(_, window)| window.closed()))
-        {
-            self.reader.app = None;
-            self.reader.detail = None;
-            return true;
-        }
-        false
-    }
 }
 
 impl Reader {
@@ -1104,16 +1058,6 @@ impl State {
     }
 
     fn read(&mut self, query: Query) {
-        #[cfg(target_os = "macos")]
-        if let Query::Detail(thread, id) = &query
-            && self
-                .reader
-                .app
-                .as_ref()
-                .is_some_and(|a| a.thread != *thread || a.id != *id)
-        {
-            self.reader.app = None;
-        }
         if self.reader.pending.is_some() {
             self.reader.queued = Some(query);
             return;
@@ -1182,10 +1126,6 @@ impl State {
             let (query, _) = self.reader.pending.take().unwrap();
             if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
                 tx.clear_text_selection();
-            }
-            #[cfg(target_os = "macos")]
-            if result.is_err() || matches!(result, Ok(Output::Detail(..))) {
-                self.reader.app = None;
             }
             let reader = &mut self.reader;
             if result.is_ok() && reader.notice == Some(INVALID) {
@@ -1256,39 +1196,6 @@ impl State {
                     self.finish_ask(&thread);
                     if focus && !self.find.active && !self.you.open && self.navigation.is_home() {
                         tx.focus("thread-controls", false);
-                    }
-                }
-                (Query::Detail(thread, id), Ok(Output::App(html))) => {
-                    #[cfg(target_os = "macos")]
-                    let mut status = "App message";
-                    #[cfg(target_os = "macos")]
-                    if let Some(app) = reader
-                        .app
-                        .as_mut()
-                        .filter(|a| a.thread == thread && a.id == id)
-                    {
-                        match &app.open {
-                            Some((previous, _)) if previous != &html => {
-                                reader.app = None;
-                                status =
-                                    "This app changed. Open it again to see the latest version.";
-                            }
-                            None => {
-                                if let Some(window) = hyperidle_viewer::Window::open(&html) {
-                                    app.open = Some((html, window));
-                                } else {
-                                    reader.app = None;
-                                    status = "Couldn’t open the app preview.";
-                                }
-                            }
-                            _ => {}
-                        }
-                        reader.detail = Some((id, status.into(), None));
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        let _ = (thread, html);
-                        reader.detail = Some((id, "App previews require macOS.".into(), None));
                     }
                 }
                 (Query::Detail(_, id), Ok(Output::Detail(body, decision))) => {
@@ -1598,27 +1505,19 @@ pub fn view(state: &State, base: El) -> El {
                 }),
             );
         }
-        #[cfg(target_os = "macos")]
         if app_message(message)
             && let Ok(session) = &state.status
             && !session.user.is_empty()
         {
-            let (session, thread, id) = (
-                session.clone(),
-                string(message, "threadId").unwrap().to_owned(),
-                id.to_owned(),
-            );
+            let session = session.clone();
+            let app = AppRef::Message {
+                thread: string(message, "threadId").unwrap().to_owned(),
+                id: id.to_owned(),
+            };
             return item.child(button(format!("detail-{id}"), "Open app").on_press(
-                move |s: &mut State| {
-                    if s.can_view_app(&session, &thread, &id) {
-                        s.reader.begin_detail(&session);
-                        s.reader.app = Some(MessageApp {
-                            session: session.clone(),
-                            thread: thread.clone(),
-                            id: id.clone(),
-                            open: None,
-                        });
-                        s.read(Query::Detail(thread.clone(), id.clone()));
+                move |s: &mut State, tx: &mut Tx| {
+                    if s.status.as_ref().ok() == Some(&session) {
+                        s.open_app(app.clone(), tx);
                     }
                 },
             ));
@@ -1733,10 +1632,6 @@ pub fn view(state: &State, base: El) -> El {
             .child(button("close-detail", "Close full message").on_press(
                 move |s: &mut State, tx: &mut Tx| {
                     s.reader.close_proposal();
-                    #[cfg(target_os = "macos")]
-                    {
-                        s.reader.app = None;
-                    }
                     tx.focus(focus.clone(), false);
                 },
             ))
@@ -1834,6 +1729,7 @@ fn select_during_refresh() {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         composer: Default::default(),
         messages: Default::default(),
@@ -1924,6 +1820,7 @@ fn a_missing_detail_does_not_delete_the_conversation_draft() {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         find: Default::default(),
         conversation: Default::default(),
@@ -1981,6 +1878,7 @@ fn anchored_answer_scrolls_into_the_headless_viewport() {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         tasks: Default::default(),
         you: Default::default(),
@@ -2084,6 +1982,7 @@ fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune(
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         composer: Default::default(),
         delivery: None,
@@ -2233,6 +2132,7 @@ fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         tasks: Default::default(),
         you: Default::default(),
@@ -2391,6 +2291,7 @@ fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
     };
     let mut rt = Runtime::new(
@@ -2517,6 +2418,7 @@ fn detail_fixture(
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
     };
     let mut rt = Runtime::new(
@@ -2583,45 +2485,38 @@ fn proposal_click_requires_fresh_visible_read() {
     assert!(rt.state.reader.detail.is_none());
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn app_click_reads_fresh_and_cannot_cross_sessions() {
-    use crate::app::Command;
-    let (mut rt, cmd_rx, session) = detail_fixture(
+fn an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for() {
+    let (mut rt, commands, session) = detail_fixture(
         r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"HTML message","format":"html"}}"#,
     );
     assert!(rt.find("detail-m1").is_none());
+    rt.update(|s, _| {
+        s.status = Ok(session("ws", "person"));
+        s.adopt_history();
+    });
+    rt.frame(1. / 60.);
+    let (x, y) = rt.find("detail-m1").unwrap();
+    rt.pointer_down(x, y);
+    rt.state.status = Ok(session("other", "person"));
+    rt.pointer_up(x, y);
+    rt.frame(1. / 60.);
+    assert!(rt.state.navigation.places.history.current().app.is_none());
     rt.update(|s, _| s.status = Ok(session("ws", "person")));
     rt.frame(1. / 60.);
-    // An older detail read must not satisfy the new click or discard it.
-    let (previous, response) = mpsc::channel();
-    rt.update(|s, _| {
-        s.reader.pending = Some((Query::Detail("t".into(), "m1".into()), response));
-    });
     let (x, y) = rt.find("detail-m1").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1. / 60.);
-    assert!(previous.send(Ok(Output::App("stale".into()))).is_err());
-    let Command::Read(_, Query::Detail(thread, id), reply) = cmd_rx.try_recv().unwrap() else {
-        panic!("expected fresh read")
-    };
-    assert_eq!((thread, id), ("t".into(), "m1".into()));
-    assert!(rt.state.reader.app.is_some());
-    rt.update(|s, _| {
-        s.reader.detail = Some(("m1".into(), "App message".into(), None));
-        s.status = Ok(session("other", "person"));
-        s.reconcile_message_app();
-        assert!(s.reader.can_compose());
-    });
-    assert!(rt.state.reader.app.is_none());
-    reply
-        .send(Ok(Output::App("<script>secret()</script>".into())))
-        .unwrap();
-    rt.update(|s, tx| {
-        s.poll_reader(tx);
-    });
-    assert!(rt.state.reader.detail.is_none());
+    assert_eq!(
+        rt.state.navigation.places.history.current().app,
+        Some(AppRef::Message {
+            thread: "t".into(),
+            id: "m1".into()
+        })
+    );
+    // The pane reads for itself; the thread's reader asks for nothing.
+    assert!(commands.try_recv().is_err());
 }
 
 #[test]

@@ -58,10 +58,6 @@ impl Load {
     }
 
     /// Why the last read was refused, in the server's words.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "screens rebuilt later show the reason")
-    )]
     pub fn problem(&self) -> Option<&str> {
         self.problem.as_deref()
     }

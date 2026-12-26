@@ -193,7 +193,6 @@ impl State {
         } else if p.teams.len() == 1 {
             draft.team = p.teams[0].id.clone();
         }
-        p.close_brief_preview();
         p.planning = Some(draft);
     }
 

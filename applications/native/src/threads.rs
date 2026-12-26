@@ -1463,6 +1463,7 @@ mod behavior {
             live: None,
             sidebar: None,
             wake: None,
+            pane: None,
             moment: None,
             reader: crate::reader::Reader::test_thread(),
             find: Default::default(),

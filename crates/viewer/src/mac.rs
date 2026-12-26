@@ -7,7 +7,10 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
     sel,
 };
-use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowStyleMask as Style};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSView, NSWindow, NSWindowDelegate,
+    NSWindowStyleMask as Style,
+};
 use objc2_foundation::{
     NSArray, NSDate, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
     NSSize, NSString,
@@ -18,6 +21,7 @@ use objc2_web_kit::{
     WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserScript, WKUserScriptInjectionTime,
     WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
+use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 #[link(name = "Network", kind = "framework")]
 unsafe extern "C" {
@@ -294,7 +298,7 @@ fn block_all_networking(store: &WKWebsiteDataStore) -> Option<()> {
 }
 
 fn teardown_web(web: &WKWebView) {
-    // SAFETY: called on the main thread for the window's owned web view.
+    // SAFETY: called on the main thread for an owned web view.
     unsafe {
         web.setNavigationDelegate(None);
         web.setUIDelegate(None);
@@ -401,6 +405,152 @@ impl Delegate {
     }
 }
 
+define_class!(
+    /// WebKit keeps every mouse button to itself; Back and Forward belong to the app around it.
+    // SAFETY: WKWebView may be subclassed for event handling; no ivars and no Drop.
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    struct Web;
+
+    impl Web {
+        #[unsafe(method(otherMouseDown:))]
+        fn other_mouse_down(&self, event: &NSEvent) {
+            match self.around(event) {
+                Some(view) => view.otherMouseDown(event),
+                // SAFETY: WKWebView's own handling of the event it was given.
+                None => unsafe { msg_send![super(self), otherMouseDown: event] },
+            }
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn other_mouse_up(&self, event: &NSEvent) {
+            match self.around(event) {
+                Some(view) => view.otherMouseUp(event),
+                // SAFETY: as above.
+                None => unsafe { msg_send![super(self), otherMouseUp: event] },
+            }
+        }
+    }
+);
+
+impl Web {
+    /// The view around this one, if the event is a Back or Forward button.
+    fn around(&self, event: &NSEvent) -> Option<Retained<NSView>> {
+        // SAFETY: read on the main thread; the view is retained while it is used.
+        matches!(event.buttonNumber(), 3 | 4)
+            .then(|| unsafe { self.superview() })
+            .flatten()
+    }
+}
+
+/// The one sealed web view, loaded with `html`: the window and the embedded view both show it.
+fn sealed(
+    mtm: MainThreadMarker,
+    rect: NSRect,
+    html: &str,
+    target: Option<&str>,
+) -> Option<(Retained<WKWebView>, Retained<Delegate>)> {
+    // SAFETY: main-thread WebKit objects with retained ownership throughout.
+    unsafe {
+        let config = WKWebViewConfiguration::new(mtm);
+        let store = WKWebsiteDataStore::nonPersistentDataStore(mtm);
+        block_all_networking(&store)?;
+        config.setWebsiteDataStore(&store);
+        config.setAllowsAirPlayForMediaPlayback(false);
+        config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
+        let prefs = config.preferences();
+        prefs.setJavaScriptCanOpenWindowsAutomatically(false);
+        prefs.setFraudulentWebsiteWarningEnabled(false);
+        let token = if target == Some("") {
+            Some(crate::pointer::nonce()?)
+        } else {
+            None
+        };
+        let ucc = config.userContentController();
+        if let Some(target) = target {
+            let pointer_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(&crate::pointer::script(target, token.as_deref())),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            );
+            ucc.addUserScript(&pointer_script);
+        }
+        let guard_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(GUARD_JS),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+        );
+        ucc.addUserScript(&guard_script);
+        let rules = block_all_rule_list(mtm)?;
+        ucc.addContentRuleList(&rules);
+
+        let web: Retained<Web> = msg_send![
+            super(Web::alloc(mtm).set_ivars(())),
+            initWithFrame: rect,
+            configuration: &*config,
+        ];
+        let web = Retained::into_super(web);
+        web.setAllowsLinkPreview(false);
+        web.setAllowsBackForwardNavigationGestures(false);
+        web.unregisterDraggedTypes();
+
+        let delegate = Delegate::new(mtm);
+        web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        if web
+            .loadHTMLString_baseURL(
+                &NSString::from_str(&page(html, target, token.as_deref())),
+                None,
+            )
+            .is_none()
+        {
+            teardown_web(&web);
+            return None;
+        }
+        Some((web, delegate))
+    }
+}
+
+/// An app running inside another view, which sizes it: the sealed view of [`Window`] without a
+/// window of its own. Dropping it takes the web view away.
+pub struct Embedded {
+    pub(super) web: Retained<WKWebView>,
+    _delegate: Retained<Delegate>,
+}
+
+impl Embedded {
+    /// Puts `html` inside the AppKit view behind `host`, filling it. `None` off the main thread,
+    /// for any other kind of handle, or when the sealed view cannot be made.
+    pub fn open(host: WindowHandle<'_>, html: &str) -> Option<Self> {
+        let mtm = MainThreadMarker::new()?;
+        let RawWindowHandle::AppKit(handle) = host.as_raw() else {
+            return None;
+        };
+        // SAFETY: a borrowed AppKit handle names a live NSView for as long as it is borrowed,
+        // and the main thread is where it is used.
+        let host: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+        let (web, delegate) = sealed(mtm, host.bounds(), html, None)?;
+        web.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        host.addSubview(&web);
+        Some(Self {
+            web,
+            _delegate: delegate,
+        })
+    }
+}
+
+impl Drop for Embedded {
+    fn drop(&mut self) {
+        teardown_web(&self.web);
+        self.web.removeFromSuperview();
+    }
+}
+
 pub struct Window {
     pub(super) window: Retained<NSWindow>,
     pub(super) web: Retained<WKWebView>,
@@ -433,52 +583,10 @@ impl Window {
     fn show(html: &str, target: Option<&str>) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
-        // SAFETY: main-thread AppKit/WebKit objects with retained ownership throughout.
+        let (web, delegate) = sealed(mtm, rect, html, target)?;
+        // SAFETY: main-thread AppKit objects with retained ownership throughout.
         // Disable release-on-close before showing the window so Drop owns teardown.
         unsafe {
-            let config = WKWebViewConfiguration::new(mtm);
-            let store = WKWebsiteDataStore::nonPersistentDataStore(mtm);
-            block_all_networking(&store)?;
-            config.setWebsiteDataStore(&store);
-            config.setAllowsAirPlayForMediaPlayback(false);
-            config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
-            let prefs = config.preferences();
-            prefs.setJavaScriptCanOpenWindowsAutomatically(false);
-            prefs.setFraudulentWebsiteWarningEnabled(false);
-            let token = if target == Some("") {
-                Some(crate::pointer::nonce()?)
-            } else {
-                None
-            };
-            let ucc = config.userContentController();
-            if let Some(target) = target {
-                let pointer_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                    WKUserScript::alloc(mtm),
-                    &NSString::from_str(&crate::pointer::script(target, token.as_deref())),
-                    WKUserScriptInjectionTime::AtDocumentStart,
-                    false,
-                );
-                ucc.addUserScript(&pointer_script);
-            }
-            let guard_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                WKUserScript::alloc(mtm),
-                &NSString::from_str(GUARD_JS),
-                WKUserScriptInjectionTime::AtDocumentStart,
-                false,
-            );
-            ucc.addUserScript(&guard_script);
-            let rules = block_all_rule_list(mtm)?;
-            ucc.addContentRuleList(&rules);
-
-            let web = WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
-            web.setAllowsLinkPreview(false);
-            web.setAllowsBackForwardNavigationGestures(false);
-            web.unregisterDraggedTypes();
-
-            let delegate = Delegate::new(mtm);
-            web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
                 NSWindow::alloc(mtm),
                 rect,
@@ -495,18 +603,6 @@ impl Window {
             }));
             window.setContentView(Some(&web));
             window.center();
-            if web
-                .loadHTMLString_baseURL(
-                    &NSString::from_str(&page(html, target, token.as_deref())),
-                    None,
-                )
-                .is_none()
-            {
-                window.setDelegate(None);
-                teardown_web(&web);
-                window.setContentView(None);
-                return None;
-            }
             window.makeKeyAndOrderFront(None);
             Some(Self {
                 window,

@@ -6,7 +6,7 @@
 {"name": "conversation-rollout", "address": "/conversations/demo-thread-rollout-rule", "native": [{"click": "row-demo-thread-rollout-rule"}, {"wait": "message-demo-msg-rollout-question"}]},
 {"name": "conversation-ten-days", "address": "/conversations/demo-thread-ten-days", "native": [{"click": "row-demo-thread-ten-days"}, {"wait": "message-demo-msg-ten-days-02"}]},
 {"name": "conversation-pricing", "address": "/conversations/demo-thread-pricing-q4", "native": [{"click": "row-demo-thread-pricing-q4"}, {"wait": "message-demo-msg-q4-03"}]},
-{"name": "conversation-app-beside", "address": "/conversations/demo-thread-trial-end?app=demo-doc-app-trial-end-price", "native": "no native screen yet"},
+{"name": "conversation-app-beside", "address": "/conversations/demo-thread-trial-end?app=demo-doc-app-trial-end-price", "native": [{"click": "open-find"}, {"click": "find-query"}, {"type": "trial-end price"}, {"click": "submit-find"}, {"click": "find-hit-apps-demo-doc-app-trial-end-price-"}, {"wait": "app-frame"}]},
 {"name": "conversation-new", "address": "/conversations/new", "native": [{"click": "new-conversation"}, {"wait": "add-member-demo-human-maya"}]},
 {"name": "conversation-new-team", "address": "/conversations/new?team=demo-team-product", "old": [{"wait": "in Product"}], "native": "no native screen yet"},
 {"name": "work", "address": "/work", "native": [{"wait": "row-demo-thread-trial-end"}, {"click": "spine-work"}, {"wait": "row-demo-task-trials"}], "old": [{"click": "text=Proration math covered end to end >> nth=0"}]},

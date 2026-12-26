@@ -22,6 +22,7 @@ mod messages;
 mod navigation;
 #[cfg(target_os = "macos")]
 mod onboarding;
+mod pane;
 mod people;
 mod plugins;
 mod reader;
@@ -84,6 +85,8 @@ struct State {
     /// The signed-in person's sidebar.
     sidebar: Option<sidebar::Sidebar>,
     wake: Option<rune::Waker>,
+    /// The app beside the page, while the address names one.
+    pane: Option<pane::Pane>,
     /// The moment to show ages from, when not the Mac's own.
     moment: Option<i64>,
 }
@@ -201,6 +204,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             state.suspend_message_edit();
             state.delivery = None;
             state.sidebar = None;
+            state.pane = None;
             tx.clear_text_selection();
         }
         state.status = status;
@@ -213,7 +217,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_live();
     #[cfg(target_os = "macos")]
     {
-        changed |= state.reconcile_message_app();
         changed |= state.poll_huddle();
     }
     if state
@@ -234,10 +237,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed |= state.poll_screen(tx);
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        changed |= state.reconcile_message_app();
-    }
     state.sync_opened_notifications(tx);
     changed |= state.poll_delivery(tx);
     changed |= state.poll_message_edit(tx);
@@ -246,6 +245,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_tasks();
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
+    changed |= state.poll_pane();
     state.show_live();
     changed
 }
@@ -424,7 +424,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         screen
     };
     let screen = if state.sidebar.is_some() && state.signed_in() {
-        frame(state, screen, theme)
+        frame(state, screen, theme, cx.window_size().0)
     } else {
         screen
     };
@@ -442,26 +442,37 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     })
 }
 
-/// app.css `.frame`: the sidebar, and the open screen beside it.
-fn frame(state: &State, screen: El, theme: design::Theme) -> El {
+/// app.css `.frame` and `.frame--app`: the sidebar, the open screen beside it, and the app the
+/// address names beside that. A window too narrow for the three scrolls sideways.
+fn frame(state: &State, screen: El, theme: design::Theme, width: f32) -> El {
     let Some(sidebar) = &state.sidebar else {
         return screen;
     };
     let screen = state.bare().unwrap_or(screen);
-    rune::row()
+    let pane = pane::view(state);
+    // `var(--w-queue) minmax(320px, 1fr) minmax(360px, 1fr)`: under their sum each keeps its least.
+    let narrow = pane.is_some() && width < theme.w_queue + 320. + 360.;
+    let column = |el: El, least: f32| {
+        let el = el.min_w(least).min_h(0.).h_full();
+        if narrow {
+            el.w(least)
+        } else {
+            el.grow(1.).shrink()
+        }
+    };
+    let beside = pane.is_some();
+    let frame = rune::row()
+        .key("frame")
         .w_full()
         .h_full()
         .fill(theme.canvas)
         .child(sidebar::view(state, sidebar))
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .min_w(0.)
-                .min_h(0.)
-                .h_full()
-                .child(screen),
-        )
+        .child(column(
+            col().key("screen").child(screen),
+            if beside { 320. } else { 0. },
+        ))
+        .children(pane.map(|pane| column(pane, 360.)));
+    if narrow { frame.scroll_x() } else { frame }
 }
 
 /// The strip the window is moved by, where the old window's sidebar had it.
@@ -496,6 +507,7 @@ fn initial(profile: PathBuf) -> State {
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: sidebar::moment(),
     }
 }

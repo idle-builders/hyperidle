@@ -4,7 +4,7 @@
 
 - Linked agent folders are never mounted into agent session working directories, and program runs (`Claude for Pat`, `Codex for Pat`) cannot open a page or link folders; native runner also ignores saved agent `modelId` / `modelOptions` when launching harnesses.
 - There is no unified "Your page", no Appearance/Looks choice (dark mode is hardcoded off), no "This app" / version / "Report a problem" section, and no Team page (crew grouping, live stand, per-team workflows/plugins, and Work's "The team ›" link are absent).
-- HTML apps made in conversations or attached to tasks cannot be opened from those threads or tasks ("Metadata only"), and all app previews open in a separate macOS-only window instead of beside the thread/task (failing on non-macOS).
+- HTML apps made in conversations or attached to tasks cannot be opened from those threads or tasks ("Metadata only"); those that do open run beside the page, on macOS only.
 - Workflow editing blocks any workflow with a `filter.objectId` step as read-only, drops the 3 starter examples, cannot add multiple steps before saving or remove step 1, exposes raw cron/event/UUID strings, and drops loop badges and chain summaries.
 - Human users cannot edit their own `discipline`; person and agent pages drop "Waiting for …", live session/next-run stand, clickable "On now"/"Started by" work lists, plugin provenance, memory count, direct Pause, and 2-person DM reuse, while Loop display no longer strips UUIDs from `doneWhen.how`.
 
@@ -97,11 +97,11 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| F47 | HTML apps made in a conversation or attached to a task appear as `MadeCard` (`"Open beside →"`, `"Open as a page"`) and open in `AppPane` docked beside the thread or task | `layers/core-ui/src/Apps.tsx:58-194`, `layers/core-ui/__e2e__/app.spec.ts:15-55` | `applications/native/src/task.rs:308,653-656`, `applications/native/src/references.rs:148-151`, `applications/native/src/reader.rs:1706-1727` | missing | Native refuses HTML documents in threads (`"Metadata only. This format cannot be inspected here."`) and HTML documents attached to tasks (`"HTML or unsupported document. Metadata only."`). HTML messages in threads can open via `reader.rs`, but never beside the thread/task. | high |
-| F48 | App rendering surface & cross-platform support: inline/docked sandboxed iframe inside the app window | `layers/core-ui/src/Apps.tsx:110-194`, `layers/core-ui/src/app-frame.ts:1-73` | `crates/viewer/src/lib.rs`, `crates/viewer/src/mac.rs`, `applications/native/src/knowledge.rs:924-953`, `applications/native/src/work.rs:1800-1834` | differs | Native opens HTML previews in a separate macOS-only `NSWindow` (`WKWebView`), never docked inside the workspace window, and fails on non-macOS with `"App previews require macOS."`. | high |
+| F47 | HTML apps made in a conversation or attached to a task appear as `MadeCard` (`"Open beside →"`, `"Open as a page"`) and open in `AppPane` docked beside the thread or task | `layers/core-ui/src/Apps.tsx:58-194`, `layers/core-ui/__e2e__/app.spec.ts:15-55` | `applications/native/src/task.rs:308,653-656`, `applications/native/src/references.rs:148-151`, `applications/native/src/reader.rs:1706-1727` | missing | Native refuses HTML documents in threads (`"Metadata only. This format cannot be inspected here."`) and HTML documents attached to tasks (`"HTML or unsupported document. Metadata only."`). HTML messages and task briefs open beside their page; there is no card. | high |
+| F48 | App rendering surface & cross-platform support: inline/docked sandboxed iframe inside the app window | `layers/core-ui/src/Apps.tsx:110-194`, `layers/core-ui/src/app-frame.ts:1-73` | `crates/viewer/src/lib.rs`, `crates/viewer/src/mac.rs`, `applications/native/src/pane.rs`, `applications/native/src/knowledge.rs` | differs | `?app=` apps run docked inside the workspace window in a macOS `WKWebView`; Knowledge document pages still open a separate macOS-only `NSWindow`, and non-macOS shows `"App previews require macOS."`. | high |
 | F49 | App sandbox isolation (double iframe / CSP blocking network, storage, popups, forms, WebRTC, mic/camera, parent DOM access while allowing local script/button state and in-page `#hash` links) | `layers/core-ui/src/app-frame.ts:1-73`, `layers/core-ui/src/app-frame.test.ts` | `crates/viewer/src/mac.rs`, `crates/viewer/src/webkit.rs` | same | | low |
 | F50 | Inline HTML page detection (`isInlinePage` — decodes HTML, wraps images, rejects non-HTML) and server `app_page` title/description extraction & ref masking | `layers/core-ui/src/app-ref.ts:1-22`, `layers/core-ui/src/Apps.tsx:1-56` | `applications/native/src/inline_page.rs:1-110`, `crates/server/src/app_page.rs:1-180` | same | | low |
-| F51 | Finding an app in Find/Search opens its thread or task with the app immediately open beside it (`?app=<ref>`) | `layers/core-ui/__e2e__/app.spec.ts:75-86`, `layers/core-ui/src/app-ref.ts` | `applications/native/src/find.rs:274-305` | differs | Native Find opens document apps in Knowledge and message apps in the conversation, without automatically opening the app preview. | medium |
+| F51 | Finding an app in Find/Search opens its thread or task with the app immediately open beside it (`?app=<ref>`) | `layers/core-ui/__e2e__/app.spec.ts:75-86`, `layers/core-ui/src/app-ref.ts` | `applications/native/src/find.rs`, `applications/native/src/pane.rs` | same | Find opens app hits beside their conversation or task, or as their own page. | medium |
 
 ### Workflows, steps, triggers, schedules and loops
 
@@ -192,7 +192,7 @@ Every old unit, component, and E2E test scenario in Area F, matched to the Rust 
 | Old test scenario | Rust test covering same scenario | Notes |
 |---|---|---|
 | `app-frame.test.ts`: wraps HTML in sandboxed double-iframe with CSP and `NO_WEBRTC` | `crates/viewer/src/webkit.rs:2` `verify` (gated behind `HYPERIDLE_TEST_WEBKIT=1` on macOS) | Covered on macOS WebKit test (tests CSP, network, storage, WebRTC, popups, forms, mic/camera, local JS, `#hash`). |
-| `app-ref.test.ts`: parses and serializes app reference tokens (`doc:<id>`, `msg:<id>`) | `applications/native/src/inline_page.rs:113,134,149`; `applications/native/src/find.rs:390` `parses_all_sources_and_exact_app_message`; `crates/server/src/app_page.rs:185,195,231,261,290` | Partial: HTML detection, image wrapping, Find app message parsing, and server `app_page` title/description extraction are tested; `?app=` URL ref routing does not exist in native. |
+| `app-ref.test.ts`: parses and serializes app reference tokens (`doc:<id>`, `msg:<id>`) | `applications/native/src/route_tests.rs`, `applications/native/src/pane_tests.rs`; `applications/native/src/find.rs` `parses_all_sources_and_exact_app_message`; `crates/server/src/app_page.rs` | Covered. |
 
 ### `layers/core-ui/__e2e__/people.spec.ts`
 
@@ -232,10 +232,10 @@ Every old unit, component, and E2E test scenario in Area F, matched to the Rust 
 | HTML app document made in a thread shows `MadeCard` and opens in `AppPane` beside the thread | none | Native rejects HTML documents in threads (`task.rs:653-656`). |
 | HTML app document attached to a task opens in `AppPane` beside the task | none | Native rejects HTML documents attached to tasks (`references.rs:148-151`). |
 | Interactive controls inside the app work without leaking network, storage, or parent access | `crates/viewer/src/webkit.rs:2` `verify` | Covered on macOS when `HYPERIDLE_TEST_WEBKIT=1` is set. |
-| HTML message app opens from a conversation message | `applications/native/src/reader.rs:2513` `app_cards_need_a_visible_html_message`; `reader.rs:2648` `app_click_reads_fresh_and_cannot_cross_sessions` | Covered (opens in separate macOS `NSWindow`, not docked beside). |
+| HTML message app opens from a conversation message | `applications/native/src/pane_tests.rs` `a_task_and_a_message_run_their_page`, `applications/native/src/reader.rs` `an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for` | Covered (beside the conversation; no card). |
 | HTML document opens from Knowledge | `applications/native/src/knowledge.rs:1341,1581,1922,1989` | Covered (opens in separate macOS `NSWindow`). |
-| HTML brief opens from a task description | `applications/native/src/work.rs:3295` `html_brief_preview_lifetime_and_stale_callbacks` | Covered (opens in separate macOS `NSWindow`). |
-| Search in Find for an app opens the thread/task with the app open beside it | `applications/native/src/find.rs:390,405` | Partial: Find parses app hits and navigates to Knowledge or conversation, without auto-opening the preview. |
+| HTML brief opens from a task description | `applications/native/src/pane_tests.rs` `a_task_brief_opens_beside_the_task_which_stays_scrolled` | Covered (opens beside the task from `Preview task brief`; no card). |
+| Search in Find for an app opens the thread/task with the app open beside it | `applications/native/src/find.rs` `rune_find_back_focus_and_denial_across_categories` | Covered. |
 
 ---
 

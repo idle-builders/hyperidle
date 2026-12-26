@@ -621,11 +621,11 @@ fn section_memory_handles_teams_workflows_query_addresses_deleted_pages_and_acti
         assert_eq!(address(&live), conv_href);
     }
 
-    // Bare /conversations?app=a1 is not replaced by start_at.
+    // Bare /conversations?app=a1 is replaced by the page last open there, as the old shell did.
     live.rt
         .update(|s, tx| s.follow("/conversations?app=a1", tx));
     live.poll();
-    assert_eq!(address(&live), "/conversations?app=a1");
+    assert_eq!(address(&live), "/conversations/new");
 
     // A remembered page whose item is later deleted or archived is still reopened.
     live.rt

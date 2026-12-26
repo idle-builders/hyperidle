@@ -170,6 +170,7 @@ fn test_state(
         live: None,
         sidebar: None,
         wake: None,
+        pane: None,
         moment: None,
         reader: Reader::test_thread_with(page),
         find: Default::default(),

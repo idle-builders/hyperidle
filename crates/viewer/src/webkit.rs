@@ -1,12 +1,204 @@
 #[cfg(target_os = "macos")]
+fn wait(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed().as_secs() < 8, "{what}");
+        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
+    }
+}
+
+/// The isolation of one host: the hostile page stays in its box at each size it is given, and
+/// no one can load another address in it.
+#[cfg(target_os = "macos")]
+fn sealed(web: &WKWebView, direct: &str, name: &str, resize: impl Fn(f64)) {
+    unsafe {
+        assert!(!web.configuration().websiteDataStore().isPersistent());
+        assert_eq!(web.microphoneCaptureState(), WKMediaCaptureState::None);
+        assert_eq!(web.cameraCaptureState(), WKMediaCaptureState::None);
+    }
+    let title = || {
+        unsafe { web.title() }
+            .map(|t| t.to_string())
+            .unwrap_or_default()
+    };
+    for width in [760., 420.] {
+        resize(width);
+        wait(&format!("no isolated response at {width} ({name})"), || {
+            let title = title();
+            assert!(
+                !title.starts_with("FAIL:"),
+                "security check failed: {title}"
+            );
+            title.parse() == Ok(width as usize)
+        });
+        println!("Isolated, interactive WebKit at {width}px ({name})");
+    }
+    // Direct host loadRequest must be cancelled by WKNavigationDelegate: URL stays about:blank
+    // and zero HTTP request bytes are sent.
+    unsafe {
+        let url =
+            NSURL::URLWithString(&NSString::from_str(&format!("http://{direct}/direct"))).unwrap();
+        let _ = web.loadRequest(&NSURLRequest::requestWithURL(&url));
+    }
+    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+    let current = unsafe { web.URL() }
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string());
+    assert_eq!(
+        current.as_deref(),
+        Some("about:blank"),
+        "navigation delegate failed to cancel direct loadRequest ({name})"
+    );
+}
+
+/// A window with a plain view in it, as Rune gives a place to an app.
+#[cfg(target_os = "macos")]
+fn hosting(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<NSView>) {
+    let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
+    // SAFETY: main-thread AppKit objects, kept by the caller.
+    unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            rect,
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        let host = NSView::initWithFrame(NSView::alloc(mtm), rect);
+        window.contentView().unwrap().addSubview(&host);
+        window.orderFront(None);
+        (window, host)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_in(host: &NSView, html: &str) -> super::Embedded {
+    let ns_view = std::ptr::NonNull::from(host).cast();
+    let raw = RawWindowHandle::AppKit(AppKitWindowHandle::new(ns_view));
+    // SAFETY: `host` outlives the borrowed handle.
+    super::Embedded::open(unsafe { WindowHandle::borrow_raw(raw) }, html).unwrap()
+}
+
+#[cfg(target_os = "macos")]
+fn subviews(view: &NSView) -> usize {
+    view.subviews().count()
+}
+
+/// What an embedded view paints: a green page painted into the host view, checked via AppKit's
+/// own display bitmap.
+#[cfg(target_os = "macos")]
+fn paints(host: &NSView) {
+    let plain = "<div style='position:fixed;inset:0;background:rgb(0,128,0)'></div>";
+    host.setFrameSize(NSSize::new(552., 800.));
+    let view = open_in(host, plain);
+    wait("page did not load", || !unsafe { view.web.isLoading() });
+    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+    // SAFETY: AppKit's own view-display capture on the main thread.
+    unsafe {
+        let bounds = view.web.bounds();
+        let bitmap: Retained<AnyObject> =
+            msg_send![&*view.web, bitmapImageRepForCachingDisplayInRect: bounds];
+        let _: () = msg_send![&*view.web, cacheDisplayInRect: bounds, toBitmapImageRep: &*bitmap];
+        let color: Retained<AnyObject> = msg_send![&*bitmap, colorAtX: 100isize, y: 100isize];
+        let green: f64 = msg_send![&*color, greenComponent];
+        let red: f64 = msg_send![&*color, redComponent];
+        assert!((0.4..0.62).contains(&green) && red < 0.3, "{red} {green}");
+        println!("Embedded WebKit paints its page");
+    }
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static REACHED: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_os = "macos")]
+objc2::define_class!(
+    /// The app around an embedded page, noting the mouse buttons that reach it.
+    // SAFETY: a plain NSView; no ivars and no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    struct Around;
+
+    impl Around {
+        #[unsafe(method(otherMouseDown:))]
+        fn down(&self, event: &NSEvent) {
+            REACHED.with(|all| all.borrow_mut().push(event.buttonNumber()));
+        }
+
+        #[unsafe(method(otherMouseUp:))]
+        fn up(&self, event: &NSEvent) {
+            REACHED.with(|all| all.borrow_mut().push(-event.buttonNumber()));
+        }
+    }
+);
+
+/// The mouse's Back and Forward buttons over a page are the app's; the middle one is the page's.
+#[cfg(target_os = "macos")]
+fn hands_on_back_and_forward(mtm: MainThreadMarker) {
+    #[repr(C)]
+    struct CGEvent([u8; 0]);
+    // SAFETY: the opaque type behind CGEventRef.
+    unsafe impl RefEncode for CGEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreateMouseEvent(
+            source: *const c_void,
+            kind: u32,
+            at: NSPoint,
+            button: u32,
+        ) -> *mut CGEvent;
+        fn CFRelease(object: *const CGEvent);
+    }
+    let rect = NSRect::new(NSPoint::ZERO, NSSize::new(300., 200.));
+    // SAFETY: main-thread AppKit; each event is made, handed over and released here.
+    unsafe {
+        let around: Retained<Around> =
+            msg_send![super(Around::alloc(mtm).set_ivars(())), initWithFrame: rect];
+        let view = open_in(&around, "<p>Page</p>");
+        for button in [2, 3, 4] {
+            // kCGEventOtherMouseDown and kCGEventOtherMouseUp.
+            for kind in [25, 26] {
+                let raw = CGEventCreateMouseEvent(std::ptr::null(), kind, NSPoint::ZERO, button);
+                let event: Retained<NSEvent> = msg_send![NSEvent::class(), eventWithCGEvent: raw];
+                if kind == 25 {
+                    view.web.otherMouseDown(&event);
+                } else {
+                    view.web.otherMouseUp(&event);
+                }
+                CFRelease(raw);
+            }
+        }
+    }
+    assert_eq!(REACHED.with(|all| all.take()), [3, -3, 4, -4]);
+    println!("Back and Forward over a page reach the app");
+}
+
+#[cfg(target_os = "macos")]
+use core::ffi::c_void;
+#[cfg(target_os = "macos")]
+use objc2::{
+    ClassType, Encoding, MainThreadMarker, MainThreadOnly, RefEncode, msg_send, rc::Retained,
+    runtime::AnyObject,
+};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSBackingStoreType, NSEvent, NSView, NSWindow, NSWindowStyleMask};
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest};
+#[cfg(target_os = "macos")]
+use objc2_web_kit::{WKMediaCaptureState, WKWebView};
+#[cfg(target_os = "macos")]
+use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+
+#[cfg(target_os = "macos")]
 pub(super) fn verify() {
     if std::env::var_os("HYPERIDLE_TEST_WEBKIT").is_none() {
         return;
     }
-    use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
-    use objc2_foundation::{NSDate, NSRunLoop, NSString, NSURL, NSURLRequest};
-    use objc2_web_kit::WKMediaCaptureState;
 
     // Non-main thread must return None cleanly without touching AppKit/WebKit.
     assert!(
@@ -150,58 +342,26 @@ pub(super) fn verify() {
     .replace("A_META", &a_meta);
 
     let view = super::Window::open(&html).unwrap();
-    unsafe {
-        assert!(!view.web.configuration().websiteDataStore().isPersistent());
-        assert_eq!(view.web.microphoneCaptureState(), WKMediaCaptureState::None);
-        assert_eq!(view.web.cameraCaptureState(), WKMediaCaptureState::None);
-    }
-
     // Hiding the window (as macOS Cmd+H does) must not falsely report it as closed.
     view.window.orderOut(None);
     assert!(!view.closed(), "orderOut must not mark preview closed");
     view.window.orderFront(None);
+    sealed(&view.web, &a_direct, "window", |width| {
+        view.window.setContentSize(NSSize::new(width, 320.));
+    });
 
-    for width in [760., 420.] {
-        view.window
-            .setContentSize(objc2_foundation::NSSize::new(width, 320.));
-        let start = std::time::Instant::now();
-        while unsafe { view.web.title() }.and_then(|s| s.to_string().parse::<usize>().ok())
-            != Some(width as usize)
-        {
-            if let Some(t) = unsafe { view.web.title() } {
-                let s = t.to_string();
-                if s.starts_with("FAIL:") {
-                    panic!("security check failed: {s}");
-                }
-            }
-            assert!(
-                start.elapsed().as_secs() < 8,
-                "no isolated response at {width}, title={:?}",
-                unsafe { view.web.title() }.map(|s| s.to_string())
-            );
-            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
-        }
-        println!("Isolated, interactive WebKit at {width}px");
-    }
-
-    // Direct host loadRequest must be cancelled by WKNavigationDelegate: URL stays about:blank
-    // and zero HTTP request bytes are sent.
-    unsafe {
-        let url = NSURL::URLWithString(&NSString::from_str(&format!("http://{a_direct}/direct")))
-            .unwrap();
-        let req = NSURLRequest::requestWithURL(&url);
-        let _ = view.web.loadRequest(&req);
-    }
-
-    NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
-    let current_url = unsafe { view.web.URL() }
-        .and_then(|u| u.absoluteString())
-        .map(|s| s.to_string());
-    assert_eq!(
-        current_url.as_deref(),
-        Some("about:blank"),
-        "navigation delegate failed to cancel direct loadRequest"
-    );
+    // The same page inside a view of someone else's window, which alone sizes it.
+    let (window, host) = hosting(mtm);
+    let embedded = open_in(&host, &html);
+    assert_eq!(subviews(&host), 1);
+    sealed(&embedded.web, &a_direct, "embedded", |width| {
+        host.setFrameSize(NSSize::new(width, 320.));
+    });
+    drop(embedded);
+    assert_eq!(subviews(&host), 0, "closing must take the web view away");
+    paints(&host);
+    hands_on_back_and_forward(mtm);
+    window.close();
     let mut udp_buf = [0u8; 64];
     let udp_res = udp_trap.recv_from(&mut udp_buf);
 

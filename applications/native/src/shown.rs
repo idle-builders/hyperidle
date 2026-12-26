@@ -78,11 +78,14 @@ impl State {
         }
     }
 
-    /// The open screen's and, beside it, the sidebar's.
+    /// The open screen's and, beside it, the sidebar's and the app pane's.
     pub(crate) fn topics(&self) -> BTreeSet<String> {
         let mut topics: BTreeSet<String> = self.parts().into_iter().flat_map(|(_, t)| t).collect();
         if let Some(sidebar) = &self.sidebar {
             topics.extend(sidebar.data.topics());
+        }
+        if let Some(pane) = &self.pane {
+            topics.extend(pane.topics().iter().cloned());
         }
         topics
     }
@@ -107,6 +110,9 @@ impl State {
         if let Some(sidebar) = &mut self.sidebar {
             sidebar.data.changed(topic);
         }
+        if let Some(pane) = &mut self.pane {
+            pane.changed(topic);
+        }
         #[cfg(target_os = "macos")]
         self.huddle_changed(topic);
         for (part, topics) in self.parts() {
@@ -125,6 +131,9 @@ impl State {
                 live::Event::Again => {
                     if let Some(sidebar) = &mut self.sidebar {
                         sidebar.data.reload();
+                    }
+                    if let Some(pane) = &mut self.pane {
+                        pane.reload();
                     }
                     for (part, _) in self.parts() {
                         self.reread_part(part);

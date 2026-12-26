@@ -442,11 +442,10 @@ impl State {
         let spine = match self.navigation.places.history.current() {
             Route {
                 page: Page::Conversations,
-                app: None,
+                ..
             } => Spine::Conversations,
             Route {
-                page: Page::Work,
-                app: None,
+                page: Page::Work, ..
             } => Spine::Work,
             _ => return None,
         };
@@ -473,7 +472,7 @@ impl State {
     /// something else is on screen.
     pub(crate) fn bare(&self) -> Option<El> {
         let route = self.navigation.places.history.current();
-        if route.app.is_some() || self.lost || self.overlaid() {
+        if self.lost || self.overlaid() {
             return None;
         }
         match route.page {

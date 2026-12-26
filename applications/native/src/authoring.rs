@@ -1068,6 +1068,7 @@ mod tests {
                 live: None,
                 sidebar: None,
                 wake: None,
+                pane: None,
                 moment: None,
             };
             let mut screen = Self {

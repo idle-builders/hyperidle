@@ -7,7 +7,7 @@ mod requests;
 #[path = "standards.rs"]
 mod standards;
 use crate::design::controls::{Css, button, chip, input};
-use crate::route::{Page, Route};
+use crate::route::{AppRef, Page, Route};
 use crate::{
     State,
     app::Session,
@@ -595,63 +595,9 @@ pub(crate) struct ListState {
     return_task: Option<String>,
 }
 
-#[cfg(target_os = "macos")]
-enum PreviewWindow {
-    Real(hyperidle_viewer::Window),
-    #[cfg(test)]
-    Test {
-        closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    },
-}
-
-#[cfg(target_os = "macos")]
-impl PreviewWindow {
-    fn closed(&self) -> bool {
-        match self {
-            Self::Real(window) => window.closed(),
-            #[cfg(test)]
-            Self::Test { closed } => closed.load(std::sync::atomic::Ordering::SeqCst),
-        }
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-impl Drop for PreviewWindow {
-    fn drop(&mut self) {
-        if let Self::Test { closed } = self {
-            closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct BriefPreview {
-    task_id: String,
-    revision: Option<String>,
-    html: String,
-    window: PreviewWindow,
-}
-
-#[cfg(target_os = "macos")]
-fn brief_hash(html: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    html.hash(&mut hasher);
-    hasher.finish()
-}
-
-#[cfg(all(test, target_os = "macos"))]
-type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
-
 #[derive(Default)]
 pub struct Panel {
     again: navigation::Again<Output>,
-    #[cfg(target_os = "macos")]
-    brief_preview: Option<BriefPreview>,
-    #[cfg(target_os = "macos")]
-    brief_preview_notice: Option<&'static str>,
-    #[cfg(all(test, target_os = "macos"))]
-    brief_preview_opener: Option<PreviewOpener>,
     requests: requests::Panel,
     planning: Option<planning::Draft>,
     order: order::Order,
@@ -794,41 +740,6 @@ impl Panel {
     fn writing(&self) -> bool {
         self.saving || self.lifecycle.writing()
     }
-    pub(super) fn close_brief_preview(&mut self) {
-        #[cfg(target_os = "macos")]
-        {
-            self.brief_preview = None;
-            self.brief_preview_notice = None;
-        }
-    }
-
-    fn reconcile_brief_preview(&mut self, active: bool) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            let keep = active
-                && self.brief_preview.as_ref().is_some_and(|preview| {
-                    !preview.window.closed()
-                        && self.planning.is_none()
-                        && self.pending.is_none()
-                        && self.selected.as_deref() == Some(preview.task_id.as_str())
-                        && self.detail.as_ref().is_some_and(|d| {
-                            d.task.id == preview.task_id
-                                && d.updated_at == preview.revision
-                                && d.description_html
-                                && d.description.as_deref() == Some(preview.html.as_str())
-                                && !preview.html.trim().is_empty()
-                        })
-                });
-            if self.brief_preview.is_some() && !keep {
-                self.close_brief_preview();
-                return true;
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = active;
-        false
-    }
-
     fn clear_follow(&mut self) {
         self.requests = Default::default();
         self.followed = None;
@@ -847,7 +758,6 @@ impl Panel {
         self.selected = None;
         self.return_task = None;
         self.reload_return_list = false;
-        self.close_brief_preview();
         self.detail = None;
         self.edit = TextEdit::default();
         self.lifecycle = Default::default();
@@ -1116,7 +1026,6 @@ impl State {
         p.lifecycle = Default::default();
         p.saving = false;
         p.notice = None;
-        p.close_brief_preview();
         p.detail = None;
         p.clear_follow();
         if p.selected.is_none() {
@@ -1262,7 +1171,6 @@ impl State {
         p.saving = false;
         p.selected = None;
         p.references = Default::default();
-        p.close_brief_preview();
         p.detail = None;
         p.edit = TextEdit::default();
         p.notice = None;
@@ -1280,67 +1188,6 @@ impl State {
             tx.scroll_into_view(key);
         } else {
             tx.focus("work-query", false);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn show_brief(
-        &mut self,
-        workspace: &str,
-        user: &str,
-        id: &str,
-        revision: Option<&str>,
-        digest: u64,
-        tx: &mut Tx,
-    ) {
-        if self.navigation.destination != Destination::Work {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            tx.clear_text_selection();
-            return;
-        }
-        if !self
-            .status
-            .as_ref()
-            .is_ok_and(|s| s.link.workspace == workspace && s.user == user && !s.user.is_empty())
-        {
-            return;
-        }
-        let p = &mut self.navigation.work;
-        if p.planning.is_some() || p.selected.as_deref() != Some(id) || p.pending.is_some() {
-            return;
-        }
-        let Some(html) = p
-            .detail
-            .as_ref()
-            .filter(|d| {
-                d.task.id == id && d.updated_at.as_deref() == revision && d.description_html
-            })
-            .and_then(|d| d.description.as_deref())
-            .filter(|s| !s.trim().is_empty() && brief_hash(s) == digest)
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        p.close_brief_preview();
-        #[cfg(test)]
-        let window = match &mut p.brief_preview_opener {
-            Some(opener) => opener(&html),
-            None => hyperidle_viewer::Window::open(&html).map(PreviewWindow::Real),
-        };
-        #[cfg(not(test))]
-        let window = hyperidle_viewer::Window::open(&html).map(PreviewWindow::Real);
-        if let Some(window) = window {
-            p.brief_preview = Some(BriefPreview {
-                task_id: id.to_owned(),
-                revision: revision.map(str::to_owned),
-                html,
-                window,
-            });
-        } else {
-            p.brief_preview_notice = Some("Couldn’t open task preview.");
         }
     }
 
@@ -1415,7 +1262,6 @@ impl State {
                     *row = detail.task.clone();
                 }
                 p.detail = Some(detail);
-                p.reconcile_brief_preview(true);
                 if refs_changed {
                     self.load_references(ids);
                 }
@@ -1424,7 +1270,6 @@ impl State {
                 p.rows.retain(|row| row.id != id);
                 p.detail = None;
                 p.clear_follow();
-                p.close_brief_preview();
                 p.notice = Some(ITEM_UNAVAILABLE);
                 tx.clear_text_selection();
             }
@@ -1436,7 +1281,7 @@ impl State {
 
     pub fn poll_work(&mut self, tx: &mut Tx) -> bool {
         if self.navigation.destination != Destination::Work {
-            return self.navigation.work.reconcile_brief_preview(false);
+            return false;
         }
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
@@ -1471,7 +1316,7 @@ impl State {
             }
         }
         let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) else {
-            return changed | self.navigation.work.reconcile_brief_preview(true);
+            return changed;
         };
         let was_saving = std::mem::take(&mut p.saving);
         match result {
@@ -1541,8 +1386,7 @@ impl State {
                     // A part's own address leads to its task.
                     if let Some(top) = detail.ancestors.first() {
                         let history = &mut self.navigation.places.history;
-                        if history.current().app.is_none()
-                            && matches!(&history.current().page, Page::Task { id: cur, .. } if cur == &id)
+                        if matches!(&history.current().page, Page::Task { id: cur, .. } if cur == &id)
                         {
                             history.replace(
                                 Page::Task {
@@ -1584,7 +1428,6 @@ impl State {
                 p.notice = Some(message);
             }
         }
-        self.navigation.work.reconcile_brief_preview(true);
         true
     }
 }
@@ -1903,38 +1746,22 @@ pub fn view(state: &State, base: El) -> El {
                 );
             }
             if detail.description_html
-                && let Some(html) = detail
+                && detail
                     .description
                     .as_deref()
-                    .filter(|s| !s.trim().is_empty())
+                    .is_some_and(|s| !s.trim().is_empty())
+                && let Ok(session) = &state.status
+                && !session.user.is_empty()
             {
-                #[cfg(target_os = "macos")]
-                {
-                    if let Ok(session) = &state.status
-                        && !session.user.is_empty()
-                    {
-                        let workspace = session.link.workspace.clone();
-                        let user = session.user.clone();
-                        let id = detail.task.id.clone();
-                        let rev = detail.updated_at.clone();
-                        let digest = brief_hash(html);
-                        body = body.child(
-                            button("task-brief-preview", "Preview task brief").on_press(
-                                move |s: &mut State, tx: &mut Tx| {
-                                    s.show_brief(&workspace, &user, &id, rev.as_deref(), digest, tx)
-                                },
-                            ),
-                        );
-                    }
-                    if let Some(message) = p.brief_preview_notice {
-                        body = body.child(muted(message).key("task-brief-preview-notice"));
-                    }
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = html;
-                    body = body.child(muted("Task brief previews require macOS."));
-                }
+                let session = session.clone();
+                let id = detail.task.id.clone();
+                body = body.child(button("task-brief-preview", "Preview task brief").on_press(
+                    move |s: &mut State, tx: &mut Tx| {
+                        if s.status.as_ref().ok() == Some(&session) {
+                            s.open_app(AppRef::Task(id.clone()), tx);
+                        }
+                    },
+                ));
             } else {
                 body = body.child(line(
                     "Description",
@@ -2072,6 +1899,7 @@ pub(crate) mod tests {
                 live: None,
                 sidebar: None,
                 wake: None,
+                pane: None,
                 moment: None,
             },
             jobs,
@@ -3443,308 +3271,6 @@ pub(crate) mod tests {
             "expected Description: None, got {texts:?}"
         );
         assert!(!has_live(&rt, "task-brief-preview"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn html_brief_preview_lifetime_and_stale_callbacks() {
-        use std::sync::{
-            Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
-        };
-
-        let make_detail = |id: &str, rev: Option<&str>, fmt: &str, desc: Option<&str>| {
-            let rev_json = rev.map_or("null".into(), |r| format!("\"{r}\""));
-            let desc_json = desc.map_or("null".into(), |d| Value::from(d).to_string());
-            let raw = format!(
-                r#"{{"task":{{"id":"{id}","teamId":"team-1","ownerAgentId":null,"title":"Task {id}","description":{desc_json},"descriptionFormat":"{fmt}","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th-1","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":{rev_json}}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}},"threadId":"th-1"}}"#
-            );
-            TaskDetail::parse(&json(&raw).unwrap(), id).unwrap()
-        };
-
-        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let windows: Arc<Mutex<Vec<Arc<AtomicBool>>>> = Arc::new(Mutex::new(Vec::new()));
-        let fail_next = Arc::new(AtomicBool::new(false));
-        let install_opener = |panel: &mut Panel| {
-            let opened = opened.clone();
-            let windows = windows.clone();
-            let fail_next = fail_next.clone();
-            panel.brief_preview_opener = Some(Box::new(move |html| {
-                if fail_next.swap(false, Ordering::SeqCst) {
-                    return None;
-                }
-                opened.lock().unwrap().push(html.to_owned());
-                let closed = Arc::new(AtomicBool::new(false));
-                windows.lock().unwrap().push(closed.clone());
-                Some(PreviewWindow::Test { closed })
-            }));
-        };
-
-        let (s, jobs) = state();
-        let mut rt = Runtime::new(s, crate::view, (720., 800.), Env::new(false, 2.));
-        let open_work_detail = |rt: &mut Runtime<State>, detail: TaskDetail| {
-            rt.update(|s, tx| {
-                s.go_new(crate::route::Page::Work.into(), tx);
-                let _ = jobs.try_recv();
-                s.navigation.work.pending = None;
-                s.navigation.work.selected = Some(detail.task.id.clone());
-                s.navigation.work.detail = Some(detail);
-                install_opener(&mut s.navigation.work);
-            });
-            rt.frame(1. / 60.);
-        };
-        let click_at = |rt: &mut Runtime<State>, x: f32, y: f32| {
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            rt.frame(1. / 60.);
-        };
-
-        // 1. Open failure does not hijack p.notice / work-retry, and later open clears preview notice.
-        let raw_html = "  <div>\n  <b>v1</b>\n</div>  ";
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        fail_next.store(true, Ordering::SeqCst);
-        click_at(&mut rt, px, py);
-        assert!(rt.state.navigation.work.notice.is_none());
-        assert!(!has_live(&rt, "work-retry"));
-        assert!(has_live(&rt, "task-brief-preview-notice"));
-
-        // Successful open clears notice and passes exact raw HTML.
-        click_at(&mut rt, px, py);
-        assert!(!has_live(&rt, "task-brief-preview-notice"));
-        assert_eq!(opened.lock().unwrap().as_slice(), &[raw_html]);
-        let w1 = windows.lock().unwrap().last().unwrap().clone();
-        assert!(!w1.load(Ordering::SeqCst));
-
-        // Re-opening preview closes previous window before opening the replacement.
-        click_at(&mut rt, px, py);
-        assert!(
-            w1.load(Ordering::SeqCst),
-            "re-opening preview must close previous window"
-        );
-        let w1 = windows.lock().unwrap().last().unwrap().clone();
-        assert!(!w1.load(Ordering::SeqCst));
-
-        // 2. Entering planning closes preview immediately.
-        rt.update(|s, _| s.plan_task(false));
-        assert!(
-            w1.load(Ordering::SeqCst),
-            "entering planning must close preview immediately"
-        );
-
-        // 3. Closing task detail and switching task both close preview immediately.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w2 = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, tx| s.close_work_detail(tx));
-        assert!(
-            w2.load(Ordering::SeqCst),
-            "close_work_detail must close preview immediately"
-        );
-
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w2b = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, tx| s.open_work_task("t2".into(), false, tx));
-        let _ = jobs.try_recv();
-        assert!(
-            w2b.load(Ordering::SeqCst),
-            "switching task must close preview immediately"
-        );
-
-        // 4. Revision change or format change to Markdown closes preview on poll_work.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w3 = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, _| {
-            s.navigation.work.detail = Some(make_detail("t1", Some("v2"), "html", Some(raw_html)));
-        });
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert!(
-            w3.load(Ordering::SeqCst),
-            "revision change must close preview on poll_work"
-        );
-
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w3b = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, _| {
-            s.navigation.work.detail =
-                Some(make_detail("t1", Some("v1"), "markdown", Some("# Plain")));
-        });
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert!(
-            w3b.load(Ordering::SeqCst),
-            "format change to markdown must close preview on poll_work"
-        );
-
-        // 5. Permission denied (ItemDenied) closes preview immediately on the same poll_work tick.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w4 = windows.lock().unwrap().last().unwrap().clone();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http(&mut stream);
-            write_http(
-                &mut stream,
-                "422 Unprocessable Entity",
-                r#"{"ok":false,"problems":[{"code":"forbidden","message":"denied"}]}"#,
-            );
-        });
-        rt.update(|s, _| {
-            s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-            let sess = s.status.as_ref().unwrap();
-            let cmds = s.commands.as_ref().unwrap();
-            s.navigation.work.pending = navigation::dispatch(
-                cmds,
-                sess,
-                Load {
-                    id: Some("t1".into()),
-                    ..Default::default()
-                },
-            );
-        });
-        let Command::Screen(sess, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        job(&client, &sess, &|| true);
-        server.join().unwrap();
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert!(
-            w4.load(Ordering::SeqCst),
-            "ItemDenied must close preview immediately"
-        );
-
-        // 6. User closing preview window drops handle and reports changed = true.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w5 = windows.lock().unwrap().last().unwrap().clone();
-        w5.store(true, Ordering::SeqCst);
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
-        assert!(rt.state.navigation.work.brief_preview.is_none());
-
-        // 7. Switching screens closes preview immediately.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some(raw_html)),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w6 = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.try_recv();
-        assert!(
-            w6.load(Ordering::SeqCst),
-            "switching screen must close preview immediately"
-        );
-
-        // 8. Stale callback checks (saved coordinates without re-rendering first):
-        // 8a. HTML body changed while updated_at is None -> stale callback must NOT open.
-        open_work_detail(&mut rt, make_detail("t1", None, "html", Some("<b>old</b>")));
-        let before = opened.lock().unwrap().len();
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        rt.state.navigation.work.detail = Some(make_detail("t1", None, "html", Some("<b>new</b>")));
-        click_at(&mut rt, px, py);
-        assert_eq!(
-            opened.lock().unwrap().len(),
-            before,
-            "stale callback fired after HTML change with updated_at == None"
-        );
-
-        // 8b. Revision changed -> stale callback must NOT open.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some("<b>v1</b>")),
-        );
-        let before = opened.lock().unwrap().len();
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        rt.state.navigation.work.detail =
-            Some(make_detail("t1", Some("v2"), "html", Some("<b>v1</b>")));
-        click_at(&mut rt, px, py);
-        assert_eq!(opened.lock().unwrap().len(), before);
-
-        // 8c. Task changed -> stale callback must NOT open.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some("<b>v1</b>")),
-        );
-        let before = opened.lock().unwrap().len();
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        rt.state.navigation.work.selected = Some("t2".into());
-        rt.state.navigation.work.detail =
-            Some(make_detail("t2", Some("v1"), "html", Some("<b>v2</b>")));
-        click_at(&mut rt, px, py);
-        assert_eq!(opened.lock().unwrap().len(), before);
-
-        // 8d. Account changed -> stale callback must NOT open, suspends screen, and closes open preview.
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some("<b>v1</b>")),
-        );
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        click_at(&mut rt, px, py);
-        let w7 = windows.lock().unwrap().last().unwrap().clone();
-        let before = opened.lock().unwrap().len();
-        rt.state.status.as_mut().unwrap().user = "other-user".into();
-        click_at(&mut rt, px, py);
-        assert_eq!(opened.lock().unwrap().len(), before);
-        assert!(w7.load(Ordering::SeqCst));
-        assert_eq!(rt.state.navigation.destination, Destination::Home);
-
-        // 8e. Account switched AND Work re-opened with same task/rev before stale callback fires -> blocked.
-        rt.state.status.as_mut().unwrap().user = "u".into();
-        open_work_detail(
-            &mut rt,
-            make_detail("t1", Some("v1"), "html", Some("<b>v1</b>")),
-        );
-        let before = opened.lock().unwrap().len();
-        let (px, py) = rt.find("task-brief-preview").expect("preview button");
-        rt.state.status.as_mut().unwrap().user = "other-user".into();
-        rt.state
-            .go_new(crate::route::Page::Work.into(), &mut Tx::default());
-        let _ = jobs.try_recv();
-        rt.state.navigation.work.pending = None;
-        rt.state.navigation.work.selected = Some("t1".into());
-        rt.state.navigation.work.detail =
-            Some(make_detail("t1", Some("v1"), "html", Some("<b>v1</b>")));
-        install_opener(&mut rt.state.navigation.work);
-        click_at(&mut rt, px, py);
-        assert_eq!(
-            opened.lock().unwrap().len(),
-            before,
-            "stale callback from previous account must not open under new account"
-        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::{
     State,
     app::{Command, Session, Status},
     reader::{Query, Window},
-    route::{AppRef, History, Page, Route},
+    route::{History, Page, Route},
 };
 use rune::{El, Tx};
 use rune_http::Client;
@@ -165,16 +165,6 @@ fn screen_of(page: &Page, me: &str) -> Destination {
     }
 }
 
-/// What an address shows: the thing `?app=` names, else its page; and a message to stop at.
-fn shown(route: Route) -> (Page, Option<String>) {
-    match route.app {
-        None => (route.page, None),
-        Some(AppRef::Task(id)) => (Route::task(id).page, None),
-        Some(AppRef::Document(id)) => (Route::document(id).page, None),
-        Some(AppRef::Message { thread, id }) => (Route::conversation(thread).page, Some(id)),
-    }
-}
-
 #[derive(Default)]
 pub struct Navigation {
     #[cfg(target_os = "macos")]
@@ -286,6 +276,12 @@ impl State {
 
     /// Keeps what the open screen would otherwise lose when left.
     pub(crate) fn save_kept(&mut self) {
+        self.keep_place();
+        self.keep_drafts();
+    }
+
+    /// What this history entry needs to look the same on return.
+    fn keep_place(&mut self) {
         if !self.adopt_history() {
             return;
         }
@@ -317,7 +313,6 @@ impl State {
                 };
             }
         }
-        self.keep_drafts();
     }
 
     /// Readies the history for a move away from what is on screen.
@@ -327,7 +322,18 @@ impl State {
             self.suspend_screens();
             return false;
         }
-        if self.stays(target) || !self.adopt_history() {
+        if !self.adopt_history() {
+            return false;
+        }
+        // The same page, with an app beside it or not, is not left when it is what is shown.
+        let current = self.navigation.places.history.current();
+        if !self.overlaid()
+            && target.is_some_and(|t| t.page == current.page && t.app != current.app)
+        {
+            self.keep_place();
+            return true;
+        }
+        if self.stays(target) {
             return false;
         }
         self.save_kept();
@@ -343,10 +349,27 @@ impl State {
         true
     }
 
+    /// Whether all that changed since `before` is the app beside the page, and that page is
+    /// already what is shown. The page then stays as it is, with its scroll and whatever was being
+    /// written.
+    fn turned_beside(&mut self, before: &Route) -> bool {
+        let current = self.navigation.places.history.current();
+        let beside = current.page == before.page
+            && current.app != before.app
+            && !self.overlaid()
+            && (!matches!(current.page, Page::Conversations | Page::Work)
+                || self.bare_home().is_none());
+        if beside {
+            self.follow_address();
+        }
+        beside
+    }
+
     /// `navigate(to)`.
     pub(crate) fn go(&mut self, route: Route, tx: &mut Tx) -> bool {
+        let before = self.navigation.places.history.current().clone();
         let entered = self.record(route);
-        if entered {
+        if entered && !self.turned_beside(&before) {
             self.show(None, tx);
         }
         entered
@@ -364,10 +387,13 @@ impl State {
         if !self.leaving(Some(&route)) {
             return;
         }
-        if *self.navigation.places.history.current() != route {
+        let before = self.navigation.places.history.current().clone();
+        if before != route {
             self.navigation.places.history.push(route);
         }
-        self.show(None, tx);
+        if !self.turned_beside(&before) {
+            self.show(None, tx);
+        }
     }
 
     /// A link in the app: following one to where you are replaces the entry.
@@ -376,13 +402,16 @@ impl State {
         if !self.leaving(Some(&route)) {
             return;
         }
+        let before = self.navigation.places.history.current().clone();
         let history = &mut self.navigation.places.history;
         if history.current().to_string() == href {
             history.replace(route);
         } else {
             history.push(route);
         }
-        self.show(None, tx);
+        if !self.turned_beside(&before) {
+            self.show(None, tx);
+        }
     }
 
     pub(crate) fn back(&mut self, tx: &mut Tx) -> bool {
@@ -396,10 +425,11 @@ impl State {
             return lift;
         }
         let target = self.navigation.places.history.previous().cloned();
+        let before = self.navigation.places.history.current().clone();
         let moved = target.is_some()
             && self.leaving(target.as_ref())
             && self.navigation.places.history.back();
-        if moved {
+        if moved && !self.turned_beside(&before) {
             self.uncover(tx);
         }
         moved
@@ -407,10 +437,11 @@ impl State {
 
     pub(crate) fn forward(&mut self, tx: &mut Tx) -> bool {
         let target = self.navigation.places.history.next().cloned();
+        let before = self.navigation.places.history.current().clone();
         let moved = target.is_some()
             && self.leaving(target.as_ref())
             && self.navigation.places.history.forward();
-        if moved {
+        if moved && !self.turned_beside(&before) {
             self.uncover(tx);
         }
         moved
@@ -446,8 +477,8 @@ impl State {
         let Ok(session) = &self.status else {
             return false;
         };
-        let (page, _) = shown(self.navigation.places.history.current().clone());
-        let screen = screen_of(&page, &session.user);
+        let page = &self.navigation.places.history.current().page;
+        let screen = screen_of(page, &session.user);
         self.find.active
             || self.navigation.destination != screen
             || (screen == Destination::People
@@ -455,7 +486,7 @@ impl State {
                 && !self.navigation.people.has_detail())
             || (screen == Destination::Home
                 && (self.conversation.open != matches!(page, Page::NewConversation { .. })
-                    || self.you.open != you_page(&page, &session.user)))
+                    || self.you.open != you_page(page, &session.user)))
     }
 
     /// A screen's Back button and Escape.
@@ -482,11 +513,10 @@ impl State {
         self.follow_address();
         // A conversation stays loaded underneath, where the person had scrolled it.
         let current = self.navigation.places.history.current();
-        let loaded = current.app.is_none()
-            && matches!(
-                &current.page,
-                Page::Conversation { id, review: None, .. } if self.reader.is_thread(id)
-            );
+        let loaded = matches!(
+            &current.page,
+            Page::Conversation { id, review: None, .. } if self.reader.is_thread(id)
+        );
         if loaded && (!self.navigation.is_home() || self.you.open) {
             if self.you.open {
                 self.close_you(tx);
@@ -519,8 +549,7 @@ impl State {
             self.navigation.places.history.replace(home);
         }
         self.follow_address();
-        let (page, named) = shown(self.navigation.places.history.current().clone());
-        let message = message.or(named);
+        let page = self.navigation.places.history.current().page.clone();
         let screen = screen_of(&page, &me);
         let left = self.navigation.destination;
         let was_plain = left == Destination::Home && !self.find.active && !self.you.open;
@@ -1040,7 +1069,7 @@ mod walk_tests {
             (
                 "/conversations/th?app=task%3At1",
                 "/conversations/th?app=task%3At1",
-                Work,
+                Home,
             ),
             ("/start", "/conversations", Home),
             ("/settings", "/conversations", Home),
@@ -1058,7 +1087,7 @@ mod walk_tests {
     }
 
     #[test]
-    fn direct_task_loads_team_name_and_uncover_keeps_app_param() {
+    fn a_direct_task_names_its_team_and_lifting_a_screen_keeps_the_app() {
         let mut live = Live::new();
         live.answer(
             "open_task",
@@ -1070,21 +1099,21 @@ mod walk_tests {
         );
         // Opening a task directly (without visiting Work list) resolves its team name.
         live.rt.update(|s, tx| {
-            s.go(Route::conversation("th"), tx);
-            s.follow("/conversations/th?app=task%3At1", tx);
+            s.follow("/work/t1", tx);
         });
         live.settle();
         assert!(live.shows("Team: Product"), "{:?}", live.shown());
         assert!(!live.shows("Team: Team name unavailable"));
 
-        // Lifting an overlay over `/conversations/th?app=task%3At1` keeps the task, not the thread.
+        // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
+            s.follow("/conversations/th?app=task%3At1", tx);
             s.open_inbox(tx);
             assert!(s.back(tx));
         });
         assert_eq!(
             at(&live),
-            ("/conversations/th?app=task%3At1".into(), Destination::Work)
+            ("/conversations/th?app=task%3At1".into(), Destination::Home)
         );
     }
 

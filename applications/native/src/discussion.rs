@@ -1125,6 +1125,7 @@ mod tests {
             live: None,
             sidebar: None,
             wake: None,
+            pane: None,
             moment: None,
         };
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
