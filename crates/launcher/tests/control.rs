@@ -505,3 +505,32 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
     server.join().unwrap();
     drop(lock);
 }
+
+#[test]
+fn start_surfaces_host_outdated_version_message() {
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let bin = temp.path().join("stub-bin");
+    fs::create_dir(&bin).unwrap();
+    let host_stub = bin.join("hyperidle-host");
+    let expected =
+        "Please update HyperIdle to work with this server. (desktop: 1.0.0, server: 2.0.0)";
+    fs::write(
+        &host_stub,
+        format!("#!/bin/sh\necho \"{expected}\"\nexit 1\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&host_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let prof = temp.path().join("joined");
+    fs::DirBuilder::new().mode(0o700).create(&prof).unwrap();
+    let out = cmd(&prof, "start")
+        .env("HYPERIDLE_BIN_DIR", &bin)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(expected),
+        "expected outdated message in stderr, got: {stderr}"
+    );
+}

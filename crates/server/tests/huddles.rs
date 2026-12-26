@@ -10,17 +10,26 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+async fn next_text(ws: &mut Ws) -> String {
+    let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .expect("ws frame")
+        .expect("ws open")
+        .expect("ws ok");
+    frame.to_text().unwrap().to_owned()
+}
+
 async fn ws_token(addr: SocketAddr, key: &str) -> String {
-    let (st, tok) = support::raw_path(
+    let (status, body) = support::raw_path(
         addr,
         "POST",
         "/api/auth/ws-token",
-        &[("Content-Type", "application/json"), ("X-API-Key", key)],
-        "{}",
+        &[("X-API-Key", key)],
+        "",
     )
     .await;
-    assert_eq!(st, 200, "{tok}");
-    tok["token"].as_str().unwrap().to_owned()
+    assert_eq!(status, 200, "{body}");
+    body["token"].as_str().unwrap().to_owned()
 }
 
 async fn ws_connect_runner(addr: SocketAddr, key: &str) -> Ws {
@@ -142,13 +151,16 @@ async fn exercise(url: &str, schema: &str) {
     drop(other);
 
     // Bidirectional two-person relay: spoofed `from` overridden, omitted `data` becomes null,
-    // isolated from non-participant `cal` AND from `ben`'s runner socket.
+    // isolated from non-participant `cal`; `ben`'s runner socket gets it like any of his sockets.
     ada.send(signal("ben", json!({"offer":1}))).await.unwrap();
     assert_eq!(
         next_ws(&mut ben).await,
         json!({"type":"signal","huddleId":id,"from":"ada","data":{"offer":1}})
     );
-    expect_no_ws(&mut ben_runner).await;
+    assert_eq!(
+        next_ws(&mut ben_runner).await,
+        json!({"type":"signal","huddleId":id,"from":"ada","data":{"offer":1}})
+    );
     expect_no_ws(&mut cal).await;
 
     ben.send(Message::Text(
@@ -163,12 +175,15 @@ async fn exercise(url: &str, schema: &str) {
         json!({"type":"signal","huddleId":id,"from":"ben","data":null})
     );
 
-    // Runner socket cannot send signals.
+    // A runner socket signals as its person.
     ben_runner
         .send(signal("ada", json!({"answer":1})))
         .await
         .unwrap();
-    expect_no_ws(&mut ada).await;
+    assert_eq!(
+        next_ws(&mut ada).await,
+        json!({"type":"signal","huddleId":id,"from":"ben","data":{"answer":1}})
+    );
     expect_no_ws(&mut ben_runner).await;
 
     // Non-participant cannot send signals.
@@ -176,25 +191,33 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(next_ws(&mut cal).await, denied);
     expect_no_ws(&mut ben).await;
 
-    // Malformed signals and binary/oversized media frames are rejected without breaking the socket.
+    // Anything that is not a command comes back word for word.
     for raw in [
         "not-json".to_owned(),
         "[]".to_owned(),
+        "null".to_owned(),
+        json!({"type":"subscribe"}).to_string(),
+        json!({"type":"subscribe","topic":""}).to_string(),
+        json!({"type":"nope","topic":"users"}).to_string(),
         json!({"type":"signal"}).to_string(),
         json!({"type":"signal","huddleId":id}).to_string(),
         json!({"type":"signal","to":"ben"}).to_string(),
         json!({"type":"signal","huddleId":123,"to":"ben"}).to_string(),
         json!({"type":"signal","huddleId":id,"to":456}).to_string(),
-        json!({"type":"signal","huddleId":id,"to":"ben","data":"x".repeat(65_537)}).to_string(),
     ] {
-        ada.send(Message::Text(raw.into())).await.unwrap();
+        ada.send(Message::Text(raw.clone().into())).await.unwrap();
+        assert_eq!(next_text(&mut ada).await, raw);
     }
-    // Binary audio/media frame must never be relayed or echoed.
+    // A binary frame is never relayed.
     ada.send(Message::Binary(vec![0u8; 4096].into()))
         .await
         .unwrap();
+    assert_eq!(next_text(&mut ada).await, "binary");
     expect_no_ws(&mut ben).await;
-    expect_no_ws(&mut ada).await;
+    // A large signal is relayed like any other.
+    let big = "x".repeat(70_000);
+    ada.send(signal("ben", json!(big))).await.unwrap();
+    assert_eq!(next_ws(&mut ben).await["data"], big);
 
     // Empty huddleId / empty to are denied without relaying.
     ada.send(Message::Text(
@@ -275,17 +298,6 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
 
-    // Last non-runner disconnect leaves the huddle EVEN WHILE ben's runner socket stays open,
-    // and publishes the preserved leave event.
-    drop(ben);
-    let leave_ev = next_ws(&mut ada).await;
-    assert_eq!(leave_ev["type"], "update");
-    assert_eq!(leave_ev["topic"], "thread:t");
-    assert_eq!(leave_ev["kind"], "thread.changed");
-    assert_eq!(leave_ev["data"]["after"]["message"]["messageId"], id);
-    assert_eq!(leave_ev["data"]["after"]["message"]["huddle"], "leave");
-    assert!(leave_ev["data"]["after"]["message"]["huddleEndedAt"].is_null());
-
     let payload = async || -> Value {
         let row = db
             .read()
@@ -295,12 +307,23 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap();
         serde_json::from_str(row.get(0)).unwrap()
     };
+    // Ben stays in the huddle while any socket is open, a runner's included.
+    drop(ben);
+    expect_no_ws(&mut ada).await;
+    assert!(payload().await["people"][1]["leftAt"].is_null());
+
+    drop(ben_runner);
+    let leave_ev = next_ws(&mut ada).await;
+    assert_eq!(leave_ev["type"], "update");
+    assert_eq!(leave_ev["topic"], "thread:t");
+    assert_eq!(leave_ev["kind"], "thread.changed");
+    assert_eq!(leave_ev["data"]["after"]["message"]["messageId"], id);
+    assert_eq!(leave_ev["data"]["after"]["message"]["huddle"], "leave");
+    assert!(leave_ev["data"]["after"]["message"]["huddleEndedAt"].is_null());
     assert!(!payload().await["people"][1]["leftAt"].is_null());
     assert!(payload().await["endedAt"].is_null());
     ada.send(signal("ben", json!({"offer":3}))).await.unwrap();
     assert_eq!(next_ws(&mut ada).await, denied);
-    // Runner socket is still alive and unaffected.
-    expect_no_ws(&mut ben_runner).await;
 
     // Stale key regression: receiver key rotated while connected -> delivery closes stale socket
     // without leaking the signal, and stale WS token cannot upgrade.
@@ -361,11 +384,6 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(ada_leave["kind"], "thread.changed");
     assert_eq!(ada_leave["data"]["after"]["message"]["huddle"], "leave");
     assert!(ada_leave["data"]["after"]["message"]["huddleEndedAt"].is_null());
-
-    // Dropping runner socket does NOT remove ben2, then dropping ben2 ends the huddle.
-    drop(ben_runner);
-    expect_no_ws(&mut ben2).await;
-    assert!(payload().await["endedAt"].is_null());
 
     drop(ben2);
     tokio::time::timeout(Duration::from_secs(3), async {

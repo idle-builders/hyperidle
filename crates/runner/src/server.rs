@@ -1,9 +1,5 @@
 //! Keep the configured base path across actions, reports and live subscriptions.
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-    time::Duration,
-};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 #[derive(Clone)]
@@ -22,17 +18,8 @@ impl Server {
         {
             return None;
         }
-        match url.scheme() {
-            "https" => {}
-            "http"
-                if url.host_str().is_some_and(|host| {
-                    host.strip_prefix('[')
-                        .and_then(|s| s.strip_suffix(']'))
-                        .unwrap_or(host)
-                        .parse::<IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-                }) => {}
-            _ => return None,
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
         }
         Some(Self(url.as_str().trim_end_matches('/').into()))
     }
@@ -158,7 +145,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_enforces_loopback_and_rejects_control_chars_and_unsafe_urls() {
+    fn parse_keeps_the_path_and_rejects_control_chars_and_unsafe_urls() {
         assert_eq!(
             Server::parse("https://workspace.example/team/")
                 .unwrap()
@@ -195,6 +182,10 @@ mod tests {
                 .ws("ws"),
             "ws://127.0.0.1:3001/team/api/ws"
         );
+        assert_eq!(
+            Server::parse("http://studio.local:3001").unwrap().ws("ws"),
+            "ws://studio.local:3001/api/ws"
+        );
         for bad in [
             "",
             " ",
@@ -203,13 +194,6 @@ mod tests {
             "https://work\nspace.example",
             "https://work\tspace.example",
             "https://workspace.example/team\r",
-            "http://example.org:3001",
-            "http://localhost:3001",
-            "http://0.0.0.0:3001",
-            "http://[::]:3001",
-            "http://[::ffff:127.0.0.1]:3001",
-            "http://[2001:db8::1]:8080",
-            "http://192.0.2.1:3001",
             "http://127.0.0.1:0",
             "https://workspace.example:0",
             "https://me@workspace.example",

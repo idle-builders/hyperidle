@@ -32,7 +32,7 @@ impl Inbox {
         let limit = |name: &str| {
             std::env::var(name)
                 .ok()
-                .and_then(|v| v.parse::<usize>().ok())
+                .and_then(|v| v.trim().parse::<usize>().ok())
                 .filter(|n| *n > 0)
         };
         let tickets = Tokens::new(
@@ -172,13 +172,14 @@ pub(super) async fn upgrade(
         )
     };
     let Query(params) = query.map_err(|_| rejected())?;
-    let mut tokens = params
-        .iter()
-        .filter(|(k, _)| k == "token")
-        .map(|(_, v)| v.as_str());
-    let token = tokens
-        .next()
-        .filter(|t| !t.is_empty() && tokens.next().is_none())
+    let param = |name: &str| {
+        params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let token = param("token")
+        .filter(|t| !t.is_empty())
         .ok_or_else(rejected)?;
     let binding = ws
         .inbox
@@ -204,10 +205,7 @@ pub(super) async fn upgrade(
             Json(json!({"error":"WebSocket upgrade required"})),
         )
     })?;
-    let runner = params
-        .iter()
-        .find(|(k, _)| k == "runner")
-        .is_some_and(|(_, v)| v == "1");
+    let runner = param("runner") == Some("1");
     Ok(upgrade.on_upgrade(move |socket| serve(socket, ws, actor, hash, runner, revoked)))
 }
 
@@ -227,23 +225,19 @@ async fn serve(
     }
     let inbox = &ws.inbox;
     let _presence = inbox.connected(&actor, runner);
-    let mut signals = (!runner && !actor.is_empty()).then(|| inbox.signals.subscribe());
+    let mut signals = (!actor.is_empty()).then(|| inbox.signals.subscribe());
     let mut events: Option<broadcast::Receiver<Update>> = None;
     let mut subscribed = std::collections::HashMap::<String, u64>::new();
-    let mut reply = json!({"type":"connected"});
+    let mut reply = Some(json!({"type":"connected"}).to_string());
     loop {
         if subscribed.is_empty() {
             events = None;
         }
-        if !reply.is_null()
-            && socket
-                .send(Message::Text(reply.to_string().into()))
-                .await
-                .is_err()
+        if let Some(text) = reply.take()
+            && socket.send(Message::Text(text.into())).await.is_err()
         {
             break;
         }
-        reply = Value::Null;
         tokio::select! {
             revoked_hash = async {
                 match &mut revoked {
@@ -263,64 +257,75 @@ async fn serve(
             frame = socket.recv() => {
                 let text = match frame {
                     Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Binary(_))) => {
+                        reply = Some("binary".into());
+                        continue;
+                    }
+                    // After a Close the next read answers it and ends.
+                    None | Some(Err(_)) => break,
                     _ => continue,
                 };
-                if text.len() > 65536 {
-                    continue;
+                let msg: Value = serde_json::from_str(&text).unwrap_or_default();
+                let topic = msg["topic"].as_str().filter(|t| !t.is_empty());
+                if topic.is_some()
+                    && matches!(msg["type"].as_str(), Some("subscribe" | "unsubscribe"))
+                    && !actor.is_empty()
+                    && !check_access(&ws, &actor, &hash).await.unwrap_or(false)
+                {
+                    break;
                 }
-                let Ok(msg) = serde_json::from_str::<Value>(&text) else { continue };
-                if msg["type"] == "signal" {
-                    if runner || actor.is_empty() {
-                        continue;
-                    }
-                    let (Some(id), Some(to)) = (msg["huddleId"].as_str(), msg["to"].as_str()) else {
-                        continue;
-                    };
-                    if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
-                        break;
-                    }
-                    let allowed = if id.is_empty() || to.is_empty() {
-                        Ok(false)
-                    } else {
-                        huddles::allowed(&*inbox.db.read().await, id, &actor, to).await
-                    };
-                    match allowed {
-                        Ok(true) => {
-                            let frame = json!({"type":"signal","from":actor,"huddleId":id,"data":msg["data"]});
-                            let _ = inbox.signals.send(Arc::new(huddles::Signal {
-                                from: actor.clone(),
-                                to: to.into(),
-                                huddle_id: id.into(),
-                                frame,
-                            }));
+                match (msg["type"].as_str(), topic) {
+                    (Some("subscribe"), Some(requested)) => {
+                        match crate::visibility::topic(&*inbox.db.read().await, &actor, requested).await {
+                            Ok(true) => {
+                                events.get_or_insert_with(|| inbox.updates.subscribe());
+                                subscribed.entry(requested.to_owned()).or_insert(inbox.seq.load(Ordering::Acquire));
+                                reply = Some(json!({"type":"subscribed","topic":requested}).to_string());
+                            }
+                            Ok(false) => {
+                                subscribed.remove(requested);
+                                reply = Some(json!({"type":"forbidden","error":"forbidden","topic":requested}).to_string());
+                            }
+                            Err(_) => break,
                         }
-                        Ok(false) => reply = json!({"type":"signal_denied","huddleId":id}),
-                        Err(_) => break,
                     }
-                    continue;
-                }
-                let Some(requested) = msg["topic"].as_str().filter(|t| !t.is_empty()) else { continue };
-                match msg["type"].as_str() {
-                    Some("subscribe" | "unsubscribe")
-                        if !actor.is_empty() && !check_access(&ws, &actor, &hash).await.unwrap_or(false) => break,
-                    Some("subscribe") => match crate::visibility::topic(&*inbox.db.read().await, &actor, requested).await {
-                        Ok(true) => {
-                            events.get_or_insert_with(|| inbox.updates.subscribe());
-                            subscribed.entry(requested.to_owned()).or_insert(inbox.seq.load(Ordering::Acquire));
-                            reply = json!({"type":"subscribed","topic":requested});
-                        }
-                        Ok(false) => {
-                            subscribed.remove(requested);
-                            reply = json!({"type":"forbidden","error":"forbidden","topic":requested});
-                        }
-                        Err(_) => break,
-                    },
-                    Some("unsubscribe") => {
+                    (Some("unsubscribe"), Some(requested)) => {
                         subscribed.remove(requested);
-                        reply = json!({"type":"unsubscribed","topic":requested});
+                        reply = Some(json!({"type":"unsubscribed","topic":requested}).to_string());
                     }
-                    _ => {}
+                    (kind, _) => {
+                        // Anything that is not a command comes back word for word.
+                        let (Some("signal"), Some(id), Some(to)) =
+                            (kind, msg["huddleId"].as_str(), msg["to"].as_str())
+                        else {
+                            reply = Some(text.to_string());
+                            continue;
+                        };
+                        if actor.is_empty() {
+                            continue;
+                        }
+                        if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
+                            break;
+                        }
+                        let allowed = if id.is_empty() || to.is_empty() {
+                            Ok(false)
+                        } else {
+                            huddles::allowed(&*inbox.db.read().await, id, &actor, to).await
+                        };
+                        match allowed {
+                            Ok(true) => {
+                                let frame = json!({"type":"signal","from":actor,"huddleId":id,"data":msg["data"]});
+                                let _ = inbox.signals.send(Arc::new(huddles::Signal {
+                                    from: actor.clone(),
+                                    to: to.into(),
+                                    huddle_id: id.into(),
+                                    frame,
+                                }));
+                            }
+                            Ok(false) => reply = Some(json!({"type":"signal_denied","huddleId":id}).to_string()),
+                            Err(_) => break,
+                        }
+                    }
                 }
             }
             signal = async {
@@ -348,7 +353,7 @@ async fn serve(
                 )
                 .await
                 {
-                    Ok(true) => reply = signal.frame.clone(),
+                    Ok(true) => reply = Some(signal.frame.to_string()),
                     Ok(false) => {}
                     Err(_) => break,
                 }
@@ -367,7 +372,7 @@ async fn serve(
                     Ok(true) => {}
                     Ok(false) => {
                         subscribed.remove(&topic);
-                        reply = json!({"type":"update","topic":topic});
+                        reply = Some(json!({"type":"update","topic":topic}).to_string());
                         continue;
                     }
                     Err(_) => break,
@@ -388,10 +393,10 @@ async fn serve(
                         Err(_) => break,
                     }
                 }
-                reply = match payload {
-                    Some(data) => (*data).clone(),
-                    None => json!({"type":"update","topic":topic}),
-                };
+                reply = Some(match payload {
+                    Some(data) => data.to_string(),
+                    None => json!({"type":"update","topic":topic}).to_string(),
+                });
             }
         }
     }
@@ -420,7 +425,8 @@ impl Drop for Presence<'_> {
         if let Some((all, runners)) = clients.get_mut(self.actor) {
             *all -= 1;
             *runners -= usize::from(self.runner);
-            if !self.runner && *all == *runners {
+            if *all == 0 {
+                clients.remove(self.actor);
                 let inbox = self.inbox.clone();
                 let actor = self.actor.to_owned();
                 tokio::spawn(async move {
@@ -428,9 +434,6 @@ impl Drop for Presence<'_> {
                         eprintln!("Could not leave disconnected huddles")
                     }
                 });
-            }
-            if *all == 0 {
-                clients.remove(self.actor);
             }
         }
         drop(clients);

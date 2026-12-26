@@ -182,6 +182,14 @@ impl Event {
         match event["object"].as_str() {
             Some("document") => inbox.document(event),
             Some("thread") => inbox.thread(event),
+            // Every list of people, and the person's own page.
+            Some("user") => {
+                let data = json!({"id":event["id"],"objectId":event["objectId"],"at":event["at"]});
+                let own = format!("user:{}", event["objectId"].as_str().unwrap());
+                for topic in ["users".into(), own] {
+                    inbox.payload(topic, event["kind"].as_str().unwrap(), data.clone());
+                }
+            }
             _ => {}
         }
         for (person, id) in self.notices {

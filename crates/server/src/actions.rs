@@ -1000,23 +1000,12 @@ async fn save_user(
     }
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
-    for old in saved.revoked {
-        ws.inbox.revoke(&old);
-    }
-    // Documents saved in later steps push before the user event (and still push if a subsequent step failed).
-    for event in saved.events {
-        event.publish(&ws.inbox);
-    }
-    for (person, id) in saved.notices {
-        ws.inbox.inserted(person, id)
-    }
-    for topic in saved.topics {
-        ws.inbox.changed(topic)
-    }
-    if saved.failed {
+    let (failed, data) = (saved.failed, saved.data.clone());
+    saved.publish(&ws.inbox);
+    if failed {
         return Err(server_error());
     }
-    Ok(Json(json!({"ok":true,"data":saved.data})))
+    Ok(Json(json!({"ok":true,"data":data})))
 }
 
 pub(super) async fn open_task(

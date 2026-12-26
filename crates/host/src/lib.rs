@@ -786,7 +786,10 @@ fn wait_for_login<T>(
 ) -> Result<T> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
         tokio::select! {
-            result=future=>result.map_err(|e|format!("Shared workspace sign-in failed ({e:?})").into()),
+            result=future=>result.map_err(|e| match e {
+                hyperidle_connect::Error::Outdated { .. } => e.to_string().into(),
+                other => format!("Shared workspace sign-in failed ({other:?})").into(),
+            }),
             _=async {while !stopping(){tokio::time::sleep(Duration::from_millis(100)).await;}}=> Err("Sign-in cancelled".into()),
         }
     })
@@ -976,7 +979,14 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             retire_profile(profile)?;
             return Err("Signed out. Sign in again.".into());
         }
-        checked.map_err(|e| format!("Shared workspace sign-in failed ({e:?})"))?;
+        checked.map_err(|e| match e {
+            hyperidle_connect::Error::Outdated { .. } => {
+                let message = e.to_string();
+                let _ = writeln!(io::stdout(), "{message}");
+                message
+            }
+            other => format!("Shared workspace sign-in failed ({other:?})"),
+        })?;
         Mode::Joined
     } else {
         Mode::Local
@@ -1058,7 +1068,10 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         (None, None, remote.address.clone())
     } else {
         let mut api = service("hyperidle-server", "workspace");
-        api.stdin(Stdio::null()).env_remove("HYPERIDLE_CONTROL");
+        // Only this computer's runner and window talk to it.
+        api.arg("--loopback")
+            .stdin(Stdio::null())
+            .env_remove("HYPERIDLE_CONTROL");
         api.env("PORT", "0")
             .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", assets.join("plugins"))
             .env(
@@ -1514,11 +1527,7 @@ mod tests {
         assert!(!p.join("host.sock").exists());
 
         // 2. Non-canonical or unsafe remote address is rejected before binding host.sock.
-        for bad_addr in [
-            "example.com",
-            "https://team.example/",
-            "http://team.example",
-        ] {
+        for bad_addr in ["example.com", "https://team.example/", "ftp://team.example"] {
             let bad = tmp
                 .path()
                 .join(format!("bad-{}", bad_addr.replace(['/', ':'], "_")));

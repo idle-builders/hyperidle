@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 postgres = "0.19"
+native-tls = "0.2"
+postgres-native-tls = "0.5"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
 hyperidle-storage = { path = "../storage" }
@@ -23,7 +25,6 @@ tokio-postgres = "0.7"
 icu_collator = "2.4.1"
 
 [dev-dependencies]
-native-tls = "0.2"
 rcgen = "0.14"
 hyperidle-connect = { path = "../connect" }
 futures-util = { version = "0.3", features = ["sink"] }

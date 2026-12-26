@@ -79,13 +79,7 @@ impl Inbox {
     }
 
     pub(super) async fn leave_huddles(&self, actor: &str) -> Result<(), Error> {
-        let reconnected = || {
-            self.connections
-                .lock()
-                .unwrap()
-                .get(actor)
-                .is_some_and(|(all, runners)| all > runners)
-        };
+        let reconnected = || self.connections.lock().unwrap().contains_key(actor);
         if reconnected() {
             return Ok(());
         }

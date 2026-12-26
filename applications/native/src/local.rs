@@ -282,7 +282,7 @@ mod tests {
         assert!(joined_discovery(&ready, "other", sample(valid_addr)).is_err());
 
         for bad_addr in [
-            "http://studio.example/team",
+            "ftp://studio.example/team",
             "https://studio.example/team/",
             "https://studio.example:0/team",
             "https://user@studio.example/team",

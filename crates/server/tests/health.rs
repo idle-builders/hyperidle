@@ -486,11 +486,14 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     assert_eq!(send(addr, "POST", "/api/auth/ws-token", &[]).await.0, 401);
     assert!(connect_async(url("ada-key")).await.is_err());
     let dup = token_for("ada-key").await;
-    assert!(
-        connect_async(format!("ws://{addr}/api/ws?token={dup}&token={dup}"))
-            .await
-            .is_err()
-    );
+    // A repeated `token` counts once: the first one.
+    let (mut first, _) = connect_async(format!("ws://{addr}/api/ws?token={dup}&token=other"))
+        .await
+        .unwrap();
+    assert_eq!(receive!(first), json!({"type":"connected"}));
+    // Closing is answered, so the page sees a clean close.
+    first.close(None).await.unwrap();
+    assert!(matches!(first.next().await, Some(Ok(Message::Close(_)))));
     let (mut deploy_sock, _) = connect_async(url(&token_for("deploy").await))
         .await
         .unwrap();

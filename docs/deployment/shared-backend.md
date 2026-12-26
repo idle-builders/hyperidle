@@ -2,7 +2,7 @@
 
 ## Start the server
 
-Use a dedicated database and an existing empty schema owned by the service role. Set `DATABASE_URL` to a Unix socket or numeric loopback connection. For a schema called `studio`, run this from the checkout root.
+Use a dedicated database and an existing empty schema owned by the service role. Set `DATABASE_URL` to its PostgreSQL connection, on this host or another (see [the database connection](#database-connection)). For a schema called `studio`, run this from the checkout root.
 
 ```sh
 target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizzle"
@@ -10,13 +10,30 @@ target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizz
 
 Register a public native client with your OpenID Connect provider. Enable authorization code with PKCE (S256), allow `openid profile`, and register `http://127.0.0.1:52817/callback` exactly. Limit access to your team at the provider.
 
-Set `HYPERIDLE_VERSION=1.0.0` for the current Mac client. Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server. Copy the issuer exactly, including any trailing slash. Use one issuer per workspace. If you change providers, old keys stop working immediately. The first successful sign-in with the new provider closes the old sessions and releases their agents.
+Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server. Copy the issuer exactly, including any trailing slash. Use one issuer per workspace. If you change providers, old keys stop working immediately. The first successful sign-in with the new provider closes the old sessions and releases their agents.
 
 ```sh
-target/release/hyperidle-server --shared-schema studio
+target/release/hyperidle-server --shared-schema studio --loopback
 ```
 
-The default address is 127.0.0.1 on port 3001. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md).
+The server listens on port 3001, or on `PORT`. Without `--loopback` it listens on every network interface, as a container needs. With it, only this host can connect. Sign-in is on only when both sign-in variables are set. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md).
+
+## Database connection
+
+`DATABASE_URL` takes `sslmode` and `sslrootcert`:
+
+| `sslmode` | Connection |
+|---|---|
+| not set, `disable` | No TLS. |
+| `require`, `prefer`, `allow` | TLS. No certificate is checked. |
+| `verify-ca` | TLS. The certificate's authority is checked, the host name is not. |
+| `verify-full` | TLS. Authority and host name are both checked. |
+
+`sslrootcert` names a PEM file with the authorities to trust. Without it, or if the file cannot be read, the host's own authorities are used.
+
+## Plugins
+
+Plugins that ship with the server are read from the checkout's `plugins` folder, or from `HYPERIDLE_BUNDLED_PLUGINS_DIR`. Installed plugins are kept in `installed-plugins` in the folder the server starts in, or in `HYPERIDLE_INSTALLED_PLUGINS_DIR`.
 
 ## Join from a Mac
 

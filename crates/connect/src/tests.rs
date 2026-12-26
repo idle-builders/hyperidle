@@ -44,14 +44,18 @@ fn address_normalizes_and_rejects_invalid_inputs() {
         address("http://[::1]:3001/"),
         Ok("http://[::1]:3001".into())
     );
+    assert_eq!(
+        address("http://example.org"),
+        Ok("http://example.org".into())
+    );
+    assert_eq!(
+        address("http://localhost:3001/"),
+        Ok("http://localhost:3001".into())
+    );
 
     for bad in [
         "",
         "   ",
-        "http://example.org",
-        "http://localhost:3001",
-        "http://0.0.0.0:3001",
-        "http://127.0.0.2:3001",
         "ftp://example.com",
         "javascript:alert(1)",
         "https://user@example.com",
@@ -154,13 +158,17 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
 
     assert!(matches!(
-        Login::start("http://example.org", "1.0", |_| panic!()).await,
+        Login::start("ftp://example.org", "1.0", |_| panic!()).await,
         Err(Error::Address)
     ));
-    assert!(matches!(
-        Login::start(&base, "2.0", |_| panic!()).await,
-        Err(Error::Version)
-    ));
+    let outdated = |server: &str| Error::Outdated {
+        app: "2.0".into(),
+        server: server.into(),
+    };
+    assert_eq!(
+        Login::start(&base, "2.0", |_| panic!()).await.err(),
+        Some(outdated("1.1"))
+    );
 
     // Direct future drop (not just task abort) immediately frees the fixed callback port.
     let stale = {
@@ -282,7 +290,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     );
     assert_eq!(
         verify(&base, "2.0", "person-key", "ada", "global").await,
-        Err(Error::Version)
+        Err(outdated("1.1"))
     );
     assert_eq!(
         (account.address, account.team, account.person, account.key),
@@ -293,32 +301,38 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
 
 #[tokio::test]
 async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
+    let joinable = |router: Router| router.route("/api/join", get(|| async { Json(json!({})) }));
     // Whitespace-padded incompatible major version must not bypass version_fits.
-    let padded = spawn_router(ok_health(" 2.0 ")).await;
-    assert!(matches!(
-        Login::start(&padded, "1.0", |_| panic!()).await,
-        Err(Error::Version)
-    ));
-    assert!(matches!(
-        Login::start(&padded, " 1.0 ", |_| panic!()).await,
-        Err(Error::Version)
-    ));
+    let padded = spawn_router(joinable(ok_health(" 2.0 "))).await;
+    for app in ["1.0", " 1.0 "] {
+        assert_eq!(
+            Login::start(&padded, app, |_| panic!()).await.err(),
+            Some(Error::Outdated {
+                app: "1.0".into(),
+                server: "2.0".into()
+            })
+        );
+    }
 
-    // Missing version or non-ok status is Unavailable.
-    let missing_version = spawn_router(Router::new().route(
-        "/api/health",
-        get(|| async { Json(json!({"status": "ok"})) }),
-    ))
+    // A server that names no version is not held to one.
+    let unversioned = spawn_router(
+        Router::new()
+            .route(
+                "/api/health",
+                get(|| async { Json(json!({"status": "ok"})) }),
+            )
+            .route(
+                "/api/auth/sign-out",
+                post(|| async { Json(json!({"ok": true})) }),
+            ),
+    )
     .await;
-    assert!(matches!(
-        Login::start(&missing_version, "1.0", |_| panic!()).await,
-        Err(Error::Unavailable)
-    ));
+    assert_eq!(sign_out(&unversioned, "1.0", "person-key").await, Ok(()));
 
-    let bad_status = spawn_router(Router::new().route(
+    let bad_status = spawn_router(joinable(Router::new().route(
         "/api/health",
         get(|| async { Json(json!({"status": "degraded", "version": "1.0"})) }),
-    ))
+    )))
     .await;
     assert!(matches!(
         Login::start(&bad_status, "1.0", |_| panic!()).await,
@@ -326,7 +340,7 @@ async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
     ));
 
     // 409 needsTeam on /api/health must not be misclassified as Error::Company.
-    let conflict_health = spawn_router(Router::new().route(
+    let conflict_health = spawn_router(joinable(Router::new().route(
         "/api/health",
         get(|| async {
             (
@@ -334,7 +348,7 @@ async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
                 Json(json!({"details": {"needsTeam": true}})),
             )
         }),
-    ))
+    )))
     .await;
     assert!(matches!(
         Login::start(&conflict_health, "1.0", |_| panic!()).await,
@@ -402,17 +416,20 @@ async fn malformed_provider_fails_before_opening_browser() {
         );
     }
 
-    // 404 or 409-needsTeam on GET /api/join must be Unavailable (not Company).
-    for status in [StatusCode::NOT_FOUND, StatusCode::CONFLICT] {
+    // 404 or 409-needsTeam on GET /api/join is never a request for a company name.
+    for (status, expected) in [
+        (StatusCode::NOT_FOUND, Error::NoSignIn),
+        (StatusCode::CONFLICT, Error::SignInService),
+    ] {
         let router = ok_health("1.0").route(
             "/api/join",
             get(move || async move { (status, Json(json!({"details": {"needsTeam": true}}))) }),
         );
         let base = spawn_router(router).await;
-        assert!(matches!(
-            Login::start(&base, "1.0", |_| panic!()).await,
-            Err(Error::Unavailable)
-        ));
+        assert_eq!(
+            Login::start(&base, "1.0", |_| panic!()).await.err(),
+            Some(expected)
+        );
     }
 
     // Remote HTTPS servers must not point OAuth endpoints at loopback HTTP (SSRF guard).
@@ -479,12 +496,13 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
 
     // Valid-state denial cases: provider error, missing code, whitespace code, code+error, duplicate code.
-    for suffix in [
-        "error=access_denied",
-        "",
-        "code=%20%20",
-        "code=ok&error=access_denied",
-        "code=first&code=second",
+    let denied = || Error::Refused("Sign-in denied: access_denied".into());
+    for (suffix, expected) in [
+        ("error=access_denied", denied()),
+        ("", Error::Unfinished),
+        ("code=%20%20", Error::Unfinished),
+        ("code=ok&error=access_denied", denied()),
+        ("code=first&code=second", Error::Unfinished),
     ] {
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let slot = task.clone();
@@ -514,30 +532,21 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         .await;
         task.lock().unwrap().take().unwrap().await.unwrap();
         assert!(
-            matches!(res, Err(Error::Denied)),
+            matches!(res, Err(ref e) if e == &expected),
             "suffix={suffix} got {:?}",
             res.err()
         );
         drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
     }
 
-    // Token endpoint error cases: control chars in id_token, 409-needsTeam, 401.
-    for (status, body, expected) in [
-        (
-            StatusCode::OK,
-            json!({"id_token": "bad\r\ntoken"}),
-            Error::Unavailable,
-        ),
+    // Token endpoint replies without a usable ID token.
+    for (status, body) in [
+        (StatusCode::OK, json!({"id_token": "bad\r\ntoken"})),
         (
             StatusCode::CONFLICT,
             json!({"details": {"needsTeam": true}}),
-            Error::Unavailable,
         ),
-        (
-            StatusCode::UNAUTHORIZED,
-            json!({"error": "invalid_client"}),
-            Error::Denied,
-        ),
+        (StatusCode::UNAUTHORIZED, json!({"error": "invalid_client"})),
     ] {
         *token_reply.lock().unwrap() = (status, body);
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
@@ -562,11 +571,7 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         })
         .await;
         task.lock().unwrap().take().unwrap().await.unwrap();
-        assert!(
-            matches!(res, Err(ref e) if e == &expected),
-            "got {:?}",
-            res.err()
-        );
+        assert!(matches!(res, Err(Error::NoToken)), "got {:?}", res.err());
     }
 }
 
@@ -726,7 +731,7 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         );
     }
 
-    // Also verify POST /api/join 409 without needsTeam:true is Unavailable, and 401 is Denied.
+    // A refused join passes on the server's own words, or says it did not work.
     let join_calls = Arc::new(AtomicUsize::new(0));
     let counter = join_calls.clone();
     let base = spawn_router(Router::new().route(
@@ -751,8 +756,12 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         base,
         token: "signed".into(),
     };
-    assert_eq!(login.join(None).await.err(), Some(Error::Unavailable));
-    assert_eq!(login.join(None).await.err(), Some(Error::Denied));
+    for words in ["That did not work.", "expired"] {
+        assert_eq!(
+            login.join(None).await.err(),
+            Some(Error::Refused(words.into()))
+        );
+    }
 }
 
 #[tokio::test]
@@ -814,7 +823,7 @@ async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() 
         Err(Error::Address)
     );
     assert_eq!(
-        verify("http://example.org", "1.0", "person-key", "ada", "global").await,
+        verify("ftp://example.org", "1.0", "person-key", "ada", "global").await,
         Err(Error::Address)
     );
     assert!(
@@ -1011,6 +1020,144 @@ async fn sign_out_only_accepts_confirmed_revocation() {
     assert!(!hit.load(Ordering::SeqCst));
     assert_eq!(
         sign_out(&base, "1.0.0", "my-device").await,
-        Err(Error::Version)
+        Err(Error::Outdated {
+            app: "1.0.0".into(),
+            server: "2.0.0".into()
+        })
     );
+}
+
+async fn words(base: &str, version: &str) -> String {
+    let result = Login::start(base, version, |_| panic!("browser must not open")).await;
+    result.err().expect("join must fail").to_string()
+}
+
+#[tokio::test]
+async fn a_server_that_cannot_be_joined_is_told_in_the_old_words() {
+    assert_eq!(
+        words("ftp://example.org", "1.0").await,
+        "That is not a server address."
+    );
+
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    assert_eq!(words(&base, "1.0").await, format!("{base} did not answer."));
+
+    let nothing = spawn_router(ok_health("1.0")).await;
+    assert_eq!(
+        words(&nothing, "1.0").await,
+        "This server has no sign-in, so nobody can join it."
+    );
+
+    for status in [StatusCode::UNAUTHORIZED, StatusCode::BAD_GATEWAY] {
+        let router = ok_health("1.0").route("/api/join", get(move || async move { status }));
+        assert_eq!(
+            words(&spawn_router(router).await, "1.0").await,
+            "The server's sign-in service did not answer."
+        );
+    }
+
+    let newer = ok_health("2.3.0").route("/api/join", get(|| async { Json(json!({})) }));
+    assert_eq!(
+        words(&spawn_router(newer).await, "1.0.0").await,
+        "Please update HyperIdle to work with this server. (desktop: 1.0.0, server: 2.3.0)"
+    );
+}
+
+/// Signs in against a service whose sign-in page answers with `callback`.
+async fn signed_in(base: &str, callback: &'static str) -> Result<Login, Error> {
+    Login::start(base, "1.0", move |url| {
+        let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
+        let url = format!("{CALLBACK}?state={state}{callback}");
+        tokio::spawn(async move {
+            let http = Client::builder().no_proxy().build().unwrap();
+            let _ = http.get(url).send().await;
+        });
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_refused_sign_in_is_told_in_the_old_words() {
+    let _guard = PORT_LOCK.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fields = json!({
+        "clientId": "desktop",
+        "authorizationEndpoint": format!("{base}/authorize"),
+        "tokenEndpoint": format!("{base}/token"),
+    });
+    let token = Arc::new(Mutex::new(json!({"id_token": "signed"})));
+    let joined = Arc::new(Mutex::new((StatusCode::OK, json!({}))));
+    let (token_reply, join_reply) = (token.clone(), joined.clone());
+    let router = ok_health("1.0")
+        .route(
+            "/api/join",
+            get(move || async move { Json(fields) }).post(move || {
+                let (status, body) = join_reply.lock().unwrap().clone();
+                async move { (status, Json(body)) }
+            }),
+        )
+        .route(
+            "/token",
+            post(move || {
+                let body = token_reply.lock().unwrap().clone();
+                async move { Json(body) }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    for (callback, sentence) in [
+        (
+            "&error=access_denied&error_description=%20Ask%20your%20admin.%20",
+            "Ask your admin.",
+        ),
+        ("&error=access_denied", "Sign-in denied: access_denied"),
+        ("", "The sign-in did not finish."),
+    ] {
+        let said = signed_in(&base, callback).await.err().unwrap().to_string();
+        assert_eq!(said, sentence, "{callback}");
+    }
+
+    *token.lock().unwrap() = json!({"error": "invalid_client"});
+    let said = signed_in(&base, "&code=ok")
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert_eq!(said, "The sign-in service gave no ID token.");
+    *token.lock().unwrap() = json!({"id_token": "signed"});
+
+    let login = signed_in(&base, "&code=ok").await.unwrap();
+    for (status, body, sentence) in [
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({"error": "Sign in again: the sign-in did not prove your email."}),
+            "Sign in again: the sign-in did not prove your email.",
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error": "Name your company."}),
+            "Name your company.",
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({}),
+            "That did not work.",
+        ),
+        (StatusCode::OK, json!({}), "That did not work."),
+    ] {
+        *joined.lock().unwrap() = (status, body);
+        let said = login.join(None).await.err().unwrap().to_string();
+        assert_eq!(said, sentence, "{status}");
+    }
+
+    let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
+    assert_eq!(
+        words(&base, "1.0").await,
+        "Another program is using the port HyperIdle needs to sign you in. Close it and try again."
+    );
+    drop(blocker);
 }

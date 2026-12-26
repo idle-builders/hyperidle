@@ -92,7 +92,10 @@ fn failed_shared_save_cleans_up_reserved_profile_so_discover_lists_no_ghost() {
         Err(std::io::Error::other("keychain denied"))
     })
     .unwrap_err();
-    assert!(err.contains("Keychain"));
+    assert_eq!(
+        err,
+        "The keychain is unavailable, so your key cannot be kept."
+    );
     assert!(!root.join("Shared").exists());
     assert!(discover(&root).is_empty());
 }

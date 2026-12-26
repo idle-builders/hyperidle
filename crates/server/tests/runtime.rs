@@ -117,18 +117,6 @@ fn assert_rejected(mut cmd: Command, expected: &str) {
 
 #[test]
 fn invalid_start() {
-    let mut bad_port = command();
-    bad_port
-        .env("PORT", "bad")
-        .env("DATABASE_URL", "password=private");
-    assert_rejected(bad_port, "PORT");
-
-    let mut non_utf8_port = command();
-    non_utf8_port
-        .env("PORT", OsStr::from_bytes(b"\xff"))
-        .env("DATABASE_URL", "host=127.0.0.1 password=private");
-    assert_rejected(non_utf8_port, "PORT");
-
     let mut missing_key = command();
     missing_key
         .env_remove("HYPERIDLE_API_KEY")
@@ -166,26 +154,6 @@ fn invalid_start() {
     );
     assert_rejected(malformed_db, "DATABASE_URL");
 
-    for url in [
-        "dbname=workspace password=private",
-        "postgres://user:private@/workspace",
-        "postgres://user:private@192.0.2.1:5432/workspace",
-        "postgres://user:private@localhost:5432/workspace",
-        "host=127.0.0.1,192.0.2.1 password=private",
-        "host=127.0.0.1 hostaddr=192.0.2.1 password=private",
-    ] {
-        let mut remote = command();
-        remote.env("DATABASE_URL", url);
-        assert_rejected(remote, "loopback");
-    }
-
-    let mut tls_required = command();
-    tls_required.env(
-        "DATABASE_URL",
-        "postgres://user:private@127.0.0.1:5432/workspace?sslmode=require",
-    );
-    assert_rejected(tls_required, "TLS");
-
     let mut non_utf8_version = command();
     non_utf8_version
         .env("HYPERIDLE_VERSION", OsStr::from_bytes(b"\xff"))
@@ -209,6 +177,7 @@ fn rejects_unmigrated_workspace_and_port_conflict() {
         let port = occupied.local_addr().unwrap().port();
         let mut conflict = command();
         conflict
+            .arg("--loopback")
             .env("PORT", port.to_string())
             .env("DATABASE_URL", &config);
         assert_rejected(conflict, "port");
@@ -242,7 +211,8 @@ fn server_process() {
         let mut system_created_at = String::new();
         for i in 0..3 {
             let mut cmd = command();
-            cmd.env("DATABASE_URL", &config)
+            cmd.arg("--loopback")
+                .env("DATABASE_URL", &config)
                 .env("HYPERIDLE_VERSION", "9.8.7")
                 .env("HYPERIDLE_INSTALLED_PLUGINS_DIR", storage.path())
                 .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", &plugins_dir);

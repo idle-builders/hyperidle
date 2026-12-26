@@ -248,7 +248,7 @@ fn ensure(path: &Path) -> Result<()> {
     command
         .arg(path)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null());
     unsafe {
         command.pre_exec(|| {
@@ -263,8 +263,18 @@ fn ensure(path: &Path) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if child.try_wait()?.is_some() {
-            probe(path).map_err(|_| "Host failed to start or profile already in use")?;
-            return Ok(());
+            if probe(path).is_ok() {
+                return Ok(());
+            }
+            if let Some(stdout) = child.stdout.take() {
+                let mut reason = String::new();
+                let _ = stdout.take(512).read_to_string(&mut reason);
+                let reason = reason.trim();
+                if !reason.is_empty() {
+                    return Err(reason.to_owned().into());
+                }
+            }
+            return Err("Host failed to start or profile already in use".into());
         }
         if probe(path).is_ok() {
             return Ok(());

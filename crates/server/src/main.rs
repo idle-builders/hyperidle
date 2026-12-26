@@ -1,9 +1,11 @@
-//! Local API process for an already migrated workspace.
+//! API process for an already migrated workspace.
 use hyperidle_server::{BundledPlugins, Inbox, router};
 use std::{
     env,
+    ffi::OsString,
     io::{self, Write},
-    net::{IpAddr, Ipv4Addr},
+    net::{Ipv4Addr, Ipv6Addr},
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
@@ -12,89 +14,116 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::{RwLock, oneshot},
 };
-use tokio_postgres::{
-    Config, NoTls,
-    config::{Host, SslMode},
-};
+
+mod database;
+use database::{database, unavailable};
+
+/// The release the Mac app is built from; it joins servers of the same major number.
+const VERSION: &str = "1.0.0";
+const SET_SCHEMA: &str = "SELECT set_config('search_path',quote_ident($1),false)";
 
 fn main() -> Result<(), &'static str> {
     // The host transfers fd 3 at exec. Take it before runtime initialization.
     let parent = unsafe { hyperidle_storage::parent_pipe()? };
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let schema = |name: &std::ffi::OsString| {
-        name.to_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 63
-                    && !s.starts_with("pg_")
-                    && *s != "information_schema"
-                    && *s != "drizzle"
-                    && s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-            })
-            .map(str::to_owned)
-            .ok_or("Invalid schema arguments")
-    };
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    let loopback = args.iter().any(|a| a == "--loopback");
+    args.retain(|a| a != "--loopback");
     match args.as_slice() {
-        [] => serve(parent, None),
+        [] => serve(parent, None, loopback),
         [flag, name] if flag == "--shared-schema" && parent.is_none() => {
-            serve(parent, Some(schema(name)?))
+            serve(parent, Some(schema_name(name)?), loopback)
         }
         [flag, name, path] if flag == "--migrate-shared" && parent.is_none() => {
-            let name = schema(name)?;
-            let mut db = postgres::Config::from(database()?)
-                .connect(NoTls)
-                .map_err(|_| "Workspace unavailable")?;
-            db.query_one(SET_SCHEMA, &[&name])
-                .map_err(|_| "Cannot set schema")?;
-            let current: Option<String> = db
-                .query_one("SELECT current_schema()::text", &[])
-                .map_err(|_| "Cannot read schema")?
-                .get(0);
-            if current.as_ref() != Some(&name) {
-                return Err("Missing workspace schema");
-            }
-            let n = hyperidle_storage::migrate(
-                &mut db,
-                hyperidle_storage::Store::SharedWorkspace,
-                std::path::Path::new(path),
-            )
-            .map_err(|err| if err.to_string().starts_with("migration 0135_provider_identity failed:") {
-                "Provider identity migration failed. Email-based shared workspaces need a fresh schema."
-            } else { "Workspace migration failed" })?;
-            println!("{n}");
-            Ok(())
+            migrate_shared(&schema_name(name)?, Path::new(path))
         }
         _ => Err("Invalid arguments"),
     }
 }
 
-const SET_SCHEMA: &str = "SELECT set_config('search_path',quote_ident($1),false)";
-fn database() -> Result<Config, &'static str> {
-    let url = match env::var("DATABASE_URL") {
-        Ok(u) if !u.trim().is_empty() => u,
-        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
-        Err(env::VarError::NotUnicode(_)) => return Err("Invalid DATABASE_URL"),
-    };
-    let mut config = url.parse::<Config>().map_err(|_| "Invalid DATABASE_URL")?;
-    if (config.get_hosts().is_empty() && config.get_hostaddrs().is_empty())
-        || config.get_hosts().iter().any(|h| match h {
-            Host::Tcp(name) => !name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-            Host::Unix(_) => false,
+fn schema_name(name: &OsString) -> Result<String, &'static str> {
+    name.to_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 63
+                && !s.starts_with("pg_")
+                && *s != "information_schema"
+                && *s != "drizzle"
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         })
-        || config.get_hostaddrs().iter().any(|ip| !ip.is_loopback())
-    {
-        return Err("Expected a local PostgreSQL socket or loopback IP");
+        .map(str::to_owned)
+        .ok_or("Invalid schema arguments")
+}
+
+fn migrate_shared(name: &str, path: &Path) -> Result<(), &'static str> {
+    let (config, tls) = database()?;
+    let mut db = postgres::Config::from(config)
+        .connect(tls)
+        .map_err(unavailable)?;
+    db.query_one(SET_SCHEMA, &[&name])
+        .map_err(|_| "Cannot set schema")?;
+    let current: Option<String> = db
+        .query_one("SELECT current_schema()::text", &[])
+        .map_err(|_| "Cannot read schema")?
+        .get(0);
+    if current.as_deref() != Some(name) {
+        return Err("Missing workspace schema");
     }
-    if config.get_ssl_mode() == SslMode::Require {
-        return Err("TLS is not supported");
+    let n = hyperidle_storage::migrate(&mut db, hyperidle_storage::Store::SharedWorkspace, path)
+        .map_err(|err| {
+            if err
+                .to_string()
+                .starts_with("migration 0135_provider_identity failed:")
+            {
+                "Provider identity migration failed. Email-based shared workspaces need a fresh schema."
+            } else {
+                "Workspace migration failed"
+            }
+        })?;
+    println!("{n}");
+    Ok(())
+}
+
+/// A variable that is set to something.
+fn setting(name: &str) -> Option<OsString> {
+    env::var_os(name).filter(|value| !value.is_empty())
+}
+
+/// A UTF-8 variable with at least one non-space character.
+fn non_blank(name: &str, invalid: &'static str) -> Result<Option<String>, &'static str> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Ok(_) | Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(invalid),
     }
-    config.connect_timeout(Duration::from_secs(10));
-    Ok(config)
+}
+
+/// Anything but a port number means the usual one. 0 takes any free port.
+fn port(raw: Option<OsString>) -> u16 {
+    raw.and_then(|v| v.to_str()?.trim().parse().ok())
+        .unwrap_or(3001)
+}
+
+/// On every interface, as a container needs, unless told to stay on this computer.
+async fn listen(loopback: bool, port: u16) -> io::Result<TcpListener> {
+    if loopback {
+        return TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await;
+    }
+    match TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await {
+        // A computer without IPv6 listens on IPv4 alone.
+        Err(error) if error.kind() != io::ErrorKind::AddrInUse => {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await
+        }
+        bound => bound,
+    }
 }
 
 #[tokio::main]
-async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<(), &'static str> {
+async fn serve(
+    parent: Option<std::fs::File>,
+    schema: Option<String>,
+    loopback: bool,
+) -> Result<(), &'static str> {
     let supervised = parent.is_some();
     let (lost, mut closed) = oneshot::channel();
     if let Some(mut file) = parent {
@@ -104,37 +133,28 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
         });
     }
 
-    let port = match env::var("PORT") {
-        Ok(raw) => raw.parse::<u16>().map_err(|_| "Invalid PORT")?,
-        Err(env::VarError::NotPresent) => 3001,
-        Err(env::VarError::NotUnicode(_)) => return Err("Invalid PORT"),
-    };
-    let key = match env::var("HYPERIDLE_API_KEY") {
-        Ok(k) if !k.trim().is_empty() => k,
-        Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing HYPERIDLE_API_KEY"),
-        Err(env::VarError::NotUnicode(_)) => return Err("Invalid HYPERIDLE_API_KEY"),
-    };
-    let version = match env::var("HYPERIDLE_VERSION") {
-        Ok(v) => v,
-        Err(env::VarError::NotPresent) => String::new(),
-        Err(env::VarError::NotUnicode(_)) => return Err("Invalid HYPERIDLE_VERSION"),
-    };
+    let port = port(env::var_os("PORT"));
+    let key = non_blank("HYPERIDLE_API_KEY", "Invalid HYPERIDLE_API_KEY")?
+        .ok_or("HYPERIDLE_API_KEY is required. Set it in your environment.")?;
+    let version = non_blank("HYPERIDLE_VERSION", "Invalid HYPERIDLE_VERSION")?
+        .unwrap_or_else(|| VERSION.into());
+    // Sign-in needs both; with either missing nobody can join.
     let sign_in = match (
-        env::var("HYPERIDLE_SIGN_IN_ISSUER"),
-        env::var("HYPERIDLE_SIGN_IN_CLIENT_ID"),
+        setting("HYPERIDLE_SIGN_IN_ISSUER"),
+        setting("HYPERIDLE_SIGN_IN_CLIENT_ID"),
     ) {
-        (Ok(issuer), Ok(client)) => Some((issuer, client)),
-        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => None,
-        _ => return Err("Incomplete sign-in configuration"),
+        (Some(issuer), Some(client)) => match (issuer.into_string(), client.into_string()) {
+            (Ok(issuer), Ok(client)) => Some((issuer, client)),
+            _ => return Err("Invalid sign-in configuration"),
+        },
+        _ => None,
     };
     if schema.is_some() && sign_in.is_none() {
         return Err("Shared schema requires sign-in configuration");
     }
-    let config = database()?;
-    let (db, driver) = config
-        .connect(NoTls)
-        .await
-        .map_err(|_| "Workspace unavailable")?;
+
+    let (config, tls) = database()?;
+    let (db, driver) = config.connect(tls).await.map_err(unavailable)?;
     let driver = tokio::spawn(driver);
     if let Some(name) = schema {
         db.query_one(SET_SCHEMA, &[&name])
@@ -149,8 +169,28 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
             return Err("Missing workspace schema");
         }
     }
-    db.batch_execute("SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0; SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0; SELECT issuer,subject,sid,issued FROM provider_logouts LIMIT 0; SELECT step_id FROM pending_workflow_events LIMIT 0; SELECT next_run_at FROM workflow_steps LIMIT 0; SELECT key FROM write_receipts LIMIT 0; SELECT seq FROM plugin_contributions LIMIT 0; SELECT seq FROM workflows LIMIT 0").await.map_err(|_|"Workspace migrations required")?;
-    db.execute("INSERT INTO users(id,name,kind,role,status,created_at) VALUES('system:propagation','HyperIdle','ai','system','active',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) ON CONFLICT(id) DO NOTHING",&[]).await.map_err(|_|"Cannot initialize workspace")?;
+    db.batch_execute(
+        "SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0;
+         SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0;
+         SELECT issuer,subject,sid,issued FROM provider_logouts LIMIT 0;
+         SELECT step_id FROM pending_workflow_events LIMIT 0;
+         SELECT next_run_at FROM workflow_steps LIMIT 0;
+         SELECT key FROM write_receipts LIMIT 0;
+         SELECT seq FROM plugin_contributions LIMIT 0;
+         SELECT seq FROM workflows LIMIT 0",
+    )
+    .await
+    .map_err(|_| "Workspace migrations required")?;
+    db.execute(
+        "INSERT INTO users(id,name,kind,role,status,created_at)
+         VALUES('system:propagation','HyperIdle','ai','system','active',
+                to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))
+         ON CONFLICT(id) DO NOTHING",
+        &[],
+    )
+    .await
+    .map_err(|_| "Cannot initialize workspace")?;
+
     let inbox = Inbox::new(Arc::new(RwLock::new(db)));
     let (mut app, shared) = match sign_in {
         Some((issuer, client)) => (
@@ -159,18 +199,23 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
         ),
         None => (router(inbox.clone(), &key, &version)?, false),
     };
-    if let Some(dir) = env::var_os("HYPERIDLE_BUNDLED_PLUGINS_DIR").filter(|d| !d.is_empty()) {
-        app = app.layer(axum::Extension(BundledPlugins(dir.into())));
-    }
-    app = app.layer(axum::Extension(hyperidle_server::PluginStorage {
-        base: env::var_os("HYPERIDLE_INSTALLED_PLUGINS_DIR")
-            .filter(|d| !d.is_empty())
-            .map(Into::into),
-        shared,
-    }));
+    // The plugins that ship with the server, and where installs keep their files.
+    let bundled = setting("HYPERIDLE_BUNDLED_PLUGINS_DIR").map_or_else(
+        || concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins").into(),
+        Into::into,
+    );
+    let installed = setting("HYPERIDLE_INSTALLED_PLUGINS_DIR")
+        .map_or_else(|| "installed-plugins".into(), PathBuf::from);
+    app = app
+        .layer(axum::Extension(BundledPlugins(bundled)))
+        .layer(axum::Extension(hyperidle_server::PluginStorage {
+            base: std::path::absolute(installed).ok(),
+            shared,
+        }));
+
     let mut term = signal(SignalKind::terminate()).map_err(|_| "Cannot listen for SIGTERM")?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot listen for SIGINT")?;
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+    let listener = listen(loopback, port)
         .await
         .map_err(|_| "Cannot bind API port")?;
     inbox
@@ -178,9 +223,11 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
         .await
         .map_err(|_| "Workspace unavailable")?;
     let addr = listener.local_addr().map_err(|_| "Missing API address")?;
+
     let (shutdown, stop) = oneshot::channel();
     let (stop_clock, clock) = oneshot::channel();
     let (stop_events, events) = oneshot::channel();
+    let (stop_cleanup, cleanup) = oneshot::channel();
     let mut http = tokio::spawn(async move {
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
@@ -190,7 +237,8 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
     });
     let clock = inbox.run_workflows_until(clock);
     let events = inbox.run_events_until(events);
-    tokio::pin!(clock, events);
+    let cleanup = inbox.run_cleanup_until(cleanup);
+    tokio::pin!(clock, events, cleanup);
     {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{addr}")
@@ -204,16 +252,36 @@ async fn serve(parent: Option<std::fs::File>, schema: Option<String>) -> Result<
         _ = driver => return Err("Workspace disconnected"),
         _ = &mut clock => return Err("Workflow clock stopped"),
         _ = &mut events => return Err("Workflow delivery stopped"),
+        _ = &mut cleanup => return Err("Clean-up stopped"),
         _ = &mut http => return Err("API listener stopped"),
     }
     let _ = shutdown.send(());
     let _ = stop_clock.send(());
     let _ = stop_events.send(());
+    let _ = stop_cleanup.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (http, _, _) = tokio::join!(http, clock, events);
+        let (http, ..) = tokio::join!(http, clock, events, cleanup);
         http.map_err(|_| "Worker stopped unexpectedly")?
             .map_err(|_| "Failed to drain API")
     })
     .await
     .map_err(|_| "Timed out draining server")?
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn port_falls_back_as_before() {
+        for (raw, want) in [
+            (None, 3001),
+            (Some(""), 3001),
+            (Some("web"), 3001),
+            (Some("-1"), 3001),
+            (Some("70000"), 3001),
+            (Some("0"), 0),
+            (Some(" 8080 "), 8080),
+        ] {
+            assert_eq!(super::port(raw.map(Into::into)), want, "{raw:?}");
+        }
+    }
 }

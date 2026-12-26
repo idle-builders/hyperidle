@@ -6,11 +6,27 @@ use tokio_postgres::Transaction;
 pub struct Saved {
     pub revoked: Vec<String>,
     pub data: Value,
-    pub notices: Vec<(String, String)>,
     pub topics: Vec<String>,
     pub events: Vec<crate::changes::Event>,
     /// A step after the edit itself failed: what was saved before it stays.
     pub failed: bool,
+}
+
+impl Saved {
+    /// Tells the open sockets, once the transaction has committed. Keys that
+    /// stopped working lose their sockets first.
+    pub fn publish(self, inbox: &crate::Inbox) {
+        for old in self.revoked {
+            inbox.revoke(&old);
+        }
+        // Documents saved in later steps push before the user event (and still push if a subsequent step failed).
+        for event in self.events {
+            event.publish(inbox);
+        }
+        for topic in self.topics {
+            inbox.changed(topic);
+        }
+    }
 }
 
 pub enum Error {
@@ -150,18 +166,11 @@ struct Edit<'a> {
     tx: &'a Transaction<'a>,
     actor: &'a str,
     now: &'a str,
-    notices: Vec<(String, String)>,
     topics: Vec<String>,
     events: Vec<crate::changes::Event>,
 }
 
 impl Edit<'_> {
-    fn push_topic(&mut self, topic: String) {
-        if !self.topics.contains(&topic) {
-            self.topics.push(topic);
-        }
-    }
-
     /// Appends the `changes` row inside the user's transaction; its live updates,
     /// follows and workflow events are emitted only if the later steps all succeed.
     async fn insert_change(
@@ -182,13 +191,11 @@ impl Edit<'_> {
         .map_err(|_| Error::Unavailable)
     }
 
-    async fn emit_change(&mut self, id: &str, data: Value) -> Result<(), Error> {
+    async fn emit_change(&mut self, data: Value) -> Result<(), Error> {
         let event = crate::changes::notify(self.tx, data, None)
             .await
             .map_err(|_| Error::Unavailable)?;
-        self.notices.extend(event.notices);
-        self.push_topic(format!("user:{id}"));
-        self.push_topic("users".into());
+        self.events.push(event);
         Ok(())
     }
 
@@ -460,7 +467,6 @@ pub async fn write(
             actor
         },
         now,
-        notices: vec![],
         topics: vec![],
         events: vec![],
     };
@@ -532,9 +538,7 @@ pub async fn write(
     let mut data = Value::Null;
     if !later.failed {
         if let Some(change_data) = main_change {
-            edit.emit_change(id, change_data).await?;
-        } else if !creating && (v["inbox"]["seen"] == "all" || touches("inbox")) {
-            edit.push_topic(format!("user:{id}"));
+            edit.emit_change(change_data).await?;
         }
         data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
             .await?
@@ -546,7 +550,6 @@ pub async fn write(
     Ok(Saved {
         revoked,
         data,
-        notices: edit.notices,
         topics: edit.topics,
         events: edit.events,
         failed: later.failed,

@@ -87,7 +87,7 @@ pub async fn run_until(
     stop: tokio::sync::oneshot::Receiver<()>,
     mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), Error>,
 ) {
-    cadence(stop, async || {
+    cadence(TICK, stop, async || {
         if tick(db, OffsetDateTime::now_utc(), &mut fire)
             .await
             .is_err()
@@ -132,7 +132,7 @@ impl crate::Inbox {
     }
 
     pub async fn run_workflows_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
-        cadence(stop, async || {
+        cadence(TICK, stop, async || {
             if self
                 .tick_workflows(OffsetDateTime::now_utc())
                 .await
@@ -146,9 +146,14 @@ impl crate::Inbox {
     }
 }
 
-async fn cadence(mut stop: tokio::sync::oneshot::Receiver<()>, mut run: impl AsyncFnMut() -> bool) {
+const TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(crate) async fn cadence(
+    interval: std::time::Duration,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
+    mut run: impl AsyncFnMut() -> bool,
+) {
     use tokio::time::{Duration, Instant, sleep_until};
-    let interval = Duration::from_secs(30);
     let mut deadline = Instant::now() + interval;
     loop {
         tokio::select! {

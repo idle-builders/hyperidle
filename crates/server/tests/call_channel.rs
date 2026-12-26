@@ -266,9 +266,9 @@ async fn rejects_redirects_and_insecure_addresses() {
     let addr = format!("http://{}/studio", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    // Non-HTTPS remote URL and non-canonical address must fail with Address before any request.
+    // Invalid scheme and non-canonical address must fail with Address before any request.
     assert_eq!(
-        Channel::open("http://example.org", "ada", "ada", "t", None)
+        Channel::open("ftp://example.org", "ada", "ada", "t", None)
             .await
             .err(),
         Some(Error::Address)

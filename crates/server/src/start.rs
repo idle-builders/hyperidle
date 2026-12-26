@@ -97,12 +97,7 @@ pub(super) async fn create(
     };
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
-    for (recipient, id) in person.notices {
-        ws.inbox.inserted(recipient, id)
-    }
-    for topic in person.topics {
-        ws.inbox.changed(topic)
-    }
+    person.publish(&ws.inbox);
     for event in thread.events {
         event.publish(&ws.inbox)
     }

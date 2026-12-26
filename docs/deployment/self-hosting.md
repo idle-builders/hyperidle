@@ -1,12 +1,12 @@
 # Self-hosting
 
-Choose a host you control. This example runs one HyperIdle server, PostgreSQL 18 and an HTTPS proxy together on that host. Each Mac runs its own agents. The server listens on IPv4 loopback. Only the proxy needs to accept remote connections.
+Choose a host you control. This example runs one HyperIdle server, PostgreSQL 18 and an HTTPS proxy together on that host. Each Mac runs its own agents. Start the server with `--loopback` so that only the proxy accepts remote connections.
 
 ## Set up the service
 
 Build with `cargo build --release --locked -p hyperidle-server`. Keep the workspace migrations and their journal with the binary. In a dedicated database, connect as the service role and run `CREATE SCHEMA studio;` once. The role must own that schema.
 
-Follow the [shared backend instructions](shared-backend.md) to migrate the schema and set up browser sign-in. Set `HYPERIDLE_VERSION=1.0.0` for the current Mac client and `PORT=3001`. Run the server under a service manager that restarts it after failure. Losing the database connection causes the server to exit.
+Follow the [shared backend instructions](shared-backend.md) to migrate the schema and set up browser sign-in. Set `PORT=3001`. Run the server under a service manager that restarts it after failure. Losing the database connection causes the server to exit.
 
 ## Configure the HTTPS proxy with Apache
 

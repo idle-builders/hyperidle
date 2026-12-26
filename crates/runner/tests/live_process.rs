@@ -357,6 +357,7 @@ fn real_process_handoff(program: &str) {
     let (mut server, raw_addr) = Process::start(
         "hyperidle-server",
         Command::new(&server_bin)
+            .arg("--loopback")
             .env("PORT", "0")
             .env("DATABASE_URL", &remote)
             .env_remove("HYPERIDLE_VERSION")

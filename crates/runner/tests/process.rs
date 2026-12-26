@@ -33,8 +33,6 @@ fn invalid_config() {
     for unsafe_url in [
         "https://me:key@workspace.example",
         "https://example.org:0",
-        "http://[2001:db8::1]:8080",
-        "http://localhost:3001",
         "https://work\nspace.example",
         " https://workspace.example ",
         "https://example.org?query",
@@ -53,7 +51,7 @@ fn invalid_config() {
         ("HYPERIDLE_CONTROL", "bogus"),
         ("HYPERIDLE_CONTROL", "stdin"),
         ("HYPERIDLE_API_KEY", " "),
-        ("HYPERIDLE_SERVER_URL", "http://example.org:1234"),
+        ("HYPERIDLE_SERVER_URL", "ftp://example.org:1234"),
         (
             "DATABASE_URL",
             "host=external.invalid password=never-print-this",

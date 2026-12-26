@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 #[path = "onboarding_review_tests.rs"]
 mod review_tests;
 
-const ADDRESS: &str = "Enter an HTTPS workspace address.";
+const ADDRESS: &str = "That is not a server address.";
 const OPEN: &str = "Couldn’t open this workspace. Check its location and try again.";
 const JOIN: &str = "Couldn’t sign in. Check the address and try again.";
 const CHOICE: &str = "Couldn’t save this choice. Try again.";
@@ -313,7 +313,7 @@ fn save_shared_with(
     let path = reserve(root, "Shared")?;
     if save(&path, &identity, &account.key).is_err() {
         let _ = fs::remove_dir_all(&path);
-        return Err("Couldn’t save this sign-in. Check Keychain access and try again.");
+        return Err("The keychain is unavailable, so your key cannot be kept.");
     }
     Ok(path)
 }
@@ -374,6 +374,26 @@ pub fn resume(s: &mut State) {
     {
         open(s, Choice::Existing(row.path.clone()));
     }
+}
+
+fn start_workspace(path: &Path) -> Result<()> {
+    let out = std::env::current_exe()
+        .and_then(|exe| {
+            Command::new(exe.with_file_name("hyperidle"))
+                .arg("start")
+                .arg(path)
+                .output()
+        })
+        .map_err(|_| OPEN)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if let Some(i) = stderr.find("Please update HyperIdle to work with this server.") {
+        let msg = stderr[i..].trim().trim_end_matches('"');
+        return Err(msg.to_owned().leak());
+    }
+    Err(OPEN)
 }
 
 fn launcher(op: &str, path: &Path) -> bool {
@@ -534,11 +554,11 @@ fn open(s: &mut State, choice: Choice) {
             }
             Choice::Shared(a) => (save_shared(&root, a)?, false),
         };
-        if !launcher("start", &path) {
+        if let Err(err) = start_workspace(&path) {
             if created_local {
                 let _ = fs::remove_dir(&path);
             }
-            return Err(OPEN);
+            return Err(err);
         }
         let lock = WindowLock::acquire(&path)?;
         let id = crate::local::marker(&path).ok_or(OPEN)?;
@@ -598,11 +618,10 @@ fn submit(s: &mut State, for_company: bool) {
                     }
                 });
                 result.map(Update::Joined).map_err(|e| match e {
-                    Error::Busy => "Another sign-in is in progress. Try again shortly.",
-                    Error::Timeout => "Sign-in timed out. Try again.",
-                    Error::Denied => "Sign-in was declined. Try again.",
-                    Error::Version => "This server needs a different version of HyperIdle.",
-                    _ => JOIN,
+                    Error::Unavailable | Error::Revoked | Error::Company | Error::Identity => JOIN,
+                    // Some sentences name the address or quote the server; a failed
+                    // attempt is rare enough to keep its few bytes.
+                    e => e.to_string().leak(),
                 })
             })
         }
@@ -1018,7 +1037,7 @@ mod tests {
         let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);
         click(&mut rt, "join");
-        rt.paste("http://insecure.example");
+        rt.paste("ftp://insecure.example");
         rt.frame(1. / 60.);
         click(&mut rt, "continue");
         assert_eq!(rt.state.notice, Some(ADDRESS));

@@ -525,12 +525,7 @@ async fn join(
     }
     drop(db);
     if let Some(saved) = created {
-        for (recipient, id) in saved.notices {
-            ws.inbox.inserted(recipient, id)
-        }
-        for topic in saved.topics {
-            ws.inbox.changed(topic)
-        }
+        saved.publish(&ws.inbox);
     }
     Ok(Json(json!({"key":key})))
 }

@@ -120,7 +120,7 @@ fn shared_https_restart() {
                     .env("HYPERIDLE_API_KEY", "demo-only")
                     .env("HYPERIDLE_SIGN_IN_ISSUER", &idp.issuer)
                     .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop")
-                    .args(["--shared-schema", "studio"])
+                    .args(["--shared-schema", "studio", "--loopback"])
                     .spawn()
                     .unwrap(),
             );

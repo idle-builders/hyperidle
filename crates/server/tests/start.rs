@@ -377,11 +377,14 @@ async fn exercise_first_start(url: &str, schema: &str) {
     let thread_after_raw: &str = thread_change.get(1);
     assert!(!thread_after_raw.contains("secret") && !thread_after_raw.contains(&expected_hash));
 
-    // WS watcher on server `a` gets content-free users update and title-stripped conversations event
+    // WS watcher on server `a` gets user.created on users and title-stripped conversations event
     // when server `a` won (live broadcast is per-server inbox); never leaks title or key.
     if a_won {
         let u_evt = next_ws(&mut watch_ws).await;
-        assert_eq!(u_evt, json!({"type":"update","topic":"users"}));
+        assert_eq!(
+            (&u_evt["topic"], &u_evt["kind"], &u_evt["data"]["objectId"]),
+            (&json!("users"), &json!("user.created"), &json!(user_id))
+        );
         let t_evt = next_ws(&mut watch_ws).await;
         assert_eq!(t_evt["topic"], "conversations");
         assert_eq!(t_evt["kind"], "thread.created");
