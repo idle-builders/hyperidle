@@ -2,20 +2,26 @@ use crate::{BundledPlugins, plugin_manifest};
 use serde_json::Value;
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
 
-#[derive(Clone)]
+/// Where installs keep their files. Without a folder an install still stands,
+/// it just has no MCP servers and nothing to restore from.
+#[derive(Clone, Default)]
 pub struct PluginStorage {
-    pub base: PathBuf,
+    pub base: Option<PathBuf>,
     pub shared: bool,
 }
 
-pub struct Snapshot {
-    pub files: tempfile::TempDir,
+/// A fetched plugin: what it declares, and a copy of its files ready to move
+/// into the install's own folder.
+pub struct Fetched {
     pub manifest: Value,
     pub address: String,
+    source: PathBuf,
+    base: Option<PathBuf>,
+    copy: Option<tempfile::TempDir>,
 }
 
 struct Scratch(tempfile::TempDir);
@@ -23,7 +29,7 @@ struct Scratch(tempfile::TempDir);
 impl Scratch {
     fn new() -> io::Result<Self> {
         tempfile::Builder::new()
-            .prefix("hi-plugin-scratch-")
+            .prefix("hi-plugin-")
             .tempdir()
             .map(Self)
     }
@@ -65,82 +71,107 @@ fn make_writable(dir: &Path) {
 #[cfg(not(unix))]
 fn make_writable(_dir: &Path) {}
 
-fn resolve_planned(path: &Path) -> io::Result<PathBuf> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
-    let mut normalized = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            other => normalized.push(other),
-        }
-    }
+/// The path with the links of its existing part followed.
+fn resolve_planned(path: &Path) -> PathBuf {
+    let mut cur = plugin_manifest::resolve(path);
     let mut tail = Vec::new();
-    let mut cur = normalized.as_path();
-    while !cur.exists() {
+    loop {
+        if let Ok(mut real) = cur.canonicalize() {
+            real.extend(tail.into_iter().rev());
+            return real;
+        }
         let Some(name) = cur.file_name() else {
-            break;
+            return cur;
         };
         tail.push(name.to_os_string());
-        let Some(parent) = cur.parent() else {
-            break;
-        };
-        cur = parent;
+        cur.pop();
     }
-    let mut resolved = cur.canonicalize()?;
-    for name in tail.into_iter().rev() {
-        resolved.push(name);
-    }
-    Ok(resolved)
 }
 
+/// Copies files and folders. A link is copied as a link to what it named where it
+/// was, never followed: reading one that leaves the install folder is refused.
 fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
     for child in fs::read_dir(from)? {
         let child = child?;
-        if child.file_name() == ".git" {
-            continue;
-        }
         let dest = to.join(child.file_name());
         let kind = child.file_type()?;
         if kind.is_dir() {
-            fs::create_dir(&dest)?;
             copy_tree(&child.path(), &dest)?;
         } else if kind.is_file() {
             fs::copy(child.path(), dest)?;
+        } else if kind.is_symlink() {
+            let target = plugin_manifest::resolve(&from.join(fs::read_link(child.path())?));
+            std::os::unix::fs::symlink(target, dest)?;
         } else {
-            return Err(io::Error::other("Plugin contains a link or special file"));
+            return Err(io::Error::other("Cannot copy a special file"));
         }
     }
     Ok(())
 }
 
-fn run(cmd: &mut Command) -> io::Result<()> {
-    if cmd.stdin(Stdio::null()).output()?.status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other("Cannot fetch plugin"))
+fn run(program: &str, command: &mut Command, args: &[&str]) -> Result<(), String> {
+    let output = command.stdin(Stdio::null()).output().map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            format!("spawnSync {program} ENOENT")
+        } else {
+            error.to_string()
+        }
+    })?;
+    if output.status.success() {
+        return Ok(());
     }
+    let mut message = format!("Command failed: {program} {}", args.join(" "));
+    if !output.stderr.is_empty() {
+        message.push('\n');
+        message.push_str(&String::from_utf8_lossy(&output.stderr));
+    }
+    Err(message)
 }
 
-pub fn remove_snapshot(current: &Path, old: &str) {
-    let old = Path::new(old);
-    if fs::symlink_metadata(old).is_ok_and(|m| m.file_type().is_dir())
-        && let Ok(real_old) = old.canonicalize()
-        && real_old.parent() == current.parent()
-        && real_old != current
-        && real_old
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| s.starts_with("snapshot-"))
+/// A copy of `source` inside `base`, if it can be made.
+fn copy_into(base: &Path, source: &Path) -> Option<tempfile::TempDir> {
+    // A source that is itself a link, or holds the storage folder, is not copied.
+    if fs::symlink_metadata(source).ok()?.is_symlink()
+        || resolve_planned(base).starts_with(resolve_planned(source))
     {
-        make_writable(&real_old);
-        let _ = fs::remove_dir_all(&real_old);
+        return None;
+    }
+    fs::create_dir_all(base).ok()?;
+    let copy = tempfile::Builder::new()
+        .prefix("staging-")
+        .tempdir_in(base)
+        .ok()?;
+    copy_tree(source, &copy.path().join("plugin")).ok()?;
+    Some(copy)
+}
+
+impl Fetched {
+    /// Replaces the install's folder with the fetched files and answers with it.
+    /// A source that already is that folder stays as it is.
+    pub fn persist(&self, id: &str) -> Option<String> {
+        let mut parts = Path::new(id).components();
+        if !matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        ) {
+            return None;
+        }
+        let dest = self.base.as_ref()?.join(id);
+        if plugin_manifest::resolve(&dest) != self.source {
+            let copy = self.copy.as_ref()?;
+            match fs::symlink_metadata(&dest) {
+                Ok(meta) if meta.file_type().is_dir() => {
+                    make_writable(&dest);
+                    fs::remove_dir_all(&dest).ok()?;
+                }
+                Ok(_) => fs::remove_file(&dest).ok()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+            fs::rename(copy.path().join("plugin"), &dest).ok()?;
+        }
+        dest.to_str().map(str::to_owned)
     }
 }
 
@@ -148,7 +179,7 @@ pub fn stage(
     storage: PluginStorage,
     source: Value,
     bundles: Option<BundledPlugins>,
-) -> Result<Snapshot, String> {
+) -> Result<Fetched, String> {
     let kind = source["kind"].as_str().unwrap_or_default();
     let address = match kind {
         "bundled" => source["name"].as_str(),
@@ -157,95 +188,95 @@ pub fn stage(
         _ => return Err("Unknown plugin source".into()),
     }
     .ok_or("Missing address")?;
-    if storage.shared && kind != "bundled" {
-        return Err("On a shared server only bundled plugins can be installed.".into());
-    }
-    let planned_base = resolve_planned(&storage.base).map_err(|e| e.to_string())?;
-    if let Some(ref root) = bundles
-        && let Ok(real_bundles) = root.0.canonicalize()
-        && planned_base == real_bundles
+    if let (Some(base), Some(root)) = (&storage.base, &bundles)
+        && resolve_planned(base) == resolve_planned(&root.0)
     {
         return Err("Bundled plugins directory cannot be the plugin storage directory".into());
     }
-    let (source_dir, scratch) = match kind {
-        "bundled" => {
-            let dir = bundles
-                .and_then(|root| {
-                    fs::read_dir(root.0)
-                        .ok()?
-                        .flatten()
-                        .find(|entry| {
-                            entry.file_type().is_ok_and(|t| t.is_dir())
-                                && plugin_manifest::parse(&entry.path())
-                                    .is_ok_and(|m| m["name"] == address)
-                        })
-                        .map(|e| e.path())
-                })
-                .ok_or_else(|| format!("No bundled plugin named \"{address}\"."))?;
-            (dir, None)
-        }
-        "git" => {
-            let scratch = Scratch::new().map_err(|e| e.to_string())?;
-            let repo = scratch.path().join("repo");
-            run(Command::new("git")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .args(["clone", "--depth", "1", "--", address])
-                .arg(&repo))
-            .map_err(|_| "Failed to clone git repository")?;
-            (repo, Some(scratch))
-        }
-        "zip" => {
-            let zip = fs::canonicalize(address).map_err(|_| "Zip file not found")?;
-            if !zip.is_file() {
-                return Err("Zip file not found".into());
-            }
-            let scratch = Scratch::new().map_err(|e| e.to_string())?;
-            let archive = scratch.path().join("archive.zip");
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(&zip, &archive).map_err(|e| e.to_string())?;
-            #[cfg(not(unix))]
-            fs::copy(&zip, &archive).map_err(|e| e.to_string())?;
-            let extracted = scratch.path().join("extracted");
-            fs::create_dir(&extracted).map_err(|e| e.to_string())?;
-            run(Command::new("unzip").current_dir(scratch.path()).args([
-                "-P",
-                "",
-                "-o",
-                "archive.zip",
-                "-d",
-                "extracted",
-            ]))
-            .map_err(|_| "Failed to extract zip")?;
-            (extracted, Some(scratch))
-        }
-        "folder" => (PathBuf::from(address), None),
-        _ => return Err("Unknown plugin source".into()),
+    let scratch = match kind {
+        "git" | "zip" => Some(Scratch::new().map_err(|e| e.to_string())?),
+        _ => None,
     };
-    let real_source = source_dir.canonicalize().map_err(|e| e.to_string())?;
-    if planned_base.starts_with(&real_source) {
-        return Err("Source contains the plugin storage directory".into());
-    }
-    if !real_source.join("plugin.json").is_file() {
-        return Err("No plugin.json found at plugin root".into());
-    }
-    fs::create_dir_all(&storage.base).map_err(|e| e.to_string())?;
-    let base = storage.base.canonicalize().map_err(|e| e.to_string())?;
-    let files = tempfile::Builder::new()
-        .prefix("snapshot-")
-        .tempdir_in(base)
-        .map_err(|e| e.to_string())?;
-    if files.path().starts_with(&real_source) {
-        return Err("Source contains the plugin storage directory".into());
-    }
-    copy_tree(&real_source, files.path()).map_err(|e| e.to_string())?;
-    drop(scratch);
-    let manifest = plugin_manifest::parse(files.path())?;
-    Ok(Snapshot {
-        files,
+    let has_manifest = |dir: &Path| dir.join("plugin.json").exists();
+    let dir = match (kind, &scratch) {
+        ("git", Some(scratch)) => {
+            let repo = scratch.path().join("repo");
+            let target = repo.to_string_lossy();
+            run(
+                "git",
+                Command::new("git")
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .args(["clone", "--depth", "1", "--", address])
+                    .arg(&repo),
+                &["clone", "--depth", "1", address, &target],
+            )
+            .map_err(|e| format!("Failed to clone git repository {address}: {e}"))?;
+            if !has_manifest(&repo) {
+                return Err(format!(
+                    "No plugin.json found at the root of the cloned repository: {address}"
+                ));
+            }
+            repo
+        }
+        ("zip", Some(scratch)) => {
+            let zip = plugin_manifest::resolve(Path::new(address));
+            let shown = zip.display();
+            if !zip.exists() {
+                return Err(format!("Zip file not found: {shown}"));
+            }
+            let extracted = scratch.path().join("extracted");
+            let (archive, target) = (zip.to_string_lossy(), extracted.to_string_lossy());
+            let args = [&*archive, "-d", &*target];
+            // An empty password keeps an encrypted zip from waiting at a prompt.
+            run(
+                "unzip",
+                Command::new("unzip").args(["-P", ""]).args(args),
+                &args,
+            )
+            .map_err(|e| format!("Failed to extract zip {shown}: {e}. Is 'unzip' installed?"))?;
+            if !has_manifest(&extracted) {
+                return Err("No plugin.json found at the root of the zip. The zip must contain plugin.json at its top level, not inside a subdirectory.".into());
+            }
+            extracted
+        }
+        _ => {
+            let dir = if kind == "bundled" {
+                bundles
+                    .and_then(|root| {
+                        fs::read_dir(root.0)
+                            .ok()?
+                            .flatten()
+                            .find(|entry| {
+                                entry.file_type().is_ok_and(|t| t.is_dir())
+                                    && plugin_manifest::parse(&entry.path())
+                                        .is_ok_and(|m| m["name"] == address)
+                            })
+                            .map(|e| e.path())
+                    })
+                    .ok_or_else(|| format!("No bundled plugin named \"{address}\"."))?
+            } else {
+                PathBuf::from(address)
+            };
+            let dir = plugin_manifest::resolve(&dir);
+            if !has_manifest(&dir) {
+                return Err(format!("No plugin.json found in folder: {}", dir.display()));
+            }
+            dir
+        }
+    };
+    let manifest = plugin_manifest::parse(&dir)?;
+    let copy = storage
+        .base
+        .as_deref()
+        .and_then(|base| copy_into(base, &dir));
+    Ok(Fetched {
         manifest,
         address: address.to_owned(),
+        source: dir,
+        base: storage.base,
+        copy,
     })
 }
 
@@ -253,161 +284,80 @@ pub fn stage(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    const MANIFEST: &str = r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"sample"}"#;
+
+    fn storage(base: &Path) -> PluginStorage {
+        PluginStorage {
+            base: Some(base.into()),
+            shared: false,
+        }
+    }
+
     #[test]
-    fn local_sources_are_independent_and_discarded_on_failure() {
+    fn a_fetched_plugin_replaces_the_install_folder_only_when_persisted() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("Local plugin");
         let base = dir.path().join("Install base");
         fs::create_dir(&src).unwrap();
-        let plugin = src.join("plugin.json");
-        fs::write(&plugin,r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"sample"}"#).unwrap();
-        let storage = PluginStorage {
-            base: base.clone(),
-            shared: false,
-        };
-        let source = json!({"kind":"folder","path":src});
-        let a = stage(storage.clone(), source.clone(), None).unwrap();
-        fs::write(&plugin, "{}").unwrap();
-        assert!(stage(storage.clone(), source.clone(), None).is_err());
+        fs::write(src.join("plugin.json"), MANIFEST).unwrap();
+        fs::write(dir.path().join("secret"), "secret").unwrap();
+        std::os::unix::fs::symlink("../secret", src.join("out")).unwrap();
+        fs::create_dir_all(base.join("sample@t/old")).unwrap();
+
+        let fetched = stage(storage(&base), json!({"kind":"folder","path":src}), None).unwrap();
+        assert!(base.join("sample@t/old").is_dir());
+        let installed = fetched.persist("sample@t").unwrap();
+        drop(fetched);
+        assert_eq!(Path::new(&installed), base.join("sample@t"));
+        assert!(!base.join("sample@t/old").exists());
         assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
-        assert_eq!(
-            plugin_manifest::parse(a.files.path()).unwrap()["name"],
-            "sample"
-        );
-        fs::copy(a.files.path().join("plugin.json"), &plugin).unwrap();
-        let archive = dir.path().join("test.zip");
-        run(Command::new("zip")
-            .current_dir(&src)
-            .arg(&archive)
-            .arg("plugin.json"))
+        let link = base.join("sample@t/out");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), dir.path().join("secret"));
+
+        let again = stage(
+            storage(&base),
+            json!({"kind":"folder","path":installed}),
+            None,
+        )
         .unwrap();
-        let b = stage(storage.clone(), json!({"kind":"zip","path":archive}), None).unwrap();
-        assert_eq!(a.manifest, b.manifest);
-        run(Command::new("git").current_dir(&src).args(["init", "-q"])).unwrap();
-        run(Command::new("git")
-            .current_dir(&src)
-            .args(["add", "plugin.json"]))
-        .unwrap();
-        run(Command::new("git").current_dir(&src).args([
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "user.name=test",
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-m",
-            "sample",
-        ]))
-        .unwrap();
-        let c = stage(storage.clone(), json!({"kind":"git","url":src}), None).unwrap();
-        assert_eq!(a.manifest, c.manifest);
-        assert!(!c.files.path().join(".git").exists());
-        assert!(
-            stage(
-                storage,
-                json!({"kind":"bundled","name":"../Local plugin"}),
-                Some(BundledPlugins(dir.path().into()))
-            )
-            .is_err()
-        );
+        assert_eq!(again.persist("sample@t"), Some(installed.clone()));
+        assert!(Path::new(&installed).join("plugin.json").is_file());
     }
 
     #[test]
-    fn shared_storage_and_overlap_refuse_before_io() {
+    fn a_plugin_holding_the_storage_folder_installs_without_files() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("src");
         fs::create_dir(&src).unwrap();
-        fs::write(
-            src.join("plugin.json"),
-            r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"sample"}"#,
-        )
-        .unwrap();
+        fs::write(src.join("plugin.json"), MANIFEST).unwrap();
+        let base = src.join("nested-storage");
+        let fetched = stage(storage(&base), json!({"kind":"folder","path":src}), None).unwrap();
+        assert_eq!(fetched.persist("sample@t"), None);
+        assert!(!base.exists());
 
-        // shared: true must refuse folder/zip/git in stage() itself before creating storage.base.
-        let shared_base = dir.path().join("never-created");
-        let shared_storage = PluginStorage {
-            base: shared_base.clone(),
-            shared: true,
-        };
-        assert!(stage(shared_storage, json!({"kind":"folder","path":src}), None).is_err());
-        assert!(
-            !shared_base.exists(),
-            "shared refusal in stage() must happen before creating storage.base"
-        );
-
-        // storage.base equal to bundles directory must be refused without creating snapshots inside bundles.
-        let bundles_dir = dir.path().join("bundles");
-        let bundled_plugin = bundles_dir.join("sample");
-        fs::create_dir_all(&bundled_plugin).unwrap();
-        fs::copy(src.join("plugin.json"), bundled_plugin.join("plugin.json")).unwrap();
+        let bundles = dir.path().join("bundles");
+        fs::create_dir_all(bundles.join("sample")).unwrap();
+        fs::write(bundles.join("sample/plugin.json"), MANIFEST).unwrap();
         assert!(
             stage(
-                PluginStorage {
-                    base: bundles_dir.clone(),
-                    shared: false,
-                },
+                storage(&bundles),
                 json!({"kind":"bundled","name":"sample"}),
-                Some(BundledPlugins(bundles_dir.clone()))
-            )
-            .is_err(),
-            "storage.base == bundles must be refused"
-        );
-        assert_eq!(fs::read_dir(&bundles_dir).unwrap().count(), 1);
-
-        // Uncreated storage.base inside source must be refused without creating a folder inside source.
-        let nested_base = src.join("nested-storage");
-        assert!(
-            stage(
-                PluginStorage {
-                    base: nested_base.clone(),
-                    shared: false,
-                },
-                json!({"kind":"folder","path":src}),
-                None
+                Some(BundledPlugins(bundles.clone()))
             )
             .is_err()
         );
-        assert!(
-            !nested_base.exists(),
-            "overlap check must happen before creating storage.base inside source"
-        );
-    }
+        assert_eq!(fs::read_dir(&bundles).unwrap().count(), 1);
 
-    #[test]
-    fn remove_snapshot_handles_readonly_and_guards_unrelated() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = dir.path().join("base");
-        fs::create_dir(&base).unwrap();
-        let real_base = base.canonicalize().unwrap();
-        let current = real_base.join("snapshot-current");
-        let old = real_base.join("snapshot-old");
-        let old_sub = old.join("locked");
-        fs::create_dir(&current).unwrap();
-        fs::create_dir_all(&old_sub).unwrap();
-        fs::write(old_sub.join("file.txt"), "x").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&old_sub, fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        remove_snapshot(&current, old.to_str().unwrap());
-        assert!(
-            !old.exists(),
-            "old snapshot with read-only subdir must be removed"
-        );
-        assert!(current.is_dir());
-
-        // Self, non-snapshot child, and outside snapshot-* must all survive.
-        let keep_in_base = real_base.join("manual-dir");
-        let outside = dir.path().join("snapshot-outside");
-        fs::create_dir(&keep_in_base).unwrap();
-        fs::create_dir(&outside).unwrap();
-        remove_snapshot(&current, current.to_str().unwrap());
-        remove_snapshot(&current, keep_in_base.to_str().unwrap());
-        remove_snapshot(&current, outside.to_str().unwrap());
-        assert!(current.is_dir());
-        assert!(keep_in_base.is_dir());
-        assert!(outside.is_dir());
+        let safe = dir.path().join("safe-base");
+        let precious = dir.path().join("precious");
+        fs::create_dir_all(safe.join("sample@a")).unwrap();
+        fs::create_dir(&precious).unwrap();
+        fs::write(precious.join("keep"), "stay").unwrap();
+        let fetched = stage(storage(&safe), json!({"kind":"folder","path":src}), None).unwrap();
+        assert_eq!(fetched.persist("sample@a/../../precious"), None);
+        assert_eq!(fetched.persist("../precious"), None);
+        assert!(precious.join("keep").is_file());
     }
 }

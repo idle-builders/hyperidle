@@ -494,6 +494,31 @@ fn order_ties(body: &mut Value, started: OffsetDateTime, made: &[String]) {
     }
 }
 
+/// The old server lists what a plugin added in the order it was written, except
+/// that a row it wrote again (edited or restored) sits wherever its database put
+/// it. Only those rows are moved to the end, on both sides, in one order.
+fn rewritten_parts(steps: &[Value], body: &mut Value) {
+    let restored: Vec<&Value> = steps
+        .iter()
+        .filter_map(|step| step.pointer("/input/restore/contribution"))
+        .collect();
+    let plugins = match body.get_mut("data") {
+        Some(Value::Array(list)) => list.iter_mut().collect(),
+        one => one.into_iter().collect::<Vec<_>>(),
+    };
+    for plugin in plugins {
+        if let Some(parts) = plugin
+            .get_mut("contributions")
+            .and_then(Value::as_array_mut)
+        {
+            parts.sort_by_cached_key(|part| {
+                (!part["detachedAt"].is_null() || restored.contains(&&part["entityId"]))
+                    .then(|| part["entityId"].to_string())
+            });
+        }
+    }
+}
+
 /// Threads asked for by id come back in whatever order the old database held them:
 /// who asks looks them up by id.
 fn by_id(request: &Value, body: &mut Value) {
@@ -923,7 +948,7 @@ fn compare_worker(
                 crate_dir().join("../../plugins"),
             )))
             .layer(axum::Extension(hyperidle_server::PluginStorage {
-                base: demo.root.join("installed-plugins"),
+                base: Some(demo.root.join("installed-plugins")),
                 shared: false,
             }));
         inbox.end_abandoned_huddles().await.unwrap();
@@ -991,6 +1016,8 @@ fn the_rust_server_answers_as_the_old_one_did() {
         env::set_var("HOME", home.path());
         env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        // Refusals name the folder a plugin was unpacked into.
+        env::set_var("TMPDIR", "/tmp");
     }
 
     let cases = cases();
@@ -1073,6 +1100,8 @@ fn the_rust_server_answers_as_the_old_one_did() {
             let mut old = old.clone();
             by_id(&case.steps[step], &mut old["body"]);
             by_id(&case.steps[step], &mut body);
+            rewritten_parts(&case.steps[..=step], &mut old["body"]);
+            rewritten_parts(&case.steps[..=step], &mut body);
             differences(
                 &label,
                 step + 1,

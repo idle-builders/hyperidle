@@ -131,20 +131,20 @@ fn read_contained(root: &Path, file: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&fs::read(real_file).ok()?).into_owned())
 }
 
-fn identity_path(root: &Path, file: &str) -> Option<PathBuf> {
-    // Node's resolve removes parent components before following symlinks.
-    let absolute = std::env::current_dir().ok()?.join(root).join(file);
-    let mut path = PathBuf::new();
+/// The path made absolute, its `.` and `..` removed before any link is followed.
+pub fn resolve(path: &Path) -> PathBuf {
+    let absolute = std::env::current_dir().unwrap_or_default().join(path);
+    let mut resolved = PathBuf::new();
     for component in absolute.components() {
         match component {
             Component::ParentDir => {
-                path.pop();
+                resolved.pop();
             }
             Component::CurDir => {}
-            _ => path.push(component),
+            _ => resolved.push(component),
         }
     }
-    Some(path)
+    resolved
 }
 
 fn skills(root: &Path) -> Vec<Value> {
@@ -271,7 +271,7 @@ fn agent(root: &Path, item: &OrderedJson, warnings: &mut Vec<Value>) -> Result<V
     let id = fields[0];
     let mut identity = None;
     if let Some(file) = item.text("identity").filter(|file| !file.is_empty()) {
-        identity = identity_path(root, file).and_then(|path| read_contained(root, &path));
+        identity = read_contained(root, &resolve(&root.join(file)));
         if identity.is_none() {
             invalid(
                 warnings,

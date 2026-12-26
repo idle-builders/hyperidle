@@ -223,10 +223,7 @@ Package 1.3b, 510 cases across `edit_document`, `edit_user`, `edit_workflow`, `e
 | Difference | Old | Rust |
 |---|---|---|
 | Stays: a token count in `tokensJson` that is a text is kept as it is; old glues it to a number (`"0x"`). No runner sends one | `task/src/task-service.ts:636-659` | `effects.rs` |
-| `search_plugins` and `edit_plugin` order `contributions` by `(c.created_at, c.id)`; old queries `plugin_contributions` with no `ORDER BY` (heap order: insertion order, with detached/updated rows moved to the end) | `settings/src/plugin-contributions.ts:56-72` | `plugins.rs:52` |
-| `edit_plugin` refuses a plugin containing a symlink (`422 install_failed`: `"Plugin contains a link or special file"`); old skips symlinks escaping the plugin root and installs the rest of the plugin | `settings/src/plugin-manifest.ts:266-275,392-403` | `plugin_files.rs:103-120` |
-| `edit_plugin` switched to the state it already has (`enabled` → `enabled`, `disabled` → `disabled`, or `removed` → `disabled`) skips editing documents that already have that status; old calls `edit_document` unconditionally, bumping `version`, `updatedAt` and `updatedBy` | `settings/src/platform-actions.ts:808-831` | `plugin_edit.rs:56-71,373-379` |
-| `edit_plugin` install and restore refusal messages differ (fixed messages without paths or tool stderr, serde JSON parse wording, and `"Source contains the plugin storage directory"` checked before `plugin.json` lookup) | `settings/src/plugin-fetch.ts:48,76,80,91,100,108`, `settings/src/plugin-manifest.ts:148-152`, `settings/src/platform-actions.ts:898-902,914-919` | `plugin_files.rs:117,172,196,200-202,220,227-231`, `plugin_manifest.rs:36-39`, `plugin_edit.rs:304-308` |
+| Stays: a `plugin.json` that is not JSON is refused with the Rust parser's words after `Cannot read plugin.json: `, not Node's | `settings/src/plugin-manifest.ts:148-152` | `plugin_manifest.rs` |
 
 ## What was not covered
 

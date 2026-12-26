@@ -58,7 +58,7 @@ async fn spawn_server(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
         )))
         .layer(axum::Extension(hyperidle_server::PluginStorage {
-            base: storage_dir.to_owned(),
+            base: Some(storage_dir.to_owned()),
             shared,
         }));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -93,22 +93,14 @@ fn write_plugin(
     root.to_owned()
 }
 
-fn snapshot_dirs(storage: &Path) -> Vec<PathBuf> {
-    if !storage.exists() {
-        return Vec::new();
-    }
-    let mut dirs: Vec<_> = fs::read_dir(storage)
+/// Everything in the storage folder.
+fn install_dirs(storage: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(storage)
         .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.starts_with("snapshot-"))
-        })
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    dirs.sort();
-    dirs
+    names.sort();
+    names
 }
 
 fn contribution<'a>(view: &'a Value, kind: &str, predicate: impl Fn(&Value) -> bool) -> &'a Value {
@@ -308,7 +300,7 @@ async fn exercise_reinstall(url: &str, schema: &str) {
         .unwrap()
         .to_owned();
 
-    let first_snapshots = snapshot_dirs(storage.path());
+    let first_snapshots = install_dirs(storage.path());
     assert_eq!(first_snapshots.len(), 1);
 
     // Edit agent, skill, prompt, and workflow (including pausing it) so they become detached.
@@ -419,10 +411,10 @@ async fn exercise_reinstall(url: &str, schema: &str) {
     let data = &reinstalled.1["data"];
     assert_eq!(data["version"], "2.0.0");
 
-    // Old snapshot removed, only the new snapshot remains.
-    let second_snapshots = snapshot_dirs(storage.path());
+    // The install keeps its one folder.
+    let second_snapshots = install_dirs(storage.path());
     assert_eq!(second_snapshots.len(), 1);
-    assert_ne!(second_snapshots[0], first_snapshots[0]);
+    assert_eq!(second_snapshots, first_snapshots);
 
     let conn = db.read().await;
 
@@ -1212,14 +1204,19 @@ async fn exercise_rollback(url: &str, schema: &str) {
         "source": {"kind": "folder", "path": bad_dir.to_str().unwrap(), "scope": {"kind": "team", "teamId": "t"}}
     }))
     .await;
-    assert_eq!(failed.0, 422, "{failed:?}");
-    assert_eq!(failed.1["problems"][0]["code"], "install_failed");
+    assert_eq!(failed.0, 500, "{failed:?}");
 
-    // Full DB rollback + staged snapshot cleaned up on disk.
+    // The plugin's own row and folder stand; nothing it adds does.
     {
         let conn = db.read().await;
+        assert_eq!(
+            conn.query_one("SELECT state FROM plugins WHERE id='atomic@t'", &[])
+                .await
+                .unwrap()
+                .get::<_, &str>(0),
+            "enabled"
+        );
         for sql in [
-            "SELECT count(*) FROM plugins",
             "SELECT count(*) FROM plugin_contributions",
             "SELECT count(*) FROM workflows",
             "SELECT count(*) FROM workflow_steps",
@@ -1233,12 +1230,9 @@ async fn exercise_rollback(url: &str, schema: &str) {
             );
         }
     }
-    assert!(
-        snapshot_dirs(storage.path()).is_empty(),
-        "failed install must not leave staged snapshot directories behind"
-    );
+    assert_eq!(install_dirs(storage.path()), ["atomic@t"]);
 
-    // Install a valid v1, then attempt an invalid v2 reinstall: v1 rows and snapshot stay intact.
+    // A bad reinstall keeps what the valid one added and takes over the row.
     let good_dir = src.path().join("good");
     write_plugin(
         &good_dir,
@@ -1268,25 +1262,53 @@ async fn exercise_rollback(url: &str, schema: &str) {
         .0,
         200
     );
-    let v1_snapshots = snapshot_dirs(storage.path());
-    assert_eq!(v1_snapshots.len(), 1);
 
     let failed_v2 = edit(json!({
         "source": {"kind": "folder", "path": bad_dir.to_str().unwrap(), "scope": {"kind": "team", "teamId": "t"}}
     }))
     .await;
-    assert_eq!(failed_v2.0, 422);
-    assert_eq!(failed_v2.1["problems"][0]["code"], "install_failed");
-    assert_eq!(snapshot_dirs(storage.path()), v1_snapshots);
-    assert_eq!(
-        db.read()
-            .await
-            .query_one("SELECT version FROM plugins WHERE id='atomic@t'", &[])
-            .await
-            .unwrap()
-            .get::<_, &str>(0),
-        "1.0.0"
+    assert_eq!(failed_v2.0, 500, "{failed_v2:?}");
+    assert_eq!(install_dirs(storage.path()), ["atomic@t"]);
+    let row = db
+        .read()
+        .await
+        .query_one(
+            "SELECT source_address,
+                    (SELECT count(*) FROM plugin_contributions),
+                    (SELECT count(*) FROM workflows)
+             FROM plugins WHERE id='atomic@t'",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), bad_dir.to_str().unwrap());
+    // agent + workflow + skill + prompt
+    assert_eq!(row.get::<_, i64>(1), 4);
+    assert_eq!(row.get::<_, i64>(2), 1);
+
+    // A document write refusal mid-install (e.g. a blank skill title) also returns 500
+    // and leaves the plugin row + folder intact with no partial contributions.
+    let ws_dir = src.path().join("blank-skill");
+    write_plugin(
+        &ws_dir,
+        json!({"$schema": SCHEMA, "name": "blank-skill", "version": "1.0.0"}),
+        &[("   ", "Body")],
+        None,
     );
+    let failed_doc = edit(json!({
+        "source": {"kind": "folder", "path": ws_dir.to_str().unwrap(), "scope": {"kind": "team", "teamId": "t"}}
+    }))
+    .await;
+    assert_eq!(failed_doc.0, 500, "{failed_doc:?}");
+    let ws_state: String = db
+        .read()
+        .await
+        .query_one("SELECT state FROM plugins WHERE id='blank-skill@t'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ws_state, "enabled");
+    assert!(storage.path().join("blank-skill@t/plugin.json").is_file());
 
     server.abort();
 }
@@ -1367,7 +1389,7 @@ async fn exercise_concurrent(url: &str, schema: &str) {
     assert!(matches!(version, "1.0.0" | "2.0.0"));
     assert_eq!(row.get::<_, &str>(2), "enabled");
     assert!(Path::new(install_path).join("plugin.json").is_file());
-    assert_eq!(snapshot_dirs(storage.path()).len(), 1);
+    assert_eq!(install_dirs(storage.path()).len(), 1);
     assert_eq!(
         db1.read()
             .await

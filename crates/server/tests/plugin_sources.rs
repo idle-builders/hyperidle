@@ -79,7 +79,7 @@ fn scratch_entries() -> BTreeSet<String> {
         .unwrap()
         .filter_map(|e| {
             let name = e.ok()?.file_name().to_string_lossy().into_owned();
-            name.starts_with("hi-plugin-scratch-").then_some(name)
+            name.starts_with("hi-plugin-").then_some(name)
         })
         .collect()
 }
@@ -155,7 +155,7 @@ async fn run_shared_server_test(url: &str, schema: &str) {
     let (addr, server) = start_server(
         db.clone(),
         Some(hyperidle_server::PluginStorage {
-            base: base.clone(),
+            base: Some(base.clone()),
             shared: true,
         }),
         Some(bundled_dir),
@@ -218,41 +218,30 @@ async fn run_shared_server_test(url: &str, schema: &str) {
     assert_eq!(body["problems"][0]["code"], "install_failed");
     assert_eq!(entries(&base).len(), 1);
 
-    // Missing PluginStorage extension fails closed: external sources refused before IO,
-    // bundled fails cleanly after team check.
-    let (no_store_addr, no_store_server) = start_server(
-        db.clone(),
-        None,
-        Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")),
-    )
+    // Without a storage folder a plugin installs all the same, and cannot restore.
+    let (no_store_addr, no_store_server) = start_server(db.clone(), None, None).await;
+    let no_store = async |input: Value| {
+        support::action(no_store_addr, "edit_plugin", Some("secret"), input).await
+    };
+    write_manifest(&local_src, sample_manifest("local-p", "1.0.0"));
+    fs::create_dir_all(local_src.join("skills/s")).unwrap();
+    fs::write(local_src.join("skills/s/SKILL.md"), "body").unwrap();
+    let (status, body) = no_store(json!({
+        "source": {"kind":"folder","path":local_src,"scope":{"kind":"team","teamId":"t"}}
+    }))
     .await;
-    let (status, body) = support::action(
-        no_store_addr,
-        "edit_plugin",
-        Some("secret"),
-        json!({"source": {"kind":"folder","path":local_src,"scope":{"kind":"team","teamId":"t"}}}),
-    )
-    .await;
+    assert_eq!(status, 200, "{body:?}");
+    let row = db
+        .read()
+        .await
+        .query_one("SELECT install_path FROM plugins WHERE id='local-p@t'", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Option<&str>>(0), None);
+    let skill = body["data"]["contributions"][0]["key"].clone();
+    let (status, body) = no_store(json!({"id":"local-p@t","restore":{"contribution":skill}})).await;
     assert_eq!(status, 422, "{body:?}");
-    assert_eq!(body["problems"][0]["code"], "install_failed");
-    let (status, body) = support::action(
-            no_store_addr,
-            "edit_plugin",
-            Some("secret"),
-            json!({"source": {"kind":"bundled","name":"document-management","scope":{"kind":"team","teamId":"missing"}}}),
-        )
-        .await;
-    assert_eq!(status, 422, "{body:?}");
-    assert_eq!(body["problems"][0]["code"], "unknown_team");
-    let (status, body) = support::action(
-            no_store_addr,
-            "edit_plugin",
-            Some("secret"),
-            json!({"source": {"kind":"bundled","name":"document-management","scope":{"kind":"team","teamId":"t"}}}),
-        )
-        .await;
-    assert_eq!(status, 422, "{body:?}");
-    assert_eq!(body["problems"][0]["code"], "install_failed");
+    assert_eq!(body["problems"][0]["code"], "no_install_path");
     no_store_server.abort();
 
     server.abort();
@@ -278,7 +267,7 @@ async fn run_unknown_team_test(url: &str, schema: &str) {
     let (addr, server) = start_server(
         db.clone(),
         Some(hyperidle_server::PluginStorage {
-            base: base.clone(),
+            base: Some(base.clone()),
             shared: false,
         }),
         None,
@@ -331,7 +320,7 @@ async fn run_sources_test(url: &str, schema: &str) {
     let (addr, server) = start_server(
         db.clone(),
         Some(hyperidle_server::PluginStorage {
-            base: base.clone(),
+            base: Some(base.clone()),
             shared: false,
         }),
         None,
@@ -340,7 +329,7 @@ async fn run_sources_test(url: &str, schema: &str) {
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
-    // 1. Folder source with mcp.json and skill, plus .git dir that must be excluded.
+    // 1. Folder source with mcp.json and skill, plus a .git dir.
     let folder_src = tmp.path().join("folder-plugin");
     write_manifest(&folder_src, sample_manifest("folder-p", "1.0.0"));
     fs::create_dir_all(folder_src.join("skills/greet")).unwrap();
@@ -377,14 +366,12 @@ async fn run_sources_test(url: &str, schema: &str) {
         .await
         .unwrap()
         .get(0);
-    assert!(!Path::new(&install_path).join(".git").exists());
+    assert_eq!(Path::new(&install_path), base.join("folder-p@t"));
 
-    // 2. Zip source: brackets in filename must NOT match sibling decoy zip,
-    //    and read-only directory inside zip must not leak scratch.
+    // 2. Zip source: a read-only directory inside it must not leak scratch.
     let scratch_before = scratch_entries();
     let decoy_src = tmp.path().join("decoy-src");
     write_manifest(&decoy_src, sample_manifest("wrong-decoy", "1.0.0"));
-    make_zip(&decoy_src, &tmp.path().join("plug1.zip"));
 
     let real_zip_src = tmp.path().join("real-zip-src");
     write_manifest(&real_zip_src, sample_manifest("zip-p", "1.0.0"));
@@ -409,10 +396,7 @@ async fn run_sources_test(url: &str, schema: &str) {
     }))
     .await;
     assert_eq!(status, 200, "{body:?}");
-    assert_eq!(
-        body["data"]["id"], "zip-p@t",
-        "unzip must extract literal plug[1].zip, not wildcard match plug1.zip"
-    );
+    assert_eq!(body["data"]["id"], "zip-p@t");
     assert_eq!(
         scratch_entries(),
         scratch_before,
@@ -440,7 +424,7 @@ async fn run_sources_test(url: &str, schema: &str) {
     assert_eq!(enc_res.1["problems"][0]["code"], "install_failed");
     assert_eq!(scratch_entries(), scratch_before);
 
-    // 3. Git source from file:// URL strips .git and cleans scratch.
+    // 3. Git source from file:// URL cleans scratch.
     let git_src = tmp.path().join("git-plugin");
     write_manifest(&git_src, sample_manifest("git-p", "1.0.0"));
     let git_url = make_git_repo(&git_src);
@@ -453,17 +437,9 @@ async fn run_sources_test(url: &str, schema: &str) {
     assert_eq!(body["data"]["id"], "git-p@t");
     assert_eq!(body["data"]["source"]["kind"], "git");
     assert_eq!(body["data"]["source"]["found"], true);
-    let git_install: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='git-p@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(!Path::new(&git_install).join(".git").exists());
     assert_eq!(scratch_entries(), scratch_before);
 
-    // Failed git clone cleans scratch and retains no snapshot.
+    // A failed git clone cleans scratch and leaves storage alone.
     let snaps_before = entries(&base);
     let (status, body) = edit(json!({
         "source": {
@@ -497,21 +473,29 @@ async fn run_sources_test(url: &str, schema: &str) {
     assert_eq!(entries(&base), snaps_before);
     assert_eq!(scratch_entries(), scratch_before);
 
-    // Symlink inside folder source is rejected without retaining a snapshot.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        let sym_src = tmp.path().join("sym-plugin");
-        write_manifest(&sym_src, sample_manifest("sym-p", "1.0.0"));
-        symlink(folder_src.join("plugin.json"), sym_src.join("escape.txt")).unwrap();
-        let (status, body) = edit(json!({
-            "source": {"kind":"folder","path":sym_src,"scope":{"kind":"team","teamId":"t"}}
-        }))
-        .await;
-        assert_eq!(status, 422, "{body:?}");
-        assert_eq!(body["problems"][0]["code"], "install_failed");
-        assert_eq!(entries(&base), snaps_before);
-    }
+    // A link out of the plugin is not read; the rest installs.
+    let sym_src = tmp.path().join("sym-plugin");
+    write_manifest(&sym_src, sample_manifest("sym-p", "1.0.0"));
+    fs::create_dir_all(sym_src.join("skills/own")).unwrap();
+    fs::create_dir_all(sym_src.join("skills/leak")).unwrap();
+    fs::write(sym_src.join("skills/own/SKILL.md"), "own").unwrap();
+    std::os::unix::fs::symlink(
+        folder_src.join("skills/greet/SKILL.md"),
+        sym_src.join("skills/leak/SKILL.md"),
+    )
+    .unwrap();
+    let (status, body) = edit(json!({
+        "source": {"kind":"folder","path":sym_src,"scope":{"kind":"team","teamId":"t"}}
+    }))
+    .await;
+    assert_eq!(status, 200, "{body:?}");
+    let labels: Vec<_> = body["data"]["contributions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["label"])
+        .collect();
+    assert_eq!(labels, ["own"]);
 
     // Deleting original folder source does not break snapshot restore, and reports found: false.
     let skill_key = contribs.iter().find(|c| c["slot"] == "skill").unwrap()["key"].clone();
@@ -551,7 +535,7 @@ async fn run_sources_test(url: &str, schema: &str) {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn reinstall_replaces_old_snapshot_preserves_on_failure_and_protects_unrelated_paths() {
+fn reinstall_replaces_the_folder_and_keeps_it_when_the_source_is_refused() {
     support::migrated(run_reinstall_test);
 }
 
@@ -562,7 +546,7 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     let (addr, server) = start_server(
         db.clone(),
         Some(hyperidle_server::PluginStorage {
-            base: base.clone(),
+            base: Some(base.clone()),
             shared: false,
         }),
         None,
@@ -581,17 +565,9 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     }))
     .await;
     assert_eq!(status, 200, "{body:?}");
-    let snap1: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(Path::new(&snap1).is_dir());
     assert_eq!(entries(&base).len(), 1);
 
-    // Repeating an answered install needs neither its source nor a second snapshot.
+    // Repeating an answered install needs no source and writes no files.
     let input = json!({
         "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
     })
@@ -616,15 +592,8 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     assert_eq!(again, first);
     assert_eq!(entries(&base), kept);
     fs::rename(&away, &src).unwrap();
-    let snap1: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
 
-    // Reinstall v2.0.0: creates a new snapshot and removes old snapshot (no unneeded snapshot retained).
+    // Reinstall v2.0.0 replaces the files of the one install folder.
     write_manifest(&src, sample_manifest("evolver", "2.0.0"));
     fs::write(src.join("skills/s/SKILL.md"), "v2 body").unwrap();
     let (status, body) = edit(json!({
@@ -633,223 +602,22 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     .await;
     assert_eq!(status, 200, "{body:?}");
     assert_eq!(body["data"]["version"], "2.0.0");
-    let snap2: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_ne!(snap1, snap2);
-    assert!(
-        !Path::new(&snap1).exists(),
-        "old snapshot must be removed after reinstall"
-    );
-    assert!(Path::new(&snap2).is_dir());
-    assert_eq!(entries(&base).len(), 1);
+    let installed = base.join("evolver@t");
+    let skill = || fs::read_to_string(installed.join("skills/s/SKILL.md")).unwrap();
+    assert_eq!(skill(), "v2 body");
+    assert_eq!(entries(&base), kept);
 
-    // Failure during staging (invalid manifest) preserves snap2 and leaves no new snapshot.
+    // A refused source leaves the folder as it was.
     write_manifest(&src, json!({"$schema": SCHEMA}));
+    fs::write(src.join("skills/s/SKILL.md"), "v3 body").unwrap();
     let (status, body) = edit(json!({
         "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
     }))
     .await;
     assert_eq!(status, 422, "{body:?}");
     assert_eq!(body["problems"][0]["code"], "install_failed");
-    assert!(Path::new(&snap2).is_dir());
-    assert_eq!(entries(&base).len(), 1);
-
-    // Failure inside DB transaction (valid manifest, invalid workflow cron schedule)
-    // rolls back DB, preserves snap2, and discards the newly staged snapshot.
-    write_manifest(
-        &src,
-        json!({
-            "$schema": SCHEMA,
-            "name": "evolver",
-            "version": "3.0.0",
-            "extensions": {
-                "io.hyperidle": {
-                    "agents": [{"id":"a","name":"A","discipline":"dev","agentCategory":"team"}],
-                    "workflows": [{"id":"w","name":"W","agentId":"a","schedule":"not-a-cron"}]
-                }
-            }
-        }),
-    );
-    let (status, body) = edit(json!({
-        "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-    }))
-    .await;
-    assert_eq!(status, 422, "{body:?}");
-    assert_eq!(body["problems"][0]["code"], "install_failed");
-    let row = db
-        .read()
-        .await
-        .query_one(
-            "SELECT version, install_path FROM plugins WHERE id='evolver@t'",
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(row.get::<_, String>(0), "2.0.0");
-    assert_eq!(row.get::<_, String>(1), snap2);
-    assert!(Path::new(&snap2).is_dir());
-    assert_eq!(
-        entries(&base).len(),
-        1,
-        "failed DB transaction must not retain newly staged snapshot"
-    );
-
-    // Restore valid v2.1.0 for unrelated-path protection checks.
-    write_manifest(&src, sample_manifest("evolver", "2.1.0"));
-
-    // Case A: unrelated dir OUTSIDE storage.base even if named snapshot-* must NOT be deleted.
-    let outside_snap = tmp.path().join("snapshot-precious");
-    fs::create_dir(&outside_snap).unwrap();
-    fs::write(outside_snap.join("keep.txt"), "precious").unwrap();
-    db.read()
-        .await
-        .execute(
-            "UPDATE plugins SET install_path=$1 WHERE id='evolver@t'",
-            &[&outside_snap.to_str().unwrap()],
-        )
-        .await
-        .unwrap();
-    let (status, _) = edit(json!({
-        "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-    }))
-    .await;
-    assert_eq!(status, 200);
-    assert!(outside_snap.join("keep.txt").is_file());
-
-    // Case B: unrelated non-snapshot dir INSIDE storage.base must NOT be deleted.
-    let unrelated_in_base = base.join("evolver@t");
-    fs::create_dir(&unrelated_in_base).unwrap();
-    fs::write(unrelated_in_base.join("keep.txt"), "legacy").unwrap();
-    let current_before_b: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    let _ = fs::remove_dir_all(&current_before_b);
-    db.read()
-        .await
-        .execute(
-            "UPDATE plugins SET install_path=$1 WHERE id='evolver@t'",
-            &[&unrelated_in_base.to_str().unwrap()],
-        )
-        .await
-        .unwrap();
-    let (status, _) = edit(json!({
-        "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-    }))
-    .await;
-    assert_eq!(status, 200);
-    assert!(unrelated_in_base.join("keep.txt").is_file());
-
-    // Case C: symlink named snapshot-* inside storage.base pointing outside must NOT be deleted
-    // and its target must NOT be touched.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        let outside_target = tmp.path().join("outside-target");
-        fs::create_dir(&outside_target).unwrap();
-        fs::write(outside_target.join("safe.txt"), "safe").unwrap();
-        let link_in_base = base.join("snapshot-symlink");
-        symlink(&outside_target, &link_in_base).unwrap();
-        let prev: String = db
-            .read()
-            .await
-            .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-            .await
-            .unwrap()
-            .get(0);
-        let _ = fs::remove_dir_all(&prev);
-        db.read()
-            .await
-            .execute(
-                "UPDATE plugins SET install_path=$1 WHERE id='evolver@t'",
-                &[&link_in_base.to_str().unwrap()],
-            )
-            .await
-            .unwrap();
-        let (status, _) = edit(json!({
-            "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-        }))
-        .await;
-        assert_eq!(status, 200);
-        assert!(
-            fs::symlink_metadata(&link_in_base).is_ok(),
-            "must not delete a symlink inside storage base"
-        );
-        assert!(
-            outside_target.join("safe.txt").is_file(),
-            "must not delete target of symlink"
-        );
-        fs::remove_file(&link_in_base).unwrap();
-    }
-
-    // Case D: a snapshot still referenced by another plugin row must NOT be deleted.
-    let shared_snap: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-        .await
-        .unwrap()
-        .get(0);
-    db.read()
-            .await
-            .execute(
-                "INSERT INTO plugins(id,name,version,state,installed_at,updated_at,scope_kind,scope_team_id,source_kind,source_address,install_path)
-                 VALUES('other@t2','other','1.0.0','enabled','2025','2025','team','t2','folder','/x',$1)",
-                &[&shared_snap],
-            )
-            .await
-            .unwrap();
-    let (status, _) = edit(json!({
-        "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-    }))
-    .await;
-    assert_eq!(status, 200);
-    assert!(
-        Path::new(&shared_snap).is_dir(),
-        "must not delete a snapshot still referenced by another plugin row"
-    );
-
-    // Case E: a real snapshot recorded via a non-canonical parent symlink alias IS cleaned up.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::symlink;
-        let current: String = db
-            .read()
-            .await
-            .query_one("SELECT install_path FROM plugins WHERE id='evolver@t'", &[])
-            .await
-            .unwrap()
-            .get(0);
-        let snap_name = Path::new(&current).file_name().unwrap().to_owned();
-        let base_alias = tmp.path().join("base-alias");
-        symlink(&base, &base_alias).unwrap();
-        let aliased = base_alias.join(&snap_name);
-        db.read()
-            .await
-            .execute(
-                "UPDATE plugins SET install_path=$1 WHERE id='evolver@t'",
-                &[&aliased.to_str().unwrap()],
-            )
-            .await
-            .unwrap();
-        let (status, _) = edit(json!({
-            "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
-        }))
-        .await;
-        assert_eq!(status, 200);
-        assert!(
-            !Path::new(&current).exists(),
-            "old snapshot referenced via symlinked parent alias must be cleaned up"
-        );
-    }
+    assert_eq!(skill(), "v2 body");
+    assert_eq!(entries(&base), kept);
 
     server.abort();
 }

@@ -1,6 +1,6 @@
 use crate::{
-    changes::{Error, Event, Saved, problem},
-    plugin_files::Snapshot,
+    changes::{Error, Event, Saved, alone, problem},
+    plugin_files::Fetched,
     plugin_parts as parts, plugins,
 };
 use serde_json::{Value, json};
@@ -28,12 +28,20 @@ impl Edit<'_, '_> {
             .find(|v| v["id"] == self.id)
             .ok_or_else(|| crate::changes::unavailable("edit_plugin: saved plugin missing"))
     }
-    async fn document(&mut self, input: Value) -> Result<(), Error> {
+    async fn save_document(&mut self, input: Value) -> Result<(), Error> {
         let saved =
             crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, &self.now, true)
                 .await?;
         self.events.extend(saved.events);
         Ok(())
+    }
+    async fn document(&mut self, input: Value) -> Result<(), Error> {
+        self.save_document(input).await.map_err(|e| match e {
+            Error::Problems(p) => {
+                crate::changes::unavailable(format!("edit_plugin: document write refused: {p:?}"))
+            }
+            other => other,
+        })
     }
     async fn live(&mut self, kind: &str, key: &str, live: bool, forget: bool) -> Result<(), Error> {
         match kind {
@@ -59,10 +67,10 @@ impl Edit<'_, '_> {
                     .tx
                     .query_opt(
                         &format!(
-                            "SELECT 1 FROM documents d WHERE d.id=$2 AND d.status<>$3 AND {}",
+                            "SELECT 1 FROM documents d WHERE d.id=$2 AND {}",
                             crate::document_rows::VISIBLE
                         ),
-                        &[&self.actor, &key, &status],
+                        &[&self.actor, &key],
                     )
                     .await?
                     .is_some()
@@ -130,16 +138,11 @@ impl Edit<'_, '_> {
                 return Ok(());
             }
         }
-        let code = if restore {
-            "restore_failed"
-        } else {
-            "install_failed"
-        };
         let next = schedule
             .map(|s| {
                 crate::cron::next_run(s, self.at)
                     .map(crate::timestamp)
-                    .map_err(|_| fail(code, "Invalid workflow schedule"))
+                    .map_err(|e| crate::changes::unavailable(format!("edit_plugin: {e:?}")))
             })
             .transpose()?;
         self.tx
@@ -159,7 +162,9 @@ impl Edit<'_, '_> {
         }
         Ok(())
     }
-    async fn install(&mut self, s: &Snapshot, source: &Value) -> Result<(), Error> {
+    /// The plugin's own row, its files moved into place first. It stays even when
+    /// what the plugin adds cannot be written.
+    async fn record(&self, s: &Fetched, source: &Value) -> Result<(), Error> {
         if self
             .tx
             .query_opt(
@@ -177,10 +182,16 @@ impl Edit<'_, '_> {
         }
         let m = &s.manifest;
         let name = m["name"].as_str().unwrap();
+        let path = s.persist(self.id);
         self.tx.execute("INSERT INTO plugins(id,name,version,description,state,installed_by,installed_at,updated_at,scope_kind,scope_team_id,source_kind,source_address,install_path)
  VALUES($1,$2,$3,$4,'enabled',$5,$6,$6,'team',$7,$8,$9,$10)
  ON CONFLICT(id) DO UPDATE SET version=$3,description=$4,state='enabled',installed_by=$5,updated_at=$6,disabled_at=NULL,removed_at=NULL,source_kind=$8,source_address=$9,install_path=$10",
- &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&s.files.path().to_str().ok_or_else(|| crate::changes::unavailable("edit_plugin: non-UTF-8 install path"))?]).await?;
+ &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&path]).await?;
+        Ok(())
+    }
+    async fn install(&mut self, s: &Fetched) -> Result<(), Error> {
+        let m = &s.manifest;
+        let name = m["name"].as_str().unwrap();
         let mut keep = Vec::new();
         for a in m["agents"].as_array().unwrap() {
             let key = parts::agent(name, a["id"].as_str().unwrap(), self.team);
@@ -209,7 +220,7 @@ impl Edit<'_, '_> {
         for row in self
             .tx
             .query(
-                "SELECT id,kind,entity_id FROM plugin_contributions WHERE plugin_id=$1 ORDER BY kind,entity_id",
+                "SELECT id,kind,entity_id FROM plugin_contributions WHERE plugin_id=$1 ORDER BY seq",
                 &[&self.id],
             )
             .await?
@@ -234,8 +245,11 @@ impl Edit<'_, '_> {
             if let Some(old) = self
                 .tx
                 .query_opt(
-                    "SELECT status,scope_kind,scope_id FROM documents WHERE id=$1",
-                    &[&key],
+                    &format!(
+                        "SELECT status,scope_kind,scope_id FROM documents d WHERE d.id=$2 AND {}",
+                        crate::document_rows::VISIBLE
+                    ),
+                    &[&self.actor, &key],
                 )
                 .await?
             {
@@ -246,15 +260,12 @@ impl Edit<'_, '_> {
                     self.document(json!({"id":key,"status":"active"})).await?;
                 }
                 if scope_changed {
-                    let mut update = json!({
+                    self.document(json!({
                         "id": key,
                         "scopeKind": d["scopeKind"],
                         "scopeId": d["scopeId"],
-                    });
-                    if status != "active" && status != "archived" {
-                        update["status"] = json!("active");
-                    }
-                    self.document(update).await?;
+                    }))
+                    .await?;
                 } else if status != "active" && status != "archived" {
                     self.document(json!({"id":key,"status":"active"})).await?;
                 }
@@ -304,10 +315,17 @@ impl Edit<'_, '_> {
             })?
             .try_get::<_, String>(0)?;
         let path=path.filter(|s|!s.is_empty()).ok_or_else(||fail("no_install_path","This plugin has no recorded install path — it was installed before restore was supported, or on a server not configured with a plugins directory. Reinstall the plugin to enable restore."))?.to_owned();
+        let install = path.clone();
         let missing = || {
             fail(
                 "source_not_found",
-                format!("Source for \"{key}\" not found. The plugin install may be corrupted."),
+                if kind == "document" {
+                    format!(
+                        "Source for \"{key}\" not found under {install}. The plugin install may be corrupted."
+                    )
+                } else {
+                    format!("The plugin no longer declares \"{key}\" under {install}.")
+                },
             )
         };
         let m = tokio::task::spawn_blocking(move || {
@@ -322,7 +340,7 @@ impl Edit<'_, '_> {
         match kind.as_str() {
             "document" => {
                 let body = parts::source(&m, self.team, key).ok_or_else(missing)?;
-                self.document(json!({"id":key,"body":body}))
+                self.save_document(json!({"id":key,"body":body}))
                     .await
                     .map_err(|e| match e {
                         Error::Problems(p) => fail(
@@ -378,7 +396,7 @@ impl Edit<'_, '_> {
     }
     async fn set_state(&mut self, state: &str) -> Result<(), Error> {
         self.tx.execute("UPDATE plugins SET state=$2,updated_at=$3,disabled_at=CASE WHEN $2='disabled' THEN $3 WHEN $2='removed' THEN disabled_at END,removed_at=CASE WHEN $2='removed' THEN $3 END WHERE id=$1",&[&self.id,&state,&self.now]).await?;
-        for row in self.tx.query("SELECT kind,entity_id FROM plugin_contributions WHERE plugin_id=$1 ORDER BY kind='document',kind,entity_id",&[&self.id]).await?{
+        for row in self.tx.query("SELECT kind,entity_id FROM plugin_contributions WHERE plugin_id=$1 ORDER BY kind='document',kind,seq",&[&self.id]).await?{
             self.live(row.try_get(0)?,row.try_get(1)?,state=="enabled",false).await?;
         }
         Ok(())
@@ -388,11 +406,11 @@ pub async fn write(
     tx: &Transaction<'_>,
     actor: &str,
     v: &Value,
-    snapshot: Option<&Snapshot>,
-) -> Result<(Saved, Option<String>), Error> {
+    fetched: Option<&Fetched>,
+) -> Result<Option<Saved>, Error> {
     let source = &v["source"];
     let team = source["scope"]["teamId"].as_str().unwrap_or_default();
-    let id = if let Some(s) = snapshot {
+    let id = if let Some(s) = fetched {
         format!("{}@{team}", s.manifest["name"].as_str().unwrap())
     } else {
         v["id"]
@@ -408,11 +426,6 @@ pub async fn write(
             &[&id],
         )
         .await?;
-    let prior = row
-        .as_ref()
-        .map(|r| r.try_get::<_, Option<String>>(2))
-        .transpose()?
-        .flatten();
     let at = OffsetDateTime::now_utc();
     let mut edit = Edit {
         tx,
@@ -424,8 +437,13 @@ pub async fn write(
         events: vec![],
     };
     let mut before = None;
-    if let Some(s) = snapshot {
-        edit.install(s, source).await?;
+    if let Some(s) = fetched {
+        edit.record(s, source).await?;
+        match alone(tx, edit.install(s)).await? {
+            Ok(()) => {}
+            Err(Error::Unavailable) => return Ok(None),
+            Err(refused) => return Err(refused),
+        }
     } else {
         let old=row.as_ref().ok_or_else(||problem(json!({"code":"unknown_plugin","message":format!("Plugin \"{id}\" not found."),"path":"id"})))?;
         edit.team = old.try_get(1)?;
@@ -437,8 +455,8 @@ pub async fn write(
                 json!({"code":"plugin_removed","message":format!("Plugin \"{id}\" was removed."),"path":"id"}),
             ));
         } else if let Some(key) = v["restore"]["contribution"].as_str() {
-            edit.restore(key, prior.as_deref(), state != "enabled")
-                .await?;
+            let path = old.try_get::<_, Option<&str>>(2)?;
+            edit.restore(key, path, state != "enabled").await?;
         } else {
             before = Some(edit.view().await?);
             edit.set_state("removed").await?;
@@ -448,11 +466,8 @@ pub async fn write(
         Some(p) => p,
         None => edit.view().await?,
     };
-    Ok((
-        Saved {
-            view,
-            events: edit.events,
-        },
-        prior,
-    ))
+    Ok(Some(Saved {
+        view,
+        events: edit.events,
+    }))
 }

@@ -1452,7 +1452,7 @@ pub(super) async fn edit_plugin(
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         drop(tx);
         drop(db);
-        return installed(data, || {}).await;
+        return installed(data).await;
     }
     drop(tx);
     drop(db);
@@ -1477,8 +1477,7 @@ pub(super) async fn edit_plugin(
         {
             return Err(unknown_team(team));
         }
-        let Extension(config) =
-            storage.ok_or_else(|| failed("Plugin storage is not configured.".into()))?;
+        let config = storage.map(|s| s.0).unwrap_or_default();
         let source = source.clone();
         Some(
             tokio::task::spawn_blocking(move || {
@@ -1496,10 +1495,15 @@ pub(super) async fn edit_plugin(
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         drop(tx);
         drop(db);
-        return installed(data, || {}).await;
+        return installed(data).await;
     }
-    let (saved, prior) = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await {
-        Ok(s) => s,
+    let saved = match plugin_edit::write(&tx, &actor, &input, snapshot.as_ref()).await {
+        Ok(Some(saved)) => saved,
+        // The plugin's row stands though what it adds did not.
+        Ok(None) => {
+            tx.commit().await.map_err(crate::internal)?;
+            return Err(server_error());
+        }
         Err(e) => {
             tx.rollback().await.map_err(crate::internal)?;
             return Err(match e {
@@ -1508,46 +1512,18 @@ pub(super) async fn edit_plugin(
             });
         }
     };
-    let retire = match (snapshot.as_ref(), prior) {
-        (Some(_), Some(old)) => match tx
-            .query_opt(
-                "SELECT 1 FROM plugins WHERE install_path=$1 LIMIT 1",
-                &[&old],
-            )
-            .await
-        {
-            Ok(None) => Some(old),
-            Ok(Some(_)) => None,
-            Err(error) => {
-                let _ = tx.rollback().await;
-                return Err(crate::internal(error));
-            }
-        },
-        _ => None,
-    };
-    // If COMMIT loses its reply the database may already reference the snapshot.
-    let kept = snapshot.map(|s| s.files.keep());
     receipt.keep(&tx, &actor, &saved.view).await?;
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for event in saved.events {
         event.publish(&ws.inbox);
     }
-    installed(saved.view, move || {
-        if let (Some(current), Some(old)) = (kept, retire) {
-            plugin_files::remove_snapshot(&current, &old);
-        }
-    })
-    .await
+    installed(saved.view).await
 }
 
 /// Answers with the plugin and whether its source is still there right now.
-async fn installed(
-    mut view: Value,
-    first: impl FnOnce() + Send + 'static,
-) -> Result<Json<Value>, Failure> {
+async fn installed(mut view: Value) -> Result<Json<Value>, Failure> {
     let data = tokio::task::spawn_blocking(move || {
-        first();
         plugins::decorate(&mut view);
         view
     })

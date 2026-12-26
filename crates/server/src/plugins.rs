@@ -49,7 +49,7 @@ pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value
  p.installed_by,p.installed_at,p.updated_at,p.disabled_at,p.install_path,
  c.kind,c.entity_id,c.detached_at,c.detached_by,c.name,c.workflow,c.event,c.schedule,c.who,c.title,c.slot,c.parent_kind,c.parent_id
  FROM plugins p LEFT JOIN parts c ON c.plugin_id=p.id
- WHERE p.state<>'removed' ORDER BY p.installed_at,p.id,c.created_at,c.id"#,
+ WHERE p.state<>'removed' ORDER BY p.installed_at,p.id,c.seq"#,
         crate::document_rows::VISIBLE
     );
     let mut rows = Vec::<Value>::new();
