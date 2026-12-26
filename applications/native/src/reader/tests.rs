@@ -70,7 +70,7 @@ fn open(rows: &[String]) -> Live {
         s.go(Route::conversation("t"), tx);
     });
     wait(&mut live, "the conversation", |live| {
-        live.rt.find("thread-controls").is_some()
+        live.rt.find("pin-thread").is_some()
             && live
                 .rt
                 .state
@@ -253,56 +253,539 @@ fn a_conversation_opens_at_its_newest_message_and_follows_new_ones() {
     });
 }
 
-#[test]
-fn a_refresh_that_fails_keeps_what_is_shown() {
-    let mut live = open(&[row("m1", "maya", "08:12", "Still here")]);
-    for refused in [true, false] {
-        live.asked();
-        if refused {
-            live.refuse("open_thread", "Database is down");
-        } else {
-            live.fail("open_thread");
-        }
-        live.rt.update(|s, _| s.changed("thread:t"));
-        if refused {
-            wait(&mut live, "the refusal", |live| {
-                live.rt.state.reader.load.as_ref().and_then(Load::problem)
-                    == Some("Database is down")
-            });
-        } else {
-            let asked = std::cell::Cell::new(false);
-            wait(&mut live, "the read", |live| {
-                asked.set(asked.get() || live.asked().iter().any(|a| a == "open_thread"));
-                asked.get()
-            });
-            std::thread::sleep(Duration::from_millis(50));
-            live.poll();
-        }
-        assert!(live.shows("Still here"));
-        assert!(!live.shows(INVALID));
-    }
-    // A later good refresh lands cleanly.
-    live.answer(
-        "open_thread",
-        &thread(&[
-            row("m1", "maya", "08:12", "Still here"),
-            row("m2", "u", "08:13", "Back again"),
-        ]),
-    );
+// --- The header, and a conversation that did not load --------------------------------------------
+
+/// `open_thread`'s answer with a header: who is in it, and what the thread row says.
+fn headed(title: &str, row_fields: &str, head: &str, members: &str) -> String {
+    format!(
+        r#"{{"thread":{{"id":"t","computedTitle":"{title}",{row_fields}}},"headMessageId":{head},"members":[{members}],"messages":[]}}"#
+    )
+}
+
+const OPEN_ROW: &str = r#""pinned":false,"resolvedAt":null"#;
+const FINN: &str = r#"{"id":"u","isAgent":false}"#;
+
+/// The conversation `t`, open on `data`.
+fn open_on(data: &str) -> Live {
+    let mut live = Live::new();
+    live.answer("search_users", USERS);
+    live.answer("open_thread", data);
+    live.rt.update(|s, tx| {
+        s.sync_sidebar();
+        s.go(Route::conversation("t"), tx);
+    });
+    wait(&mut live, "the header", |live| {
+        live.rt.find("pin-thread").is_some()
+    });
+    live
+}
+
+fn label_of(live: &Live, key: &str) -> Option<String> {
+    keyed(live, key)?.label
+}
+
+/// Asks the conversation to read itself again, and waits for `done`.
+fn reread(live: &mut Live, what: &str, done: impl Fn(&Live) -> bool) {
     live.rt.update(|s, _| s.changed("thread:t"));
-    wait(&mut live, "recovered", |live| live.shows("Back again"));
+    wait(live, what, done);
+}
+
+fn failed_page(live: &Live) -> bool {
+    live.shows("This thread did not load.")
 }
 
 #[test]
-fn a_conversation_that_is_gone_is_left_with_its_draft() {
-    let mut live = open(&[row("m1", "maya", "08:12", "Secret")]);
-    live.refuse("open_thread", "Thread t not found");
-    live.rt.update(|s, _| s.changed("thread:t"));
-    wait(&mut live, "leaving", |live| {
-        live.rt.state.reader.thread_id().is_none()
+fn before_the_first_answer_there_is_the_chip_and_no_buttons() {
+    let mut live = Live::new();
+    live.rt.update(|s, tx| {
+        s.go(Route::conversation("t"), tx);
     });
-    assert!(live.shows("Conversation unavailable."));
-    assert!(!live.shows("Secret"));
+    live.poll();
+    assert!(live.shows("Thread"), "{:?}", live.shown());
+    for key in [
+        "thread-title",
+        "pin-thread",
+        "archive-thread",
+        "start-huddle",
+    ] {
+        assert!(live.rt.find(key).is_none(), "{key}");
+    }
+    // Nothing is said about loading.
+    assert!(!live.shows("Loading conversation…") && !live.shows("HyperIdle"));
+}
+
+#[test]
+fn the_header_pins_and_archives_and_stays_on_the_conversation() {
+    let mut live = open_on(&headed("Ten days", OPEN_ROW, "null", FINN));
+    assert_eq!(label_of(&live, "pin-thread").as_deref(), Some("Pin"));
+    assert_eq!(
+        label_of(&live, "archive-thread").as_deref(),
+        Some("Archive")
+    );
+    let pinned = r#""pinned":true,"resolvedAt":"2026-10-20T10:00:00.000Z""#;
+    for (key, sent, row_fields, label) in [
+        (
+            "archive-thread",
+            r#"{"id":"t","resolved":true}"#,
+            r#""pinned":false,"resolvedAt":"2026-10-20T10:00:00.000Z""#,
+            "Unarchive",
+        ),
+        (
+            "pin-thread",
+            r#"{"id":"t","pinned":true}"#,
+            pinned,
+            "Pinned",
+        ),
+        (
+            "pin-thread",
+            r#"{"id":"t","pinned":false}"#,
+            r#""pinned":false,"resolvedAt":"2026-10-20T10:00:00.000Z""#,
+            "Pin",
+        ),
+        (
+            "archive-thread",
+            r#"{"id":"t","resolved":false}"#,
+            OPEN_ROW,
+            "Archive",
+        ),
+    ] {
+        live.answer("adjust_thread", "{}");
+        live.answer("open_thread", &headed("Ten days", row_fields, "null", FINN));
+        live.click(key);
+        wait(&mut live, label, |live| {
+            label_of(live, key).as_deref() == Some(label)
+        });
+        assert!(
+            live.sent().contains(&format!("adjust_thread {sent}")),
+            "{sent}: {:?}",
+            live.sent()
+        );
+        assert!(live.rt.state.reader.is_thread("t"));
+    }
+}
+
+#[test]
+fn archive_is_hidden_while_something_waits_for_an_answer() {
+    let live = open_on(&headed("Rollout", OPEN_ROW, r#""q""#, FINN));
+    assert!(live.rt.find("archive-thread").is_none());
+    assert!(live.rt.find("pin-thread").is_some());
+    // An archived one can always be brought back.
+    let archived = r#""pinned":false,"resolvedAt":"2026-10-20T10:00:00.000Z""#;
+    let live = open_on(&headed("Rollout", archived, r#""q""#, FINN));
+    assert_eq!(
+        label_of(&live, "archive-thread").as_deref(),
+        Some("Unarchive")
+    );
+}
+
+#[test]
+fn huddle_is_offered_only_with_another_person_in_the_conversation() {
+    let agent = r#"{"id":"builder","isAgent":true}"#;
+    let maya = r#"{"id":"maya","isAgent":false}"#;
+    for (members, offered) in [
+        (FINN.to_owned(), false),
+        (format!("{FINN},{agent}"), false),
+        (format!("{FINN},{maya}"), true),
+    ] {
+        let live = open_on(&headed("Rollout", OPEN_ROW, "null", &members));
+        assert_eq!(live.rt.find("start-huddle").is_some(), offered, "{members}");
+    }
+}
+
+#[test]
+fn a_long_title_is_cut_to_one_line_and_told_in_full_when_pointed_at() {
+    let title = "A very long title that goes on and on ".repeat(8);
+    let live = open_on(&headed(title.trim(), OPEN_ROW, "null", FINN));
+    let cut = keyed(&live, "thread-title").unwrap();
+    let pin = keyed(&live, "pin-thread").unwrap();
+    assert!(cut.rect[3] < 30., "one line: {:?}", cut.rect);
+    assert!(
+        cut.rect[0] + cut.rect[2] <= pin.rect[0],
+        "beside the buttons"
+    );
+    assert_eq!(cut.help.as_deref(), Some(title.trim()), "the tooltip");
+}
+
+#[test]
+fn a_refused_pin_or_archive_says_why_above_the_composer() {
+    for (words, shown) in [
+        ("Not yours to pin", "Not yours to pin"),
+        ("", "Could not update the thread."),
+    ] {
+        let mut live = open_on(&headed("Rollout", OPEN_ROW, "null", FINN));
+        if words.is_empty() {
+            live.answer("adjust_thread", r#"={"ok":false,"problems":[]}"#);
+        } else {
+            live.refuse("adjust_thread", words);
+        }
+        live.click("pin-thread");
+        wait(&mut live, shown, |live| live.shows(shown));
+        let y = |key: &str| live.rt.find(key).unwrap().1;
+        assert!(
+            y("messages") < y("thread-problem") && y("thread-problem") < y("composer"),
+            "problem must sit between messages and composer"
+        );
+        // A change that works does not take the line away.
+        live.answer("adjust_thread", "{}");
+        live.click("archive-thread");
+        wait(&mut live, "the second change", |live| {
+            live.sent().iter().any(|s| s.contains(r#""resolved":true"#))
+        });
+        assert!(live.shows(shown));
+        // Another conversation has its own.
+        live.rt.update(|s, tx| {
+            s.go(Route::conversation("other"), tx);
+        });
+        live.poll();
+        assert!(!live.shows(shown));
+    }
+}
+
+#[test]
+fn a_conversation_that_did_not_load_says_why_and_tries_again() {
+    let mut live = Live::new();
+    live.refuse("open_thread", "Thread t not found");
+    live.rt.update(|s, tx| {
+        s.go(Route::conversation("t"), tx);
+    });
+    wait(&mut live, "the failure", failed_page);
+    assert!(live.shows("Thread") && live.shows("Thread t not found"));
+    for key in ["thread-title", "pin-thread", "message-draft", "messages"] {
+        assert!(live.rt.find(key).is_none(), "{key}");
+    }
+    live.asked();
+    live.click("failed-retry");
+    assert!(live.shows("Tried again just now. Thread t not found"));
+    wait(&mut live, "trying again", |live| {
+        live.asked().iter().any(|a| a == "open_thread")
+    });
+    live.answer("open_thread", &headed("Back", OPEN_ROW, "null", FINN));
+    live.click("failed-retry");
+    wait(&mut live, "the conversation", |live| {
+        live.rt.find("pin-thread").is_some()
+    });
+    assert!(!failed_page(&live));
+    // The next failure has not been tried yet.
+    live.refuse("open_thread", "Gone again");
+    reread(&mut live, "the second failure", failed_page);
+    assert!(live.shows("Gone again") && !live.shows("Tried again just now. Gone again"));
+}
+
+#[test]
+fn a_refresh_that_is_refused_replaces_the_page() {
+    // Also a conversation that was removed, or that you may no longer read.
+    for why in ["Thread t not found", "You are not a member of this thread."] {
+        let mut live = open(&[row("m1", "maya", "08:12", "Secret")]);
+        live.refuse("open_thread", why);
+        reread(&mut live, why, failed_page);
+        assert!(live.shows(why));
+        assert!(!live.shows("Secret") && live.rt.find("message-draft").is_none());
+        assert!(live.rt.state.reader.is_thread("t"), "no detour");
+        assert!(!live.rt.state.reader.can_compose());
+    }
+}
+
+#[test]
+fn a_refresh_with_no_answer_keeps_what_is_shown() {
+    let mut live = open(&[row("m1", "maya", "08:12", "Still here")]);
+    // Unreadable HTML answer (e.g. proxy 502) keeps what is shown.
+    live.asked();
+    live.answer("open_thread", "@502 Bad Gateway\n<html>Bad Gateway</html>");
+    reread(&mut live, "the unreadable refresh", |live| {
+        live.asked().iter().any(|a| a == "open_thread")
+    });
+    for _ in 0..10 {
+        live.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(live.shows("Still here") && !failed_page(&live));
+    assert!(live.rt.find("message-draft").is_some());
+    // Nothing listens at the other end.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    live.rt.update(|s, _| {
+        s.status.as_mut().unwrap().link.endpoint = Endpoint::Local(dead);
+    });
+    for _ in 0..20 {
+        live.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(live.shows("Still here") && !failed_page(&live));
+    assert!(live.rt.find("message-draft").is_some());
+}
+
+#[test]
+fn what_was_written_is_still_there_when_the_conversation_loads_again() {
+    let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+    std::fs::create_dir(&profile).unwrap();
+    let mut live = Live::new();
+    live.rt.state.profile = profile.clone();
+    live.answer("search_users", USERS);
+    live.answer(
+        "open_thread",
+        &thread(&[row("m1", "maya", "08:12", "Hello")]),
+    );
+    live.rt.update(|s, tx| {
+        s.go(Route::conversation("t"), tx);
+    });
+    wait(&mut live, "the conversation", |live| live.shows("Hello"));
+    live.focus("message-draft");
+    live.rt.paste("Half a thought");
+    live.poll();
+    live.refuse("open_thread", "Database is down");
+    reread(&mut live, "the failure", failed_page);
+    live.answer(
+        "open_thread",
+        &thread(&[row("m1", "maya", "08:12", "Hello")]),
+    );
+    live.click("failed-retry");
+    wait(&mut live, "back", |live| live.shows("Hello"));
+    assert_eq!(live.rt.state.composer.draft_text(), "Half a thought");
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn opening_a_conversation_leaves_focus_and_tab_walks_the_header() {
+    let mut live = open_on(&headed("Ten days", OPEN_ROW, "null", FINN));
+    assert_eq!(live.focused(), None, "nothing takes focus");
+    // A pointer click does not turn on the keyboard focus ring; Tab does.
+    live.answer("adjust_thread", "{}");
+    live.click("pin-thread");
+    let mut ring = true;
+    live.rt.update(|_, tx| ring = tx.focus_visible());
+    assert!(!ring, "pointer click must not show focus ring");
+    live.focus("pin-thread");
+    live.rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    live.poll();
+    assert_eq!(live.focused().as_deref(), Some("archive-thread"));
+    live.rt.update(|_, tx| ring = tx.focus_visible());
+    assert!(ring, "Tab must show keyboard focus ring");
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    live.poll();
+    assert!(live.rt.state.reader.is_thread("t"));
+    live.answer("adjust_thread", "{}");
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    wait(&mut live, "Enter presses", |live| {
+        live.sent()
+            .iter()
+            .any(|s| s == r#"adjust_thread {"id":"t","resolved":true}"#)
+    });
+}
+
+#[test]
+fn pin_and_archive_handle_quick_clicks_switch_http_errors_focus_and_sidebar() {
+    // Two quick clicks: both land without dropping either or flagging a lost write.
+    let mut live = open_on(&headed("Ten days", OPEN_ROW, "null", FINN));
+    live.answer("adjust_thread", "{}");
+    live.answer(
+        "open_thread",
+        &headed(
+            "Ten days",
+            r#""pinned":true,"resolvedAt":"2026-10-20T10:00:00.000Z""#,
+            "null",
+            FINN,
+        ),
+    );
+    live.asked();
+    // Queue both clicks before draining worker jobs.
+    let (px, py) = live.rt.find("pin-thread").unwrap();
+    live.rt.pointer_down(px, py);
+    live.rt.pointer_up(px, py);
+    let (ax, ay) = live.rt.find("archive-thread").unwrap();
+    live.rt.pointer_down(ax, ay);
+    live.rt.pointer_up(ax, ay);
+    wait(&mut live, "both updates", |live| {
+        label_of(live, "pin-thread").as_deref() == Some("Pinned")
+            && label_of(live, "archive-thread").as_deref() == Some("Unarchive")
+    });
+    let sent = live.sent();
+    assert!(
+        sent.contains(&r#"adjust_thread {"id":"t","pinned":true}"#.to_owned())
+            && sent.contains(&r#"adjust_thread {"id":"t","resolved":true}"#.to_owned()),
+        "{sent:?}"
+    );
+    assert!(!live.rt.state.lost);
+    // Sidebar was told to refresh conversations.
+    assert!(
+        live.asked().iter().any(|a| a == "search_threads"),
+        "sidebar should follow pin/archive"
+    );
+
+    // Focus stays on the button after its label changes, and clears cleanly if a button vanishes.
+    live.focus("pin-thread");
+    live.answer("open_thread", &headed("Ten days", OPEN_ROW, "null", FINN));
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    wait(&mut live, "unpinned", |live| {
+        label_of(live, "pin-thread").as_deref() == Some("Pin")
+    });
+    assert_eq!(live.focused().as_deref(), Some("pin-thread"));
+
+    live.focus("archive-thread");
+    assert_eq!(live.focused().as_deref(), Some("archive-thread"));
+    live.answer("open_thread", &headed("Ten days", OPEN_ROW, r#""q""#, FINN));
+    reread(&mut live, "archive vanished", |live| {
+        live.rt.find("archive-thread").is_none()
+    });
+    // Rune moves focus off the vanished button onto its live neighbor.
+    assert_eq!(live.focused().as_deref(), Some("pin-thread"));
+
+    // Refusal with multiple problems takes the first; 401/403/500 error & reason; unreadable ignored.
+    for (reply, want) in [
+        (
+            r#"={"ok":false,"problems":[{"code":"a","message":"First problem"},{"code":"b","message":"Second"}]}"#,
+            Some("First problem"),
+        ),
+        (
+            r#"={"ok":false,"problems":[],"error":"Ignored when ok present"}"#,
+            Some("Could not update the thread."),
+        ),
+        (
+            "@401 Unauthorized\n{\"error\":\"Missing or invalid API key\",\"code\":\"UNAUTHORIZED\"}",
+            Some("Missing or invalid API key"),
+        ),
+        (
+            "@403 Forbidden\n{\"error\":\"No access\",\"code\":\"FORBIDDEN\"}",
+            Some("No access"),
+        ),
+        (
+            "@500 Internal Server Error\n{}",
+            Some("Internal Server Error"),
+        ),
+        ("@502 Bad Gateway\n<html>nope</html>", None),
+        ("@200 OK\nnull", None),
+    ] {
+        let mut live = open_on(&headed("Ten days", OPEN_ROW, "null", FINN));
+        live.answer("adjust_thread", reply);
+        live.click("pin-thread");
+        if let Some(expected) = want {
+            wait(&mut live, expected, |live| live.shows(expected));
+        } else {
+            wait(&mut live, "unreadable adjust", |live| {
+                live.asked().iter().any(|a| a == "adjust_thread")
+            });
+            for _ in 0..5 {
+                live.poll();
+            }
+            assert!(live.rt.find("thread-problem").is_none(), "{reply}");
+        }
+    }
+
+    // Switching conversation before a refused Pin arrives does not leak error onto the new one.
+    let mut live = open_on(&headed("First", OPEN_ROW, "null", FINN));
+    live.refuse("adjust_thread", "Refused on first");
+    live.click("pin-thread");
+    assert_eq!(live.rt.state.reader.adjust.len(), 1);
+    // Switch to another conversation BEFORE the worker runs the adjust job.
+    live.answer(
+        "open_thread",
+        r#"{"thread":{"id":"other","computedTitle":"Second","pinned":false,"resolvedAt":null},"headMessageId":null,"members":[{"id":"u","isAgent":false}],"messages":[]}"#,
+    );
+    live.rt.update(|s, tx| {
+        s.go(Route::conversation("other"), tx);
+    });
+    wait(&mut live, "second conversation", |live| {
+        live.shows("Second") && live.rt.state.reader.adjust.is_empty()
+    });
+    assert!(!live.shows("Refused on first"));
+    assert!(live.rt.find("thread-problem").is_none());
+    assert!(!live.rt.state.lost);
+}
+
+#[test]
+fn refused_send_with_not_found_keeps_typed_words_and_shows_problem() {
+    let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+    std::fs::create_dir(&profile).unwrap();
+    let mut live = Live::new();
+    live.rt.state.profile = profile.clone();
+    live.answer("search_users", USERS);
+    live.answer("open_thread", &headed("Ten days", OPEN_ROW, "null", FINN));
+    live.rt.update(|s, tx| {
+        s.go(Route::conversation("t"), tx);
+    });
+    wait(&mut live, "loaded", |live| {
+        live.rt.find("pin-thread").is_some()
+    });
+    live.focus("message-draft");
+    live.rt.paste("Keep these words");
+    live.poll();
+    live.answer(
+        "send_message",
+        r#"={"ok":false,"problems":[{"code":"not_a_member","message":"You are not a member of this thread."}]}"#,
+    );
+    live.click("send-message");
+    wait(&mut live, "send refusal", |live| {
+        live.shows("You are not a member of this thread.")
+    });
+    assert_eq!(live.rt.state.composer.draft_text(), "Keep these words");
+    assert!(live.rt.find("message-draft").is_some());
+    let y = |key: &str| live.rt.find(key).unwrap().1;
+    assert!(y("messages") < y("thread-problem") && y("thread-problem") < y("composer"));
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[test]
+fn header_is_same_for_task_and_document_threads_and_huddle_notice_sits_above_messages() {
+    let maya = r#"{"id":"maya","isAgent":false}"#;
+    for (host_kind, host_id) in [("task", "tk-1"), ("document", "doc-1")] {
+        let data = format!(
+            r#"{{"thread":{{"id":"t","computedTitle":"Hosted","hostKind":"{host_kind}","hostId":"{host_id}",{OPEN_ROW}}},"headMessageId":null,"members":[{FINN},{maya}],"messages":[]}}"#
+        );
+        let live = open_on(&data);
+        assert!(live.shows("Thread") && live.shows("Hosted"));
+        assert_eq!(label_of(&live, "pin-thread").as_deref(), Some("Pin"));
+        assert_eq!(
+            label_of(&live, "archive-thread").as_deref(),
+            Some("Archive")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(label_of(&live, "start-huddle").as_deref(), Some("Huddle"));
+    }
+    // Live huddle hides the Huddle button in the header.
+    let with_huddle = format!(
+        r#"{{"thread":{{"id":"t","computedTitle":"Live",{OPEN_ROW}}},"headMessageId":null,"members":[{FINN},{maya}],"messages":[{{"id":"h1","threadId":"t","senderId":"maya","type":"huddle","createdAt":"2026-10-20T10:00:00.000Z","payload":{{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null,"people":[{{"id":"maya","joinedAt":"2026-10-20T10:00:00.000Z","leftAt":null}}]}}}}]}}"#
+    );
+    let mut live = open_on(&with_huddle);
+    assert!(live.rt.find("start-huddle").is_none());
+
+    // When both huddle notice and thread problem exist, order is header -> huddle-problem -> messages -> thread-problem -> composer.
+    #[cfg(target_os = "macos")]
+    {
+        let session = live.rt.state.status.as_ref().unwrap().clone();
+        live.rt.update(|s, _| {
+            s.reader
+                .set_test_huddle_notice(session, "t", "Huddle dropped");
+            s.reader.problem = Some("Send refused".into());
+        });
+        live.poll();
+        let y = |key: &str| live.rt.find(key).unwrap().1;
+        assert!(
+            y("pin-thread") < y("huddle-problem")
+                && y("huddle-problem") < y("messages")
+                && y("messages") < y("thread-problem")
+                && y("thread-problem") < y("composer"),
+            "order: head={} huddle={} messages={} problem={} composer={}",
+            y("pin-thread"),
+            y("huddle-problem"),
+            y("messages"),
+            y("thread-problem"),
+            y("composer"),
+        );
+    }
 }
 
 // --- Buttons and links inside a message, with no server behind them -----------------------------
@@ -518,7 +1001,7 @@ fn selected_words_stay_selected_while_the_conversation_is_read_again() {
     });
     rt.frame(0.1);
     let before = rt.selected_text().expect("keyboard selection");
-    rt.update(|s, tx| s.arrive(&data, tx));
+    rt.update(|s, _| s.arrive(&data));
     rt.frame(0.1);
     assert_eq!(rt.selected_text(), Some(before));
 }

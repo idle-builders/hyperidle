@@ -1,5 +1,6 @@
 mod speech;
 use super::*;
+use crate::design::{compose, theme};
 use crate::{
     app,
     design::controls::{Kind, Size, btn},
@@ -122,6 +123,16 @@ impl Reader {
     pub(crate) fn in_huddle(&self) -> bool {
         self.huddle.active.is_some()
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_huddle_notice(
+        &mut self,
+        session: app::Session,
+        thread: &str,
+        notice: &'static str,
+    ) {
+        self.huddle.notice = Some((session, thread.into(), notice));
+    }
 }
 
 fn live(page: &Page) -> Option<&str> {
@@ -137,54 +148,87 @@ fn live(page: &Page) -> Option<&str> {
     })
 }
 
-pub(super) fn controls(state: &State, mut base: El) -> El {
+/// Thread.tsx `canStartHuddle`: another person is in the conversation and no huddle is live.
+pub(super) fn start_button(state: &State) -> Option<El> {
+    let (Ok(session), Some(id), Some(page)) =
+        (&state.status, &state.reader.thread, &state.reader.page)
+    else {
+        return None;
+    };
+    if session.user.is_empty()
+        || live(page).is_some()
+        || !page.people.iter().any(|person| *person != session.user)
+    {
+        return None;
+    }
+    let (session, id) = (session.clone(), id.clone());
+    Some(
+        btn(Kind::Huddle, Size::Normal, "start-huddle", "Huddle")
+            .on_press(move |s: &mut State| s.start_huddle(&session, &id, None)),
+    )
+}
+
+/// What stands under the header for a huddle: the way in or out, and what went wrong.
+pub(super) fn strip(state: &State) -> Vec<El> {
     let reader = &state.reader;
     let (Ok(session), Some(id), Some(page)) = (&state.status, &reader.thread, &reader.page) else {
-        return base;
+        return vec![];
     };
-    if session.user.is_empty() || state.composer.recording() {
-        return base;
+    if session.user.is_empty() {
+        return vec![];
     }
+    let t = theme();
+    let under = |parts: Vec<El>| {
+        row()
+            .key("huddle-strip")
+            .w_full()
+            .items_center()
+            .gap(t.sp_3)
+            .px(t.sp_6)
+            .py(t.sp_3)
+            .border_sides([0., 0., t.line_w, 0.], t.line)
+            .border_layout()
+            .children(parts)
+    };
+    let (expected_session, expected_thread) = (session.clone(), id.clone());
     if let Some(active) = &reader.huddle.active {
         if !active.matches(session, id) {
-            return base;
+            return vec![];
         }
         let label = if active.window.is_some() {
             "Leave huddle"
         } else {
             "Cancel joining"
         };
+        let mut parts = vec![];
         if active.speech_failed {
-            base = base.child(text("Transcription unavailable. Audio is still on.").wrap());
+            parts.push(text("Transcription unavailable. Audio is still on.").wrap());
         }
         let active_id = active.id;
-        let expected_session = session.clone();
-        let expected_thread = id.clone();
-        return base.child(
+        parts.push(
             btn(Kind::Leave, Size::Normal, "leave-huddle", label).on_press(move |s: &mut State| {
                 s.leave_huddle(&expected_session, &expected_thread, active_id);
             }),
         );
+        return vec![under(parts)];
+    }
+    let mut shown = vec![];
+    if let Some(join) = live(page).map(str::to_owned) {
+        shown.push(under(vec![
+            btn(Kind::Plain, Size::Normal, "join-huddle", "Join huddle").on_press(
+                move |s: &mut State| {
+                    s.start_huddle(&expected_session, &expected_thread, Some(&join))
+                },
+            ),
+        ]));
     }
     if let Some((notice_session, notice_thread, notice)) = &reader.huddle.notice
         && notice_session == session
         && notice_thread == id
     {
-        base = base.child(text(*notice).color(Color::srgb(MUTED)).wrap());
+        shown.push(compose::problem(notice).key("huddle-problem"));
     }
-    let join = live(page).map(str::to_owned);
-    let (key, label) = if join.is_some() {
-        ("join-huddle", "Join huddle")
-    } else {
-        ("start-huddle", "Start huddle")
-    };
-    let expected_session = session.clone();
-    let expected_thread = id.clone();
-    base.child(
-        btn(Kind::Huddle, Size::Normal, key, label).on_press(move |s: &mut State| {
-            s.start_huddle(&expected_session, &expected_thread, join.as_deref())
-        }),
-    )
+    shown
 }
 
 async fn run(
@@ -297,12 +341,7 @@ async fn run(
 
 impl State {
     fn huddle_visible(&self) -> bool {
-        self.navigation.is_home()
-            && !self.you.open
-            && !self.find.active
-            && !self.reader.controls.open
-            && !self.tasks.is_open()
-            && !self.conversation.open
+        self.navigation.is_home() && !self.you.open && !self.find.active && !self.conversation.open
     }
 
     fn leave_huddle(&mut self, expected_session: &app::Session, expected_thread: &str, id: u64) {
@@ -663,7 +702,7 @@ mod tests {
                 endpoint: Endpoint::Local(1),
             },
         };
-        let page=Page::parse(&json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
+        let page=Page::parse(&json(r#"{"thread":{"id":"t","computedTitle":"Call"},"members":[{"id":"bo","isAgent":false}],"messages":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
         let state = State {
             look: Default::default(),
             lost: false,
@@ -674,7 +713,6 @@ mod tests {
                 ..Default::default()
             },
             navigation: Default::default(),
-            tasks: Default::default(),
             you: Default::default(),
             profile: Default::default(),
             notice: None,
@@ -685,7 +723,6 @@ mod tests {
             find: Default::default(),
             conversation: Default::default(),
             composer: Default::default(),
-            messages: Default::default(),
             delivery: None,
             updates: None,
             live: None,
@@ -769,7 +806,6 @@ mod tests {
                 ..Default::default()
             },
             navigation: Default::default(),
-            tasks: Default::default(),
             you: Default::default(),
             profile: Default::default(),
             notice: None,
@@ -780,7 +816,6 @@ mod tests {
             find: Default::default(),
             conversation: Default::default(),
             composer: Default::default(),
-            messages: Default::default(),
             delivery: None,
             updates: None,
             live: None,
@@ -795,7 +830,7 @@ mod tests {
     fn redacted_live_huddle_is_ignored_and_shows_start_huddle() {
         let session = test_session("studio", "ada", "b1", 1);
         let page = Page::parse(&json(
-                r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[
+                r#"{"thread":{"id":"t","computedTitle":"Call"},"members":[{"id":"bo","isAgent":false}],"messages":[
                     {"id":"r1","threadId":"t","type":"huddle","createdAt":"2026-10-20T10:02:00.000Z","redactedAt":"2026-10-20T10:03:00.000Z","payload":{"startedAt":"2026-10-20T10:02:00.000Z","endedAt":null}},
                     {"id":"r2","threadId":"t","type":"huddle","createdAt":"2026-10-20T10:00:00.000Z","payload":{"redacted":true,"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null}}
                 ]}"#,
@@ -820,7 +855,7 @@ mod tests {
     fn stale_leave_and_start_callbacks_and_session_boot_switch() {
         let s1 = test_session("studio", "ada", "b1", 1);
         let page = Page::parse(
-            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"members":[{"id":"bo","isAgent":false}],"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();
@@ -1222,7 +1257,7 @@ mod tests {
     fn active_poll_offer_order_signals_roster_mic_failure_and_left_race() {
         let session = test_session("studio", "ben", "b1", 1);
         let page = Page::parse(
-            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"members":[{"id":"bo","isAgent":false}],"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();
@@ -1429,7 +1464,7 @@ mod tests {
         //    and call transcribe(false), keeping the huddle active and usable.
         let session = test_session("studio", "ada", "b1", 1);
         let page = Page::parse(
-            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"members":[{"id":"bo","isAgent":false}],"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();

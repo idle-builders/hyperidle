@@ -1237,10 +1237,8 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            tasks: Default::default(),
             you: Default::default(),
             composer: Default::default(),
-            messages: Default::default(),
             delivery: None,
             updates: None,
             live: None,
@@ -1443,9 +1441,9 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(!rt.state.conversation.open);
         assert!(rt.state.reader.is_thread("new-thread"));
-        rt.update(|s, tx| {
+        rt.update(|s, _| {
             let data = r#"{"thread":{"id":"new-thread","computedTitle":"Pat"},"messages":[]}"#;
-            s.arrive(data, tx);
+            s.arrive(data);
         });
         rt.frame(1. / 60.);
         assert_eq!(focused_key(&rt).as_deref(), Some("message-draft"));

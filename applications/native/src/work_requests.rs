@@ -544,9 +544,8 @@ mod tests {
         click(&mut rt, "work-open-conversation");
         assert!(rt.state.reader.is_thread("th"));
         assert!(rt.state.navigation.is_home());
-        rt.update(|s, _| s.thread_denied(true));
+        rt.update(|s, tx| assert!(s.back(tx)));
         rt.frame(1.);
-        click(&mut rt, "thread-back-task");
         assert_eq!(rt.state.navigation.work.selected.as_deref(), Some("t1"));
     }
 
@@ -566,11 +565,10 @@ mod tests {
             });
             rt.frame(1.);
             click(&mut rt, "work-open-conversation");
-            assert_eq!(focused(&rt).as_deref(), Some("thread-back-task"));
             assert_eq!(rt.state.reader.thread_id(), Some("th"));
-            rt.update(|s, tx| {
+            rt.update(|s, _| {
                 let data = r#"{"thread":{"id":"th","computedTitle":"Thread"},"messages":[]}"#;
-                s.arrive(data, tx);
+                s.arrive(data);
             });
             rt.frame(1.);
             rt.update(|_, tx| tx.focus("message-draft", false));
@@ -590,14 +588,10 @@ mod tests {
             });
             rt.frame(1.);
             if user == "other" {
-                assert!(!has(&rt, "thread-back-task"));
-                rt.update(|s, tx| {
-                    s.poll_reader(tx);
-                });
-                assert!(!has(&rt, "thread-back-task"));
                 continue;
             }
-            click(&mut rt, "thread-back-task");
+            rt.update(|s, tx| assert!(s.back(tx)));
+            rt.frame(1.);
             let work = &rt.state.navigation.work;
             assert_eq!(work.selected.as_deref(), Some("t1"));
             assert_eq!(work.edit.text, "Half a note");

@@ -106,12 +106,10 @@ fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Com
         company: TextEdit::default(),
         commands: Some(commands),
         reader: Default::default(),
-        tasks: Default::default(),
         you: Default::default(),
         find: Default::default(),
         conversation: Default::default(),
         composer: Default::default(),
-        messages: Default::default(),
         delivery: None,
         updates: None,
         live: None,
@@ -2342,7 +2340,8 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         work(&mut rt);
     }
-    assert_eq!(focused(&rt).as_deref(), Some("thread-controls"));
+    // Opening a conversation moves no focus.
+    assert_eq!(focused(&rt), None);
     click(&mut rt, "open-request-r");
     assert!(rt.state.you.open);
     work(&mut rt);

@@ -651,6 +651,7 @@ fn failed_view(s: &S, cx: &mut Cx<S>) -> El {
         crate::load::NO_REASON
     };
     base(cx).child(surfaces::failed(
+        "failed",
         "This task",
         why,
         s.tried,
@@ -797,6 +798,7 @@ fn every_focusable_control_activates_on_space_and_return() {
             .child(surfaces::quiet("k-quiet", "Remove").on_press(inc(6)))
             .child(surfaces::hint_skip("k-skip", "Not now").on_press(inc(7)))
             .child(surfaces::failed(
+                "failed",
                 "This task",
                 crate::load::NO_REASON,
                 false,
@@ -1017,6 +1019,7 @@ fn screen_reader_sees_roles_selected_current_hidden_marks_and_alert_updates() {
             |_: &mut S, _: &mut Tx| {},
         );
         let failed = surfaces::failed(
+            "failed",
             "This task",
             crate::load::NO_REASON,
             s.tried,

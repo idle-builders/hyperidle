@@ -718,7 +718,6 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
 
     // 3. A conversation keeps its open thread and unsent composer draft across Find.
     let dir = tempfile::tempdir().unwrap();
-    live.click("row-th-ask");
     live.rt.update(|s, _| {
         let session = s.status.as_ref().unwrap().clone();
         s.profile = dir.path().to_owned();
@@ -732,8 +731,11 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
                 },
             )
             .unwrap();
-        s.open_composer("th-ask");
+        // What was written last time is read from disk when the conversation opens.
+        s.composer = Default::default();
     });
+    live.click("row-th-ask");
+    live.rt.update(|s, _| s.open_composer("th-ask"));
     live.rt.frame(1.);
     live.click("open-find");
     assert!(live.rt.state.find.active);

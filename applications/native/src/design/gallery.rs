@@ -417,7 +417,7 @@ fn content_states(t: Theme) -> El {
             "c-pane-failed",
             360.,
             "An app with a title too long for the pane's head",
-            surfaces::failed("This app", crate::load::NO_REASON, false, none),
+            surfaces::failed("failed", "This app", crate::load::NO_REASON, false, none),
         ),
     ];
     col().gap(t.sp_4).items_start().children(parts)
@@ -1361,6 +1361,7 @@ fn surface_states(t: Theme, fields: &Fields) -> El {
             460.,
             80.,
             col().absolute(20., 12.).child(surfaces::failed(
+                "failed",
                 "This task",
                 crate::load::NO_REASON,
                 false,
@@ -1373,6 +1374,7 @@ fn surface_states(t: Theme, fields: &Fields) -> El {
             460.,
             80.,
             col().absolute(20., 12.).child(surfaces::failed(
+                "failed",
                 "This document",
                 "It was deleted.",
                 true,

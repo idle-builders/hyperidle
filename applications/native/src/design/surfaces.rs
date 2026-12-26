@@ -554,6 +554,7 @@ pub fn hint_skip(key: impl Into<String>, label: &str) -> El {
 
 /// Failed.tsx: `what` did not load, why, and a way to try again. `tried` once it has been.
 pub fn failed<S: 'static>(
+    key: &str,
     what: &str,
     why: &str,
     tried: bool,
@@ -566,7 +567,7 @@ pub fn failed<S: 'static>(
         why.to_owned()
     };
     row()
-        .key("failed")
+        .key(key.to_owned())
         .role("alert")
         .items_start()
         .gap(t.sp_3)
@@ -576,5 +577,5 @@ pub fn failed<S: 'static>(
                 .child(words(&format!("{what} did not load."), t.t_body, t.ink_2))
                 .child(words(&reason, t.t_meta, t.ink_3)),
         )
-        .child(controls::link("failed-retry", "Try again").on_press(retry))
+        .child(controls::link(format!("{key}-retry"), "Try again").on_press(retry))
 }

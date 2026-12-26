@@ -762,7 +762,8 @@ fn read_owner(client: &Client, link: &Connection, detail: &mut TaskDetail) {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
-    detail.active_run_owner = crate::task_api::runs(user);
+    detail.active_run_owner = user.get("run").and_then(Value::as_bool) == Some(true)
+        && string(user, "status") != Some("retired");
 }
 
 impl Request for Load {
@@ -1350,7 +1351,6 @@ pub fn view(state: &State, base: El) -> El {
                             }
                             s.go(Route::conversation(&thread), tx);
                             tx.clear_text_selection();
-                            tx.focus("thread-back-task", false);
                         }),
                 );
             }
@@ -1470,7 +1470,6 @@ pub(crate) mod tests {
                 look: Default::default(),
                 lost: false,
                 navigation: Default::default(),
-                messages: Default::default(),
                 profile: PathBuf::new(),
                 status: Ok(Session {
                     link: Connection {
@@ -1489,7 +1488,6 @@ pub(crate) mod tests {
                 reader: Default::default(),
                 find: Default::default(),
                 conversation: Default::default(),
-                tasks: Default::default(),
                 you: Default::default(),
                 composer: Default::default(),
                 delivery: None,

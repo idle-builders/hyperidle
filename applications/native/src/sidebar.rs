@@ -265,7 +265,8 @@ impl Request for Writes {
     fn run(self, client: &Client, session: &Session) -> crate::navigation::Result<()> {
         let mut result = Ok(());
         for (action, body) in self.0 {
-            if crate::threads::call_action(client, &session.link, action, body, false).is_err() {
+            let path = format!("/api/actions/{action}");
+            if crate::reader::post(client, &session.link, &path, body).is_err() {
                 result = Err(UNSENT);
             }
         }

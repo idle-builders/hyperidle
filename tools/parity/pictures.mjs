@@ -424,6 +424,11 @@ function script(steps, dt = 0.1) {
 			const [x, y, dy] = value;
 			return [{ t: at, type: "scroll", x, y, dy }];
 		}
+		// A press at a point, for what has no key of its own, such as a link inside a message.
+		if (verb === "tap") {
+			const [x, y] = value;
+			return [{ t: at, type: "click", x, y }];
+		}
 		if (verb === "drag") {
 			const [from, to] = value;
 			return [
@@ -433,7 +438,10 @@ function script(steps, dt = 0.1) {
 			];
 		}
 		if (verb === "type") return [{ t: at, type: "type", text: value }];
-		if (verb === "press") return [{ t: at, type: "key", name: value }];
+		if (verb === "press") {
+			const name = value.replace(/^Shift\+/, "");
+			return [{ t: at, type: "key", name, shift: name !== value }];
+		}
 		throw new Error(`Unknown step "${verb}"`);
 	});
 }

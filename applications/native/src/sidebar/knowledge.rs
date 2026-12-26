@@ -7,7 +7,7 @@ use crate::{
     app::Session,
     design::{nav, surfaces, theme},
     navigation::{self, Pending, Request, UNSENT, dispatch},
-    reader::{Failure, object, string},
+    reader::{object, string},
     route::{Page, Route},
     sidebar_lists::Doc,
 };
@@ -258,9 +258,8 @@ impl Request for Create {
         true
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<String> {
-        let data =
-            crate::threads::call_action(client, &session.link, "edit_document", self.0, false)
-                .map_err(|_: Failure| UNSENT)?;
+        let data = crate::reader::post(client, &session.link, "/api/actions/edit_document", self.0)
+            .map_err(|_| UNSENT)?;
         data.get("document")
             .and_then(|d| string(d, "id"))
             .map(str::to_owned)

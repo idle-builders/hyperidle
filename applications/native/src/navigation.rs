@@ -451,13 +451,6 @@ impl State {
         Some(&self.navigation.places.history.previous()?.page)
     }
 
-    pub(crate) fn on_conversation(&self) -> bool {
-        matches!(
-            self.navigation.places.history.current().page,
-            Page::Conversation { review: None, .. }
-        )
-    }
-
     pub(crate) fn open_your_page(&mut self, tx: &mut Tx) {
         self.go_new(Route::person("me"), tx);
     }
@@ -575,8 +568,6 @@ impl State {
                 if !was_plain || !self.reader.is_thread(&id) {
                     tx.clear_text_selection();
                     self.read_conversation(id);
-                    self.reader.focus_controls = true;
-                    tx.focus("thread-controls", false);
                 }
             }
             Page::Conversation {
@@ -783,6 +774,7 @@ pub(crate) mod refresh_tests {
         jobs: Receiver<Command>,
         answers: Arc<Mutex<HashMap<String, String>>>,
         asked: Arc<Mutex<Vec<String>>>,
+        sent: Arc<Mutex<Vec<String>>>,
     }
     impl Live {
         pub(crate) fn new() -> Self {
@@ -792,7 +784,8 @@ pub(crate) mod refresh_tests {
                 crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
             let answers = Arc::new(Mutex::new(HashMap::<String, String>::new()));
             let asked = Arc::new(Mutex::new(Vec::new()));
-            let (replies, log) = (answers.clone(), asked.clone());
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let (replies, log, bodies) = (answers.clone(), asked.clone(), sent.clone());
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let mut stream = stream.unwrap();
@@ -800,8 +793,19 @@ pub(crate) mod refresh_tests {
                     let path = request.split(' ').nth(1).unwrap();
                     let name = path.rsplit('/').next().unwrap().to_owned();
                     let answer = replies.lock().unwrap().get(&name).cloned();
+                    let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                    bodies.lock().unwrap().push(format!("{name} {body}"));
                     log.lock().unwrap().push(name);
                     match answer {
+                        // A raw status line and body, separated by one newline.
+                        Some(raw) if raw.starts_with('@') => {
+                            let (status, body) = raw[1..].split_once('\n').unwrap();
+                            write_http(&mut stream, status, body);
+                        }
+                        // A refusal written out in full.
+                        Some(body) if body.starts_with('=') => {
+                            write_http(&mut stream, "422 Unprocessable Content", &body[1..])
+                        }
                         Some(words) if words.starts_with('!') => write_http(
                             &mut stream,
                             "422 Unprocessable Content",
@@ -827,6 +831,7 @@ pub(crate) mod refresh_tests {
                 jobs,
                 answers,
                 asked,
+                sent,
             }
         }
         pub(crate) fn answer(&self, action: &str, data: &str) {
@@ -845,6 +850,10 @@ pub(crate) mod refresh_tests {
         pub(crate) fn asked(&self) -> Vec<String> {
             std::mem::take(&mut *self.asked.lock().unwrap())
         }
+        /// Every request so far as `action body`, oldest first.
+        pub(crate) fn sent(&self) -> Vec<String> {
+            self.sent.lock().unwrap().clone()
+        }
         // The app's own poll hook, then a drawn frame.
         pub(crate) fn poll(&mut self) -> bool {
             let mut changed = false;
@@ -859,11 +868,26 @@ pub(crate) mod refresh_tests {
             );
             let mut count = 0;
             for command in self.jobs.try_iter() {
-                let Command::Screen(session, job) = command else {
-                    continue;
-                };
-                job(&client, &session, &|| true);
-                count += 1;
+                match command {
+                    Command::Screen(session, job) => {
+                        job(&client, &session, &|| true);
+                        count += 1;
+                    }
+                    Command::Deliver(session, scope, record, lookup, reply) => {
+                        let receipt = crate::send::deliver(
+                            &client,
+                            &session.link,
+                            &scope.user,
+                            &scope.thread,
+                            record.key.as_deref().unwrap(),
+                            &record.text,
+                            lookup,
+                        );
+                        let _ = reply.send(receipt);
+                        count += 1;
+                    }
+                    _ => {}
+                }
             }
             count
         }

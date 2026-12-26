@@ -271,12 +271,18 @@ pub fn view(state: &State) -> Option<El> {
     }
     actions.push(controls::tool("app-close", "Close", false).on_press(State::close_app));
     let body = if let Some(why) = pane.load.problem() {
-        surfaces::failed("This app", why, pane.tried, |s: &mut State, _| {
-            if let Some(pane) = &mut s.pane {
-                pane.tried = true;
-                pane.reload();
-            }
-        })
+        surfaces::failed(
+            "app-failed",
+            "This app",
+            why,
+            pane.tried,
+            |s: &mut State, _| {
+                if let Some(pane) = &mut s.pane {
+                    pane.tried = true;
+                    pane.reload();
+                }
+            },
+        )
     } else if let Some(none) = &held.none {
         content::app_pane_none(none).key("app-none")
     } else if held.page.is_some() {
@@ -299,6 +305,7 @@ fn running(pane: &Pane) -> El {
     };
     if frame.running.is_none() && frame.slot.is_backed() {
         return surfaces::failed(
+            "app-failed",
             "This app",
             crate::load::NO_REASON,
             pane.tried,

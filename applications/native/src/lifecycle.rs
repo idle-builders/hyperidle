@@ -163,6 +163,39 @@ fn sessions(s: &mut State, id: &str, stop: Option<String>) {
         }
     }
 }
+fn session_rows(
+    mut body: El,
+    entries: &[crate::history::Entry],
+    stop: impl Fn(&mut State, String) + Clone + 'static,
+) -> El {
+    let label = |words: String| text(words).color(crate::design::theme().ink).wrap();
+    if entries.is_empty() {
+        body = body.child(label("No sessions found for this task.".into()));
+    }
+    if entries.len() == crate::history::LIMIT {
+        body = body.child(label("Showing up to 40 sessions.".into()));
+    }
+    for entry in entries {
+        let mut parts = vec![
+            entry.id.as_str(),
+            entry.state.as_str(),
+            entry.outcome.as_deref().unwrap_or("No outcome reported"),
+        ];
+        if let Some(reason) = entry.failure_reason.as_deref() {
+            parts.push(reason);
+        }
+        body = body.child(label(parts.join(" · ")));
+        if entry.state != "ended" {
+            let id = entry.id.clone();
+            let stop = stop.clone();
+            body = body.child(
+                button(format!("work-session-stop-{id}"), "Stop session")
+                    .on_press(move |s: &mut State| stop(s, id.clone())),
+            );
+        }
+    }
+    body
+}
 fn can_start(task: &TaskSummary, active: bool) -> bool {
     !active
         && task.paused.is_none()
@@ -294,15 +327,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
     );
     if let Some(rows) = &p.history {
         let id = task.id.clone();
-        out = crate::task::session_rows(
-            out,
-            rows,
-            true,
-            "No sessions found for this task.",
-            "work-session-stop-",
-            false,
-            move |s, key| sessions(s, &id, Some(key)),
-        );
+        out = session_rows(out, rows, move |s, key| sessions(s, &id, Some(key)));
     }
     if task.state == TaskState::Done {
         return out.child(if task.archived {

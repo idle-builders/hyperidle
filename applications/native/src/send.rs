@@ -3,11 +3,15 @@ use rune_http::{Client, Request};
 use rune_json::Value;
 use std::time::Duration;
 
+/// Thread.tsx: a refusal that gives no reason.
+const NOT_SENT: &str = "It did not send.";
+
 #[derive(Debug, PartialEq)]
 pub enum Receipt {
     Sent,
     Denied,
-    Refused(&'static str),
+    /// In the server's words.
+    Refused(String),
     Unknown,
 }
 
@@ -149,7 +153,7 @@ fn exchange_message(
         }
         (422, Some(false)) => refusal(&root, lookup).unwrap_or(Receipt::Unknown),
         (400, None) if !lookup && string(&root, "code") == Some("VALIDATION_ERROR") => {
-            Receipt::Refused("Check the message and try again.")
+            Receipt::Refused(string(&root, "error").unwrap_or(NOT_SENT).into())
         }
         _ => Receipt::Unknown,
     }
@@ -242,33 +246,21 @@ fn acknowledgement(
 }
 
 fn refusal(root: &Value, lookup: bool) -> Option<Receipt> {
-    let mut has_problem = false;
+    let mut first = None;
     let mut denied = false;
-    let mut conflict = false;
-    let mut too_long = false;
     for problem in root.get("problems")?.as_array()? {
         let code = string(problem, "code")?;
         if code.trim().is_empty() || code == "no_person" {
             return None;
         }
-        has_problem = true;
+        first.get_or_insert(problem);
         denied |= matches!(code, "not_found" | "not_a_member" | "thread_deleted");
-        conflict |= code == "idempotency_conflict";
-        too_long |= code == "text_too_long";
     }
-    if denied {
-        return Some(Receipt::Denied);
+    if lookup {
+        return denied.then_some(Receipt::Denied);
     }
-    if lookup || !has_problem {
-        return None;
-    }
-    Some(Receipt::Refused(if conflict {
-        "Message conflicted with an earlier send."
-    } else if too_long {
-        "Message is too long."
-    } else {
-        "Server refused the message."
-    }))
+    let reason = string(first?, "message").unwrap_or(NOT_SENT);
+    Some(Receipt::Refused(reason.into()))
 }
 
 #[cfg(test)]
@@ -469,7 +461,8 @@ mod tests {
         assert_eq!(exchange(true, 400, invalid), Receipt::Unknown);
         for code in ["not_found", "not_a_member", "thread_deleted"] {
             let body = format!(r#"{{"ok":false,"problems":[{{"code":"{code}","message":"x"}}]}}"#);
-            assert_eq!(exchange(false, 422, &body), Receipt::Denied);
+            assert_eq!(exchange(false, 422, &body), Receipt::Refused("x".into()));
+            assert_eq!(exchange(true, 422, &body), Receipt::Denied);
         }
         assert_eq!(
             exchange(
@@ -480,10 +473,8 @@ mod tests {
             Receipt::Unknown
         );
         let conflict = r#"{"ok":false,"problems":[{"code":"other","message":"x"},{"code":"idempotency_conflict","message":"private"}]}"#;
-        assert_eq!(
-            exchange(false, 422, conflict),
-            Receipt::Refused("Message conflicted with an earlier send.")
-        );
+        // Thread.tsx shows the first problem's words.
+        assert_eq!(exchange(false, 422, conflict), Receipt::Refused("x".into()));
         assert_eq!(
             exchange(false, 422, r#"{"ok":false,"problems":[{"code":" "}]}"#),
             Receipt::Unknown

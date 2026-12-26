@@ -760,49 +760,35 @@ async fn exercise(url: &str, schema: &str) {
     );
 
     server2.abort();
-    let (_, created) = call(json!({"title":"Large thread"})).await;
+    // open_thread and adjust_thread always return messages (ignoring any removed view header),
+    // message.resolved updates are visible through read_message, and outsiders are refused.
+    let (_, created) = call(json!({"title":"Comment access"})).await;
     let thread = created["data"]["thread"]["id"].as_str().unwrap();
-    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('large-message','me',$1,'2025','plain',json_build_object('text',repeat('z',9000000))::text,'large-key')",&[&thread]).await.unwrap();
-    let metadata = async |action: &str, key: &str, body: Value| {
-        support::raw_path(
+    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('small-comment','me',$1,'2026','plain','{}','small-key')",&[&thread]).await.unwrap();
+    for (action, body) in [
+        ("open_thread", json!({"id":thread})),
+        ("adjust_thread", json!({"id":thread,"pinned":true})),
+    ] {
+        let (status, view) = support::raw_path(
             addr,
             "POST",
             &format!("/api/actions/{action}"),
             &[
-                ("X-API-Key", key),
+                ("X-API-Key", "secret"),
                 ("Content-Type", "application/json"),
                 ("X-HyperIdle-Thread-View", "metadata"),
             ],
             &body.to_string(),
         )
-        .await
-    };
-    for (action, body) in [
-        ("open_thread", json!({"id":thread})),
-        ("adjust_thread", json!({"id":thread,"pinned":true})),
-    ] {
-        assert_eq!(
-            metadata(action, "outsider-secret", body.clone()).await.0,
-            422
-        );
-        let (status, view) = metadata(action, "secret", body).await;
-        assert_eq!(status, 200);
-        assert_eq!(view["data"]["thread"]["id"], thread);
-        assert_eq!(view["data"]["thread"]["pinned"], action == "adjust_thread");
-        assert!(view["data"]["members"].is_array());
-        assert!(view["data"].get("messages").is_none());
-        assert!(view.to_string().len() < 4096);
-    }
-    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('small-comment','me',$1,'2026','plain','{}','small-key')",&[&thread]).await.unwrap();
-    for resolved in [true, false] {
-        let (status, receipt) = metadata(
-            "adjust_thread",
-            "secret",
-            json!({"id":thread,"message":{"id":"small-comment","resolved":resolved}}),
-        )
         .await;
-        assert_eq!(status, 200, "{receipt}");
-        assert!(receipt["data"].get("messages").is_none() && receipt.to_string().len() < 4096);
+        assert_eq!(status, 200, "{view}");
+        assert!(view["data"]["messages"].is_array(), "{view}");
+    }
+    for resolved in [true, false] {
+        let (status, view) =
+            call(json!({"id":thread,"message":{"id":"small-comment","resolved":resolved}})).await;
+        assert_eq!(status, 200, "{view}");
+        assert!(view["data"]["messages"].is_array());
         let (status, read) = support::raw_path(
             addr,
             "POST",
@@ -819,11 +805,14 @@ async fn exercise(url: &str, schema: &str) {
         assert_eq!(msg["id"], "small-comment");
         assert_eq!(msg["threadId"], thread);
         assert_eq!(msg["resolvedAt"].is_string(), resolved);
-        assert!(read.to_string().len() < 4096);
     }
-    let denied = json!({"id":thread,"message":{"id":"small-comment","resolved":true}});
     assert_eq!(
-        metadata("adjust_thread", "outsider-secret", denied).await.0,
+        call_as(
+            "outsider-secret",
+            json!({"id":thread,"message":{"id":"small-comment","resolved":true}})
+        )
+        .await
+        .0,
         422
     );
     let (status, read) = support::raw_path(

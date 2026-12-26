@@ -38,7 +38,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         look: Default::default(),
         lost: false,
         navigation: Default::default(),
-        tasks: Default::default(),
         you: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
@@ -57,7 +56,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
-        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");
@@ -180,7 +178,9 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     assert!(requests.try_recv().is_err());
 
     reply
-        .send(Receipt::Refused("Message conflicted with an earlier send."))
+        .send(Receipt::Refused(
+            "Message conflicted with an earlier send.".into(),
+        ))
         .unwrap();
     runtime.update(|state, tx| {
         state.poll_delivery(tx);
@@ -237,23 +237,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     unrelated.clear(&profile).unwrap();
     runtime.state.save_edit();
     assert_eq!(unrelated.load(&profile).unwrap(), None);
-    let attempt = runtime
-        .state
-        .status
-        .as_ref()
-        .unwrap()
-        .scope("task-creation:thread");
-    attempt
-        .save(
-            &profile,
-            &crate::draft::Record {
-                text: "Private brief".into(),
-                key: None,
-            },
-        )
-        .unwrap();
-    runtime.state.thread_denied(true);
-    assert!(attempt.load(&profile).unwrap().is_none());
     fs::remove_dir_all(profile).unwrap();
 }
 
@@ -311,7 +294,6 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         look: Default::default(),
         lost: false,
         navigation: Default::default(),
-        tasks: Default::default(),
         you: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
@@ -330,7 +312,6 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
-        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");
@@ -634,7 +615,6 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         look: Default::default(),
         lost: false,
         navigation: Default::default(),
-        tasks: Default::default(),
         you: Default::default(),
         profile: profile.clone(),
         status: Ok(session),
@@ -653,7 +633,6 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
-        messages: Default::default(),
         delivery: None,
     };
     state.open_composer("thread");
@@ -704,7 +683,7 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
 
     // 3. Refusal restores the untrimmed draft in the box and on disk.
     reply
-        .send(Receipt::Refused("Server refused the message."))
+        .send(Receipt::Refused("Server refused the message.".into()))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_delivery(tx)));
     rt.frame(1. / 60.);

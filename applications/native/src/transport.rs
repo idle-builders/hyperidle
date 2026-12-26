@@ -23,9 +23,6 @@ impl Default for WriteKey {
     }
 }
 impl WriteKey {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
     /// Runs the one write this form makes.
     pub fn write<T>(&self, run: impl FnOnce() -> T) -> T {
         KEY.set(Some(self.0.clone()));
@@ -57,11 +54,15 @@ pub fn take_unsaved() -> bool {
 
 pub struct Reply {
     status: u16,
+    reason: String,
     body: Vec<u8>,
 }
 impl Reply {
     pub fn status(&self) -> u16 {
         self.status
+    }
+    pub fn reason(&self) -> &str {
+        &self.reason
     }
     pub fn read_to_end_limited(self, max: usize) -> std::result::Result<Vec<u8>, ()> {
         (self.body.len() <= max).then_some(self.body).ok_or(())
@@ -71,8 +72,13 @@ impl Reply {
 fn exchange(client: &Client, request: &Request) -> Option<Reply> {
     let response = client.send(request).ok()?;
     let status = response.status();
+    let reason = response.reason().to_owned();
     let body = response.read_to_end_limited(8 * 1024 * 1024).ok()?;
-    Some(Reply { status, body })
+    Some(Reply {
+        status,
+        reason,
+        body,
+    })
 }
 
 /// Sends a request. A write whose reply is lost is sent again under the same key. The server
@@ -314,7 +320,7 @@ fn a_write_without_a_reply_is_sent_again_with_its_key() {
     assert!(
         seen[..4]
             .iter()
-            .all(|k| k.as_deref() == Some(form.as_str()))
+            .all(|k| k.as_deref() == Some(form.0.as_str()))
     );
     assert_ne!(seen[4], seen[0]);
 

@@ -153,11 +153,6 @@ fn call_decide(
     body: Value,
 ) -> navigation::Result<Result<Value, String>> {
     let request = HttpRequest::post(format!("{}/api/actions/{action}", s.link.endpoint));
-    let request = if action == "adjust_thread" {
-        request.header("X-HyperIdle-Thread-View", "metadata")
-    } else {
-        request
-    };
     let request = request
         .header("X-API-Key", &s.link.key)
         .header("Content-Type", "application/json")
@@ -382,8 +377,8 @@ impl Request for Action {
             Self::Resolve(t, id, res) if !t.is_empty() && !id.is_empty() => {
                 let m = object([("id", id.as_str().into()), ("resolved", res.into())]);
                 let b = object([("id", t.as_str().into()), ("message", m)]);
-                let d = crate::threads::call_action(c, &s.link, "adjust_thread", b, true)
-                    .map_err(|_| RESOLVE_ERROR)?;
+                let d =
+                    post(c, &s.link, "/api/actions/adjust_thread", b).map_err(|_| RESOLVE_ERROR)?;
                 let th = d.get("thread").ok_or(RESOLVE_ERROR)?;
                 if string(th, "id") != Some(&t) || !matches!(th.get("deletedAt"), Some(Value::Null))
                 {
@@ -552,15 +547,14 @@ impl State {
         true
     }
 
-    pub fn request_comment_resolve(&mut self, t: String, id: String, res: bool, tx: &mut Tx) {
+    pub fn request_comment_resolve(&mut self, t: String, id: String, res: bool) {
         if self.reader.message_row(&t, &id).and_then(resolution) == Some(!res) {
-            self.request_comment(Action::Resolve(t.clone(), id.clone(), res), t, id, tx);
+            self.request_comment(Action::Resolve(t.clone(), id.clone(), res), t, id);
         }
     }
-    pub(crate) fn request_comment(&mut self, action: Action, t: String, id: String, tx: &mut Tx) {
+    pub(crate) fn request_comment(&mut self, action: Action, t: String, id: String) {
         let ok = self.navigation.is_home()
             && !(self.you.open || self.conversation.open || self.find.active)
-            && !(self.reader.controls.open || self.tasks.is_open() || self.messages.is_open())
             && (self.reader.document_discussion || matches!(action, Action::Decide(..)))
             && self.reader.is_thread(&t)
             && self.reader.comment.pending.is_none()
@@ -588,9 +582,6 @@ impl State {
             .is_some()
             .then_some((id, if decision { "apply-change" } else { "resolve" }));
         c.pending = pending;
-        if c.pending.is_some() {
-            tx.focus("thread-controls", false);
-        }
     }
 
     pub fn poll_comment_resolution(&mut self, tx: &mut Tx) -> bool {
@@ -681,7 +672,7 @@ pub fn comment(state: &State, message: &Value, mut base: El) -> El {
         return base;
     };
     let (t, id) = (t.to_owned(), id.to_owned());
-    let dis = state.reader.comment.pending.is_some() || state.messages.is_open();
+    let dis = state.reader.comment.pending.is_some();
     if let Some((x, n)) = &state.reader.comment.notice
         && x == &id
     {
@@ -694,9 +685,9 @@ pub fn comment(state: &State, message: &Value, mut base: El) -> El {
     let btn = button(format!("resolve-{id}"), lbl)
         .off(dis)
         .focusable(!dis);
-    base.child(btn.on_press(move |s: &mut State, tx: &mut Tx| {
-        s.request_comment_resolve(t.clone(), id.clone(), !res, tx)
-    }))
+    base.child(
+        btn.on_press(move |s: &mut State| s.request_comment_resolve(t.clone(), id.clone(), !res)),
+    )
 }
 
 #[cfg(test)]
@@ -1036,12 +1027,6 @@ mod tests {
                     "actions"
                 };
                 assert!(req.starts_with(&format!("POST /api/{kind}/{path} ")));
-                if body == M1 || body == M0 {
-                    assert!(
-                        req.to_ascii_lowercase()
-                            .contains("x-hyperidle-thread-view: metadata")
-                    );
-                }
                 assert!(req.ends_with(body));
                 let (st, d) = if data == "422" {
                     ("422", NF.into())
@@ -1111,7 +1096,6 @@ mod tests {
             look: Default::default(),
             lost: false,
             navigation: Default::default(),
-            messages: Default::default(),
             profile: Default::default(),
             status: Ok(s.clone()),
             notice: None,
@@ -1122,7 +1106,6 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            tasks: Default::default(),
             you: Default::default(),
             composer: Default::default(),
             delivery: None,
@@ -1188,7 +1171,6 @@ mod tests {
         rt.frame(1. / 60.);
         rt.update(|st, _| st.reader.document_discussion = true);
         step(&mut rt, Some("resolve-m1"), true);
-        assert_eq!(foc(&rt).as_deref(), Some("thread-controls"));
         step(&mut rt, None, false);
         assert_eq!(foc(&rt).as_deref(), Some("resolve-m1"));
         assert!(rt.find("resolve-notice-m1").is_some() && rt.find("resolve-notice-m2").is_none());

@@ -433,7 +433,6 @@ mod tests {
             look: Default::default(),
             lost: false,
             navigation: Default::default(),
-            messages: Default::default(),
             profile: PathBuf::new(),
             status: Ok(Session {
                 link: Connection {
@@ -452,7 +451,6 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            tasks: Default::default(),
             you: Default::default(),
             composer: Default::default(),
             delivery: None,

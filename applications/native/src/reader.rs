@@ -1,19 +1,20 @@
 #[cfg(target_os = "macos")]
 mod huddle;
 use crate::design::{
-    content,
+    compose, content,
     controls::{Css, button},
-    marks, theme,
+    marks, page, surfaces, theme,
 };
 use crate::{
     State,
-    load::Load,
+    load::{Load, NO_REASON},
     local::{Connection, json},
+    navigation::{self, Pending, UNSENT},
     route::{AppRef, Route},
     sidebar_lists::short_name,
     timeline::{self, Entry},
 };
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune::{Color, El, ScrollSpec, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -23,8 +24,8 @@ use std::{
 };
 
 pub const INK: u32 = 0x282622;
-const MUTED: u32 = 0x655e53;
-const INVALID: &str = "Unexpected workspace response.";
+/// Thread.tsx: a refused pin or archive that gives no reason.
+const NOT_UPDATED: &str = "Could not update the thread.";
 /// domain-model `SYSTEM_ACTOR_ID` and `SYSTEM_ACTOR_NAME`.
 const SYSTEM: (&str, &str) = ("system:propagation", "HyperIdle");
 
@@ -230,21 +231,7 @@ pub(crate) fn post(
     path: &str,
     body: Value,
 ) -> Result<Value, Failure> {
-    post_with_header(client, link, path, body, None)
-}
-
-pub(crate) fn post_with_header(
-    client: &Client,
-    link: &Connection,
-    path: &str,
-    body: Value,
-    header: Option<(&str, &str)>,
-) -> Result<Value, Failure> {
-    let mut request = Request::post(format!("{}{}", link.endpoint, path));
-    if let Some((name, value)) = header {
-        request = request.header(name, value);
-    }
-    let request = request
+    let request = Request::post(format!("{}{}", link.endpoint, path))
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
@@ -273,6 +260,58 @@ pub(crate) fn post_with_header(
         Some("message_too_large") => Failure::TooLarge,
         _ => Failure::Other,
     })
+}
+
+/// Pins or archives the conversation. Answers with why the server refused.
+struct Adjust(Value);
+
+impl navigation::Request for Adjust {
+    type Output = Option<String>;
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(
+        self,
+        client: &Client,
+        session: &crate::app::Session,
+    ) -> navigation::Result<Self::Output> {
+        let request = Request::post(format!(
+            "{}/api/actions/adjust_thread",
+            session.link.endpoint
+        ))
+        .header("X-API-Key", &session.link.key)
+        .header("Content-Type", "application/json")
+        .timeout(Duration::from_secs(5))
+        .body(self.0.to_string().into_bytes());
+        // As the old page: with no answer to read, nothing happens.
+        let response = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
+        let reason = response.reason().to_owned();
+        let bytes = response
+            .read_to_end_limited(8 * 1024 * 1024)
+            .map_err(|_| UNSENT)?;
+        let body = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(json)
+            .ok_or(UNSENT)?;
+        if !body.is_object() {
+            return Err(UNSENT);
+        }
+        match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
+            Some(true) => Ok(None),
+            Some(false) => {
+                let message = body
+                    .get("problems")
+                    .and_then(Value::as_array)
+                    .and_then(|p| string(p.first()?, "message"));
+                Ok(Some(message.unwrap_or(NOT_UPDATED).into()))
+            }
+            None => {
+                let message = string(&body, "error")
+                    .or_else(|| (!reason.is_empty()).then_some(reason.as_str()));
+                Ok(Some(message.unwrap_or(NOT_UPDATED).into()))
+            }
+        }
+    }
 }
 
 pub(crate) fn resolve_user_names(
@@ -375,6 +414,12 @@ fn change_words(payload: &Value) -> Option<String> {
 #[derive(Debug, PartialEq)]
 pub struct Page {
     title: String,
+    pinned: bool,
+    archived: bool,
+    /// Something here still waits for an answer.
+    asking: bool,
+    /// The people in it, agents aside.
+    people: Vec<String>,
     /// The document this conversation is about.
     document: Option<String>,
     /// Oldest first, without deleted messages.
@@ -397,6 +442,17 @@ impl Page {
         let entries = timeline::timeline(&rows, |_| String::new()).len();
         Some(Self {
             title: string(thread, "computedTitle")?.into(),
+            pinned: thread.get("pinned").and_then(Value::as_bool) == Some(true),
+            archived: string(thread, "resolvedAt").is_some(),
+            asking: string(data, "headMessageId").is_some(),
+            people: data
+                .get("members")
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| m.get("isAgent").and_then(Value::as_bool) == Some(false))
+                .filter_map(|m| string(m, "id").map(str::to_owned))
+                .collect(),
             document: string(thread, "hostId")
                 .filter(|_| string(thread, "hostKind") == Some("document"))
                 .map(str::to_owned),
@@ -414,7 +470,6 @@ pub struct Reader {
     #[cfg(target_os = "macos")]
     huddle: huddle::Panel,
     pub(crate) document_discussion: bool,
-    pub(crate) controls: crate::threads::Panel,
     pub(crate) comment: crate::discussion::CommentPanel,
     folds: BTreeSet<String>,
     pub(crate) thread: Option<String>,
@@ -422,20 +477,18 @@ pub struct Reader {
     page: Option<Page>,
     /// How many entries and people are on screen: the list goes to the newest when it changes.
     filled: usize,
-    pub(crate) focus_controls: bool,
-    notice: Option<&'static str>,
+    /// The line above the composer: why the last thing asked of the server did not happen.
+    pub(crate) problem: Option<String>,
+    /// Pins and archives under way, each with its conversation.
+    adjust: Vec<(String, Option<Pending<Option<String>>>)>,
+    /// Try again was pressed, and the conversation has not loaded since.
+    tried: bool,
 }
 
 impl Reader {
     pub fn thread_id(&self) -> Option<&str> {
         self.thread.as_deref()
     }
-    pub fn set_title(&mut self, title: String) {
-        if let Some(page) = &mut self.page {
-            page.title = title;
-        }
-    }
-
     #[cfg(test)]
     pub fn test_thread() -> Self {
         let mut reader = Self {
@@ -454,7 +507,12 @@ impl Reader {
     }
 
     pub fn can_compose(&self) -> bool {
-        self.page.is_some()
+        self.page.is_some() && self.failure().is_none()
+    }
+
+    /// Why the last read was refused. The page then says so in place of the conversation.
+    fn failure(&self) -> Option<&str> {
+        self.load.as_ref()?.problem()
     }
 
     pub fn is_thread(&self, thread: &str) -> bool {
@@ -483,6 +541,7 @@ impl Reader {
         Self {
             #[cfg(target_os = "macos")]
             wake: self.wake.take(),
+            adjust: std::mem::take(&mut self.adjust),
             ..Self::default()
         }
     }
@@ -490,34 +549,9 @@ impl Reader {
 
 impl State {
     pub fn suspend_reader(&mut self) {
-        self.tasks = Default::default();
         self.find = Default::default();
         self.reader = self.reader.closed();
-    }
-
-    pub fn thread_denied(&mut self, cleared: bool) {
-        self.find.ask = None;
-        self.find.purge();
-        let attempt_removed = self
-            .status
-            .as_ref()
-            .ok()
-            .zip(self.reader.thread.as_deref())
-            .is_none_or(|(session, thread)| {
-                session
-                    .scope(&format!("task-creation:{thread}"))
-                    .clear(&self.profile)
-                    .is_ok()
-            });
-        let cleared = cleared && attempt_removed;
-        self.tasks = Default::default();
-        self.messages.reset();
-        self.reader = self.reader.closed();
-        self.reader.notice = Some(if cleared {
-            "Conversation unavailable."
-        } else {
-            "Conversation unavailable. Could not clear its local draft."
-        });
+        self.reader.adjust.clear();
     }
 
     pub fn refresh_after_send(&mut self, thread: &str) {
@@ -530,10 +564,8 @@ impl State {
     pub(crate) fn clear_reader(&mut self) {
         self.save_edit();
         self.find.ask = None;
-        self.tasks = Default::default();
         self.reader = self.reader.closed();
         self.composer = Default::default();
-        self.messages.reset();
     }
 
     /// Opens a conversation and reads it.
@@ -557,11 +589,46 @@ impl State {
         if let Some(sidebar) = &mut self.sidebar {
             sidebar.data.reload_users();
         }
+        self.open_composer(&id);
         self.reader.thread = Some(id);
     }
 
+    /// Pins or archives the open conversation.
+    fn adjust_open_thread(&mut self, thread: &str, field: &'static str, on: bool) {
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return;
+        };
+        if !self.reader.is_thread(thread) {
+            return;
+        }
+        let body = object([("id", thread.into()), (field, on.into())]);
+        let pending = navigation::dispatch(commands, session, Adjust(body));
+        self.reader.adjust.push((thread.to_owned(), pending));
+    }
+
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
-        let changed = self.poll_find() | self.poll_comment_resolution(tx);
+        let mut changed = self.poll_find() | self.poll_comment_resolution(tx);
+        for (thread, mut pending) in std::mem::take(&mut self.reader.adjust) {
+            let shown = self.reader.is_thread(&thread);
+            match Pending::poll(&mut pending, UNSENT) {
+                Some(Ok(None)) => {
+                    if shown {
+                        self.reader.refresh_now();
+                    }
+                    if let Some(sidebar) = &mut self.sidebar {
+                        sidebar.data.changed("conversations");
+                    }
+                }
+                Some(Ok(problem)) if shown => self.reader.problem = problem,
+                Some(_) => {}
+                None if pending.is_some() => {
+                    self.reader.adjust.push((thread, pending));
+                    continue;
+                }
+                None => continue,
+            }
+            changed = true;
+        }
         let (Ok(session), Some(load), Some(thread)) = (
             &self.status,
             &mut self.reader.load,
@@ -573,63 +640,41 @@ impl State {
         if !load.poll() {
             return changed;
         }
-        if load.problem() == Some(format!("Thread {thread} not found").as_str()) {
+        if load.problem().is_some() {
             tx.clear_text_selection();
-            let cleared = session.scope(&thread).clear(&self.profile).is_ok();
-            self.composer = Default::default();
-            self.thread_denied(cleared);
-            return true;
+        } else if let Some(page) = load.data().and_then(|data| Page::parse(data, &thread)) {
+            self.show_conversation(&thread, page);
         }
-        let page = load
-            .data()
-            .filter(|_| load.problem().is_none())
-            .and_then(|data| Page::parse(data, &thread));
-        let Some(page) = page else {
-            // A refresh that fails leaves what is shown.
-            if self.reader.page.is_none() {
-                self.reader.notice = Some(INVALID);
-            }
-            return true;
-        };
-        self.show_conversation(&thread, page, tx);
         true
     }
 
     /// Takes in what `open_thread` answered.
-    fn show_conversation(&mut self, thread: &str, page: Page, tx: &mut Tx) {
+    fn show_conversation(&mut self, thread: &str, page: Page) {
         let reader = &mut self.reader;
-        if reader.notice == Some(INVALID) {
-            reader.notice = None;
-        }
         reader.folds.retain(|huddle| {
             page.rows.iter().any(|row| {
                 string(row, "id") == Some(huddle) && string(row, "type") == Some("huddle")
             })
         });
         reader.page = Some(page);
-        let focus = std::mem::take(&mut reader.focus_controls);
+        reader.tried = false;
         self.open_composer(thread);
         self.finish_ask(thread);
-        if focus && !self.find.active && !self.you.open && self.navigation.is_home() {
-            tx.focus("thread-controls", false);
-        }
     }
 
     /// The open conversation's answer, as if it had just arrived.
     #[cfg(test)]
-    pub fn arrive(&mut self, data: &str, tx: &mut Tx) {
+    pub fn arrive(&mut self, data: &str) {
         let thread = self.reader.thread.clone().expect("a conversation is open");
         let page = Page::parse(&json(data).unwrap(), &thread).expect("a conversation");
-        self.show_conversation(&thread, page, tx);
+        self.show_conversation(&thread, page);
     }
 
     /// Thread.tsx: goes to the newest message when entries or people arrive.
     pub(crate) fn follow_newest(&mut self, tx: &mut Tx) -> bool {
         let listed = self.navigation.is_home()
             && !self.you.open
-            && !(self.conversation.open && !self.conversation.asking())
-            && !self.reader.controls.open
-            && !self.tasks.is_open();
+            && !(self.conversation.open && !self.conversation.asking());
         let filled = match &self.reader.page {
             Some(page) if listed => {
                 // The system is one of the people.
@@ -677,65 +722,92 @@ pub fn note(words: impl Into<String>) -> El {
     text(words.into()).color(Color::srgb(INK)).wrap()
 }
 
+/// Thread.tsx `ThreadPage`, filling `base`.
 pub fn view(state: &State, base: El) -> El {
     if state.conversation.open && !state.conversation.asking() {
         return crate::conversation::view(state, base);
     }
     let reader = &state.reader;
-    let mut base = base;
-    if let Some(crate::route::Page::Task { .. }) = state.previous_page()
-        && state.on_conversation()
-    {
-        base = base.child(button("thread-back-task", "Back to task").on_press(
-            |s: &mut State, tx: &mut Tx| {
-                s.back(tx);
-            },
-        ));
-    }
-    if let Some(notice) = reader.notice {
-        base = base.child(text(notice).color(Color::srgb(MUTED)).wrap());
-    }
-    let Some(id) = reader.thread.as_ref() else {
+    if reader.thread.is_none() {
         return base;
-    };
-
+    }
+    let t = theme();
+    if let Some(why) = reader.failure() {
+        // A refusal that gives no reason says what `Load` says for it.
+        let why = if why.is_empty() { NO_REASON } else { why };
+        let failed = surfaces::failed(
+            "failed",
+            "This thread",
+            why,
+            reader.tried,
+            |s: &mut State, _| {
+                s.reader.tried = true;
+                s.reader.refresh_now();
+            },
+        );
+        return base.child(head(state, None)).child(
+            col()
+                .grow(1.)
+                .min_h(0.)
+                .w_full()
+                .padding(t.sp_6)
+                .scroll(ScrollSpec::default())
+                .child(failed),
+        );
+    }
+    let page = reader.page.as_ref();
+    let mut base = base.child(head(state, page));
     #[cfg(target_os = "macos")]
-    if !(reader.controls.open || state.tasks.is_open()) {
-        base = base.child(huddle::controls(state, row().gap(8.)));
+    {
+        base = base.children(huddle::strip(state));
     }
-    let Some(page) = &reader.page else {
-        return base;
+    let base = match page {
+        Some(page) => base.child(log(state, page)),
+        None => base.child(col().grow(1.).min_h(0.)),
     };
-    base = base.child(
-        text(page.title.clone())
-            .font(TextStyle::new(20., 650.))
-            .color(Color::srgb(INK))
-            .wrap(),
-    );
+    base.children(
+        reader
+            .problem
+            .as_deref()
+            .map(|said| compose::problem(said).key("thread-problem")),
+    )
+    .child(crate::composer::view(state))
+}
 
-    if state.reader.controls.open {
-        return crate::threads::view(state, base);
-    }
-    if state.tasks.is_open() {
-        return crate::task::view(state, base);
-    }
-    let task_thread = id.clone();
-    let controls = row()
-        .gap(8.)
-        .child(
-            button("thread-controls", "Conversation details").on_press(State::open_thread_controls),
-        )
-        .child(button("thread-tasks", "Tasks & documents").on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                s.open_tasks(task_thread.clone(), tx);
-            },
+/// app.css `.thread-head`: the chip, the title, and what you can do with the conversation.
+fn head(state: &State, page: Option<&Page>) -> El {
+    let t = theme();
+    let chip = marks::chip(marks::Chip::Quiet, "Thread").self_center();
+    let (Some(page), Some(thread)) = (page, state.reader.thread.as_deref()) else {
+        return page::detail_head([chip]);
+    };
+    let (pinned, archived) = (page.pinned, page.archived);
+    let pin_id = thread.to_owned();
+    let pin = button("pin-thread", if pinned { "Pinned" } else { "Pin" })
+        .checked(pinned)
+        .on_press(move |s: &mut State| s.adjust_open_thread(&pin_id, "pinned", !pinned));
+    let mut acts = row()
+        .grow(1.)
+        .justify_end()
+        .items_center()
+        .gap(t.sp_2)
+        .child(pin);
+    if archived || !page.asking {
+        let label = if archived { "Unarchive" } else { "Archive" };
+        let archive_id = thread.to_owned();
+        acts = acts.child(button("archive-thread", label).checked(archived).on_press(
+            move |s: &mut State| s.adjust_open_thread(&archive_id, "resolved", !archived),
         ));
-    base = base.child(controls).child(log(state, page));
-    if let Some(edit) = crate::messages::view(state) {
-        base.child(edit)
-    } else {
-        base.child(crate::composer::view(state))
     }
+    #[cfg(target_os = "macos")]
+    {
+        acts = acts.children(huddle::start_button(state));
+    }
+    let title = page::head_title(&page.title)
+        .key("thread-title")
+        .min_w(0.)
+        .help(page.title.clone());
+    page::detail_head([chip, title, acts])
 }
 
 /// Thread.tsx `.thread-scroll`: the messages, oldest first.
@@ -751,8 +823,6 @@ fn log(state: &State, page: &Page) -> El {
         session,
         state.reader.document_discussion,
         state.reader.comment.version(),
-        state.messages.is_open(),
-        state.messages.is_locked(),
         page.number,
         &state.reader.folds,
         state.sidebar.as_ref().map(|s| s.data.revision()),
@@ -953,12 +1023,12 @@ fn message(state: &State, page: &Page, row: &Value) -> El {
         ] {
             let (thread, id) = (thread.to_owned(), id.to_owned());
             let (change, owner) = (change.clone(), session.clone());
-            let enabled = state.reader.comment.idle() && !state.messages.is_open();
+            let enabled = state.reader.comment.idle();
             item = item.child(
                 button(format!("{key}-{id}"), label)
                     .off(!enabled)
                     .focusable(enabled)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                    .on_press(move |s: &mut State| {
                         if s.status.as_ref().ok() == Some(&owner) {
                             s.request_comment(
                                 crate::discussion::Action::Decide(
@@ -969,7 +1039,6 @@ fn message(state: &State, page: &Page, row: &Value) -> El {
                                 ),
                                 thread.clone(),
                                 id.clone(),
-                                tx,
                             );
                         }
                     }),
@@ -999,8 +1068,6 @@ fn message(state: &State, page: &Page, row: &Value) -> El {
                     && !s.you.open
                     && !s.conversation.open
                     && !s.find.active
-                    && !s.reader.controls.open
-                    && !s.tasks.is_open()
                     && s.status
                         .as_ref()
                         .is_ok_and(|now| now.user == user && now.link.workspace == workspace)
@@ -1017,7 +1084,7 @@ fn message(state: &State, page: &Page, row: &Value) -> El {
             }),
         );
     }
-    crate::discussion::comment(state, row, crate::messages::controls(state, row, item))
+    crate::discussion::comment(state, row, item)
 }
 
 /// A plain message's own words, formatted (RichText.tsx).

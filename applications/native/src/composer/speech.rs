@@ -205,12 +205,9 @@ mod imp {
                 && session.scope(self.reader.thread_id()?) == *scope
                 && self.navigation.is_home()
                 && self.reader.can_compose()
-                && !self.reader.controls.open
                 && !self.conversation.open
                 && !self.find.active
-                && !self.tasks.is_open()
                 && !self.you.open
-                && !self.messages.is_open()
                 && self.composer.pending.is_none()
                 && !self.composer.edit.is_composing()
                 && self.delivery.is_none()
@@ -529,7 +526,6 @@ echo '{"kind":"final","text":"last"}'"#,
                 look: Default::default(),
                 lost: false,
                 navigation: Default::default(),
-                tasks: Default::default(),
                 you: Default::default(),
                 profile: root.into(),
                 status: Ok(session),
@@ -546,9 +542,14 @@ echo '{"kind":"final","text":"last"}'"#,
                 moment: None,
                 find: Default::default(),
                 conversation: Default::default(),
-                reader: Reader::test_thread(),
+                reader: {
+                    let mut reader = Reader::test_thread();
+                    reader.test_show(
+                        r#"{"thread":{"id":"thread","computedTitle":"Thread"},"messages":[],"members":[{"id":"bo","isAgent":false}]}"#,
+                    );
+                    reader
+                },
                 composer: Default::default(),
-                messages: Default::default(),
                 delivery: None,
             };
             s.reader.wake = Some(std::sync::Arc::new(|| {}));
@@ -896,8 +897,8 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             rt.pointer_up(rx, ry);
             rt.frame(1. / 60.);
             assert!(rt.state.composer.recording());
-            // While recording, huddle controls are hidden and Send is disabled.
-            assert!(rt.find("start-huddle").is_none());
+            // The header's Huddle stays while recording, as in the old app.
+            assert!(rt.find("start-huddle").is_some());
             assert!(rt.find("format-bold").is_some());
 
             let limit = Instant::now() + Duration::from_secs(3);
@@ -1025,6 +1026,54 @@ exit 1"#,
             assert!(s.composer.capture.is_none());
             assert!(s.composer.speech_problem.is_none());
             assert!(!process_alive(pid_suspend));
+        }
+
+        #[test]
+        fn refused_refresh_stops_dictation_and_reaps_helper() {
+            let root = tempfile::tempdir().unwrap();
+            let helper = write_script(root.path(), "hold.sh", "exec sleep 30");
+            let mut live = crate::navigation::refresh_tests::Live::new();
+            live.rt.state.profile = root.path().to_path_buf();
+            live.rt.state.reader.wake = Some(std::sync::Arc::new(|| {}));
+            live.answer(
+                "open_thread",
+                r#"{"thread":{"id":"t","computedTitle":"Rollout","pinned":false,"resolvedAt":null},"headMessageId":null,"members":[{"id":"u","isAgent":false}],"messages":[]}"#,
+            );
+            live.rt.update(|s, tx| {
+                s.go(crate::route::Route::conversation("t"), tx);
+            });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while live.rt.find("pin-thread").is_none() {
+                live.poll();
+                assert!(Instant::now() < deadline, "did not load thread");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            live.rt.update(|s, _| {
+                s.composer.test_helper = Some(helper);
+                let scope = s.composer.scope.clone().unwrap();
+                s.start_speech(&scope);
+            });
+            assert!(live.rt.state.composer.recording());
+            let pid = live
+                .rt
+                .state
+                .composer
+                .capture
+                .as_ref()
+                .unwrap()
+                .helper
+                .child
+                .id();
+            live.refuse("open_thread", "Thread t not found");
+            live.rt.update(|s, _| s.changed("thread:t"));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !live.shows("This thread did not load.") {
+                live.poll();
+                assert!(Instant::now() < deadline, "did not fail");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!live.rt.state.composer.recording());
+            assert!(!process_alive(pid));
         }
     }
 }

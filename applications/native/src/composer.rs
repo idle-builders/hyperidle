@@ -105,10 +105,6 @@ impl Composer {
         &self.edit.text
     }
 
-    pub(crate) fn can_focus_draft(&self) -> bool {
-        self.scope.is_some() && self.pending.is_none() && self.capture.is_none()
-    }
-
     fn active_mention(&self) -> Option<(usize, &str)> {
         if self.capture.is_some() {
             return None;
@@ -129,10 +125,8 @@ impl State {
         let focused = self.navigation.is_home()
             && tx.focus_within("message-draft-scroll")
             && self.reader.can_compose()
-            && !self.reader.controls.open
             && !self.conversation.open
             && !self.find.active
-            && !self.tasks.is_open()
             && !self.you.open;
         let mut changed = composer.mentions.focused != focused;
         composer.mentions.focused = focused;
@@ -444,16 +438,13 @@ impl State {
         if receipt == Receipt::Denied {
             let cleared = scope.clear(&self.profile).is_ok();
             if self.reader.is_thread(&scope.thread) {
-                self.composer = Composer::default();
-                self.messages.reset();
-                if lookup {
-                    let thread = self.reader.thread.take();
-                    self.suspend_reader();
-                    self.reader.thread = thread;
-                    tx.clear_text_selection();
-                } else {
-                    self.thread_denied(cleared);
-                }
+                self.composer = Composer {
+                    scope: self.composer.scope.take(),
+                    notice: (!cleared).then_some(SAVE_FAILED),
+                    ..Composer::default()
+                };
+                // A conversation that is gone says so itself.
+                self.reader.refresh_now();
             }
             return true;
         }
@@ -471,9 +462,12 @@ impl State {
         let mut settled = false;
         let notice = if delivered {
             settled = scope.clear(&self.profile).is_ok();
+            if visible {
+                self.reader.problem = None;
+            }
             self.refresh_after_send(&scope.thread);
             (!settled).then_some(CLEAR_FAILED)
-        } else if let Receipt::Refused(message) = receipt {
+        } else if let Receipt::Refused(reason) = receipt {
             let text = if visible {
                 self.composer.edit.text.clone()
             } else {
@@ -482,7 +476,10 @@ impl State {
             settled = scope
                 .save(&self.profile, &Record { text, key: None })
                 .is_ok();
-            Some(if settled { message } else { SAVE_FAILED })
+            if visible {
+                self.reader.problem = Some(reason);
+            }
+            (!settled).then_some(SAVE_FAILED)
         } else {
             Some(UNKNOWN)
         };
@@ -497,8 +494,6 @@ impl State {
                 }
                 if self.navigation.is_home()
                     && self.reader.can_compose()
-                    && !self.reader.controls.open
-                    && !self.tasks.is_open()
                     && !self.conversation.open
                     && !self.find.active
                     && !self.you.open

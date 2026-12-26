@@ -39,7 +39,6 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         look: Default::default(),
         lost: false,
         navigation: Default::default(),
-        messages: Default::default(),
         profile,
         status,
         notice: None,
@@ -50,7 +49,6 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         reader: Default::default(),
         find: Default::default(),
         conversation: Default::default(),
-        tasks: Default::default(),
         you: Default::default(),
         composer: Default::default(),
         delivery: None,
@@ -215,11 +213,8 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
 
     // Thread window finishes loading -> submits durable send_message with clientKey.
     assert!(rt.state.reader.is_thread("ask-thread"));
-    rt.update(|s, tx| {
-        s.arrive(
-            r#"{"thread":{"id":"ask-thread","computedTitle":"What changed?"},"messages":[]}"#,
-            tx,
-        )
+    rt.update(|s, _| {
+        s.arrive(r#"{"thread":{"id":"ask-thread","computedTitle":"What changed?"},"messages":[]}"#)
     });
     rt.frame(1. / 60.);
 
@@ -330,7 +325,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     );
 
     // Continue original window: loads page, sends "@claude\n\nSummarize release" with clientKey.
-    rt.update(|s, tx| s.arrive(r#"{"thread":{"id":"program-thread","computedTitle":"Summarize release"},"messages":[]}"#, tx));
+    rt.update(|s, _| s.arrive(r#"{"thread":{"id":"program-thread","computedTitle":"Summarize release"},"messages":[]}"#));
     rt.frame(1. / 60.);
 
     let Command::Deliver(_, scope, record, false, send_reply) = requests.try_recv().unwrap() else {
@@ -499,11 +494,8 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
         .send(Ok(Output::Created("colliding-thread".into())))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-    rt.update(|s, tx| {
-        s.arrive(
-            r#"{"thread":{"id":"colliding-thread","computedTitle":"Existing"},"messages":[]}"#,
-            tx,
-        )
+    rt.update(|s, _| {
+        s.arrive(r#"{"thread":{"id":"colliding-thread","computedTitle":"Existing"},"messages":[]}"#)
     });
     assert!(requests.try_recv().is_err());
     assert_eq!(colliding_scope.load(&profile).unwrap(), Some(existing));
@@ -512,10 +504,6 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     let pending = (s1.scope("t-pending"), "Q".into());
     rt.state.find.ask = Some(pending.clone());
     rt.state.clear_reader();
-    assert!(rt.state.find.ask.is_none());
-
-    rt.state.find.ask = Some(pending.clone());
-    rt.state.thread_denied(true);
     assert!(rt.state.find.ask.is_none());
 
     rt.state.find.ask = Some(pending);

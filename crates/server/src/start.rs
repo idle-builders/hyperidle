@@ -77,7 +77,7 @@ pub(super) async fn create(
         )
         .await
         .map_err(crate::internal)?;
-        let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at, false)
+        let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at)
             .await
             .map_err(|err| match err {
                 changes::Error::Problems(_) => {

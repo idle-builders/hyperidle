@@ -220,19 +220,52 @@ fn a_task_and_a_message_run_their_page() {
 fn a_failed_read_says_why_and_can_be_tried_again() {
     let mut live = app();
     live.fail("open_document");
+    live.answer(
+        "open_thread",
+        r#"{"thread":{"id":"th","computedTitle":"Thread"},"messages":[]}"#,
+    );
     go(&mut live, "/conversations/th?app=d");
     painted(&mut live, "This app did not load.");
     assert!(!has(&live, "app-frame"));
-    live.click("failed-retry");
+    live.click("app-failed-retry");
     until(&mut live, "tried again", |l| {
         l.shown()
             .iter()
             .any(|t| t.starts_with("Tried again just now. "))
     });
     live.answer("open_document", &document("Price", "html", PAGE));
-    live.click("failed-retry");
+    live.click("app-failed-retry");
     painted(&mut live, "Price");
     assert!(has(&live, "app-frame") && !live.shows("This app did not load."));
+}
+
+#[test]
+fn failed_conversation_and_side_pane_keep_separate_try_again_buttons() {
+    let mut live = app();
+    live.refuse("open_thread", "Thread gone");
+    live.refuse("open_document", "Doc gone");
+    go(&mut live, "/conversations/th?app=d");
+    painted(&mut live, "This thread did not load.");
+    painted(&mut live, "This app did not load.");
+    assert!(has(&live, "failed-retry") && has(&live, "app-failed-retry"));
+    // Focus and clicks on the side pane's Try again target only the side pane.
+    live.focus("app-failed-retry");
+    assert_eq!(live.focused().as_deref(), Some("app-failed-retry"));
+    live.asked();
+    live.click("app-failed-retry");
+    painted(&mut live, "Tried again just now. Doc gone");
+    assert!(
+        !live.shows("Tried again just now. Thread gone"),
+        "thread must not have retried"
+    );
+    // Clicking the conversation's Try again recovers only the conversation.
+    live.answer(
+        "open_thread",
+        r#"{"thread":{"id":"th","computedTitle":"Recovered"},"messages":[]}"#,
+    );
+    live.click("failed-retry");
+    painted(&mut live, "Recovered");
+    assert!(live.shows("This app did not load."));
 }
 
 #[test]

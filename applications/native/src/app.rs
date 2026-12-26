@@ -4,7 +4,6 @@ use crate::{
     local::{Connection, connection},
     reader::Failure,
     send::{Receipt, deliver},
-    task,
 };
 use rune_http::Client;
 use std::{
@@ -41,16 +40,9 @@ pub const IDENTITY_CHANGED: &str =
 
 pub type Status = Result<Session, &'static str>;
 pub enum Command {
-    Message(Session, crate::messages::Request, crate::messages::Reply),
     /// Look again whether the workspace and person are still the same.
     Check,
     Screen(Session, crate::navigation::Job),
-    Threads(
-        Session,
-        String,
-        crate::threads::Request,
-        crate::threads::Reply,
-    ),
     You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Find(
@@ -63,7 +55,6 @@ pub enum Command {
         crate::conversation::Request,
         crate::conversation::Reply,
     ),
-    Task(Session, String, task::Request, task::Reply),
     Deliver(Session, Scope, Record, bool, Sender<Receipt>),
 }
 
@@ -216,26 +207,6 @@ pub fn run(
                 left = reply.send(result).is_err();
                 wake();
             }
-            Ok(Command::Message(session, request, reply)) => {
-                let verified = || {
-                    !session.user.is_empty()
-                        && status.as_ref() == Ok(&session)
-                        && health(&client, &profile).as_ref() == Ok(&session)
-                };
-                if matches!(request, crate::messages::Request::Save { .. }) {
-                    crate::transport::begin_write();
-                }
-                let result = if verified() {
-                    request.run(&client, &session, verified)
-                } else {
-                    crate::messages::Outcome::AuthChanged
-                };
-                if result == crate::messages::Outcome::Saved {
-                    crate::transport::settled();
-                }
-                left = reply.send(result).is_err();
-                wake();
-            }
             Ok(Command::Find(session, query, reply)) => {
                 let result = if !session.user.is_empty()
                     && status.as_ref() == Ok(&session)
@@ -250,57 +221,6 @@ pub fn run(
                 } else {
                     Err(Failure::Other)
                 };
-                left = reply.send(result).is_err();
-                wake();
-            }
-            Ok(Command::Threads(session, id, request, reply)) => {
-                let verified = || {
-                    !session.user.is_empty()
-                        && status.as_ref() == Ok(&session)
-                        && health(&client, &profile).as_ref() == Ok(&session)
-                };
-                if !matches!(request, crate::threads::Request::Load) {
-                    crate::transport::begin_write();
-                }
-                let result = if verified() {
-                    let result = request.run(&client, &session, &id, verified);
-                    if verified() {
-                        result
-                    } else {
-                        Err(Failure::Other)
-                    }
-                } else {
-                    Err(Failure::Other)
-                };
-                left = reply.send(result).is_err();
-                wake();
-            }
-            Ok(Command::Task(session, thread, request, reply)) => {
-                use crate::task_api::Failure;
-                let mut result = Err(Failure::Unavailable);
-                if request.is_mutation() || matches!(request, crate::task::Request::Create(_)) {
-                    crate::transport::begin_write();
-                }
-                if !session.user.is_empty()
-                    && status.as_ref() == Ok(&session)
-                    && health(&client, &profile).as_ref() == Ok(&session)
-                {
-                    let writing = request.is_mutation();
-                    result = request.run(&profile, &session, &thread);
-                    // A confirmed create has already cleared its on-disk guard. Losing
-                    // the next health check must not make the form sendable again.
-                    if !matches!(
-                        result,
-                        Ok(crate::task::Output::Created(_) | crate::task::Output::Uncertain(_))
-                    ) && health(&client, &profile).as_ref() != Ok(&session)
-                    {
-                        result = Err(if writing {
-                            Failure::Unknown
-                        } else {
-                            Failure::Unavailable
-                        });
-                    }
-                }
                 left = reply.send(result).is_err();
                 wake();
             }
@@ -382,15 +302,17 @@ mod tests {
             super::run(std::env::temp_dir().join("hi-absent"), jobs, tell, || {})
         });
         let session = crate::work::tests::state().0.status.unwrap();
-        let told = |request| {
-            let (reply, gone) = mpsc::channel();
-            drop(gone);
+        let told = |writes| {
             commands
-                .send(Command::Threads(
+                .send(Command::Screen(
                     session.clone(),
-                    "thread".into(),
-                    request,
-                    reply,
+                    Box::new(move |_, _, _| {
+                        if writes {
+                            crate::transport::begin_write();
+                        }
+                        // The screen that asked has gone.
+                        true
+                    }),
                 ))
                 .unwrap();
             // The answer to the state before the command, then the one after it.
@@ -398,11 +320,8 @@ mod tests {
             thread::sleep(Duration::from_millis(200));
             updates.try_iter().any(|(_, lost, _)| lost == Some(LOST))
         };
-        assert!(
-            !told(crate::threads::Request::Load),
-            "a read is not a change"
-        );
-        assert!(told(crate::threads::Request::Pin(true)));
+        assert!(!told(false), "a read is not a change");
+        assert!(told(true));
         drop(commands);
         worker.join().unwrap();
     }

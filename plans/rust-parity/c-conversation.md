@@ -5,8 +5,8 @@
 1. **Timeline has no interactive cards**: questionnaires, reviews, root tasks (`WorkItem`) and made-here docs/apps (`MadeCard`) are missing or stripped down to plain text + detour buttons.
 2. **Running-agent visibility is missing from the conversation screen**: there is no running-session banner (`working on this` / `waiting for your review` / `waiting for an answer`), no inline `Stop` button, no queued-session or pending-mention waiting banner, and no disconnected-runner warning.
 3. **Writing and starting conversations work differently**: `Enter` inserts a newline instead of sending (requires `Cmd+Enter`); the mention picker cannot be clicked with a mouse, does not open on bare `@`, lacks avatars/roles/load, and caps at 8 results; `"New conversation"` is a separate form that cannot compose a first message, derive a title from it, or start with `@claude`/`@codex`.
-4. **Huddles diverge**: huddle labels omit participant names, live huddle folds do not auto-open, there is no inline mute strip or `"started a huddle"` banner, navigating away hangs up the call, and `"Start huddle"` is shown even with no other humans.
-5. **Native adds substantial `extra` capabilities**: durable disk drafts with idempotent `clientKey` retry/discard (owner-requested), in-thread message editing with conflict detection, `"Conversation details"` (rename, member add/remove, follow, mark seen), `"Tasks & documents"` panel, document-comment resolution/proposal apply-dismiss, `"Show <label> in preview"` pin jump, and `Cmd+B/I/K` shortcuts.
+4. **Huddles diverge**: huddle labels omit participant names, live huddle folds do not auto-open, there is no inline mute strip or `"started a huddle"` banner, navigating away hangs up the call.
+5. **Native `extra` capabilities left**: durable disk drafts with idempotent `clientKey` retry/discard (owner-requested), proposal apply/dismiss and comment resolve on a document's own conversation (until piece 8), `"Show <label> in preview"` pin jump, and `Cmd+B/I/K` shortcuts.
 
 ---
 
@@ -16,14 +16,14 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| C1 | Thread header shows `"Thread"` chip, `computedTitle`, inline `"Pin"`/`"Pinned"`, inline `"Archive"`/`"Unarchive"`, and `"Huddle"` | `layers/core-ui/src/Thread.tsx:480-515` | `applications/native/src/reader.rs:1540-1595`, `applications/native/src/threads.rs:943-1208` | `differs` | No `"Thread"` chip. `"Pin"`/`"Unpin"` and `"Resolve"`/`"Reopen"` (not `"Archive"`/`"Unarchive"`) are moved into a separate `"Conversation details"` screen; top bar shows `"All conversations"` + huddle button, then title + `"Conversation details"` + `"Tasks & documents"` + paging buttons. | medium |
-| C2 | Archive button is hidden on unarchived threads that have open asks (`headMessageId !== null`) | `layers/core-ui/src/Thread.tsx:496-506` | `applications/native/src/threads.rs:975-980,1190-1200` | `differs` | Native always shows and enables `"Resolve"` even when `has_open_asks` is true, showing only a muted note `"Open questions or reviews remain in this conversation."`. | medium |
-| C3 | Failed thread load shows `"This thread did not load."`, server error reason, and `"Try again"` button | `layers/core-ui/src/Thread.tsx:456-465`, `layers/core-ui/src/Failed.tsx:16-35` | `applications/native/src/reader.rs:1174-1208,1435-1461,1520-1565` | `differs` | On `not_found`/`not_a_member`/`thread_deleted`, native clears the local draft and navigates back to the conversation list with `"Conversation unavailable."`. On other errors, shows generic `"Unexpected workspace response."` + `"Loading conversation…"` with automatic 2s–30s backoff polling, no server reason text, and no `"Try again"` button. | medium |
+| C1 | Thread header shows `"Thread"` chip, `computedTitle`, inline `"Pin"`/`"Pinned"`, inline `"Archive"`/`"Unarchive"`, and `"Huddle"` | `layers/core-ui/src/Thread.tsx:480-515` | `applications/native/src/reader.rs`, `applications/native/src/reader/huddle.rs` | `same` | Chip, title (cut, full text as tooltip), `Pin`/`Pinned`, `Archive`/`Unarchive`, `Huddle`. The huddle strip under the header is still native's placeholder until piece 6.7. | — |
+| C2 | Archive button is hidden on unarchived threads that have open asks (`headMessageId !== null`) | `layers/core-ui/src/Thread.tsx:496-506` | `applications/native/src/reader.rs` | `same` | | — |
+| C3 | Failed thread load shows `"This thread did not load."`, server error reason, and `"Try again"` button | `layers/core-ui/src/Thread.tsx:456-465`, `layers/core-ui/src/Failed.tsx:16-35` | `applications/native/src/reader.rs`, `applications/native/src/load.rs` | `same` | Chip-only header, reason, `Try again`, no composer; a refused refresh replaces the page too, one with no answer changes nothing. One difference: the old app loses what was typed, native keeps its disk draft (C46) and shows it again. | — |
 | C4 | Empty thread renders an empty message log | `layers/core-ui/src/Thread.tsx:557-657` | `applications/native/src/reader.rs` | `same` | An empty conversation is an empty log. | — |
-| C5 | Messages update live via WebSocket push (`thread:${id}`, `tasks`, `users`) and load full thread | `layers/core-ui/src/Thread.tsx:296,440-445` | `applications/native/src/reader.rs`, `applications/native/src/shown.rs` | `same` | Whole conversation by `open_thread` plus `search_users {runs:true}`; topics `thread:<id>`, `tasks`, `users`. No windows or paging. A failed refresh keeps what is shown. | — |
+| C5 | Messages update live via WebSocket push (`thread:${id}`, `tasks`, `users`) and load full thread | `layers/core-ui/src/Thread.tsx:296,440-445` | `applications/native/src/reader.rs`, `applications/native/src/shown.rs` | `same` | Whole conversation by `open_thread` plus `search_users {runs:true}`; topics `thread:<id>`, `tasks`, `users`. No windows or paging. A refresh with no answer keeps what is shown; a server refusal shows the failure page (C3). | — |
 | C6 | Thread opens scrolled to newest message and follows new arrivals | `layers/core-ui/src/Thread.tsx:440-445` | `applications/native/src/reader.rs` | `same` | Same trigger (entries + people). | — |
 | C7 | First-start empty thread (`?first=1`) prefills `"@claude "` and autofocuses composer | `layers/core-ui/src/Thread.tsx:292,662-671`, `layers/core-ui/src/App.tsx:54` | `none` | `missing` | No `?first=1` flow or `"@claude "` prefill on first start in native. | medium |
-| C8 | Header `"All conversations"`, `"Back to task"`, `"Back to search"`, and `"Tasks & documents"` / `"Conversation details"` controls | `none` | `applications/native/src/reader.rs:1516-1595` | `extra` | Native replaces the persistent sidebar with navigation buttons and dedicated sub-screens inside the single-pane reader. | low |
+| C8 | Header `"All conversations"`, `"Back to task"`, `"Back to search"`, and `"Tasks & documents"` / `"Conversation details"` controls | `none` | none | `same` | Removed `All conversations`, `Back to task`, `Back to search`, `Tasks & documents`, `Conversation details`. | — |
 
 ### Timeline entries — messages, cards, and event lines
 
@@ -40,7 +40,7 @@
 | C17 | Verdict timeline event reads `"<ShortName> approved <review title>"` or `"<ShortName> rejected <review title>"` (fallback `"the review"`) | `layers/core-ui/src/thread-timeline.ts:128-131` | `applications/native/src/timeline.rs` | `same` |  | — |
 | C18 | Multiple resolutions for one ask: latest visible answer/verdict wins | `layers/core-ui/src/thread-page.ts:45-56` | `applications/native/src/timeline.rs`, `crates/server/src/reads.rs` | `same` | `read_message` takes the latest resolution too. Cards that show it are 6.3. | — |
 | C19 | Comment with `payload.anchor.label` shows `"· on <label>"` in the message header | `layers/core-ui/src/Thread.tsx:629-634` | `applications/native/src/reader.rs` | `same` | The macOS `"Show <label> in preview"` button on review element pins is still extra. | — |
-| C20 | Inline (on the document's own conversation) `"Apply change"` / `"Dismiss change"`, plus document-comment `"Resolve"` / `"Reopen"` controls | `none` | `applications/native/src/reader.rs`, `applications/native/src/discussion.rs` | `extra` | Old app handles proposed changes and comment resolution on the Document page (`Think.tsx`), not on `Thread.tsx`. | low |
+| C20 | Inline (on the document's own conversation) `"Apply change"` / `"Dismiss change"`, plus document-comment `"Resolve"` / `"Reopen"` controls | `none` | `applications/native/src/reader.rs`, `applications/native/src/discussion.rs` | `extra` | Kept only on a document's own conversation until piece 8 builds the Document page's comments. | low |
 
 ### Senders, grouping, and times
 
@@ -57,8 +57,8 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| C27 | In-thread message editing UI (`"Edit"` on own plain messages, conflict view, `"Save edit"` / `"Cancel edit"`, `Escape`) | `none` (API-only in `docs/objects/thread.md:48`) | `applications/native/src/messages.rs:1-972` | `extra` | Native adds full UI for editing own unredacted plain messages with version conflict handling and uncertain-save protection. | low |
-| C28 | No in-thread message delete/redact button | `layers/core-ui/src/Thread.tsx`, `layers/core-ui/src/Msg.tsx` | `applications/native/src/reader.rs`, `applications/native/src/messages.rs` | `same` | | low |
+| C27 | In-thread message editing UI (`"Edit"` on own plain messages, conflict view, `"Save edit"` / `"Cancel edit"`, `Escape`) | `none` (API-only in `docs/objects/thread.md:48`) | none | `same` | Removed. | — |
+| C28 | No in-thread message delete/redact button | `layers/core-ui/src/Thread.tsx`, `layers/core-ui/src/Msg.tsx` | `applications/native/src/reader.rs` | `same` | | low |
 | C29 | No message reactions | `layers/core-ui/src/Thread.tsx`, `layers/core-ui/src/Msg.tsx` | `applications/native/src/reader.rs` | `same` | | low |
 | C30 | No file attachments / uploads in composer | `layers/core-ui/src/Composer.tsx` | `applications/native/src/composer.rs` | `same` | | low |
 | C31 | No slash commands in composer | `layers/core-ui/src/Composer.tsx` | `applications/native/src/composer.rs` | `same` | | low |
@@ -104,17 +104,17 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| C49 | Running-agent banner in thread (`"<Agent> is working on this"` / `"waiting for an answer"` / `"waiting for your review"` / `"waiting for <Reviewer>'s review"`) with inline `"Stop"` button | `layers/core-ui/src/Thread.tsx:313,323-336,543-552`, `layers/core-ui/src/thread-timeline.ts:212-231` | `applications/native/src/task.rs:651-664`, `applications/native/src/history.rs:70-107` | `missing` | Completely absent from the conversation screen. Stopping a thread session requires opening `"Tasks & documents"` → `"Thread sessions (up to 40)"` → `"Stop session"`, which lists raw session IDs and states without agent names or waiting reasons. | high |
+| C49 | Running-agent banner in thread (`"<Agent> is working on this"` / `"waiting for an answer"` / `"waiting for your review"` / `"waiting for <Reviewer>'s review"`) with inline `"Stop"` button | `layers/core-ui/src/Thread.tsx:313,323-336,543-552`, `layers/core-ui/src/thread-timeline.ts:212-231` | `none` | `missing` | Absent from the conversation screen until piece 6.6. | high |
 | C50 | Queued-session & pending-agent-mention waiting banner (`"<Agent> is waiting to work on this"`, `"Waiting for <name> to respond"`, and `"— No runner is connected. Open the HyperIdle app to let it reply."`) | `layers/core-ui/src/Thread.tsx:338-341,553-557`, `layers/core-ui/src/thread-page.ts:62-98` | `none` | `missing` | No waiting banner and no disconnected-runner warning anywhere on the conversation screen. | high |
 | C51 | Agent state label (`"Working"` / `"Idle"` / `"Paused"` / `"You"` / `"Person"`) on user/agent summary | `layers/core-ui/src/agent-state-label.ts:5-16`, `layers/core-ui/src/People.tsx:1003-1009` | `applications/native/src/people.rs:220-260` | `missing` | Native shows static `Kind: Agent`/`Kind: Person` and `Status: active` fields; no live `Working`/`Idle`/`Paused`/`You` state badge. | medium |
-| C52 | `"Thread sessions (up to 40)"` history list inside `"Tasks & documents"` showing ended/queued/running session IDs, outcomes, and failure reasons | `none` | `applications/native/src/task.rs:488-525,651-664`, `applications/native/src/history.rs:1-138` | `extra` | Native exposes raw session history inside `"Tasks & documents"`. (Note: old `docs/interface/messages.md:25-29` mentioned `"Peek at session"` and `"Worked … · N sessions"`, but neither old code at `33b22b39c` nor native implements those.) | low |
+| C52 | `"Thread sessions (up to 40)"` history list inside `"Tasks & documents"` showing ended/queued/running session IDs, outcomes, and failure reasons | `none` | none | `same` | The panel is removed. | — |
 
 ### Archive, members, follow, and access
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
 | C53 | Thread readability/writability by host kind (`team`/`factory` any signed-in user; `user`/`agent` members only; `document` current doc readers) and system actor posting | `docs/objects/thread.md:9-20,86-88` | `crates/server/src/visibility.rs`, `crates/server/src/send.rs` | `same` | | low |
-| C54 | `"Conversation details"` screen: edit/clear custom title (512 UTF-16 limit), view participants, add/remove members on private threads (cannot remove self), Follow/Unfollow (`thread.message`) with muted-follows notice | `none` (API-only in `docs/objects/thread.md`; no UI in `Thread.tsx`) | `applications/native/src/threads.rs:914-1215` | `extra` | Native exposes all thread metadata controls in `"Conversation details"`. | low |
+| C54 | `"Conversation details"` screen: edit/clear custom title (512 UTF-16 limit), view participants, add/remove members on private threads (cannot remove self), Follow/Unfollow (`thread.message`) with muted-follows notice | `none` (API-only in `docs/objects/thread.md`; no UI in `Thread.tsx`) | none | `same` | The screen is removed; the server actions stay. | — |
 
 ### Huddles and dictation
 
@@ -143,7 +143,7 @@ Every test scenario in the old Area C test files, paired with the Rust test cove
 | `thread-timeline.test.ts`: `huddleLabel` dedupes names when a person has rejoined | `none` | Native `huddle_label` omits participant names entirely. |
 | `thread-timeline.test.ts`: `huddleLabel` says `'live'` for an ongoing huddle | `applications/native/src/reader/tests.rs::a_huddle_is_named_by_how_long_it_lasted` | `"Huddle · live"` (names are 6.7). |
 | `thread-timeline.test.ts`: `huddleLabel` shows duration when huddle ended | `applications/native/src/reader/tests.rs::a_huddle_is_named_by_how_long_it_lasted` | Without names (6.7). |
-| `thread-timeline.test.ts`: `workState` (5 cases: Needs review · 2 reviews, Stuck, Under way, Done, Queued) | `applications/native/src/task_tests.rs::only_task_done_means_finished` (partial / different words) | Tests native `task_label` (`"Finished"`, `"Waiting for review"`, `"Waiting for input"`, etc.) — different wording, no open-review count or status dot. |
+| `thread-timeline.test.ts`: `workState` (5 cases: Needs review · 2 reviews, Stuck, Under way, Done, Queued) | `none` | Work items are not in the native timeline yet (6.3). |
 | `thread-timeline.test.ts`: `duration` (`12m`, `1h`, `4h 20m`) | `applications/native/src/reader/tests.rs::a_huddle_is_named_by_how_long_it_lasted` | Covered. |
 | `thread-timeline.test.ts`: `clock` (today `08:12`, `yesterday 08:12`, `1 Oct 08:12`) | `applications/native/src/timeline/tests.rs::a_message_today_shows_its_time_and_an_older_one_names_its_day` | Covered. |
 | `thread-timeline.test.ts`: `titleFrom` (5 cases: strip mentions, first line, `With ...` fallback, first sentence, 64-char `…`) | `none` | Native does not derive new-conversation titles from first-message text. |

@@ -131,7 +131,6 @@ pub async fn write(
     actor: &str,
     input: &Value,
     now: &str,
-    include_messages: bool,
 ) -> Result<Saved, Error> {
     let issues = problems(input);
     if !issues.is_empty() {
@@ -224,6 +223,6 @@ pub async fn write(
         events.push(record_change("thread", tx, actor, now, "created", None, after).await?);
         id
     };
-    let view = crate::conversations::after_write(tx, actor, &id, include_messages).await?;
+    let view = crate::conversations::after_write(tx, actor, &id).await?;
     Ok(Saved { view, events })
 }

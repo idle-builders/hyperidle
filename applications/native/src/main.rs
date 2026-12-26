@@ -18,7 +18,6 @@ mod knowledge;
 mod live;
 mod load;
 mod local;
-mod messages;
 mod navigation;
 #[cfg(target_os = "macos")]
 mod onboarding;
@@ -36,10 +35,7 @@ mod shown;
 mod sidebar;
 mod sidebar_data;
 mod sidebar_lists;
-mod task;
-mod task_api;
 mod teams;
-mod threads;
 mod timeline;
 mod transport;
 mod watching;
@@ -75,10 +71,8 @@ struct State {
     reader: reader::Reader,
     find: find::Find,
     conversation: conversation::Panel,
-    tasks: task::Panel,
     you: you::Panel,
     composer: composer::Composer,
-    messages: messages::Panel,
     delivery: Option<composer::Delivery>,
     updates: Option<Receiver<Update>>,
     live: Option<live::Live>,
@@ -201,7 +195,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             state.suspend_screens();
             state.navigation.places = Default::default();
             state.suspend_composer();
-            state.suspend_message_edit();
             state.delivery = None;
             state.sidebar = None;
             state.pane = None;
@@ -228,7 +221,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         if state.navigation.is_home() {
             changed |= state.poll_you(tx);
             changed |= state.poll_conversation(tx);
-            changed |= state.poll_thread_controls(tx);
             changed |= state.poll_reader(tx);
         } else {
             if state.find.active && state.conversation.asking() {
@@ -238,10 +230,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= state.poll_delivery(tx);
-    changed |= state.poll_message_edit(tx);
     changed |= state.poll_speech(tx);
     changed |= state.poll_mentions(tx);
-    changed |= state.poll_tasks();
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
     changed |= state.follow_newest(tx);
@@ -268,18 +258,19 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let ink = theme.ink;
     let muted = Color::srgb(0x655e53);
-    let make_base = || {
-        let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
-        #[cfg(target_os = "macos")]
-        let title = onboarding::header(state, title);
-        let base = col()
-            .w_full()
-            .h_full()
-            .padding(20.)
-            .pt(window_state::DRAG_TOP)
-            .gap(9.)
-            .fill(theme.canvas)
-            .child(title);
+    let make_base = |edge: bool| {
+        let base = col().w_full().h_full().fill(theme.canvas);
+        let base = if edge {
+            base.min_h(0.)
+        } else {
+            let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
+            #[cfg(target_os = "macos")]
+            let title = onboarding::header(state, title);
+            base.padding(20.)
+                .pt(window_state::DRAG_TOP)
+                .gap(9.)
+                .child(title)
+        };
         // Signed in, the sidebar's top moves the window; until then a strip over the page does.
         let base = if state.signed_in() {
             base
@@ -290,6 +281,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             base.child(
                 rune::row()
                     .gap(9.)
+                    .padding(if edge { theme.sp_4 } else { 0. })
                     .child(text(app::LOST).color(ink).wrap().shrink().min_w(0.))
                     .child(
                         button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false),
@@ -299,63 +291,45 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             base
         }
     };
-    let base = make_base();
     let screen = match &state.status {
-        Err(message) => base.child(text(*message).color(muted).wrap()),
+        Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
-            navigation::view(state, base)
+            navigation::view(state, make_base(false))
         }
-        Ok(session) if !session.user.is_empty() && state.you.open => you::view(state, base),
-        Ok(session) if !session.user.is_empty() => reader::view(
-            state,
-            base.on_key_preview(|s: &mut State, event, tx| {
-                let plain =
-                    !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
-                if s.conversation.open {
-                    if plain
-                        && matches!(event.key, rune::Key::Escape)
-                        && !s.conversation.preediting()
-                    {
-                        s.cancel_conversation(tx);
+        Ok(session) if !session.user.is_empty() && state.you.open => {
+            you::view(state, make_base(false))
+        }
+        Ok(session) if !session.user.is_empty() => {
+            // A conversation's page is its own from edge to edge; New conversation is padded.
+            let edge = state.reader.thread.is_some()
+                && (!state.conversation.open || state.conversation.asking());
+            reader::view(
+                state,
+                make_base(edge).on_key_preview(|s: &mut State, event, tx| {
+                    let plain =
+                        !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
+                    if s.conversation.open {
+                        if plain
+                            && matches!(event.key, rune::Key::Escape)
+                            && !s.conversation.preediting()
+                        {
+                            s.cancel_conversation(tx);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
+                        if s.find.active {
+                            tx.focus("find-query", false);
+                        } else {
+                            s.show_find(tx);
+                        }
                         return true;
                     }
-                    return false;
-                }
-                if s.reader.controls.open {
-                    if plain
-                        && matches!(event.key, rune::Key::Escape)
-                        && !s.reader.controls.preediting()
-                    {
-                        s.close_thread_controls(tx);
-                        return true;
-                    }
-                    return false;
-                }
-                if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
-                    if s.find.active {
-                        tx.focus("find-query", false);
-                    } else {
-                        s.show_find(tx);
-                    }
-                    return true;
-                }
-                if !s.find.active
-                    && !s.tasks.is_open()
-                    && s.reader.can_compose()
-                    && s.messages.is_open()
-                    && matches!(event.key, rune::Key::Escape)
-                    && !event.mods.cmd
-                    && !event.mods.ctrl
-                    && !event.mods.alt
-                    && !event.mods.shift
-                    && !s.messages.preediting()
-                {
-                    s.cancel_message_edit(tx);
-                    return true;
-                }
-                false
-            }),
-        ),
+                    false
+                }),
+            )
+        }
         Ok(_) => {
             let enabled = state.ready();
             let label = if state.pending {
@@ -364,7 +338,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 "Start workspace"
             };
             // app.css `.first` / `.first-card`: the page moves the window, the form does not.
-            base.window_drag().child(
+            make_base(false).window_drag().child(
                 col()
                     .w_full()
                     .gap(theme.sp_2)
@@ -399,7 +373,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let overlay = if state.conversation.asking() {
             conversation::view(
                 state,
-                make_base().on_key_preview(|s: &mut State, event, tx| {
+                make_base(false).on_key_preview(|s: &mut State, event, tx| {
                     let plain =
                         !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
                     if plain
@@ -413,7 +387,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 }),
             )
         } else {
-            find::view(state, make_base())
+            find::view(state, make_base(false))
         };
         col()
             .w_full()
@@ -498,10 +472,8 @@ fn initial(profile: PathBuf) -> State {
         find: Default::default(),
         conversation: Default::default(),
         reader: reader::Reader::default(),
-        tasks: Default::default(),
         you: Default::default(),
         composer: composer::Composer::default(),
-        messages: messages::Panel::default(),
         delivery: None,
         updates: None,
         live: None,

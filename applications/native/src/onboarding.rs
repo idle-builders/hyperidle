@@ -204,9 +204,7 @@ fn can_switch(s: &State) -> bool {
         && s.delivery.is_none()
         && !s.reader.in_huddle()
         && !s.composer.recording()
-        && !s.messages.is_saving()
-        && (s.status.is_err()
-            || (!s.composer.unsaved() && !s.messages.is_open() && !s.conversation.open))
+        && (s.status.is_err() || (!s.composer.unsaved() && !s.conversation.open))
 }
 
 pub fn header(s: &State, title: El) -> El {
