@@ -1027,6 +1027,7 @@ dependencies = [
  "hyperidle-login",
  "hyperidle-profile",
  "hyperidle-viewer",
+ "icu_collator",
  "native-tls",
  "percent-encoding",
  "rcgen",

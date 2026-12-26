@@ -31,6 +31,7 @@ mod seen;
 mod send;
 mod settings;
 mod sharing;
+mod sidebar_lists;
 mod task;
 mod task_api;
 mod teams;

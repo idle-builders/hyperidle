@@ -1,6 +1,7 @@
 //! The small marks of the old app, one function each: metadata text, chips, avatars, dots, the
 //! need icon and the work chip. [`sender_looks`] says how a thread shows each sender.
 
+use super::content::js_space;
 use super::controls::pressable;
 pub use super::icons::Need;
 use super::{icons, theme};
@@ -93,23 +94,34 @@ pub fn sender_looks<'a>(
     }
 }
 
-/// sidebar-lists.ts `initials`.
-fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    let letters: String = match words[..] {
-        [one] => one.to_owned(),
-        _ => words.iter().filter_map(|w| w.chars().next()).collect(),
-    };
-    letters.chars().take(2).collect::<String>().to_uppercase()
+/// sidebar-lists.ts `initials`: a first and last initial, or the first two letters of one word.
+pub fn initials(name: &str) -> String {
+    let mut words = name.split(js_space).filter(|word| !word.is_empty());
+    let first = words.next().unwrap_or("");
+    let mut others = words.peekable();
+    if others.peek().is_none() {
+        two_letters(first.encode_utf16())
+    } else {
+        two_letters(
+            std::iter::once(first)
+                .chain(others)
+                .filter_map(|word| word.encode_utf16().next()),
+        )
+    }
 }
 
 /// sidebar-lists.ts `programMark`.
-fn program_mark(program: &str) -> String {
+pub fn program_mark(program: &str) -> String {
     match program {
         "claude" => "CL".to_owned(),
         "codex" => "CX".to_owned(),
-        other => other.chars().take(2).collect::<String>().to_uppercase(),
+        other => two_letters(other.encode_utf16()),
     }
+}
+
+/// The old app cuts in UTF-16 units, so half an emoji reads as the replacement character.
+fn two_letters(units: impl Iterator<Item = u16>) -> String {
+    String::from_utf16_lossy(&units.take(2).collect::<Vec<_>>()).to_uppercase()
 }
 
 /// app.css `.meta`.

@@ -213,7 +213,7 @@ fn days_in_month(year: i64, month: u8) -> u8 {
     }
 }
 
-fn parse_iso_ms(raw: &str) -> Option<i64> {
+pub(crate) fn parse_iso_ms(raw: &str) -> Option<i64> {
     let bytes = raw.as_bytes();
     if bytes.len() < 20
         || bytes[4] != b'-'

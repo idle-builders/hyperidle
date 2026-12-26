@@ -122,17 +122,15 @@ fn changes(rows: &[&TaskSummary], from: usize, to: usize) -> Option<Vec<(String,
     if from == to || from >= rows.len() || to >= rows.len() {
         return Some(Vec::new());
     }
-    let mut next = rows.to_vec();
-    let moved = next.remove(from);
-    next.insert(to, moved);
-    let (mut prev, mut out) = (-1i64, Vec::new());
-    for (i, t) in next.iter().enumerate() {
-        prev = prev.checked_add(1)?.max(rows[i].order.position);
-        if prev != t.order.position {
-            out.push((t.id.clone(), prev));
-        }
-    }
-    Some(out)
+    let pairs: Vec<(&str, i64)> = rows
+        .iter()
+        .map(|t| (t.id.as_str(), t.order.position))
+        .collect();
+    let edits = crate::sidebar_lists::position_changes(&pairs, &rows[from].id, &rows[to].id);
+    edits
+        .iter()
+        .all(|(_, pos)| *pos <= i64::from(i32::MAX))
+        .then_some(edits)
 }
 
 struct Write(Vec<Value>);

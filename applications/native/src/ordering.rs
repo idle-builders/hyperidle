@@ -112,31 +112,14 @@ pub fn ordered(rows: &[Item], mine: bool, archived: bool) -> Vec<&Item> {
 }
 
 pub fn position_changes(pinned: &[&Item], from_id: &str, to_id: &str) -> Vec<(String, u32)> {
-    let from = pinned.iter().position(|r| r.id == from_id);
-    let to = pinned.iter().position(|r| r.id == to_id);
-    let (Some(from), Some(to)) = (from, to) else {
-        return Vec::new();
-    };
-    if from == to {
-        return Vec::new();
-    }
-    let mut moved = pinned.to_vec();
-    let item = moved.remove(from);
-    moved.insert(to, item);
-    let mut prev = -1_i64;
-    let mut targets = Vec::with_capacity(moved.len());
-    for (i, item) in moved.iter().enumerate() {
-        prev = (prev + 1).max(i64::from(pinned[i].position).max(0));
-        targets.push((*item, prev));
-    }
-    let overflow = prev > i64::from(i32::MAX);
-    targets
+    let rows: Vec<(&str, i64)> = pinned
+        .iter()
+        .map(|r| (r.id.as_str(), i64::from(r.position)))
+        .collect();
+    // A position past the column's range is sent as is and refused by `apply_positions`.
+    crate::sidebar_lists::position_changes(&rows, from_id, to_id)
         .into_iter()
-        .enumerate()
-        .filter_map(|(i, (item, next))| {
-            let pos = if overflow { i as u32 } else { next as u32 };
-            (i64::from(item.position) != i64::from(pos)).then(|| (item.id.clone(), pos))
-        })
+        .map(|(id, position)| (id, u32::try_from(position).unwrap_or(u32::MAX)))
         .collect()
 }
 
@@ -330,7 +313,7 @@ mod tests {
         let max = parse(json(r#"[{"id":"x","computedTitle":"X","position":2147483647,"pinned":true,"resolvedAt":null,"lastActiveAt":"2"},{"id":"y","computedTitle":"Y","position":2147483647,"pinned":true,"resolvedAt":null,"lastActiveAt":"1"}]"#).unwrap()).unwrap();
         assert_eq!(
             position_changes(&ordered(&max, true, false), "y", "x"),
-            vec![("y".into(), 0), ("x".into(), 1)]
+            vec![("x".into(), 2_147_483_648)]
         );
         for bad in [
             r#"[{"id":"a","computedTitle":"A","position":2.5,"pinned":true,"resolvedAt":null,"lastActiveAt":"1"}]"#,
@@ -370,6 +353,19 @@ mod tests {
             )
         };
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        assert_eq!(
+            apply_positions(
+                &client,
+                &Connection {
+                    workspace: "w".into(),
+                    boot: "b".into(),
+                    endpoint: crate::local::Endpoint::Local(1),
+                    key: "k".into(),
+                },
+                &[("x".into(), 2_147_483_648)],
+            ),
+            Err(Failure::Other)
+        );
         let (link, h) = serve(vec![
             (
                 "200 OK",
