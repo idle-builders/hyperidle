@@ -159,17 +159,14 @@ async fn message(
     let row=tx.query_opt("SELECT type,payload,deleted_at IS NOT NULL OR redacted_at IS NOT NULL,EXISTS(SELECT FROM users WHERE id=$3 AND kind='human') FROM messages WHERE id=$1 AND thread_id=$2 FOR UPDATE",&[&id,&thread,&actor]).await?
  .ok_or_else(||problem(json!({"code":"not_found","message":format!("Message {id} not found in this thread")})))?;
     let payload: Value = serde_json::from_str(row.try_get(1)?).unwrap_or(Value::Null);
-    if row.try_get::<_, bool>(2)? || payload["redacted"] == true {
-        return Err(problem(
-            json!({"code":"message_changed","message":"The message changed before this write."}),
-        ));
-    }
     let normalized;
     let decision = msg.get("proposal");
     let msg = if let Some(d) = decision {
         let anchor = &payload["anchor"];
         let spot = &anchor["spot"];
-        if msg.as_object().map(|o| o.len()) != Some(2)
+        if row.try_get::<_, bool>(2)?
+            || payload["redacted"] == true
+            || msg.as_object().map(|o| o.len()) != Some(2)
             || document.is_none()
             || anchor["part"].as_str() != document
             || !anchor["review"].is_null()

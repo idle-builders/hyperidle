@@ -1,7 +1,13 @@
 use serde_json::Value;
 use tokio_postgres::{Error, Transaction};
 
-pub async fn stage(tx: &Transaction<'_>, change: &Value) -> Result<Vec<(String, String)>, Error> {
+/// Tells people about a change. `woke` is whoever the change already told itself:
+/// they get no follow of the event on top.
+pub async fn stage(
+    tx: &Transaction<'_>,
+    change: &Value,
+    woke: Option<&str>,
+) -> Result<Vec<(String, String)>, Error> {
     let actor = change["actor"].as_str().unwrap();
     let id = change["objectId"].as_str().unwrap();
     let at = change["at"].as_str().unwrap();
@@ -50,7 +56,7 @@ pub async fn stage(tx: &Transaction<'_>, change: &Value) -> Result<Vec<(String, 
         "document"=>format!("EXISTS(SELECT FROM documents d WHERE d.id=$1 AND {visible})"),
         "thread"=>format!("EXISTS(SELECT FROM threads t WHERE t.id=$1 AND t.deleted_at IS NULL AND
            CASE WHEN t.host_kind='document' THEN EXISTS(SELECT FROM documents d WHERE d.id=t.host_id AND {visible})
-             ELSE t.host_kind IN ('team','factory') OR f.user_id=ANY($8) END)"),
+             ELSE t.host_kind IN ('team','factory') OR f.user_id=ANY($9) END)"),
         _=>return Ok(vec![])
     };
     // A personal reason wins over a broad or scoped subscription for the same change.
@@ -60,17 +66,18 @@ pub async fn stage(tx: &Transaction<'_>, change: &Value) -> Result<Vec<(String, 
       JOIN users u ON u.id=f.user_id AND u.kind='human'
       LEFT JOIN personal p ON p.person=f.user_id AND p.reason=f.event
       WHERE NOT f.paused AND f.created_at<$2 AND f.user_id<>$3
-      AND (p.person IS NOT NULL OR (f.event=$4 AND (f.object_id IS NULL OR
+      AND (p.person IS NOT NULL OR (f.event=$4 AND f.user_id IS DISTINCT FROM $8::text AND (f.object_id IS NULL OR
        (f.object_id=$1 AND EXISTS(SELECT FROM follows g WHERE g.user_id=f.user_id AND g.event='followed.changed' AND NOT g.paused)))))
       AND {reach}
-      ORDER BY f.user_id,p.person IS NULL,f.object_id IS NOT NULL,f.id
+      ORDER BY f.user_id,p.person IS NULL,f.created_at,f.id
     )
     INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,follow_id,created_at)
     SELECT gen_random_uuid()::text,user_id,'follow','change:'||$7,$1,$7,id,$2 FROM selected
     ON CONFLICT(user_id,key) DO NOTHING RETURNING user_id,id");
     let change_id = change["id"].as_str().unwrap();
-    let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-        vec![&id, &at, &actor, &event, &reasons, &people, &change_id];
+    let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+        &id, &at, &actor, &event, &reasons, &people, &change_id, &woke,
+    ];
     if object == "thread" {
         args.push(&members);
     }

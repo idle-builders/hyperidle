@@ -370,10 +370,7 @@ fn exchange(
                     Err(Outcome::ThreadDenied)
                 } else if codes.contains(&"not_found") {
                     Err(Outcome::NotFound)
-                } else if codes
-                    .iter()
-                    .any(|code| matches!(*code, "not_your_message" | "message_immutable"))
-                {
+                } else if codes.contains(&"not_your_message") {
                     Err(Outcome::Uneditable)
                 } else if codes.contains(&"text_too_long") {
                     Err(Outcome::Refused("Message is too long."))

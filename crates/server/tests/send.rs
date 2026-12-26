@@ -205,9 +205,8 @@ async fn exercise(url: &str, schema: &str) {
     let second = send(review).await;
     assert_eq!(second.0, 200, "{second:?}");
     let verdict = |r: &Value| json!({"threadId":"t","verdict":{"decision":"approve","resolvesMessageId":r["data"]["message"]["id"]}});
-    let historical = other(verdict(&first.1)).await;
-    assert_eq!(historical.0, 200, "{historical:?}");
-    assert!(historical.1["data"].get("verdictEffect").is_none());
+    let older = other(verdict(&first.1)).await;
+    assert_eq!(older.0, 200, "{older:?}");
     // A verdict on the older card leaves the task in review.
     assert_eq!(
         db.read()
@@ -277,22 +276,18 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let mut ws_tasks = ws_connect(addr, "secret", &["tasks", "task:task_run"]).await;
-        let mut ws_run = ws_connect(addr, "run-secret", &["user:run_owner"]).await;
-        let mut ws_bot = ws_connect(addr, "bot-secret", &["user:bot"]).await;
-
-        // 1. Editing a plain message with a review body (even carrying taskId) must return message_immutable, not message_changed.
+        // 1. A message may be edited into any kind, a plain one into a card too.
         let (st, hijack) = support::action(
             addr,
             "send_message",
             Some("secret"),
-            json!({"threadId":"thr","messageId":"plain_me","review":{"title":"Hijack","reasoning":[],"taskId":"task_run"}}),
+            json!({"threadId":"thr","messageId":"plain_me","review":{"title":"Now a card","reasoning":[]}}),
         )
         .await;
-        assert_eq!(st, 422, "{hijack}");
-        assert_eq!(hijack["problems"][0]["code"], "message_immutable");
+        assert_eq!(st, 200, "{hijack}");
+        assert_eq!(hijack["data"]["message"]["type"], "review");
 
-        // 2. Non-author editing a redacted message returns not_your_message, not message_changed.
+        // 2. Only its author may edit it, redacted or not.
         let (st, not_yours) = support::action(
             addr,
             "send_message",
@@ -302,6 +297,10 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         .await;
         assert_eq!(st, 422, "{not_yours}");
         assert_eq!(not_yours["problems"][0]["code"], "not_your_message");
+
+        let mut ws_tasks = ws_connect(addr, "secret", &["tasks", "task:task_run"]).await;
+        let mut ws_run = ws_connect(addr, "run-secret", &["user:run_owner"]).await;
+        let mut ws_bot = ws_connect(addr, "bot-secret", &["user:bot"]).await;
 
         // 3. Second review on task already in `review`: changes row omits unchanged `state` and records `updatedAt`.
         let (st, r1) = support::action(
@@ -368,7 +367,6 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{approved}");
-        assert!(approved["data"].get("verdictEffect").is_none());
         assert_eq!(
             db.read()
                 .await
@@ -441,67 +439,20 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         let bot_nudge = next_ws(&mut ws_bot).await;
         assert_eq!(bot_nudge["kind"], "inbox");
 
-        // 6. Task in review with unfinished dependency refuses review -> in_progress (reject & withdraw) with dependency_blocked and rolls back.
-        let (st, dep_rev) = support::action(
-            addr,
-            "send_message",
-            Some("bot-secret"),
-            json!({"threadId":"thr","review":{"title":"Blocked","reasoning":[],"taskId":"task_dep"}}),
-        )
-        .await;
-        assert_eq!(st, 200, "{dep_rev}");
-        let dep_rev_id = dep_rev["data"]["message"]["id"].as_str().unwrap();
-        let (st, rej) = support::action(
-            addr,
-            "send_message",
-            Some("secret"),
-            json!({"threadId":"thr","verdict":{"decision":"reject","resolvesMessageId":dep_rev_id,"note":"Fix it"}}),
-        )
-        .await;
-        assert_eq!(st, 422, "{rej}");
-        assert_eq!(rej["problems"][0]["code"], "dependency_blocked");
-        assert_eq!(rej["problems"][0]["path"], "state");
-        let (st, wd) = support::action(
-            addr,
-            "send_message",
-            Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
-        )
-        .await;
-        assert_eq!(st, 422, "{wd}");
-        assert_eq!(wd["problems"][0]["code"], "dependency_blocked");
-        // Verify full rollback: review still open & type='review', task still in review, no review_answered inbox row, no bot WS nudge.
-        let check = db
-            .read()
-            .await
-            .query_one(
-                "SELECT m.type='review' AND m.resolved_at IS NULL, t.state='review',
-                        NOT EXISTS(SELECT 1 FROM inbox WHERE object_id=$1)
-                 FROM messages m, tasks t WHERE m.id=$1 AND t.id='task_dep'",
-                &[&dep_rev_id],
+        // 6. A task that waits on a dependency cannot go back to work. The verdict
+        // and the withdrawal stay all the same, and only the task edit is refused.
+        let card = async || {
+            let (st, card) = support::action(
+                addr,
+                "send_message",
+                Some("bot-secret"),
+                json!({"threadId":"thr","review":{"title":"Blocked","reasoning":[],"taskId":"task_dep"}}),
             )
-            .await
-            .unwrap();
-        assert!(check.get::<_, bool>(0));
-        assert!(check.get::<_, bool>(1));
-        assert!(check.get::<_, bool>(2));
-        expect_no_ws(&mut ws_bot).await;
-
-        // Once dependency finishes, withdrawal succeeds and moves task to in_progress.
-        db.read()
-            .await
-            .execute("UPDATE tasks SET state='done' WHERE id='dep_open'", &[])
-            .await
-            .unwrap();
-        let (st, wd_ok) = support::action(
-            addr,
-            "send_message",
-            Some("bot-secret"),
-            json!({"threadId":"thr","messageId":dep_rev_id,"text":"Withdrawn"}),
-        )
-        .await;
-        assert_eq!(st, 200, "{wd_ok}");
-        let state_after: (String, Option<String>) = {
+            .await;
+            assert_eq!(st, 200, "{card}");
+            card["data"]["message"]["id"].as_str().unwrap().to_owned()
+        };
+        let task_dep = async || {
             let row = db
                 .read()
                 .await
@@ -511,9 +462,49 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
                 )
                 .await
                 .unwrap();
-            (row.get(0), row.get(1))
+            (row.get::<_, String>(0), row.get::<_, Option<String>>(1))
         };
-        assert_eq!(state_after, ("in_progress".into(), None));
+        let rejected = card().await;
+        let (st, rej) = support::action(
+            addr,
+            "send_message",
+            Some("secret"),
+            json!({"threadId":"thr","verdict":{"decision":"reject","resolvesMessageId":rejected,"note":"Fix it"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{rej}");
+        assert_eq!(task_dep().await, ("review".into(), Some(rejected.clone())));
+        // The task still waited on the card, so its asker was told it was answered.
+        assert_eq!(next_ws(&mut ws_bot).await["kind"], "inbox");
+
+        let withdrawn = card().await;
+        let (st, wd) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","messageId":withdrawn,"text":"Withdrawn"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{wd}");
+        assert_eq!(wd["data"]["message"]["type"], "plain");
+        assert_eq!(task_dep().await, ("review".into(), Some(withdrawn.clone())));
+
+        // Once the dependency finishes, a withdrawal moves the task.
+        db.read()
+            .await
+            .execute("UPDATE tasks SET state='done' WHERE id='dep_open'", &[])
+            .await
+            .unwrap();
+        let last = card().await;
+        let (st, wd_ok) = support::action(
+            addr,
+            "send_message",
+            Some("bot-secret"),
+            json!({"threadId":"thr","messageId":last,"text":"Withdrawn"}),
+        )
+        .await;
+        assert_eq!(st, 200, "{wd_ok}");
+        assert_eq!(task_dep().await, ("in_progress".into(), None));
 
         server.abort();
     });
@@ -596,7 +587,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         assert_eq!(st, 422, "{sys_anchor}");
         assert_eq!(sys_anchor["problems"][0]["code"], "anchor_needs_review");
 
-        // 3. system:propagation review on a done task succeeds as a no-op on task; human gets invalid_transition.
+        // 3. A card for a done task stays, whoever sends it; the task stays done.
         let (st, sys_rev) = support::action(
             addr,
             "send_message",
@@ -612,8 +603,16 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
             json!({"threadId":"dm","review":{"title":"Too late","reasoning":[],"taskId":"done_task"}}),
         )
         .await;
-        assert_eq!(st, 422, "{human_rev}");
-        assert_eq!(human_rev["problems"][0]["code"], "invalid_transition");
+        assert_eq!(st, 200, "{human_rev}");
+        assert_eq!(
+            db.read()
+                .await
+                .query_one("SELECT state FROM tasks WHERE id='done_task'", &[])
+                .await
+                .unwrap()
+                .get::<_, String>(0),
+            "done"
+        );
 
         // 4. X-HyperIdle-Run with empty threadId normalizes to null and falls back to soleHumanForAgent.
         let (st, fallback) = support::raw_path(

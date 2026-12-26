@@ -272,12 +272,6 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(st, 422);
     assert_eq!(bad_msg["problems"][0]["code"], "not_found");
-    assert_eq!(
-        call(json!({"id":id,"message":{"id":"redacted","resolved":true}}))
-            .await
-            .1["problems"][0]["code"],
-        "message_changed"
-    );
     assert_eq!(count().await, before_noops);
     expect_no_ws(&mut member).await;
     expect_no_ws(&mut global).await;
@@ -364,6 +358,13 @@ async fn exercise(url: &str, schema: &str) {
             .1["problems"][0]["code"],
         "change_settled"
     );
+
+    // A redacted message is resolved like any other.
+    let (st, redacted) = call(json!({"id":id,"message":{"id":"redacted","resolved":true}})).await;
+    assert_eq!(st, 200, "{redacted}");
+    assert!(redacted["data"]["messages"][1]["resolvedAt"].is_string());
+    let _ = next_ws(&mut member).await;
+    let _ = next_ws(&mut global).await;
 
     // Clear title to null => restores computedTitle fallback; repeated title:null is no-op; "" falls back.
     let (st, cleared) = call(json!({"id":id,"title":null})).await;
@@ -925,24 +926,12 @@ async fn exercise(url: &str, schema: &str) {
         (row.get::<_, String>(0), row.get::<_, i32>(1))
     };
     assert_eq!(read_doc().await, ("😀 old tail".into(), 7));
-    // Lost access, redaction and deletion refuse before either row changes.
-    for (block, restore, code) in [
-        (
-            "UPDATE documents SET scope_kind='user',scope_id='other' WHERE id='doc_shared'",
-            "UPDATE documents SET scope_kind='factory',scope_id=NULL WHERE id='doc_shared'",
-            "not_found",
-        ),
-        (
-            "UPDATE messages SET redacted_at='2026' WHERE id='apply'",
-            "UPDATE messages SET redacted_at=NULL WHERE id='apply'",
-            "message_changed",
-        ),
-        (
-            "UPDATE messages SET deleted_at='2026' WHERE id='apply'",
-            "UPDATE messages SET deleted_at=NULL WHERE id='apply'",
-            "message_changed",
-        ),
-    ] {
+    // Lost access refuses before either row changes.
+    for (block, restore, code) in [(
+        "UPDATE documents SET scope_kind='user',scope_id='other' WHERE id='doc_shared'",
+        "UPDATE documents SET scope_kind='factory',scope_id=NULL WHERE id='doc_shared'",
+        "not_found",
+    )] {
         db.read().await.batch_execute(block).await.unwrap();
         let (status, reply) = call(decide("apply", 7, "applied", 3)).await;
         assert_eq!((status, &reply["problems"][0]["code"]), (422, &json!(code)));

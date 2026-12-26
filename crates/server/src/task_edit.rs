@@ -33,15 +33,39 @@ pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
     Ok(())
 }
 
-/// What follows from a task finished outside `edit_task`, by an approved review.
-pub async fn completed(
+/// The edit a card, its withdrawal or a verdict makes to its task, as the system
+/// and as a step of its own. Returns the task when that moved it to done or stopped.
+pub async fn from_message(
+    tx: &Transaction<'_>,
+    actor: &str,
+    input: &Value,
+    now: &str,
+    events: &mut Vec<crate::changes::Event>,
+    nudges: &mut Vec<(String, String)>,
+) -> Result<Option<String>, Error> {
+    lock_graph(tx).await?;
+    let mut graph = Graph {
+        tx,
+        actor,
+        now,
+        events: vec![],
+        nudges: vec![],
+    };
+    let Some((id, finished)) = alone(tx, Box::pin(graph.edit(input, true))).await? else {
+        return Ok(None);
+    };
+    events.append(&mut graph.events);
+    nudges.append(&mut graph.nudges);
+    Ok(finished.then_some(id))
+}
+
+pub async fn finish_parents(
     tx: &Transaction<'_>,
     id: &str,
     now: &str,
     events: &mut Vec<crate::changes::Event>,
     nudges: &mut Vec<(String, String)>,
 ) -> Result<(), Error> {
-    lock_graph(tx).await?;
     let mut graph = Graph {
         tx,
         actor: SYSTEM,
@@ -49,10 +73,9 @@ pub async fn completed(
         events: vec![],
         nudges: vec![],
     };
-    graph.dependents(id, false).await?;
     graph.finish_parents(id).await?;
-    events.extend(graph.events);
-    nudges.extend(graph.nudges);
+    events.append(&mut graph.events);
+    nudges.append(&mut graph.nudges);
     Ok(())
 }
 

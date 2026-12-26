@@ -211,7 +211,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
         .batch_execute(
             "UPDATE follows SET paused=false WHERE id='f-other-scoped';
              INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VALUES
-               ('f-other-broad','other','task.changed',NULL,true,'2020','2020');",
+               ('f-other-broad','other','task.changed',NULL,true,'2020-01-02','2020-01-02');",
         )
         .await
         .unwrap();
@@ -254,13 +254,14 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-broad"));
     assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
 
-    // Unpause gate too -> BOTH broad and scoped match, producing a single deduplicated row + single WS frame.
+    // Unpause gate too -> BOTH match, one row and one WS frame, named after the earlier follow.
     clear_inbox(&h.db).await;
     h.db.read()
         .await
-        .execute(
-            "UPDATE follows SET paused=false WHERE id='f-other-gate'",
-            &[],
+        .batch_execute(
+            "UPDATE follows SET paused=false WHERE id='f-other-gate';
+             UPDATE follows SET paused=true WHERE id='f-other-scoped';
+             UPDATE follows SET paused=false WHERE id='f-other-scoped';",
         )
         .await
         .unwrap();
@@ -268,7 +269,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     assert_eq!(res.0, 200, "{res:?}");
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
-    assert_eq!(other_rows[0].2.as_deref(), Some("f-other-broad"));
+    assert_eq!(other_rows[0].2.as_deref(), Some("f-other-scoped"));
     assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
     expect_no_ws(&mut ws_other).await;
 
@@ -357,7 +358,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     h.db.read()
         .await
         .execute(
-            "UPDATE follows SET created_at='2020' WHERE user_id='me' AND object_id=$1",
+            "UPDATE follows SET created_at='2020-01-02' WHERE user_id='me' AND object_id=$1",
             &[&t1],
         )
         .await
@@ -1041,4 +1042,60 @@ async fn exercise_corrupt_participants(url: &str, schema: &str) {
         "corrupt participants must not trigger review.raised_for_me"
     );
     assert_eq!(next_ws(&mut ws).await["data"]["id"], rows[0].0);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn woke_asker_is_skipped_by_event_follows_while_other_followers_still_hear() {
+    support::migrated(async |url, schema| {
+        let h = boot(
+            url,
+            schema,
+            "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+               ('asker','Asker','human','member','active','2025',encode(sha256('asker-secret'),'hex')),
+               ('responder','Responder','human','member','active','2025',encode(sha256('resp-secret'),'hex')),
+               ('watcher','Watcher','human','member','active','2025',encode(sha256('watch-secret'),'hex'));
+             INSERT INTO teams(id,name,created_at,is_global) VALUES ('t','Team','2025',false);
+             INSERT INTO user_teams(user_id,team_id) VALUES ('asker','t'),('responder','t'),('watcher','t');
+             INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,pinned,position,last_active_at,created_at) VALUES
+               ('room','team','t','asker','[\"asker\",\"responder\",\"watcher\"]',false,0,'2025','2025');
+             INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VALUES
+               ('f-asker-msg','asker','thread.message',NULL,false,'2020-01-01','2020-01-01'),
+               ('f-asker-chg','asker','thread.changed',NULL,false,'2020-01-01','2020-01-01'),
+               ('f-watch-msg','watcher','thread.message',NULL,false,'2020-01-01','2020-01-01'),
+               ('f-watch-chg','watcher','thread.changed',NULL,false,'2020-01-01','2020-01-01');",
+        )
+        .await;
+        let mut ws_asker = ws_connect(h.addr, "asker-secret", &["user:asker"]).await;
+        let mut ws_watch = ws_connect(h.addr, "watch-secret", &["user:watcher"]).await;
+
+        let (st, q) = support::action(
+            h.addr,
+            "send_message",
+            Some("asker-secret"),
+            json!({"threadId":"room","questionnaire":{"title":"Pick","question":"Which?","options":["A","B"]}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{q}");
+        let q_id = q["data"]["message"]["id"].as_str().unwrap().to_owned();
+        let _ = next_ws(&mut ws_watch).await;
+        clear_inbox(&h.db).await;
+
+        // Answering resolves the question and the conversation: asker is skipped on both
+        // thread.message and thread.changed, while watcher receives both.
+        let (st, ans) = support::action(
+            h.addr,
+            "send_message",
+            Some("resp-secret"),
+            json!({"threadId":"room","answer":{"resolvesMessageId":q_id,"option":"A"}}),
+        )
+        .await;
+        assert_eq!(st, 200, "{ans}");
+        assert!(inbox_for(&h.db, "asker").await.is_empty());
+        expect_no_ws(&mut ws_asker).await;
+        let watched = inbox_for(&h.db, "watcher").await;
+        assert_eq!(watched.len(), 2, "{watched:?}");
+        let _ = next_ws(&mut ws_watch).await;
+        let _ = next_ws(&mut ws_watch).await;
+    });
 }

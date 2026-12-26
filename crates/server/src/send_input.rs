@@ -97,10 +97,10 @@ mod tests {
     use serde_json::json;
     #[test]
     fn only_send_fields_survive() {
-        let v=parse(json!({"threadId":"t","refs":[{"kind":"document","id":"a","identityId":"b"}],"change":{"from":"x","to":"y","settled":{"state":"invalid"}},"verdict":{"decision":"approve","resolvesMessageId":"r","verdictEffect":"current"}})).unwrap();
+        let v=parse(json!({"threadId":"t","refs":[{"kind":"document","id":"a","identityId":"b"}],"change":{"from":"x","to":"y","settled":{"state":"invalid"}},"verdict":{"decision":"approve","resolvesMessageId":"r","extra":"x"}})).unwrap();
         assert_eq!(v["refs"][0], json!({"kind":"document","id":"a"}));
         assert!(v["change"].get("settled").is_none());
-        assert!(v["verdict"].get("verdictEffect").is_none());
+        assert!(v["verdict"].get("extra").is_none());
         let errors=parse(json!({"clientKey":"?","review":{"title":"x","reasoning":[],"parts":[{"kind":"unknown"}]}})).unwrap_err();
         assert_eq!(errors[0]["minimum"], 8);
         assert_eq!(errors[1]["code"], "invalid_format");
@@ -171,7 +171,7 @@ mod tests {
     fn rejects_unknown_server_fields_and_malformed_nested_shapes_like_zod() {
         // Strict root rejects server/read-side fields; strict huddle rejects server payload fields.
         let root_err = parse(json!({
-            "id": "m1", "senderId": "u1", "verdictEffect": "current", "toolCalls": [],
+            "id": "m1", "senderId": "u1", "extra": "x", "toolCalls": [],
             "huddle": {"startedAt": "2025", "endedAt": null, "people": []}
         }))
         .unwrap_err();

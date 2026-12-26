@@ -34,7 +34,7 @@ pub async fn record_change(
         .as_str()
         .ok_or_else(|| unavailable("record_change: missing object id"))?
         .to_owned();
-    record_at(object, &id, tx, actor, now, kind, before, after).await
+    record_at(object, &id, tx, actor, now, kind, before, after, None).await
 }
 pub async fn record_at(
     object: &str,
@@ -45,6 +45,7 @@ pub async fn record_at(
     kind: &str,
     before: Option<Value>,
     after: Value,
+    woke: Option<&str>,
 ) -> Result<crate::changes::Event, Error> {
     let change: String = tx
         .query_one(
@@ -64,7 +65,7 @@ pub async fn record_at(
         .try_get(0)?;
     crate::events::enqueue(tx, &change).await?;
     let mut data = json!({"id":change,"object":object,"objectId":id,"kind":kind,"actor":actor,"before":before,"after":after,"at":now});
-    let notices = crate::notices::stage(tx, &data).await?;
+    let notices = crate::notices::stage(tx, &data, woke).await?;
     data["kind"] = json!(format!("{object}.{kind}"));
     let topics = task_topics(tx, object, id, kind, &data["after"]).await?;
     Ok(Event {

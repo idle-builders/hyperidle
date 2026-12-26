@@ -367,7 +367,6 @@ fn post(client: &Client, session: &Session, path: &str, body: &str) -> Result<Va
                 matches!(
                     *code,
                     "verdict_race"
-                        | "message_changed"
                         | "idempotency_conflict"
                         | "verdict_foreign_review"
                         | "verdict_not_review"

@@ -47,13 +47,6 @@ pub fn patch(
     }
 
     if let Some(resolved) = input.get("resolved") {
-        if kind != "plain" {
-            return Err(problem(
-                "message_immutable",
-                "Only a comment can be resolved or reopened.",
-                "message.resolved",
-            ));
-        }
         let resolved_at = if resolved == true {
             json!(now)
         } else {
@@ -215,52 +208,25 @@ mod tests {
     }
 
     #[test]
-    fn rejects_resolving_non_plain_messages_before_huddle() {
-        let immutable = Err(json!({
-            "code": "message_immutable",
-            "message": "Only a comment can be resolved or reopened.",
-            "path": "message.resolved"
-        }));
-        for kind in ["review", "questionnaire", "verdict", "answer", "huddle"] {
-            for resolved in [true, false] {
-                assert_eq!(
-                    patch(
-                        kind,
-                        &json!({}),
-                        &json!({"id":"m","resolved":resolved}),
-                        "a",
-                        true,
-                        NOW,
-                    ),
-                    immutable,
-                    "kind={kind} resolved={resolved}"
-                );
-            }
+    fn any_message_resolves_and_reopens() {
+        for kind in [
+            "plain",
+            "review",
+            "questionnaire",
+            "verdict",
+            "answer",
+            "huddle",
+        ] {
+            let input = json!({"id":"m","resolved":true});
+            assert_eq!(
+                patch(kind, &json!({}), &input, "a", false, NOW),
+                Ok((
+                    json!({"resolvedAt":NOW}),
+                    json!({"messageId":"m","resolvedAt":NOW})
+                )),
+                "{kind}"
+            );
         }
-        assert_eq!(
-            patch(
-                "huddle",
-                &json!({}),
-                &json!({"id":"m","resolved":true,"huddle":"join"}),
-                "a",
-                false,
-                NOW,
-            ),
-            immutable
-        );
-        assert_eq!(
-            patch(
-                "review",
-                &json!({}),
-                &json!({"id":"m","change":"applied","resolved":true}),
-                "a",
-                true,
-                NOW,
-            ),
-            Err(
-                json!({"code":"no_change","message":"That message proposes no change.","path":"message"})
-            )
-        );
         assert_eq!(
             patch(
                 "plain",

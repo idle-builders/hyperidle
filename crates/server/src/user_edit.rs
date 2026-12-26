@@ -171,7 +171,7 @@ impl Edit<'_> {
             "changed"
         };
         let event = crate::changes::record_at(
-            object, id, self.tx, self.actor, self.now, kind, before, after,
+            object, id, self.tx, self.actor, self.now, kind, before, after, None,
         )
         .await
         .map_err(|err| match err {

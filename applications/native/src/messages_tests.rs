@@ -415,11 +415,6 @@ fn save_distinguishes_ambiguous_outcomes_from_definitive_refusals_and_denial() {
             r#"{"ok":false,"problems":[{"code":"not_your_message","message":"no"}]}"#.into(),
             Outcome::Uneditable,
         ),
-        (
-            422,
-            r#"{"ok":false,"problems":[{"code":"message_immutable","message":"no"}]}"#.into(),
-            Outcome::Uneditable,
-        ),
         // Someone resolved it meanwhile: the edit is saved all the same.
         (
             200,

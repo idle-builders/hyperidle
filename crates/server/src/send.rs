@@ -14,12 +14,6 @@ pub struct Saved {
 fn fail(code: &str, message: impl AsRef<str>) -> Error {
     problem(json!({"code":code,"message":message.as_ref()}))
 }
-fn changed() -> Error {
-    fail(
-        "message_changed",
-        "The message changed since you read it. Open the thread again and retry.",
-    )
-}
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str().filter(|v| !v.is_empty())
 }
@@ -62,22 +56,22 @@ async fn destination(
     }
 }
 
+/// Whether a repeat under the same key is the message already saved. Unlike the
+/// old server, what that one added itself (mentions, a huddle) does not count.
 fn same_body(kind: &str, mut stored: Value, candidate: &Value) -> bool {
-    let Some(obj) = stored.as_object_mut() else {
-        return false;
-    };
-    if obj.get("redacted") == Some(&Value::Bool(true)) {
-        return false;
+    if kind == "huddle" {
+        return crate::adjust_message::parse_huddle(&stored).is_some();
     }
-    if kind == "plain" {
-        obj.remove("huddle");
-        if candidate.get("refs").is_none()
-            && obj
-                .get("refs")
-                .and_then(Value::as_array)
-                .is_some_and(|refs| refs.iter().all(|r| r["kind"] == "mention"))
-        {
-            obj.remove("refs");
+    if kind == "plain"
+        && let Some(saved) = stored.as_object_mut()
+    {
+        saved.remove("huddle");
+        let given = candidate["refs"].as_array();
+        if let Some(refs) = saved.get_mut("refs").and_then(Value::as_array_mut) {
+            refs.retain(|r| r["kind"] != "mention" || given.is_some_and(|g| g.contains(r)));
+            if refs.is_empty() && given.is_none() {
+                saved.remove("refs");
+            }
         }
     }
     stored == *candidate
@@ -128,13 +122,17 @@ async fn links(
     let anchor = &input["anchor"];
     let anchor_review = text(anchor, "review");
     if let Some(id) = anchor_review.or_else(|| text(&input["review"], "previousReviewId")) {
-        let row=tx.query_opt("SELECT payload FROM messages WHERE id=$1 AND thread_id=$2 AND type='review' AND redacted_at IS NULL AND deleted_at IS NULL",&[&id,&thread]).await?;
+        let row = tx
+            .query_opt(
+                "SELECT payload FROM messages WHERE id=$1 AND thread_id=$2 AND type='review'",
+                &[&id, &thread],
+            )
+            .await?;
         let review = row
             .as_ref()
             .map(|r| r.try_get::<_, &str>(0))
             .transpose()?
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .filter(|p| p["redacted"] != true)
             .and_then(|p| crate::input::parse_fields(crate::review_fields::REVIEW, p).ok());
         let Some(review) = review else {
             return Err(problem(if anchor_review.is_some() {
@@ -282,7 +280,7 @@ impl Conversation<'_> {
         let mut resumes = false;
         let recipients=tx.query("SELECT u.id FROM users u WHERE kind='ai' AND role <> 'system' AND status IN ('active','idle')
     AND (u.id=$3 OR (u.id=ANY($2) AND u.id<>$1 AND (u.id=ANY($4) OR $5 OR
-       (SELECT CASE WHEN redacted_at IS NULL AND pg_input_is_valid(payload,'jsonb')
+       (SELECT CASE WHEN pg_input_is_valid(payload,'jsonb')
          THEN payload::jsonb->'refs' @> jsonb_build_array(jsonb_build_object('kind','mention','identityId',$1::text)) ELSE false END
         FROM messages WHERE thread_id=$6 AND sender_id=u.id AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1))))
     ORDER BY (u.id=$3) DESC,u.id FOR SHARE",&[&self.actor,&self.members,&reply.map(|(id,_)|id),&mentioned,&(self.members.len()==2 && self.members.iter().any(|id|id==self.actor)),&self.id]).await?;
@@ -306,155 +304,46 @@ impl Conversation<'_> {
     }
 }
 
-struct ReviewTask {
-    id: String,
-    state: String,
-    current: Option<String>,
-    raw_review: Option<String>,
-    raw_done_when: Option<String>,
-    criteria: Value,
-    owner: Option<String>,
-    dependencies: Option<String>,
-    updated_at: String,
+/// What the task's finish lines are, when it waits on this card.
+async fn waiting(
+    tx: &Transaction<'_>,
+    task: &str,
+    card: &str,
+) -> Result<Option<Option<String>>, Error> {
+    Ok(tx
+        .query_opt(
+            "SELECT done_when FROM tasks WHERE id=$1 AND state='review' AND review_message_id=$2",
+            &[&task, &card],
+        )
+        .await?
+        .map(|r| r.try_get(0))
+        .transpose()?)
 }
-impl ReviewTask {
-    async fn lock(tx: &Transaction<'_>, id: &str) -> Result<Option<Self>, Error> {
-        let Some(r) = tx
-            .query_opt(
-                "SELECT state,review_message_id,done_when,owner_agent_id,dependencies,updated_at FROM tasks WHERE id=$1 FOR UPDATE",
-                &[&id],
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let state: String = r.try_get(0)?;
-        let raw_review: Option<String> = r.try_get(1)?;
-        let raw_done_when: Option<String> = r.try_get(2)?;
-        Ok(Some(Self {
-            id: id.into(),
-            current: (state == "review").then(|| raw_review.clone()).flatten(),
-            raw_review,
-            criteria: crate::task_rows::criteria(&json!(raw_done_when)),
-            raw_done_when,
-            state,
-            owner: r.try_get(3)?,
-            dependencies: r.try_get(4)?,
-            updated_at: r.try_get(5)?,
-        }))
+
+/// The edit a verdict makes to the task that waits on the card. Approving ticks
+/// the review lines; with no agent coming back and nothing open, the task is done.
+fn verdict_edit(task: &str, done_when: Option<String>, decision: &Value, resumes: bool) -> Value {
+    if decision != "approve" {
+        return json!({"id":task,"state":"in_progress"});
     }
-    async fn apply(
-        mut self,
-        tx: &Transaction<'_>,
-        actor: &str,
-        now: &str,
-        review: &str,
-        action: &str,
-        resumes: bool,
-        events: &mut Vec<crate::changes::Event>,
-        nudges: &mut Vec<(String, String)>,
-    ) -> Result<(), Error> {
-        if action != "submit" && self.current.as_deref() != Some(review) {
-            return Ok(());
+    let mut lines = crate::task_rows::criteria(&json!(done_when));
+    let mut met = true;
+    for line in lines.as_array_mut().into_iter().flatten() {
+        if line["by"] == "review" && line["state"] == "open" {
+            line["state"] = json!("met");
         }
-        let mut new_done_when = None;
-        let next_review = (action == "submit").then_some(review);
-        let state = match action {
-            "submit" => {
-                if self.state == "done" && actor == "system:propagation" {
-                    return Ok(());
-                }
-                if matches!(self.state.as_str(), "done" | "killed") {
-                    return Err(problem(
-                        json!({"code":"invalid_transition","message":format!("A task cannot move from \"{}\" to \"review\".",self.state),"path":"state"}),
-                    ));
-                }
-                "review"
-            }
-            "approve" => {
-                let old = self.criteria.clone();
-                let lines = self.criteria.as_array_mut().ok_or_else(|| {
-                    crate::changes::unavailable("stored task done_when is not an array")
-                })?;
-                for line in lines.iter_mut() {
-                    if line["by"] == "review" && line["state"] == "open" {
-                        line["state"] = json!("met")
-                    }
-                }
-                let done = lines.iter().all(|line| line["state"] == "met");
-                if old != self.criteria {
-                    new_done_when = Some(self.criteria.to_string());
-                }
-                if done && !resumes {
-                    "done"
-                } else {
-                    "in_progress"
-                }
-            }
-            _ => "in_progress",
-        };
-        if state == "in_progress" && self.state != "in_progress" {
-            let deps = hyperidle_domain::dependencies::parse_task_dependencies(
-                self.dependencies.as_deref(),
-            )
-            .unwrap_or_default();
-            if !deps.is_empty()
-                && tx
-                    .query_one(
-                        "SELECT EXISTS(SELECT 1 FROM unnest($1::text[]) AS dep(id) LEFT JOIN tasks t ON t.id=dep.id WHERE t.state IS DISTINCT FROM 'done')",
-                        &[&deps],
-                    )
-                    .await?
-                    .try_get::<_, bool>(0)?
-            {
-                return Err(problem(
-                    json!({"code":"dependency_blocked","message":"This task is waiting on a dependency that has not finished.","path":"state"}),
-                ));
-            }
-        }
-        if state == "done" && self.state != "done"
-            && let Some(owner) = self.owner.as_deref()
-            && tx
-                .query_opt(
-                    "UPDATE users SET status='retired' WHERE id=$1 AND run RETURNING kind='ai'",
-                    &[&owner],
-                )
-                .await?
-                .is_some_and(|r| r.try_get::<_, bool>(0).unwrap_or(false))
-            && let Some(row) = tx
-                .query_opt(
-                    "INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at) VALUES(gen_random_uuid()::text,$1,'task_stop',$2,$3,NULL,$4) ON CONFLICT(user_id,key) DO NOTHING RETURNING id",
-                    &[&owner, &format!("task-stop:{}:{now}", self.id), &self.id, &now],
-                )
-                .await?
-        {
-            nudges.push((owner.to_owned(), row.try_get(0)?));
-        }
-        let mut before = json!({"id":self.id});
-        let mut after = json!({"id":self.id});
-        if self.state != state {
-            before["state"] = json!(self.state);
-            after["state"] = json!(state);
-        }
-        if self.raw_review.as_deref() != next_review {
-            before["reviewMessageId"] = json!(self.raw_review);
-            after["reviewMessageId"] = json!(next_review);
-        }
-        if let Some(ref updated) = new_done_when {
-            before["doneWhen"] = json!(self.raw_done_when);
-            after["doneWhen"] = json!(updated);
-        }
-        if self.updated_at != now {
-            before["updatedAt"] = json!(self.updated_at);
-            after["updatedAt"] = json!(now);
-        }
-        tx.execute("UPDATE tasks SET state=$2,review_message_id=$3,done_when=COALESCE($4,done_when),updated_at=$5 WHERE id=$1",&[&self.id,&state,&next_review,&new_done_when,&now]).await?;
-        events.push(record_change("task", tx, actor, now, "changed", Some(before), after).await?);
-        if state == "done" && self.state != "done" {
-            crate::task_edit::completed(tx, &self.id, now, events, nudges).await?;
-        }
-        Ok(())
+        met &= line["state"] == "met";
     }
+    let state = if met && !resumes {
+        "done"
+    } else {
+        "in_progress"
+    };
+    json!({"id":task,"doneWhen":lines,"state":state})
+}
+
+fn task_of(payload: &Value) -> Option<String> {
+    payload["taskId"].as_str().map(str::to_owned)
 }
 
 pub async fn write(
@@ -480,55 +369,27 @@ pub async fn write(
     }
     let (kind, mut payload) = send_rules::body(input);
     let edit = text(input, "messageId");
-    let reply = text(&payload, "resolvesMessageId").map(str::to_owned);
+    let reply = payload["resolvesMessageId"].as_str().map(str::to_owned);
     let caller_task = caller.and_then(|r| text(r, "taskId"));
-    let mut task_id = None;
     if kind == "review" {
         let review_task = caller_task
-            .or_else(|| text(&payload, "taskId"))
-            .filter(|s| !s.trim().is_empty())
+            .or_else(|| payload["taskId"].as_str())
             .map(str::to_owned);
-        if let Some(id) = &review_task {
+        if let Some(id) = review_task {
             payload["taskId"] = json!(id)
         } else if caller.is_some() {
             return Err(fail(
                 "review_requires_task",
-                "A review belongs to a task. Create the task first (edit_task), do the work on it, then send the review with its taskId.",
+                "A review belongs to a task. Create the task first (create_task), do the work on it, then send the review with its taskId.",
             ));
         }
         reviewer(tx, &payload).await?;
-        if edit.is_none() {
-            task_id = review_task;
-        }
     }
-    // Lock the task first, then verify the message still links to it under the thread lock.
-    let prior_id = edit
-        .filter(|_| kind == "plain")
-        .or_else(|| reply.as_deref().filter(|_| kind == "verdict"));
-    if let Some(id) = prior_id {
-        if let Some(r) = tx
-            .query_opt(
-                "SELECT payload FROM messages WHERE id=$1 AND type='review'",
-                &[&id],
-            )
-            .await?
-        {
-            task_id = serde_json::from_str::<Value>(r.try_get(0)?)
-                .ok()
-                .and_then(|p| {
-                    text(&p, "taskId")
-                        .filter(|s| !s.trim().is_empty())
-                        .map(str::to_owned)
-                });
-        }
+    // A card, edit or verdict may move a task, and the task graph is locked before the thread.
+    if payload["taskId"].is_string() || edit.is_some() || kind == "verdict" {
+        crate::task_edit::lock_graph(tx).await?;
     }
-    let task = match &task_id {
-        Some(id) => {
-            crate::task_edit::lock_graph(tx).await?;
-            ReviewTask::lock(tx, id).await?
-        }
-        None => None,
-    };
+    let existed = matches!(target, Target::Existing(_));
     let mut changes = vec![];
     let thread = destination(tx, target, actor, now, &mut changes).await?;
     let missing = || fail("not_found", format!("Thread {thread} not found"));
@@ -554,105 +415,115 @@ pub async fn write(
     }
     let previous: Option<&str> = row.try_get(4)?;
     if let (None, Some(key)) = (edit, text(input, "clientKey")) {
-        if let Some(r)=tx.query_opt("SELECT id,type,payload,deleted_at,redacted_at FROM messages WHERE thread_id=$1 AND sender_id=$2 AND client_key=$3",&[&thread,&actor,&key]).await?{
-   if r.try_get::<_,&str>(1)?!=kind || r.try_get::<_,Option<&str>>(3)?.is_some() || r.try_get::<_,Option<&str>>(4)?.is_some() || !same_body(kind,serde_json::from_str(r.try_get(2)?).unwrap_or_default(),&payload){
-    return Err(fail("idempotency_conflict","clientKey already used with a different payload"))
-   }
-   return Ok(Saved{data:output(tx,actor,&thread,r.try_get(0)?).await?,changes:vec![],nudges:vec![]})
-  }
-    }
-    if let (Some(item), Some(id)) = (input["review"]["producedItemId"].as_str(), caller_task) {
-        if tx.query_opt("SELECT id FROM documents WHERE id=$1 AND parent_kind='task' AND parent_id=$2 FOR SHARE",&[&item,&id]).await?.is_none(){return Err(fail("produced_item_not_owned","The produced item is not parented to this task."))}
-    }
-    links(tx, actor, &thread, input, host, host_id).await?;
-    let mut before = None;
-    let mut asker = None;
-    let mut historical = false;
-    if let Some(id) = edit.or(reply.as_deref()) {
-        let target=tx.query_opt("SELECT type,payload,sender_id,resolved_at,deleted_at,redacted_at,thread_id FROM messages WHERE id=$1 FOR UPDATE",&[&id]).await?;
-        let missing_message = || {
-            fail(
-                "not_found",
-                format!("Message {id} not found in this thread"),
-            )
-        };
-        let r = target.ok_or_else(|| {
-            if edit.is_some() {
-                missing_message()
-            } else {
-                fail(
-                    "not_found",
-                    "The message this reply resolves was not found.",
-                )
+        if let Some(r)=tx.query_opt("SELECT id,type,payload FROM messages WHERE thread_id=$1 AND sender_id=$2 AND client_key=$3",&[&thread,&actor,&key]).await?{
+            if r.try_get::<_,&str>(1)?!=kind || !same_body(kind,serde_json::from_str(r.try_get(2)?).unwrap_or_default(),&payload){
+                return Err(fail("idempotency_conflict","clientKey already used with a different payload"))
             }
-        })?;
-        let old_kind: &str = r.try_get(0)?;
-        let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
-            crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
-        })?;
-        let author: &str = r.try_get(2)?;
-        if r.try_get::<_, &str>(6)? != thread {
-            return Err(if edit.is_some() {
-                missing_message()
-            } else {
-                fail(
-                    "verdict_foreign_review",
-                    "That message lives in a different thread.",
-                )
-            });
+            return Ok(Saved{data:output(tx,actor,&thread,r.try_get(0)?).await?,changes:vec![],nudges:vec![]})
         }
-        if edit.is_some() && author != actor {
+    }
+    // What the edited message was. Any message may become any other.
+    let mut before = None;
+    let mut was_review = false;
+    let mut was_resolved = false;
+    let mut withdrawn = None;
+    if let Some(id) = edit {
+        let r = tx
+            .query_opt(
+                "SELECT type,payload,sender_id,resolved_at FROM messages WHERE id=$1 AND thread_id=$2 FOR UPDATE",
+                &[&id, &thread],
+            )
+            .await?
+            .ok_or_else(|| fail("not_found", format!("Message {id} not found in this thread")))?;
+        if r.try_get::<_, &str>(2)? != actor {
             return Err(fail(
                 "not_your_message",
                 "Only the author can edit a message.",
             ));
         }
-        // An author may still edit a deleted or redacted message; a reply may not resolve one.
-        if edit.is_none()
-            && (r.try_get::<_, Option<&str>>(4)?.is_some()
-                || r.try_get::<_, Option<&str>>(5)?.is_some()
-                || old["redacted"] == true)
-        {
-            return Err(changed());
+        let old_kind: &str = r.try_get(0)?;
+        let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
+            crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
+        })?;
+        was_review = old_kind == "review";
+        was_resolved = r.try_get::<_, Option<&str>>(3)?.is_some();
+        if was_review && let Some(task) = task_of(&old) {
+            // An edited card keeps the task it was filed for.
+            if kind != "review" {
+                withdrawn = Some(task);
+            } else if payload["taskId"].is_null() {
+                payload["taskId"] = json!(task);
+            }
         }
-        if prior_id.is_some()
-            && task_id.as_deref()
-                != (old_kind == "review")
-                    .then(|| text(&old, "taskId").filter(|s| !s.trim().is_empty()))
-                    .flatten()
-        {
-            return Err(changed());
+        before = Some(json!({"messageId":id,"type":old_kind,"payload":old}));
+    }
+    if let (Some(item), Some(id)) = (input["review"]["producedItemId"].as_str(), caller_task) {
+        if tx.query_opt("SELECT id FROM documents WHERE id=$1 AND parent_kind='task' AND parent_id=$2 FOR SHARE",&[&item,&id]).await?.is_none(){return Err(fail("produced_item_not_owned","The produced item is not parented to this task."))}
+    }
+    links(tx, actor, &thread, input, host, host_id).await?;
+    // The old server checks a huddle only in a conversation that was there already.
+    if kind == "huddle" && existed {
+        if !human {
+            return Err(fail("huddle_not_human", "Only a human may start a huddle."));
         }
-        if edit.is_some() {
-            if kind != "plain"
-                || !(old_kind == "plain"
-                    || (old_kind == "review" && r.try_get::<_, Option<&str>>(3)?.is_none()))
-            {
+        if tx
+            .query_opt(
+                "SELECT id FROM users WHERE id=ANY($1) AND id<>$2 AND kind='human' LIMIT 1",
+                &[&original, &actor],
+            )
+            .await?
+            .is_none()
+        {
+            return Err(fail(
+                "huddle_no_other_human",
+                "A huddle requires at least one other human member.",
+            ));
+        }
+    }
+    let mut asker = None;
+    let mut card_task = None;
+    if let Some(id) = &reply {
+        let r = tx
+            .query_opt(
+                "SELECT type,payload,sender_id,thread_id FROM messages WHERE id=$1 FOR UPDATE",
+                &[id],
+            )
+            .await?
+            .ok_or_else(|| {
+                fail(
+                    "not_found",
+                    "The message this reply resolves was not found.",
+                )
+            })?;
+        let old_kind: &str = r.try_get(0)?;
+        let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
+            crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
+        })?;
+        let author: &str = r.try_get(2)?;
+        if kind == "verdict" {
+            if !human {
                 return Err(fail(
-                    "message_immutable",
-                    "This submitted message cannot be edited.",
+                    "verdict_not_human",
+                    "Only a human may give a verdict.",
                 ));
             }
-            before = Some(json!({"messageId":id,"type":old_kind,"payload":old}));
-        } else {
-            if kind == "verdict" {
-                if !human {
-                    return Err(fail(
-                        "verdict_not_human",
-                        "Only a human may give a verdict.",
-                    ));
-                }
-                if author == actor {
-                    return Err(fail("verdict_self", "You cannot verdict your own review."));
-                }
-                historical = task_id.is_some()
-                    && task.as_ref().and_then(|t| t.current.as_deref()) != Some(id);
+            if author == actor {
+                return Err(fail("verdict_self", "You cannot verdict your own review."));
             }
-            let issues = send_rules::resolves(input, old_kind, &old);
-            if !issues.is_empty() {
-                return Err(Error::Problems(issues));
-            }
-            asker = Some(author.to_owned());
+        }
+        if r.try_get::<_, &str>(3)? != thread {
+            return Err(fail(
+                "verdict_foreign_review",
+                "That message lives in a different thread.",
+            ));
+        }
+        let issues = send_rules::resolves(input, old_kind, &old);
+        if !issues.is_empty() {
+            return Err(Error::Problems(issues));
+        }
+        asker = Some(author.to_owned());
+        if kind == "verdict" {
+            card_task = task_of(&old);
         }
     }
     let mut c = Conversation {
@@ -668,25 +539,10 @@ pub async fn write(
     }
     let mut mentioned = vec![];
     if kind == "huddle" || (kind == "plain" && payload["format"] != "html") {
-        let live=tx.query_opt("SELECT id FROM messages WHERE thread_id=$1 AND type='huddle' AND deleted_at IS NULL AND redacted_at IS NULL AND CASE WHEN pg_input_is_valid(payload,'jsonb') THEN (payload::jsonb->'endedAt'='null'::jsonb AND payload::jsonb->'redacted' IS DISTINCT FROM 'true'::jsonb) ELSE false END LIMIT 1",&[&thread]).await?;
+        // A huddle whose words were redacted has no end, and counts as live.
+        let live=tx.query_opt("SELECT id FROM messages WHERE thread_id=$1 AND type='huddle' AND CASE WHEN pg_input_is_valid(payload,'jsonb') THEN coalesce(payload::jsonb->'endedAt','null'::jsonb)='null'::jsonb ELSE false END LIMIT 1",&[&thread]).await?;
         if kind == "huddle" {
-            if !human {
-                return Err(fail("huddle_not_human", "Only a human may start a huddle."));
-            }
-            if tx
-                .query_opt(
-                    "SELECT id FROM users WHERE id=ANY($1) AND id<>$2 AND kind='human' LIMIT 1",
-                    &[&original, &actor],
-                )
-                .await?
-                .is_none()
-            {
-                return Err(fail(
-                    "huddle_no_other_human",
-                    "A huddle requires at least one other human member.",
-                ));
-            }
-            if live.is_some() {
+            if existed && live.is_some() {
                 return Err(fail(
                     "huddle_already_live",
                     "A huddle is already active in this thread. Join it instead.",
@@ -722,10 +578,7 @@ pub async fn write(
         {
             return Err(fail("verdict_race", "This review was already resolved."));
         }
-        if historical {
-            resolved = previous
-        } else if payload["decision"] != "reject"
-            && !crate::conversations::has_active(tx, &thread).await?
+        if payload["decision"] != "reject" && !crate::conversations::has_active(tx, &thread).await?
         {
             resolved = Some(now)
         }
@@ -735,11 +588,19 @@ pub async fn write(
         after["members"] = json!(c.members)
     }
     tx.execute("UPDATE threads SET last_active_at=$2,resolved_at=$3,participants=COALESCE($4,participants) WHERE id=$1",&[&thread,&now,&resolved,&after.get("members").map(Value::to_string)]).await?;
-    let change =
-        crate::changes::record_at("thread", &thread, tx, actor, now, "message", before, after)
-            .await?;
+    // Whoever asked hears of the answer itself, not again from a follow.
+    let woke = asker.as_deref();
+    let change = crate::changes::record_at(
+        "thread", &thread, tx, actor, now, "message", before, after, woke,
+    )
+    .await?;
+    // Asked for a task that no longer waits on this card, the asker has nothing to resume.
+    let stale = match (&card_task, &reply) {
+        (Some(task), Some(card)) => waiting(tx, task, card).await?.is_none(),
+        _ => false,
+    };
     let mut nudges = vec![];
-    let resumes = if !historical && kind != "huddle" {
+    let resumes = if kind != "huddle" {
         c.deliver(
             tx,
             id,
@@ -747,7 +608,7 @@ pub async fn write(
                 .as_str()
                 .ok_or_else(|| crate::changes::unavailable("message change missing id"))?,
             &mentioned,
-            asker.as_deref().zip(reply.as_deref()),
+            woke.zip(reply.as_deref()).filter(|_| !stale),
             &mut nudges,
         )
         .await?
@@ -757,42 +618,58 @@ pub async fn write(
     changes.push(change);
     if resolved != previous {
         changes.push(
-            record_change(
+            crate::changes::record_at(
                 "thread",
+                &thread,
                 tx,
                 actor,
                 now,
                 "changed",
                 Some(json!({"id":thread,"resolvedAt":previous})),
                 json!({"id":thread,"resolvedAt":resolved,"lastActiveAt":now}),
+                woke,
             )
             .await?,
         );
     }
-    if let Some(task) = task {
-        let action = if kind == "review" {
-            "submit"
-        } else {
-            payload["decision"].as_str().unwrap_or("withdraw")
-        };
-        task.apply(
-            tx,
-            actor,
-            now,
-            reply.as_deref().unwrap_or(id),
-            action,
-            resumes,
-            &mut changes,
-            &mut nudges,
-        )
-        .await?;
-    } else if kind == "review"
-        && let Some(task) = task_id
+    // The message stands; each step with its task is an edit that may be refused.
+    let mut finished = vec![];
+    if kind == "review"
+        && !was_review
+        && !was_resolved
+        && let Some(task) = task_of(&payload)
     {
-        return Err(fail("not_found", format!("Task {task} not found")));
+        let edit = json!({"id":task,"state":"review","reviewMessageId":id});
+        finished.extend(
+            crate::task_edit::from_message(tx, actor, &edit, now, &mut changes, &mut nudges)
+                .await?,
+        );
+    }
+    if let Some(task) = &withdrawn
+        && waiting(tx, task, id).await?.is_some()
+    {
+        let edit = json!({"id":task,"state":"in_progress"});
+        finished.extend(
+            crate::task_edit::from_message(tx, actor, &edit, now, &mut changes, &mut nudges)
+                .await?,
+        );
+    }
+    if let (Some(task), Some(card)) = (&card_task, &reply)
+        && let Some(done_when) = waiting(tx, task, card).await?
+    {
+        let edit = verdict_edit(task, done_when, &payload["decision"], resumes);
+        finished.extend(
+            crate::task_edit::from_message(tx, actor, &edit, now, &mut changes, &mut nudges)
+                .await?,
+        );
+    }
+    // The answer shows the message and its task's step; parents finish after it.
+    let data = output(tx, actor, &thread, id).await?;
+    for task in finished {
+        crate::task_edit::finish_parents(tx, &task, now, &mut changes, &mut nudges).await?;
     }
     Ok(Saved {
-        data: output(tx, actor, &thread, id).await?,
+        data,
         changes,
         nudges,
     })

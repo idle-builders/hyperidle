@@ -636,10 +636,10 @@ mod tests {
                 (kind, json!({"note":"hi"}))
             );
         }
-        // messageBodyOf projects verdict to {decision, resolvesMessageId, note?}, stripping extras like verdictEffect.
+        // messageBodyOf projects verdict to {decision, resolvesMessageId, note?}, stripping extras.
         assert_eq!(
             body(
-                &json!({"verdict": {"decision": "approve", "resolvesMessageId": "r1", "verdictEffect": "current"}})
+                &json!({"verdict": {"decision": "approve", "resolvesMessageId": "r1", "extra": "x"}})
             ),
             (
                 "verdict",
