@@ -108,6 +108,100 @@ fn paints(host: &NSView) {
     }
 }
 
+/// The still picture of a page: its top, at two pixels a point, painted as the page draws it.
+#[cfg(target_os = "macos")]
+fn pictures_still() {
+    let page = "<body style='margin:0'><div style='height:40px;background:rgb(0,128,0)'></div>\
+        <div style='height:900px;background:rgb(200,0,0)'></div>";
+    let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    for _ in 0..3 {
+        let got = got.clone();
+        super::still(page.into(), (300., 600.), 100., move |picture| {
+            got.borrow_mut().push(picture)
+        });
+    }
+    wait("no pictures", || got.borrow().len() == 3);
+    for picture in got.take() {
+        let picture = picture.expect("a picture");
+        assert_eq!((picture.width, picture.height), (600, 200));
+        let at = |x: usize, y: usize| &picture.rgba[(y * 600 + x) * 4..][..4];
+        assert!(
+            at(10, 20)[1] > 100 && at(10, 20)[0] < 40,
+            "{:?}",
+            at(10, 20)
+        );
+        assert!(
+            at(10, 150)[0] > 150 && at(10, 150)[1] < 40,
+            "{:?}",
+            at(10, 150)
+        );
+    }
+    // A page that never finishes gives way to the next one.
+    let hung = "<script>while(true){}</script>";
+    let after = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    for html in [hung, page] {
+        let after = after.clone();
+        super::still(html.into(), (300., 600.), 100., move |picture| {
+            after.borrow_mut().push(picture)
+        });
+    }
+    wait("hung page blocked later still", || {
+        after.borrow().len() == 2
+    });
+    let results = after.take();
+    assert!(results[0].is_none(), "hung page should fail with None");
+    let ok = results[1]
+        .as_ref()
+        .expect("later preview after hang must succeed");
+    assert_eq!((ok.width, ok.height), (600, 200));
+
+    // So does one that fails to load, or whose process is gone.
+    for kind in ["provisional", "nav", "terminate"] {
+        let results = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        for html in [hung, page] {
+            let results = results.clone();
+            super::still(html.into(), (300., 600.), 100., move |picture| {
+                results.borrow_mut().push(picture)
+            });
+        }
+        let (web, delegate) = super::still::current_for_test().expect("current still");
+        unsafe {
+            match kind {
+                "provisional" => {
+                    let _: () = msg_send![
+                        &*delegate,
+                        webView: &*web,
+                        didFailProvisionalNavigation: core::ptr::null::<AnyObject>(),
+                        withError: core::ptr::null::<AnyObject>(),
+                    ];
+                }
+                "nav" => {
+                    let _: () = msg_send![
+                        &*delegate,
+                        webView: &*web,
+                        didFailNavigation: core::ptr::null::<AnyObject>(),
+                        withError: core::ptr::null::<AnyObject>(),
+                    ];
+                }
+                _ => {
+                    let _: () = msg_send![
+                        &*delegate,
+                        webViewWebContentProcessDidTerminate: &*web,
+                    ];
+                }
+            }
+        }
+        wait(&format!("{kind} failure blocked later still"), || {
+            results.borrow().len() == 2
+        });
+        let got = results.take();
+        assert!(got[0].is_none(), "{kind} failure should yield None");
+        let ok = got[1].as_ref().expect("later preview must succeed");
+        assert_eq!((ok.width, ok.height), (600, 200));
+    }
+    println!("A still picture of a page is painted");
+}
+
 #[cfg(target_os = "macos")]
 thread_local! {
     static REACHED: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -210,7 +304,7 @@ pub(super) fn verify() {
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.finishLaunching();
-
+    pictures_still();
     let make_trap = |name: &'static str| {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();

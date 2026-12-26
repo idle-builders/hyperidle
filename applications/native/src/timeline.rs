@@ -2,11 +2,13 @@
 //! sender close together read as one block; a verdict or an answer is a small event.
 
 use crate::{
+    design::marks::Dot,
     reader::{parse_iso_ms, redacted, string},
-    sidebar_lists::{MONTHS, WEEKDAYS, month_and_day},
+    sidebar_lists::{MONTHS, WEEKDAYS, month_and_day, need_words, state_words},
 };
+use hyperidle_domain::{needs::Need, transitions::TaskState};
 use rune_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One sender's messages this close together share one name and time.
 const RUN_MS: i64 = 5 * 60_000;
@@ -28,6 +30,10 @@ pub enum Entry<'a> {
         /// Plain messages sent during the huddle.
         rows: Vec<&'a Value>,
     },
+    /// A task started here, where it was started.
+    Task(&'a Value),
+    /// A document or app made here, where it was made.
+    Made(&'a Value),
 }
 
 /// `open_thread` returns newest first. The page shows oldest first, without deleted messages.
@@ -41,7 +47,6 @@ pub fn messages(raw: &[Value]) -> Vec<Value> {
 
 /// The answer or verdict that resolved each ask or review: the latest one still visible.
 /// `messages` oldest first.
-#[cfg_attr(not(test), expect(dead_code, reason = "6.3 cards show it"))]
 pub fn resolving(messages: &[Value]) -> HashMap<&str, &Value> {
     messages
         .iter()
@@ -57,19 +62,84 @@ fn payload_redacted(row: &Value) -> bool {
         == Some(true)
 }
 
-/// `messages` oldest first. `who` names a sender the way an event says it ("You", "Maya").
-pub fn timeline<'a>(messages: &'a [Value], who: impl Fn(&str) -> String) -> Vec<Entry<'a>> {
+/// The tasks a conversation shows: those whose parent is not one of them (Thread.tsx).
+pub fn roots(tasks: &[Value]) -> Vec<&Value> {
+    let ids: HashSet<&str> = tasks.iter().filter_map(|t| string(t, "id")).collect();
+    tasks
+        .iter()
+        .filter(|t| string(t, "parentTaskId").is_none_or(|p| !ids.contains(p)))
+        .collect()
+}
+
+/// thread-timeline.ts `workState`: a task's state in words, and the dot beside it.
+pub fn work_state(task: &Value, open_reviews: usize) -> (String, Dot) {
+    let need = match string(task, "need") {
+        Some("stuck") => Some(Need::Stuck),
+        Some("input") => Some(Need::Input),
+        Some("review") => Some(Need::Review),
+        _ => None,
+    };
+    if need == Some(Need::Review) && open_reviews > 0 {
+        let reviews = if open_reviews == 1 {
+            "review"
+        } else {
+            "reviews"
+        };
+        let words = format!("{} · {open_reviews} {reviews}", need_words(Need::Review));
+        return (words, Dot::Wait);
+    }
+    if let Some(need) = need {
+        return (need_words(need).into(), Dot::Wait);
+    }
+    use TaskState::*;
+    let state = string(task, "state").and_then(|raw| {
+        [
+            Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == raw)
+    });
+    let dot = match state {
+        Some(InProgress) => Dot::Live,
+        Some(Done) => Dot::Done,
+        _ => Dot::Plain,
+    };
+    (state.map_or("", state_words).into(), dot)
+}
+
+/// `messages` oldest first. `tasks` are the [`roots`], `made` what was made here: each sits
+/// where it was made. `who` names a sender the way an event says it ("You", "Maya").
+pub fn timeline<'a>(
+    messages: &'a [Value],
+    tasks: &[&'a Value],
+    made: &'a [Value],
+    who: impl Fn(&str) -> String,
+) -> Vec<Entry<'a>> {
     let field = |m: &'a Value, key| string(m, key).unwrap_or_default();
     let titles: HashMap<&str, &str> = messages
         .iter()
         .filter(|m| string(m, "type") == Some("review") && !payload_redacted(m))
         .filter_map(|m| Some((string(m, "id")?, string(m.get("payload")?, "title")?)))
         .collect();
-    let mut sorted: Vec<&Value> = messages.iter().collect();
-    sorted.sort_by_key(|m| field(m, "createdAt"));
+    // At the same moment a message comes first, then a task, then a document.
+    let mut stamps: Vec<(&str, u8, &'a Value)> = messages
+        .iter()
+        .map(|m| (field(m, "createdAt"), 0, m))
+        .chain(tasks.iter().map(|&t| (field(t, "createdAt"), 1, t)))
+        .chain(made.iter().map(|d| (field(d, "createdAt"), 2, d)))
+        .collect();
+    stamps.sort_by_key(|&(at, rank, _)| (at, rank));
     let mut out: Vec<Entry<'a>> = Vec::new();
     let mut huddles: HashMap<&str, usize> = HashMap::new();
-    for m in sorted {
+    for (_, rank, m) in stamps {
+        if rank > 0 {
+            out.push(if rank == 1 {
+                Entry::Task(m)
+            } else {
+                Entry::Made(m)
+            });
+            continue;
+        }
         let kind = field(m, "type");
         let payload = m.get("payload");
         if kind == "huddle" {

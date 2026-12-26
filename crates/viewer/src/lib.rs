@@ -4,6 +4,10 @@
 mod mac;
 #[cfg(target_os = "macos")]
 pub use mac::{Embedded, Window};
+#[cfg(target_os = "macos")]
+mod still;
+#[cfg(target_os = "macos")]
+pub use still::{Picture, finish_stills, still};
 #[cfg(test)]
 mod webkit;
 #[cfg(test)]

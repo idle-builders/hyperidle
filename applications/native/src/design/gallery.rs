@@ -302,7 +302,7 @@ fn content_states(t: Theme) -> El {
             told(),
             vec![content::review_first(first)],
             vec![
-                controls::button("c-look-theirs", "Look at it").on_press(none),
+                controls::button_in_words("c-look-theirs", "Look at it").on_press(none),
                 content::review_note("Needs review by Finn"),
             ],
         ),
@@ -314,7 +314,7 @@ fn content_states(t: Theme) -> El {
                 "What a review's body holds.",
             )])],
             vec![
-                controls::button("c-look-done", "Look at it").on_press(none),
+                controls::button_in_words("c-look-done", "Look at it").on_press(none),
                 content::review_note("Ship it."),
             ],
         ),

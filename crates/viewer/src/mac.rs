@@ -135,9 +135,9 @@ unsafe extern "C" {
 }
 
 #[repr(C)]
-struct GlobalBlockDescriptor {
-    reserved: usize,
-    size: usize,
+pub(super) struct GlobalBlockDescriptor {
+    pub(super) reserved: usize,
+    pub(super) size: usize,
 }
 
 #[repr(C)]
@@ -297,7 +297,7 @@ fn block_all_networking(store: &WKWebsiteDataStore) -> Option<()> {
     }
 }
 
-fn teardown_web(web: &WKWebView) {
+pub(super) fn teardown_web(web: &WKWebView) {
     // SAFETY: called on the main thread for an owned web view.
     unsafe {
         web.setNavigationDelegate(None);
@@ -307,7 +307,7 @@ fn teardown_web(web: &WKWebView) {
     }
 }
 
-struct DelegateIvars {
+pub(super) struct DelegateIvars {
     closed: Cell<bool>,
     report: RefCell<Option<String>>,
     main_loads: Cell<u8>,
@@ -319,7 +319,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = DelegateIvars]
-    struct Delegate;
+    pub(super) struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
 
@@ -376,6 +376,41 @@ define_class!(
                 WKNavigationActionPolicy::Cancel
             };
             unsafe { invoke_decision(decision_handler, policy.0) };
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn did_finish(&self, web_view: &WKWebView, _navigation: *mut AnyObject) {
+            crate::still::loaded(web_view);
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn did_fail_provisional(
+            &self,
+            web_view: &WKWebView,
+            _navigation: *mut AnyObject,
+            _error: *mut AnyObject,
+        ) {
+            crate::still::failed(web_view);
+        }
+
+        #[unsafe(method(webView:didFailNavigation:withError:))]
+        fn did_fail(
+            &self,
+            web_view: &WKWebView,
+            _navigation: *mut AnyObject,
+            _error: *mut AnyObject,
+        ) {
+            crate::still::failed(web_view);
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn content_process_terminated(&self, web_view: &WKWebView) {
+            crate::still::failed(web_view);
+        }
+
+        #[unsafe(method(stillTimedOut:))]
+        fn still_timed_out(&self, _arg: *mut AnyObject) {
+            crate::still::timed_out(self);
         }
 
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
@@ -443,8 +478,9 @@ impl Web {
     }
 }
 
-/// The one sealed web view, loaded with `html`: the window and the embedded view both show it.
-fn sealed(
+/// The one sealed web view, loaded with `html`: the window, the embedded view and the still
+/// picture all show it.
+pub(super) fn sealed(
     mtm: MainThreadMarker,
     rect: NSRect,
     html: &str,

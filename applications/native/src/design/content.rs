@@ -575,7 +575,7 @@ pub fn card_question(words: &str) -> El {
     font.line_height = font.size * 1.3; // tokens.css --t-title
     text(words.to_owned())
         .font(font)
-        .color(t.ink)
+        .color(t.ink_2) // app.css .msg-body, which a card stands in
         .wrap()
         .select_text()
         .role("paragraph")
@@ -624,13 +624,63 @@ pub fn opt(key: impl Into<String>, label: &str, pressed: bool, off: bool, by: Op
         .border_layout()
         .fill(fill)
         .hover_motion(tap, tap)
-        .child(text(label.to_owned()).font(strong).color(t.ink))
+        .child(text(label.to_owned()).font(strong).color(t.ink_2))
         .children(chosen.map(|chosen| text(chosen).font(t.t_meta).color(t.ink_3).wrap().shrink()));
     if off {
         opt.disabled(true).cursor(Cursor::Default)
     } else {
         opt.hover_border(t.accent).hover_fill(t.accent_soft)
     }
+}
+
+/// Thread.tsx `WorkItem`: a task started in a thread, where it stands and the way to it.
+pub fn work_item(
+    key: impl Into<String>,
+    title: &str,
+    owner: &str,
+    state: (String, marks::Dot),
+) -> El {
+    let t = theme();
+    let (words, dot) = state;
+    let owns = format!("{owner} owns this");
+    let mut label = t.t_label;
+    label.weight = 600.; // app.css .workitem-state
+    let [a, b, c, d] = t.ease;
+    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    pressable(key, &format!("{title} {owns} {words} Open ›"))
+        .w_full()
+        .max_w(t.measure(t.t_body))
+        .justify_start()
+        .items_center()
+        .gap(t.sp_3)
+        .px(t.sp_4)
+        .py(t.sp_3)
+        .radius(t.r)
+        .border(t.line_w, t.line)
+        .border_layout()
+        .fill(t.sunk)
+        .hover_motion(tap, tap)
+        .hover_border(t.line_strong)
+        .hover_fill(t.surface)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .items_start()
+                .child(text(title.to_owned()).font(t.t_strong).color(t.ink).wrap())
+                .child(
+                    text(owns).font(t.t_meta).color(t.ink_3).wrap().mt(2.), // app.css .workitem-sub
+                ),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(t.sp_2)
+                .child(marks::dot(dot))
+                .child(text(words).font(label).color(t.ink_2))
+                .child(text("Open ›").font(t.t_meta).color(t.ink_3).ml(t.sp_3)),
+        )
 }
 
 /// app.css `.reviews`.
@@ -702,7 +752,7 @@ fn review_what(words: &str) -> El {
     strong.weight = 600.; // app.css .review-what
     text(words.to_owned())
         .font(strong)
-        .color(t.ink)
+        .color(t.ink_2) // app.css .msg-body, which a review stands in
         .wrap()
         .shrink()
         .select_text()

@@ -581,7 +581,7 @@ fn gate_tasks(live: &mut Live) -> mpsc::Receiver<mpsc::Sender<String>> {
                 let request = read_http(&mut stream);
                 let (head, _) = request.split_once("\r\n\r\n").unwrap();
                 let path = head.split(' ').nth(1).unwrap();
-                if path.ends_with("/search_tasks") {
+                if path.ends_with("/search_tasks") && !request.contains("threadId") {
                     let (release_tx, release_rx) = mpsc::channel::<String>();
                     let _ = arrived.lock().unwrap().send(release_tx);
                     if let Ok(data) = release_rx.recv() {

@@ -49,9 +49,7 @@ impl State {
             }
             Destination::Home => {
                 let mut topics = named(&["tasks", "users"]);
-                if let Some(thread) = self.reader.thread_id() {
-                    topics.push(format!("thread:{thread}"));
-                }
+                topics.extend(self.reader.topics());
                 vec![(Part::Reader, topics)]
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
@@ -92,7 +90,7 @@ impl State {
 
     fn reread_part(&mut self, part: Part) {
         match part {
-            Part::Reader => self.reader.refresh_now(),
+            Part::Reader => self.reader.reread(),
             Part::You => self.you.refresh_now(),
             Part::Work => self.navigation.work.reread(),
             Part::Follows => self.navigation.follows.reread(),
@@ -121,7 +119,11 @@ impl State {
         self.huddle_changed(topic);
         for (part, topics) in self.parts() {
             if topics.iter().any(|t| t == topic) {
-                self.reread_part(part);
+                match part {
+                    // Each of its reads has topics of its own.
+                    Part::Reader => self.reader.changed(topic),
+                    _ => self.reread_part(part),
+                }
             }
         }
     }

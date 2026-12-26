@@ -551,6 +551,10 @@ impl State {
             self.navigation.reset();
             tx.clear_text_selection();
         }
+        // The conversation stays open behind the page, its pictures do not.
+        if !matches!(page, Page::Conversation { review: None, .. }) {
+            self.reader.thumbs.clear();
+        }
         match page {
             Page::Conversations | Page::Work | Page::Start => {
                 if self.reader.thread.is_some() {

@@ -9,6 +9,11 @@ fn msg(id: &str, sender: &str, at: &str, kind: &str, payload: Value) -> Value {
         "createdAt":format!("2026-10-20T{at}:00.000Z")})
 }
 
+/// A task or a document started at `at`.
+fn made(id: &str, at: &str) -> Value {
+    json!({"id":id,"createdAt":format!("2026-10-20T{at}:00.000Z")})
+}
+
 fn who(id: &str) -> String {
     match id {
         "me" => "You",
@@ -30,12 +35,14 @@ fn said(entries: &[Entry]) -> Vec<String> {
             Entry::Said { sender, rows, .. } => format!("{sender}: {}", ids(rows)),
             Entry::Event { words, .. } => words.clone(),
             Entry::Huddle { row, rows } => format!("huddle {}: {}", id(row), ids(rows)),
+            Entry::Task(task) => format!("strip {}", id(task)),
+            Entry::Made(doc) => format!("made {}", id(doc)),
         })
         .collect()
 }
 
 #[test]
-fn close_messages_group_and_answers_and_verdicts_are_events() {
+fn close_messages_group_and_a_task_answers_and_verdicts_stand_where_they_happened() {
     let text = |t: &str| json!({ "text": t });
     let rows = [
         msg("1", "maya", "08:12", "plain", text("Three tickets")),
@@ -78,12 +85,14 @@ fn close_messages_group_and_answers_and_verdicts_are_events() {
             json!({"decision":"approve","resolvesMessageId":"7"}),
         ),
     ];
+    let tasks = [made("task", "08:13")];
     assert_eq!(
-        said(&timeline(&rows, who)),
+        said(&timeline(&rows, &[&tasks[0]], &[], who)),
         [
             "maya: 1",
             "me: 2",
             "builder: 3",
+            "strip task",
             "builder: 4",
             "You went with Your first bill",
             "builder: 6,7",
@@ -113,7 +122,7 @@ fn a_typed_answer_and_a_verdict_on_a_missing_review_say_so() {
         msg("3", "maya", "10:02", "answer", json!({"redacted":true})),
     ];
     assert_eq!(
-        said(&timeline(&rows, who)),
+        said(&timeline(&rows, &[], &[], who)),
         [
             "You answered: Next week",
             "Maya approved the review",
@@ -126,7 +135,10 @@ fn a_typed_answer_and_a_verdict_on_a_missing_review_say_so() {
 fn a_block_holds_messages_at_most_five_minutes_apart() {
     let at = |id, at| msg(id, "maya", at, "plain", json!({"text":id}));
     let rows = [at("1", "10:00"), at("2", "10:05"), at("3", "10:11")];
-    assert_eq!(said(&timeline(&rows, who)), ["maya: 1,2", "maya: 3"]);
+    assert_eq!(
+        said(&timeline(&rows, &[], &[], who)),
+        ["maya: 1,2", "maya: 3"]
+    );
 }
 
 #[test]
@@ -148,7 +160,7 @@ fn huddle_message_and_marked_messages_fold_into_one_entry() {
             json!({"text":"and another","huddle":"h1"}),
         ),
     ];
-    assert_eq!(said(&timeline(&rows, who)), ["huddle h1: p1,p2"]);
+    assert_eq!(said(&timeline(&rows, &[], &[], who)), ["huddle h1: p1,p2"]);
 }
 
 #[test]
@@ -164,7 +176,10 @@ fn unmarked_messages_stay_outside_the_huddle() {
         ),
         msg("p2", "maya", "10:02", "plain", json!({"text":"outside"})),
     ];
-    assert_eq!(said(&timeline(&rows, who)), ["huddle h1: p1", "maya: p2"]);
+    assert_eq!(
+        said(&timeline(&rows, &[], &[], who)),
+        ["huddle h1: p1", "maya: p2"]
+    );
 }
 
 #[test]
@@ -215,7 +230,7 @@ fn an_answer_or_verdict_uses_the_last_visible_resolution() {
 fn an_unloaded_thread_has_no_messages() {
     assert!(messages(&[]).is_empty());
     assert!(resolving(&[]).is_empty());
-    assert!(timeline(&[], who).is_empty());
+    assert!(timeline(&[], &[], &[], who).is_empty());
 }
 
 #[test]
@@ -225,7 +240,10 @@ fn equal_times_bad_dates_exact_five_minutes_empty_option_and_dst() {
         msg("first", "maya", "10:00", "plain", json!({"text":"1"})),
         msg("second", "maya", "10:00", "plain", json!({"text":"2"})),
     ];
-    assert_eq!(said(&timeline(&same_time, who)), ["maya: first,second"]);
+    assert_eq!(
+        said(&timeline(&same_time, &[], &[], who)),
+        ["maya: first,second"]
+    );
 
     // Five minutes exactly groups; one millisecond over splits.
     let raw_at = |id: &str, created_at: &str| {
@@ -241,7 +259,7 @@ fn equal_times_bad_dates_exact_five_minutes_empty_option_and_dst() {
         raw_at("5", "not-a-date"),
     ];
     assert_eq!(
-        said(&timeline(&edge, who)),
+        said(&timeline(&edge, &[], &[], who)),
         ["maya: 1,2", "maya: 3", "maya: 4", "maya: 5"]
     );
 
@@ -253,7 +271,10 @@ fn equal_times_bad_dates_exact_five_minutes_empty_option_and_dst() {
         "answer",
         json!({"resolvesMessageId":"missing-q","option":""}),
     )];
-    assert_eq!(said(&timeline(&empty_opt, who)), ["You went with "]);
+    assert_eq!(
+        said(&timeline(&empty_opt, &[], &[], who)),
+        ["You went with "]
+    );
 
     // Bad date -> empty clock string.
     let now = parse_iso_ms("2026-10-25T10:00:00Z").unwrap();
@@ -280,4 +301,84 @@ fn equal_times_bad_dates_exact_five_minutes_empty_option_and_dst() {
     );
     // Future day (< 7) names its weekday, matching thread-timeline.ts (`days < 7`).
     assert_eq!(clock("2026-10-26T08:12:00Z", now, |_| 0), "Mon 08:12");
+}
+
+#[test]
+fn what_was_made_sits_where_it_was_made_and_splits_the_senders_block() {
+    let rows = [
+        msg("1", "maya", "08:12", "plain", json!({"text":"Show it?"})),
+        msg("2", "builder", "09:30", "plain", json!({"text":"Here"})),
+        msg("3", "builder", "09:32", "plain", json!({"text":"And more"})),
+    ];
+    let docs = [made("app", "09:29")];
+    assert_eq!(
+        said(&timeline(&rows, &[], &docs, who)),
+        ["maya: 1", "made app", "builder: 2,3"]
+    );
+    // A task made between two messages of one sender splits their block.
+    let docs = [made("app", "09:31")];
+    assert_eq!(
+        said(&timeline(&rows, &[], &docs, who)),
+        ["maya: 1", "builder: 2", "made app", "builder: 3"]
+    );
+    // At one moment: the message, then tasks in their order, then documents in theirs.
+    let (tasks, docs) = (
+        [made("t2", "09:30"), made("t1", "09:30")],
+        [made("d", "09:30")],
+    );
+    assert_eq!(
+        said(&timeline(&rows, &[&tasks[0], &tasks[1]], &docs, who)),
+        [
+            "maya: 1",
+            "builder: 2",
+            "strip t2",
+            "strip t1",
+            "made d",
+            "builder: 3"
+        ]
+    );
+}
+
+#[test]
+fn only_the_tasks_without_a_parent_among_them_are_shown() {
+    let tasks = [
+        json!({"id":"a","parentTaskId":null}),
+        json!({"id":"b","parentTaskId":"a"}),
+        json!({"id":"c","parentTaskId":"elsewhere"}),
+    ];
+    let ids: Vec<&str> = roots(&tasks).into_iter().map(id).collect();
+    assert_eq!(ids, ["a", "c"]);
+}
+
+#[test]
+fn a_tasks_state_reads_as_on_the_old_page() {
+    use crate::design::marks::Dot;
+    for (need, state, reviews, words, dot) in [
+        (
+            Some("review"),
+            "review",
+            2,
+            "Needs review · 2 reviews",
+            Dot::Wait,
+        ),
+        (
+            Some("review"),
+            "review",
+            1,
+            "Needs review · 1 review",
+            Dot::Wait,
+        ),
+        (Some("review"), "review", 0, "Needs review", Dot::Wait),
+        (Some("stuck"), "blocked", 0, "Stuck", Dot::Wait),
+        (Some("input"), "in_progress", 0, "Needs input", Dot::Wait),
+        (None, "in_progress", 0, "Under way", Dot::Live),
+        (None, "done", 0, "Done", Dot::Done),
+        (None, "accepted", 0, "Queued", Dot::Plain),
+        (None, "killed", 0, "Stopped", Dot::Plain),
+    ] {
+        let task = json!({"state":state,"need":need});
+        let (said, shown) = work_state(&task, reviews);
+        assert_eq!(said, words);
+        assert!(shown == dot, "{words}");
+    }
 }

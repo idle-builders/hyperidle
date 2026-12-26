@@ -1,16 +1,14 @@
+mod cards;
 #[cfg(target_os = "macos")]
 mod huddle;
-use crate::design::{
-    compose, content,
-    controls::{Css, button},
-    marks, page, surfaces, theme,
-};
+mod thumbs;
+use crate::design::{compose, content, controls::button, marks, page, surfaces, theme};
 use crate::{
     State,
     load::{Load, NO_REASON},
     local::{Connection, json},
     navigation::{self, Pending, UNSENT},
-    route::{AppRef, Route},
+    route::Route,
     sidebar_lists::short_name,
     timeline::{self, Entry},
 };
@@ -26,6 +24,8 @@ use std::{
 pub const INK: u32 = 0x282622;
 /// Thread.tsx: a refused pin or archive that gives no reason.
 const NOT_UPDATED: &str = "Could not update the thread.";
+/// Thread.tsx: a refused answer that gives no reason.
+const NOT_SENT: &str = "It did not send.";
 /// domain-model `SYSTEM_ACTOR_ID` and `SYSTEM_ACTOR_NAME`.
 const SYSTEM: (&str, &str) = ("system:propagation", "HyperIdle");
 
@@ -40,17 +40,6 @@ pub(crate) fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
             .map(|(key, value)| (key.into(), value))
             .collect(),
     )
-}
-
-fn request_label(row: &Value) -> Option<&'static str> {
-    if redacted(row) || row.get("deletedAt").is_some_and(|v| !v.is_null()) {
-        return None;
-    }
-    match string(row, "type") {
-        Some("questionnaire") => Some("Open question"),
-        Some("review") => Some("Open review"),
-        _ => None,
-    }
 }
 
 pub(crate) fn redacted(row: &Value) -> bool {
@@ -262,10 +251,16 @@ pub(crate) fn post(
     })
 }
 
-/// Pins or archives the conversation. Answers with why the server refused.
-struct Adjust(Value);
+/// Pins or archives the conversation, or answers a question in it. Answers with why the server
+/// refused.
+struct Write {
+    action: &'static str,
+    body: Value,
+    /// Said when a refusal gives no reason.
+    refused: &'static str,
+}
 
-impl navigation::Request for Adjust {
+impl navigation::Request for Write {
     type Output = Option<String>;
     fn writes(&self) -> bool {
         true
@@ -276,13 +271,13 @@ impl navigation::Request for Adjust {
         session: &crate::app::Session,
     ) -> navigation::Result<Self::Output> {
         let request = Request::post(format!(
-            "{}/api/actions/adjust_thread",
-            session.link.endpoint
+            "{}/api/actions/{}",
+            session.link.endpoint, self.action
         ))
         .header("X-API-Key", &session.link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
-        .body(self.0.to_string().into_bytes());
+        .body(self.body.to_string().into_bytes());
         // As the old page: with no answer to read, nothing happens.
         let response = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
         let reason = response.reason().to_owned();
@@ -303,12 +298,12 @@ impl navigation::Request for Adjust {
                     .get("problems")
                     .and_then(Value::as_array)
                     .and_then(|p| string(p.first()?, "message"));
-                Ok(Some(message.unwrap_or(NOT_UPDATED).into()))
+                Ok(Some(message.unwrap_or(self.refused).into()))
             }
             None => {
                 let message = string(&body, "error")
                     .or_else(|| (!reason.is_empty()).then_some(reason.as_str()));
-                Ok(Some(message.unwrap_or(NOT_UPDATED).into()))
+                Ok(Some(message.unwrap_or(self.refused).into()))
             }
         }
     }
@@ -338,48 +333,6 @@ pub(crate) fn resolve_user_names(
         (seen.contains(id) && !n.is_empty()).then(|| (id.into(), n.into()))
     };
     rows.iter().filter_map(name).collect()
-}
-
-/// The words of a question or a review until package 6.3 draws their cards.
-fn card_words(row: &Value) -> String {
-    let Some(payload) = row.get("payload") else {
-        return "Message unavailable".into();
-    };
-    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
-    let strings = |key| {
-        payload
-            .get(key)
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Value::as_str)
-            .filter(|s| !s.is_empty())
-    };
-    if string(row, "type") == Some("questionnaire") {
-        let mut words = match (non_empty("title"), non_empty("question")) {
-            (Some(title), Some(question)) if title != question => format!("{title} — {question}"),
-            (Some(title), _) => title.into(),
-            (None, Some(question)) => question.into(),
-            (None, None) => non_empty("text").unwrap_or("Structured message").into(),
-        };
-        let options: Vec<&str> = strings("options").collect();
-        if !options.is_empty() {
-            words.push_str("\nOptions: ");
-            words.push_str(&options.join(", "));
-        }
-        return words;
-    }
-    let mut lines = vec![
-        non_empty("title")
-            .or_else(|| non_empty("text"))
-            .unwrap_or("Structured message"),
-    ];
-    for line in strings("reasoning") {
-        if !lines.contains(&line) {
-            lines.push(line);
-        }
-    }
-    lines.join("\n")
 }
 
 /// A message that proposes a change to a document, with the change spelled out.
@@ -424,8 +377,6 @@ pub struct Page {
     document: Option<String>,
     /// Oldest first, without deleted messages.
     pub(crate) rows: Vec<Value>,
-    /// How many entries the rows make.
-    entries: usize,
     /// No two answers have the same number: the list is drawn again only for a new one.
     number: u64,
 }
@@ -439,7 +390,6 @@ impl Page {
             return None;
         }
         let rows = timeline::messages(data.get("messages")?.as_array()?);
-        let entries = timeline::timeline(&rows, |_| String::new()).len();
         Some(Self {
             title: string(thread, "computedTitle")?.into(),
             pinned: thread.get("pinned").and_then(Value::as_bool) == Some(true),
@@ -457,7 +407,6 @@ impl Page {
                 .filter(|_| string(thread, "hostKind") == Some("document"))
                 .map(str::to_owned),
             rows,
-            entries,
             number: ANSWERS.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -475,12 +424,24 @@ pub struct Reader {
     pub(crate) thread: Option<String>,
     load: Option<Load>,
     page: Option<Page>,
+    /// What else the page holds: the tasks started here, what was made here and the runs that
+    /// say who is on a task. One that is refused leaves the page as it is.
+    tasks: Option<Load>,
+    made: Option<Load>,
+    sessions: Option<Load>,
+    /// A new number whenever one of those three arrives, so the list is drawn again.
+    cards: u64,
+    /// How many entries the messages, tasks and documents make.
+    entries: usize,
+    pub(crate) thumbs: std::rc::Rc<thumbs::Thumbs>,
     /// How many entries and people are on screen: the list goes to the newest when it changes.
     filled: usize,
     /// The line above the composer: why the last thing asked of the server did not happen.
     pub(crate) problem: Option<String>,
-    /// Pins and archives under way, each with its conversation.
-    adjust: Vec<(String, Option<Pending<Option<String>>>)>,
+    /// Counts the conversations opened, so an answer to an earlier visit is told from this one's.
+    visit: u64,
+    /// Pins, archives and answers under way, each with its visit and whether it sends.
+    writes: Vec<(u64, bool, Option<Pending<Option<String>>>)>,
     /// Try again was pressed, and the conversation has not loaded since.
     tried: bool,
 }
@@ -504,6 +465,7 @@ impl Reader {
     pub fn test_show(&mut self, data: &str) {
         let id = self.thread.clone().expect("a conversation is open");
         self.page = Some(Page::parse(&json(data).unwrap(), &id).expect("a conversation"));
+        self.recount();
     }
 
     pub fn can_compose(&self) -> bool {
@@ -530,6 +492,66 @@ impl Reader {
             .find(|row| string(row, "id") == Some(id))
     }
 
+    /// Everything the open page reads.
+    fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
+        [
+            &mut self.load,
+            &mut self.tasks,
+            &mut self.made,
+            &mut self.sessions,
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The tasks started here that the page shows.
+    fn roots(&self) -> Vec<&Value> {
+        timeline::roots(rows_of(&self.tasks))
+    }
+
+    /// The topics that change the open page (Thread.tsx's `useAction`s).
+    pub(crate) fn topics(&self) -> Vec<String> {
+        let Some(thread) = &self.thread else {
+            return Vec::new();
+        };
+        let tasks = self.roots().into_iter().filter_map(|t| string(t, "id"));
+        std::iter::once(format!("thread:{thread}"))
+            .chain(["documents".into()])
+            .chain(tasks.map(|id| format!("task:{id}")))
+            .collect()
+    }
+
+    /// Something under `topic` changed: what reads it asks again.
+    pub(crate) fn changed(&mut self, topic: &str) {
+        let task = topic.strip_prefix("task:");
+        if task.is_some_and(|id| self.roots().iter().any(|t| string(t, "id") == Some(id)))
+            && let Some(tasks) = &mut self.tasks
+        {
+            tasks.reload();
+        }
+        for load in self.loads() {
+            load.changed(topic);
+        }
+    }
+
+    /// The connection dropped and is back: everything is read again.
+    pub(crate) fn reread(&mut self) {
+        for load in self.loads() {
+            load.reload();
+        }
+    }
+
+    /// Counts the entries the page now has.
+    fn recount(&mut self) {
+        let Some(page) = &self.page else {
+            self.entries = 0;
+            return;
+        };
+        let tasks = self.roots();
+        let made = rows_of(&self.made);
+        self.entries = timeline::timeline(&page.rows, &tasks, made, |_| String::new()).len();
+    }
+
     /// Reads the open conversation again, keeping what is shown until the answer is here.
     pub fn refresh_now(&mut self) {
         if let Some(load) = &mut self.load {
@@ -541,7 +563,8 @@ impl Reader {
         Self {
             #[cfg(target_os = "macos")]
             wake: self.wake.take(),
-            adjust: std::mem::take(&mut self.adjust),
+            visit: self.visit.wrapping_add(1),
+            writes: std::mem::take(&mut self.writes),
             ..Self::default()
         }
     }
@@ -551,7 +574,7 @@ impl State {
     pub fn suspend_reader(&mut self) {
         self.find = Default::default();
         self.reader = self.reader.closed();
-        self.reader.adjust.clear();
+        self.reader.writes.clear();
     }
 
     pub fn refresh_after_send(&mut self, thread: &str) {
@@ -578,13 +601,29 @@ impl State {
                 .wake
                 .clone()
                 .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+            let load = |action, input: Value, topics: &[&str]| {
+                let input = input.to_string();
+                Some(Load::new(
+                    &session.link,
+                    action,
+                    input,
+                    topics,
+                    wake.clone(),
+                ))
+            };
+            let of_thread = object([("threadId", id.as_str().into())]);
+            let parent = object([("kind", "thread".into()), ("id", id.as_str().into())]);
             self.reader.load = Some(Load::new(
                 &session.link,
                 "open_thread",
                 input,
                 &[&thread, "tasks", "users"],
-                wake,
+                wake.clone(),
             ));
+            self.reader.tasks = load("search_tasks", of_thread.clone(), &["tasks"]);
+            let made = object([("parent", parent)]);
+            self.reader.made = load("search_documents", made, &[&thread, "documents"]);
+            self.reader.sessions = load("search_sessions", of_thread, &[&thread]);
         }
         if let Some(sidebar) = &mut self.sidebar {
             sidebar.data.reload_users();
@@ -601,18 +640,46 @@ impl State {
         if !self.reader.is_thread(thread) {
             return;
         }
-        let body = object([("id", thread.into()), (field, on.into())]);
-        let pending = navigation::dispatch(commands, session, Adjust(body));
-        self.reader.adjust.push((thread.to_owned(), pending));
+        let write = Write {
+            action: "adjust_thread",
+            body: object([("id", thread.into()), (field, on.into())]),
+            refused: NOT_UPDATED,
+        };
+        let pending = navigation::dispatch(commands, session, write);
+        self.reader.writes.push((self.reader.visit, false, pending));
+    }
+
+    /// Picks an option of a question (Thread.tsx `send`). Each click sends.
+    fn answer_question(&mut self, thread: &str, question: &str, option: &str) {
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return;
+        };
+        if !self.reader.is_thread(thread) {
+            return;
+        }
+        let answer = object([
+            ("resolvesMessageId", question.into()),
+            ("option", option.into()),
+        ]);
+        let write = Write {
+            action: "send_message",
+            body: object([("threadId", thread.into()), ("answer", answer)]),
+            refused: NOT_SENT,
+        };
+        let pending = navigation::dispatch(commands, session, write);
+        self.reader.writes.push((self.reader.visit, true, pending));
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.poll_find() | self.poll_comment_resolution(tx);
-        for (thread, mut pending) in std::mem::take(&mut self.reader.adjust) {
-            let shown = self.reader.is_thread(&thread);
+        for (visit, sends, mut pending) in std::mem::take(&mut self.reader.writes) {
+            let shown = visit == self.reader.visit;
             match Pending::poll(&mut pending, UNSENT) {
                 Some(Ok(None)) => {
                     if shown {
+                        if sends {
+                            self.reader.problem = None;
+                        }
                         self.reader.refresh_now();
                     }
                     if let Some(sidebar) = &mut self.sidebar {
@@ -622,12 +689,28 @@ impl State {
                 Some(Ok(problem)) if shown => self.reader.problem = problem,
                 Some(_) => {}
                 None if pending.is_some() => {
-                    self.reader.adjust.push((thread, pending));
+                    self.reader.writes.push((visit, sends, pending));
                     continue;
                 }
                 None => continue,
             }
             changed = true;
+        }
+        if let Ok(session) = &self.status {
+            let mut arrived = false;
+            let reader = &mut self.reader;
+            for load in [&mut reader.tasks, &mut reader.made, &mut reader.sessions]
+                .into_iter()
+                .flatten()
+            {
+                load.reconnect(&session.link);
+                arrived |= load.poll();
+            }
+            if arrived {
+                reader.cards += 1;
+                reader.recount();
+                changed = true;
+            }
         }
         let (Ok(session), Some(load), Some(thread)) = (
             &self.status,
@@ -657,6 +740,7 @@ impl State {
             })
         });
         reader.page = Some(page);
+        reader.recount();
         reader.tried = false;
         self.open_composer(thread);
         self.finish_ask(thread);
@@ -676,10 +760,10 @@ impl State {
             && !self.you.open
             && !(self.conversation.open && !self.conversation.asking());
         let filled = match &self.reader.page {
-            Some(page) if listed => {
+            Some(_) if listed && self.reader.failure().is_none() => {
                 // The system is one of the people.
                 let users = self.sidebar.iter().flat_map(|s| s.data.users());
-                page.entries + 1 + users.count()
+                self.reader.entries + 1 + users.count()
             }
             _ => 0,
         };
@@ -693,6 +777,14 @@ impl State {
         }
         changed
     }
+}
+
+/// The rows a read answered, none before it has.
+fn rows_of(load: &Option<Load>) -> &[Value] {
+    load.as_ref()
+        .and_then(Load::data)
+        .and_then(Value::as_array)
+        .unwrap_or_default()
 }
 
 /// Everyone who can be in a conversation, by id (thread-page.ts `peopleOf`).
@@ -827,6 +919,7 @@ fn log(state: &State, page: &Page) -> El {
         &state.reader.folds,
         state.sidebar.as_ref().map(|s| s.data.revision()),
         local_day,
+        state.reader.cards,
     );
     let list = rune::memo("messages-list", version, || {
         let people = people(state);
@@ -847,6 +940,7 @@ fn log(state: &State, page: &Page) -> El {
             .filter_map(|m| string(m, "senderId"))
             .collect();
         let look = marks::sender_looks(&senders, &people, you);
+        let cards = cards::Cards::new(state, page, &people, you);
         // One sender's block: the name once, then what they said.
         let said = |sender: &str, at: &str, rows: &[&Value]| {
             let look = look(sender);
@@ -876,7 +970,7 @@ fn log(state: &State, page: &Page) -> El {
                     at: &at,
                 },
                 open,
-                [content::prose(rows.iter().map(|m| message(state, page, m)))],
+                [cards.body(rows)],
             )
         };
         let block = |row: &Value| {
@@ -891,10 +985,14 @@ fn log(state: &State, page: &Page) -> El {
             .caret_browsing(true)
             .role("log")
             .label("Messages");
-        for entry in timeline::timeline(&page.rows, first_name) {
+        let tasks = state.reader.roots();
+        let made = rows_of(&state.reader.made);
+        for entry in timeline::timeline(&page.rows, &tasks, made, first_name) {
             let row = match entry {
                 Entry::Said { sender, at, rows } => said(sender, at, &rows),
                 Entry::Event { id, words } => content::event(&words).key(format!("message-{id}")),
+                Entry::Task(task) => cards.task(task, rows_of(&state.reader.sessions), &first_name),
+                Entry::Made(doc) => cards.made(doc),
                 Entry::Huddle { row, rows } => {
                     let id = string(row, "id").unwrap_or_default();
                     let mut item = col()
@@ -945,146 +1043,14 @@ fn log(state: &State, page: &Page) -> El {
         .child(list)
 }
 
-/// One message inside its sender's block.
-fn message(state: &State, page: &Page, row: &Value) -> El {
-    let t = theme();
-    let id = string(row, "id").unwrap_or_default();
-    let mut item = col().key(format!("message-{id}")).w_full().gap(t.sp_2);
-    let words = |words: String| {
-        text(words)
-            .key(format!("body-{id}"))
-            .font(t.t_lead)
-            .color(t.ink_2)
-            .w_full()
-            .wrap()
-            .select_text()
-    };
-    let session = state.status.as_ref().ok().filter(|s| !s.user.is_empty());
-    let thread = string(row, "threadId").unwrap_or_default();
-    if redacted(row) {
-        item = item.child(content::msg_gone());
-    } else if let Some(payload) = row.get("payload") {
-        match string(row, "type") {
-            Some("huddle") => item = item.child(words(huddle_label(payload))),
-            Some("questionnaire" | "review") => item = item.child(words(card_words(row))),
-            _ if string(payload, "format") == Some("html") => {
-                item = item.child(words("HTML message".into()));
-                if let Some(session) = session.cloned() {
-                    let app = AppRef::Message {
-                        thread: thread.to_owned(),
-                        id: id.to_owned(),
-                    };
-                    item = item.child(button(format!("detail-{id}"), "Open app").on_press(
-                        move |s: &mut State, tx: &mut Tx| {
-                            if s.status.as_ref().ok() == Some(&session) {
-                                s.open_app(app.clone(), tx);
-                            }
-                        },
-                    ));
-                }
-            }
-            _ => match change_words(payload) {
-                Some(change) => item = item.child(words(change)),
-                None => item = item.child(rich(payload, id)),
-            },
-        }
+/// Where a link in formatted words goes. The text's own parser makes links of in-app paths
+/// and web addresses only.
+fn follow(s: &mut State, href: &str, tx: &mut Tx) {
+    if href.starts_with('/') {
+        s.follow(href, tx);
+    } else {
+        let _ = tx.open_url(href);
     }
-    if let Some(label) = request_label(row)
-        && let Some(session) = session.cloned()
-    {
-        let address = (thread.to_owned(), id.to_owned());
-        item = item.child(button(format!("open-request-{id}"), label).on_press(
-            move |s: &mut State, tx: &mut Tx| {
-                if s.status.as_ref().ok() == Some(&session)
-                    && s.reader
-                        .message_row(&address.0, &address.1)
-                        .and_then(request_label)
-                        == Some(label)
-                {
-                    s.open_card(address.clone(), tx);
-                }
-            },
-        ));
-    }
-    // A proposed change to the document this conversation is about is decided here.
-    if let Some(document) = &page.document
-        && let Some(session) = session
-        && row
-            .get("payload")
-            .is_some_and(|p| p.get("change").is_some())
-        && let Some(change) = crate::discussion::Proposal::read(&object([
-            ("documentId", document.as_str().into()),
-            ("message", row.clone()),
-        ]))
-    {
-        for (key, label, apply) in [
-            ("apply-change", "Apply change", true),
-            ("dismiss-change", "Dismiss change", false),
-        ] {
-            let (thread, id) = (thread.to_owned(), id.to_owned());
-            let (change, owner) = (change.clone(), session.clone());
-            let enabled = state.reader.comment.idle();
-            item = item.child(
-                button(format!("{key}-{id}"), label)
-                    .off(!enabled)
-                    .focusable(enabled)
-                    .on_press(move |s: &mut State| {
-                        if s.status.as_ref().ok() == Some(&owner) {
-                            s.request_comment(
-                                crate::discussion::Action::Decide(
-                                    thread.clone(),
-                                    id.clone(),
-                                    change.clone(),
-                                    apply,
-                                ),
-                                thread.clone(),
-                                id.clone(),
-                            );
-                        }
-                    }),
-            );
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let Some((review, part, label, selector)) = element_link(row)
-        && let Some(session) = session
-    {
-        let fields = (
-            review.to_owned(),
-            part.to_owned(),
-            label.to_owned(),
-            selector.to_owned(),
-        );
-        let (thread, id) = (thread.to_owned(), id.to_owned());
-        let user = session.user.clone();
-        let workspace = session.link.workspace.clone();
-        item = item.child(
-            button(
-                format!("jump-pin-{id}"),
-                &format!("Show {label} in preview"),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.navigation.is_home()
-                    && !s.you.open
-                    && !s.conversation.open
-                    && !s.find.active
-                    && s.status
-                        .as_ref()
-                        .is_ok_and(|now| now.user == user && now.link.workspace == workspace)
-                    && s.reader.message_row(&thread, &id).and_then(element_link)
-                        == Some((&fields.0, &fields.1, &fields.2, &fields.3))
-                {
-                    s.follow_element(
-                        (thread.clone(), fields.0.clone()),
-                        fields.1.clone(),
-                        fields.3.clone(),
-                        tx,
-                    );
-                }
-            }),
-        );
-    }
-    crate::discussion::comment(state, row, item)
 }
 
 /// A plain message's own words, formatted (RichText.tsx).
@@ -1103,14 +1069,6 @@ fn rich(payload: &Value, id: &str) -> El {
     // The accent stands for light or dark.
     let version = (t.accent.r.to_bits(), words, &mentions);
     rune::memo(key.clone(), version, || {
-        // The text's own parser makes links of in-app paths and web addresses only.
-        let follow = |s: &mut State, href: &str, tx: &mut Tx| {
-            if href.starts_with('/') {
-                s.follow(href, tx);
-            } else {
-                let _ = tx.open_url(href);
-            }
-        };
         content::prose(content::rich_text(
             &key, words, &mentions, t.t_lead, t.ink_2, follow,
         ))

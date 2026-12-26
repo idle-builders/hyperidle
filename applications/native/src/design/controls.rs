@@ -107,6 +107,12 @@ pub fn button(key: impl Into<String>, label: &str) -> El {
     btn(Kind::Plain, Size::Normal, key, label)
 }
 
+/// The plain button inside app.css `.msg-body`, whose words' colour it takes.
+pub fn button_in_words(key: impl Into<String>, label: &str) -> El {
+    let (button, font, _) = btn_box(Kind::Plain, Size::Normal, key, label);
+    button.child(words(label, font, theme().ink_2))
+}
+
 pub fn accent(key: impl Into<String>, label: &str) -> El {
     btn(Kind::Accent, Size::Normal, key, label)
 }

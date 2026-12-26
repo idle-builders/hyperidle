@@ -2270,6 +2270,9 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
             recorded.lock().unwrap().push(body.to_owned());
             None
         }
+        // What else the conversation reads.
+        "/api/actions/search_tasks" | "/api/actions/search_documents"
+        | "/api/actions/search_sessions" => Some((200, r#"{"ok":true,"data":[]}"#.into())),
         _ => panic!("unexpected path {path}"),
     }
     });

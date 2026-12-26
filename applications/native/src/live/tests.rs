@@ -488,13 +488,14 @@ fn topics_per_screen_match_what_each_screen_shows() {
     // 1. No conversation open: the sidebar's topics are its own.
     assert_eq!(state.topics(), topics(&["tasks", "users"]));
 
-    // 2. Open conversation thread
+    // 2. Open conversation thread: what was made there is listened for too.
     state.reader.thread = Some("t1".into());
-    assert_eq!(state.topics(), topics(&["thread:t1", "tasks", "users"]));
+    let open = topics(&["thread:t1", "tasks", "users", "documents"]);
+    assert_eq!(state.topics(), open);
 
     // 3. Find overlay over open thread keeps underlying topics (including users)
     state.find.active = true;
-    assert_eq!(state.topics(), topics(&["thread:t1", "tasks", "users"]));
+    assert_eq!(state.topics(), open);
     state.find.active = false;
 
     // 4. Your own page (You list)

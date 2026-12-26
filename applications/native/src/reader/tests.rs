@@ -1,10 +1,13 @@
 //! The message list: what the old `Thread.tsx` shows and does, against a fake workspace.
 
+mod cards;
+
 use super::*;
 use crate::{
     app::{Command, Session},
     local::{Connection, Endpoint},
     navigation::{Destination, refresh_tests::Live},
+    route::AppRef,
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::{
@@ -689,7 +692,7 @@ fn pin_and_archive_handle_quick_clicks_switch_http_errors_focus_and_sidebar() {
     let mut live = open_on(&headed("First", OPEN_ROW, "null", FINN));
     live.refuse("adjust_thread", "Refused on first");
     live.click("pin-thread");
-    assert_eq!(live.rt.state.reader.adjust.len(), 1);
+    assert_eq!(live.rt.state.reader.writes.len(), 1);
     // Switch to another conversation BEFORE the worker runs the adjust job.
     live.answer(
         "open_thread",
@@ -699,7 +702,7 @@ fn pin_and_archive_handle_quick_clicks_switch_http_errors_focus_and_sidebar() {
         s.go(Route::conversation("other"), tx);
     });
     wait(&mut live, "second conversation", |live| {
-        live.shows("Second") && live.rt.state.reader.adjust.is_empty()
+        live.shows("Second") && live.rt.state.reader.writes.is_empty()
     });
     assert!(!live.shows("Refused on first"));
     assert!(live.rt.find("thread-problem").is_none());
@@ -892,9 +895,9 @@ fn a_link_to_work_leaves_the_conversation_for_it() {
 }
 
 #[test]
-fn a_question_or_review_opens_its_card_only_for_the_session_it_was_drawn_for() {
-    for kind in ["questionnaire", "review"] {
-        let (mut rt, jobs) = shows(&one(kind, r#"{"title":"Ready?"}"#));
+fn a_review_is_looked_at_only_for_the_session_it_was_drawn_for() {
+    {
+        let (mut rt, jobs) = shows(&one("review", r#"{"title":"Ready?"}"#));
         let (x, y) = rt.find("open-request-m1").unwrap();
         rt.pointer_down(x, y);
         rt.state.status = Ok(session("other", "me"));
