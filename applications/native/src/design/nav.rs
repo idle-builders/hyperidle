@@ -582,12 +582,18 @@ pub fn nrow_wrap(nrow: El, act: Option<El>, dragging: Dragging) -> El {
     } else {
         nrow
     };
-    let wrap = col().hover_group_pointer().child(nrow).children(act);
-    if dragging == Dragging::Over {
-        wrap.border_sides([2., 0., 0., 0.], t.accent) // app.css .nrow-wrap--over
-    } else {
-        wrap
-    }
+    let line = (dragging == Dragging::Over).then(|| {
+        el().pin(Some(0.), Some(0.), Some(0.), None)
+            .h(2.) // app.css .nrow-wrap--over
+            .fill(t.accent)
+            .inert()
+            .a11y_hidden()
+    });
+    col()
+        .hover_group_pointer()
+        .child(nrow)
+        .children(act)
+        .children(line)
 }
 
 fn chevron_mark(open: bool) -> El {

@@ -1,6 +1,6 @@
 //! The list below the separator while Work is shown.
 
-use super::{Sidebar, Spine, mode, rows};
+use super::{Sidebar, Spine, Ways, mode, rows};
 use crate::design::nav;
 use rune::El;
 
@@ -11,6 +11,6 @@ pub(super) fn list(sidebar: &Sidebar) -> Vec<El> {
     let other = sidebar.views.work;
     let switch = mode(Spine::Work, "Work view", "My order", other);
     let mut out = vec![nav::nav_bar_end(switch)];
-    out.extend(rows(sidebar, Spine::Work, other, EMPTY));
+    out.extend(rows(sidebar, Spine::Work, other, EMPTY, Ways::default()));
     out
 }

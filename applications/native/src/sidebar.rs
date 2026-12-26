@@ -9,19 +9,23 @@ use crate::{
     State,
     app::Session,
     design::{marks, nav, theme},
-    navigation::Destination,
+    navigation::{Destination, Pending, Request, UNSENT, dispatch},
+    reader::object,
     route::{Page, Route},
     sidebar_data::SidebarData,
     sidebar_lists::{
         Clock, Item, conversation_items, conversations_by_order, first_doc, knowledge_items,
-        knowledge_tree, new_since, split_inbox, work_by_order, work_items,
+        knowledge_tree, new_since, position_changes, split_inbox, work_by_order, work_items,
     },
 };
-use rune::{El, GrowthSpec, Key, KeyEvent, Tx, Waker, col};
+use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
+use rune_http::Client;
+use rune_json::Value;
 use std::{
     collections::HashMap,
     fs,
     path::Path,
+    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -168,23 +172,30 @@ struct List {
     items: Vec<Item>,
     /// The open rows.
     inbox: Vec<usize>,
+    archived: Vec<usize>,
     /// My order.
     order: Vec<usize>,
+    /// How many rows at the top of My order can be dragged.
+    movable: usize,
 }
 
 impl List {
-    fn new(items: Vec<Item>, order: impl Fn(&[Item]) -> Vec<&Item>) -> Self {
+    /// `order` gives My order, and how many rows at its top can be dragged.
+    fn new(items: Vec<Item>, order: impl Fn(&[Item]) -> (Vec<&Item>, usize)) -> Self {
         let at: HashMap<&str, usize> = items
             .iter()
             .enumerate()
             .map(|(n, item)| (item.id.as_str(), n))
             .collect();
-        let order = order(&items).iter().map(|i| at[i.id.as_str()]).collect();
-        let inbox = (0..items.len()).filter(|&n| !items[n].archived).collect();
+        let (order, movable) = order(&items);
+        let order = order.iter().map(|i| at[i.id.as_str()]).collect();
+        let (archived, inbox) = (0..items.len()).partition(|&n| items[n].archived);
         Self {
             items,
             inbox,
+            archived,
             order,
+            movable,
         }
     }
 
@@ -199,6 +210,64 @@ impl List {
         } else {
             "All caught up."
         }
+    }
+}
+
+/// How many archived rows the fold adds at a time.
+const ARCHIVED_PAGE: usize = 20;
+
+/// A section's Archived fold, for as long as the app runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fold {
+    open: bool,
+    limit: usize,
+}
+
+impl Default for Fold {
+    fn default() -> Self {
+        Self {
+            open: false,
+            limit: ARCHIVED_PAGE,
+        }
+    }
+}
+
+/// The row being dragged, and the one it would drop before.
+struct Drag {
+    id: String,
+    over: Option<String>,
+}
+
+/// What a section's rows offer besides opening.
+#[derive(Clone, Copy, Default)]
+struct Ways {
+    /// Archives a row from Inbox. The section's archived rows then fold away under it.
+    archive: Option<fn(&mut State, &str)>,
+    /// The action that writes a dragged row's `position`, in My order.
+    place: Option<&'static str>,
+    /// Stands over the rows that can be dragged, with a separator under them.
+    head: Option<&'static str>,
+}
+
+/// What follows a write, told whether every call was accepted.
+type Then = Box<dyn FnOnce(&mut State, bool)>;
+
+/// Small changes asked for from the sidebar, made one after another.
+struct Writes(Vec<(&'static str, Value)>);
+
+impl Request for Writes {
+    type Output = ();
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(self, client: &Client, session: &Session) -> crate::navigation::Result<()> {
+        let mut result = Ok(());
+        for (action, body) in self.0 {
+            if crate::threads::call_action(client, &session.link, action, body, false).is_err() {
+                result = Err(UNSENT);
+            }
+        }
+        result
     }
 }
 
@@ -232,6 +301,11 @@ pub struct Sidebar {
     views: Views,
     held: Option<Held>,
     cache: Cache,
+    folds: [Fold; 3],
+    /// The page, section and place among the archived the folds were last looked at for.
+    looked: Option<(Option<String>, Spine, Option<usize>)>,
+    drag: Option<Drag>,
+    writes: Vec<(Option<Pending<()>>, Then)>,
 }
 
 impl Sidebar {
@@ -244,6 +318,10 @@ impl Sidebar {
             views: Views::load(profile),
             held: None,
             cache: Cache::default(),
+            folds: Default::default(),
+            looked: None,
+            drag: None,
+            writes: Vec::new(),
         }
     }
 
@@ -281,15 +359,18 @@ impl Sidebar {
             let items = conversation_items(rows, you, &names, &inbox, clock);
             List::new(items, |items| {
                 let (pinned, rest) = conversations_by_order(items);
-                pinned.into_iter().chain(rest).collect()
+                let movable = pinned.len();
+                (pinned.into_iter().chain(rest).collect(), movable)
             })
         });
-        let work = data
-            .tasks()
-            .map(|rows| List::new(work_items(&rows, &names, &inbox, clock), work_by_order));
+        let work = data.tasks().map(|rows| {
+            List::new(work_items(&rows, &names, &inbox, clock), |items| {
+                (work_by_order(items), split_inbox(items).0.len())
+            })
+        });
         let knowledge = docs.as_deref().map(|rows| {
             let items = knowledge_items(rows, you, &names, &teams, &inbox, clock);
-            List::new(items, |_| Vec::new())
+            List::new(items, |_| (Vec::new(), 0))
         });
         self.cache = Cache {
             stamp: Some(stamp),
@@ -311,6 +392,41 @@ impl Sidebar {
             Some(held) if spine == Spine::Conversations => Some(&held.list),
             _ => self.cache.lists[spine as usize].as_ref(),
         }
+    }
+
+    /// Unfolds Archived, far enough, when what the address opens is in it. Only a change of
+    /// page, section or place does, so a fold you close stays closed.
+    fn unfold(&mut self, page: &Page) -> bool {
+        let spine = self.spine;
+        let picked = picked(page, spine);
+        let at = self.list(spine).and_then(|list| {
+            list.archived
+                .iter()
+                .position(|&n| Some(list.items[n].id.as_str()) == picked)
+        });
+        let looked = Some((picked.map(str::to_owned), spine, at));
+        if self.looked == looked {
+            return false;
+        }
+        self.looked = looked;
+        let Some(at) = at.filter(|_| spine != Spine::Knowledge) else {
+            return false;
+        };
+        let fold = &mut self.folds[spine as usize];
+        let before = *fold;
+        fold.open = true;
+        fold.limit = fold.limit.max((at / ARCHIVED_PAGE + 1) * ARCHIVED_PAGE);
+        *fold != before
+    }
+
+    /// The unread notifications about one thing.
+    fn unread_about(&self, object: &str, id: &str) -> Vec<String> {
+        self.data
+            .inbox()
+            .iter()
+            .filter(|n| !n.read && n.change.object == object && n.change.object_id == id)
+            .map(|n| n.id.to_owned())
+            .collect()
     }
 
     /// How many rows of a section wait on you.
@@ -411,15 +527,105 @@ impl State {
     }
 
     pub(crate) fn follow_address(&mut self) -> bool {
+        let route = self.navigation.places.history.current();
         if let Some(sidebar) = &mut self.sidebar {
-            sidebar.follow(self.navigation.places.history.current())
+            sidebar.follow(route) | sidebar.unfold(&route.page)
         } else {
             false
         }
     }
 
+    /// Sends changes, then does `then` with whether all of them were accepted.
+    fn sidebar_write(
+        &mut self,
+        calls: Vec<(&'static str, Value)>,
+        then: impl FnOnce(&mut State, bool) + 'static,
+    ) {
+        let (Some(commands), Ok(session), Some(sidebar)) =
+            (&self.commands, &self.status, &mut self.sidebar)
+        else {
+            return;
+        };
+        if let Some(pending) = dispatch(commands, session, Writes(calls)) {
+            sidebar.writes.push((Some(pending), Box::new(then)));
+        }
+    }
+
+    /// Reads again what in the sidebar listens to `topic`.
+    fn reread(&mut self, topic: &str) {
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.data.changed(topic);
+        }
+    }
+
+    /// Tells the server you have read these notifications.
+    fn mark_read(&mut self, ids: Vec<String>) {
+        let Some(sidebar) = &self.sidebar else {
+            return;
+        };
+        let you = sidebar.data.you().to_owned();
+        if ids.is_empty() || you.is_empty() {
+            return;
+        }
+        let topic = format!("user:{you}");
+        let read = Value::Array(ids.into_iter().map(Value::from).collect());
+        let body = object([("id", you.into()), ("inbox", object([("read", read)]))]);
+        self.sidebar_write(vec![("edit_user", body)], move |s, _| s.reread(&topic));
+    }
+
+    fn poll_writes(&mut self) -> bool {
+        let Some(sidebar) = &mut self.sidebar else {
+            return false;
+        };
+        let mut changed = false;
+        for (mut pending, then) in std::mem::take(&mut sidebar.writes) {
+            if let Some(answer) = Pending::poll(&mut pending, UNSENT) {
+                then(self, answer.is_ok());
+                changed = true;
+            } else if let Some(sidebar) = &mut self.sidebar {
+                sidebar.writes.push((pending, then));
+            }
+        }
+        changed
+    }
+
+    /// Writes the positions that put the dragged row in the place of the one it was dropped on.
+    fn drop_row(&mut self, spine: Spine, action: &'static str, to: &str) {
+        let Some(sidebar) = &mut self.sidebar else {
+            return;
+        };
+        let Some(drag) = sidebar.drag.take().filter(|drag| drag.id != to) else {
+            return;
+        };
+        let Some(list) = sidebar.list(spine) else {
+            return;
+        };
+        let rows: Vec<_> = list.order[..list.movable]
+            .iter()
+            .map(|&n| (list.items[n].id.as_str(), list.items[n].position))
+            .collect();
+        let calls: Vec<_> = position_changes(&rows, &drag.id, to)
+            .into_iter()
+            .map(|(id, position)| {
+                let body = object([("id", id.into()), ("position", position.into())]);
+                (action, body)
+            })
+            .collect();
+        let topic = match spine {
+            Spine::Conversations => "conversations",
+            Spine::Work => "tasks",
+            Spine::Knowledge => "documents",
+        };
+        if calls.is_empty() {
+            self.reread(topic);
+        } else {
+            self.sidebar_write(calls, move |s, _| s.reread(topic));
+        }
+    }
+
     pub(crate) fn poll_sidebar(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.follow_address();
+        changed |= self.poll_writes();
         let writing = self.writing();
         let clock = self.clock();
         let Some(sidebar) = &mut self.sidebar else {
@@ -430,6 +636,9 @@ impl State {
         changed |= sidebar.data.poll();
         changed |= sidebar.sync(clock);
         changed |= self.start_at(tx);
+        if let Some(sidebar) = &mut self.sidebar {
+            changed |= sidebar.unfold(&self.navigation.places.history.current().page);
+        }
         changed
     }
 
@@ -544,52 +753,223 @@ pub fn keys(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+/// What a dragged row carries, so nothing else drops on a row.
+struct RowDrag;
+
 /// One row, which opens its page.
 fn row(spine: Spine, item: &Item, picked: Option<&str>, muted: bool) -> El {
     let route = spine.item(&item.id);
     let key = format!("row-{}", item.id);
-    let row = nav::nrow(key, item, picked == Some(item.id.as_str()), muted).on_press(
+    nav::nrow(key, item, picked == Some(item.id.as_str()), muted).on_press(
         move |s: &mut State, tx: &mut Tx| {
             s.go(route.clone(), tx);
         },
-    );
-    nav::nrow_wrap(row, None, nav::Dragging::No)
+    )
 }
 
-/// A section's rows. Only those in and near view are built.
-fn rows(sidebar: &Sidebar, spine: Spine, order: bool, nothing: &'static str) -> Option<El> {
-    fn item(s: &State, spine: Spine, order: bool, n: usize) -> Option<&Item> {
-        let list = s.sidebar.as_ref()?.list(spine)?;
-        list.items.get(*list.shown(order).get(n)?)
-    }
-    let list = sidebar.list(spine)?;
-    let count = list.shown(order).len();
-    if count == 0 {
+/// A row's Archive button.
+fn archive_button(id: &str, archive: fn(&mut State, &str)) -> El {
+    let id = id.to_owned();
+    nav::nrow_act(format!("act-{id}"), nav::Act::Archive)
+        .on_press(move |s: &mut State| archive(s, &id))
+}
+
+/// Makes a row one that can be dragged, and dropped on.
+fn draggable(row: El, spine: Spine, id: &str, place: &'static str) -> El {
+    let (start, over, to) = (id.to_owned(), id.to_owned(), id.to_owned());
+    row.drag_payload(RowDrag)
+        .accepts_payload(|_: &State, payload| payload.is::<RowDrag>())
+        .on_payload_drag_start(move |s: &mut State, _, _| {
+            if let Some(sidebar) = &mut s.sidebar {
+                let id = start.clone();
+                sidebar.drag = Some(Drag { id, over: None });
+            }
+        })
+        .on_payload_drag_end(|s: &mut State, _, _| {
+            if let Some(sidebar) = &mut s.sidebar {
+                sidebar.drag = None;
+            }
+        })
+        // The line stays where it was last when the pointer leaves, as in the old app.
+        .on_payload_hover(move |s: &mut State, hover, _| {
+            if hover.phase() != PayloadHoverPhase::Leave
+                && let Some(drag) = s.sidebar.as_mut().and_then(|s| s.drag.as_mut())
+            {
+                drag.over = Some(over.clone());
+            }
+        })
+        .on_payload_drop_as(move |s: &mut State, _: &RowDrag, _, _| s.drop_row(spine, place, &to))
+}
+
+/// What stands at one place of a section's list. Rows hold the item's index.
+#[derive(Clone, Copy)]
+enum Entry {
+    Head(&'static str),
+    Row { item: usize, movable: bool },
+    Separator,
+    Empty(&'static str),
+    Fold { count: usize, open: bool },
+    Folded(usize),
+    More(usize),
+}
+
+/// A section's list from top to bottom.
+fn entries(
+    sidebar: &Sidebar,
+    spine: Spine,
+    order: bool,
+    nothing: &'static str,
+    ways: Ways,
+) -> Vec<Entry> {
+    let Some(list) = sidebar.list(spine) else {
+        return Vec::new();
+    };
+    let shown = list.shown(order);
+    let mut out = Vec::new();
+    if shown.is_empty() {
         let words = list.empty(order, nothing);
-        return (!words.is_empty()).then(|| nav::nav_empty(words));
+        out.extend((!words.is_empty()).then_some(Entry::Empty(words)));
     }
+    let movable = if ways.place.is_some() {
+        list.movable
+    } else {
+        0
+    };
+    let row = |movable| move |&item| Entry::Row { item, movable };
+    let head = ways.head.filter(|_| movable > 0);
+    out.extend(head.map(Entry::Head));
+    out.extend(shown[..movable].iter().map(row(true)));
+    if head.is_some() && movable < shown.len() {
+        out.push(Entry::Separator);
+    }
+    out.extend(shown[movable..].iter().map(row(false)));
+    if ways.archive.is_some() && !list.archived.is_empty() {
+        let fold = sidebar.folds[spine as usize];
+        let count = list.archived.len();
+        let open = fold.open;
+        out.push(Entry::Fold { count, open });
+        if open {
+            let rows = list.archived.iter().take(fold.limit);
+            out.extend(rows.map(|&item| Entry::Folded(item)));
+            if count > fold.limit {
+                out.push(Entry::More(count - fold.limit));
+            }
+        }
+    }
+    out
+}
+
+impl Entry {
+    fn key(self, list: &List) -> &str {
+        match self {
+            Entry::Row { item, .. } | Entry::Folded(item) => &list.items[item].id,
+            Entry::Head(_) => "head",
+            Entry::Separator => "separator",
+            Entry::Empty(_) => "empty",
+            Entry::Fold { .. } => "fold",
+            Entry::More(_) => "more",
+        }
+    }
+
+    fn view(self, s: &State, sidebar: &Sidebar, list: &List, spine: Spine, ways: Ways) -> El {
+        let picked = picked(&s.navigation.places.history.current().page, spine);
+        match self {
+            Entry::Row { item, movable } => {
+                let item = &list.items[item];
+                // My order of work shows the archived muted among the rest.
+                let muted = spine == Spine::Work && item.archived;
+                let mut button = row(spine, item, picked, muted);
+                let mut dragging = nav::Dragging::No;
+                if let Some(place) = ways.place.filter(|_| movable) {
+                    button = draggable(button, spine, &item.id, place);
+                    let over = sidebar.drag.as_ref().is_some_and(|drag| {
+                        drag.id != item.id && drag.over.as_ref() == Some(&item.id)
+                    });
+                    dragging = if over {
+                        nav::Dragging::Over
+                    } else {
+                        nav::Dragging::Can
+                    };
+                }
+                let act = ways
+                    .archive
+                    .filter(|_| item.can_archive)
+                    .map(|archive| archive_button(&item.id, archive));
+                nav::nrow_wrap(button, act, dragging)
+            }
+            Entry::Folded(item) => {
+                let button = row(spine, &list.items[item], picked, true);
+                nav::nrow_wrap(button, None, nav::Dragging::No)
+            }
+            Entry::Head(words) => nav::nav_subhead(words),
+            Entry::Separator => nav::nav_subsep(),
+            Entry::Empty(words) => nav::nav_empty(words),
+            Entry::Fold { count, open } => {
+                let fold = nav::nav_fold("archived-fold", "Archived", count, open).on_press(
+                    move |s: &mut State| {
+                        if let Some(sidebar) = &mut s.sidebar {
+                            sidebar.folds[spine as usize].open ^= true;
+                        }
+                    },
+                );
+                nav::nav_fold_wrap(fold, [])
+            }
+            Entry::More(left) => {
+                nav::nav_more("archived-more", left).on_press(move |s: &mut State| {
+                    if let Some(sidebar) = &mut s.sidebar {
+                        sidebar.folds[spine as usize].limit += ARCHIVED_PAGE;
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// A section's list. Only what is in and near view is built.
+fn rows(
+    sidebar: &Sidebar,
+    spine: Spine,
+    order: bool,
+    nothing: &'static str,
+    ways: Ways,
+) -> Option<El> {
+    // Archiving belongs to Inbox, dragging to My order.
+    let ways = Ways {
+        archive: ways.archive.filter(|_| !order),
+        place: ways.place.filter(|_| order),
+        ..ways
+    };
+    let entries: Rc<[Entry]> = entries(sidebar, spine, order, nothing, ways).into();
+    let count = entries.len();
+    if count == 0 {
+        return None;
+    }
+    let keys = entries.clone();
+    let fold = sidebar.folds[spine as usize];
+    let mode = if order { "order" } else { "inbox" };
     let rows = col()
-        .key(format!("rows-{}", spine.name().to_lowercase()))
+        .key(format!("rows-{}-{mode}", spine.name().to_lowercase()))
         .w_full()
         .growth(GrowthSpec::default())
+        .scroll_anchor_off_top()
         .instant_changes()
         .virtual_rows(
             count,
             52., // about one row
             move |s: &State, n| {
-                item(s, spine, order, n)
-                    .map_or("", |i| i.id.as_str())
-                    .into()
+                let list = s.sidebar.as_ref().and_then(|sidebar| sidebar.list(spine));
+                list.map_or("", |list| keys[n].key(list)).into()
             },
+            // A box of its own keeps a part's margins inside the height the list measures.
             move |s: &State, n| {
-                let Some(item) = item(s, spine, order, n) else {
-                    return col();
-                };
-                let picked = picked(&s.navigation.places.history.current().page, spine);
-                row(spine, item, picked, spine == Spine::Work && item.archived)
+                let sidebar = s.sidebar.as_ref();
+                let list = sidebar.and_then(|sidebar| Some((sidebar, sidebar.list(spine)?)));
+                col().children(
+                    list.map(|(sidebar, list)| entries[n].view(s, sidebar, list, spine, ways)),
+                )
             },
         )
-        .virtual_rows_version((sidebar.cache.stamp, order));
+        .virtual_rows_version((sidebar.cache.stamp, order, fold.open, fold.limit));
     Some(rows)
 }
 

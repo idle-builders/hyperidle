@@ -206,7 +206,15 @@ async function oldStep(page, step) {
 	else if (verb === "type") await page.keyboard.type(value);
 	else if (verb === "press") await page.keyboard.press(value);
 	else if (verb === "wait") await page.getByText(value).first().waitFor();
-	else throw new Error(`Unknown step "${verb}"`);
+	else if (verb === "scroll") {
+		const [x, y, dy] = value;
+		await page.mouse.move(x, y);
+		await page.mouse.wheel(0, -dy);
+	} else if (verb === "drag") {
+		const [from, to] = value;
+		await page.locator(from).first().dispatchEvent("dragstart");
+		await page.locator(to).first().dispatchEvent("dragover");
+	} else throw new Error(`Unknown step "${verb}"`);
 	await page.waitForLoadState("networkidle");
 }
 
@@ -286,20 +294,63 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 	}
 }
 
+/** Resolves a screen's optional `"setup"` (a list of `[action, body]` calls, or another screen's name). */
+const allScreens = JSON.parse(
+	fs.readFileSync(path.join(import.meta.dirname, "screens.json"), "utf-8"),
+);
+function setupOf(screen) {
+	if (!screen.setup) return null;
+	if (Array.isArray(screen.setup)) return screen.setup;
+	const target = allScreens.find((s) => s.name === screen.setup);
+	if (!target || !Array.isArray(target.setup)) {
+		throw new Error(`Unknown setup "${screen.setup}" on "${screen.name}"`);
+	}
+	return target.setup;
+}
+
+async function applySetup(port, setup) {
+	for (const [action, body] of setup) {
+		const res = await fetch(`http://127.0.0.1:${port}/api/actions/${action}`, {
+			method: "POST",
+			headers: { "X-API-Key": FINN_KEY, "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		});
+		const data = await res.json();
+		if (!data.ok) throw new Error(`Setup ${action} failed: ${JSON.stringify(data)}`);
+	}
+}
+
+function groupsOf(list) {
+	const groups = new Map();
+	for (const screen of list) {
+		const setup = setupOf(screen);
+		const key = JSON.stringify({ empty: Boolean(screen.empty), setup });
+		let group = groups.get(key);
+		if (!group) {
+			group = { key, empty: Boolean(screen.empty), setup, screens: [] };
+			groups.set(key, group);
+		}
+		group.screens.push(screen);
+	}
+	return [...groups.values()];
+}
+
 async function oldSide(browser) {
 	const vite = await load("vite");
 	const dist = await webBuild(vite);
-	for (const empty of [false, true]) {
-		const wanted = screens.filter((s) => Boolean(s.empty) === empty);
-		if (!wanted.length) continue;
-		const dir = path.join(TEMP, empty ? "old-empty" : "full");
-		if (empty) {
+	let setupN = 0;
+	for (const group of groupsOf(screens)) {
+		const tag = group.empty ? "old-empty" : group.setup ? `old-setup-${setupN++}` : "full";
+		const dir = path.join(TEMP, tag);
+		if (tag !== "full") {
 			fs.mkdirSync(dir);
 			fs.copyFileSync(path.join(TEMP, "full/world.json"), path.join(dir, "world.json"));
 		}
 		const say = await oldServer(dir);
-		const address = await webApp(vite, dist, await say(empty ? "empty" : "seeded"));
-		const jobs = LOOKS.flatMap((look) => wanted.map((screen) => ({ screen, look })));
+		const port = await say(group.empty ? "empty" : "seeded");
+		if (group.setup) await applySetup(port, group.setup);
+		const address = await webApp(vite, dist, port);
+		const jobs = LOOKS.flatMap((look) => group.screens.map((screen) => ({ screen, look })));
 		const work = async () => {
 			for (let job = jobs.shift(); job; job = jobs.shift()) {
 				await oldPicture(browser, address, job.screen, job.look).catch((error) =>
@@ -338,21 +389,30 @@ async function host(dir) {
 /** The steps as Rune's `--script`: each waits, on the real clock, for the element it needs. */
 function script(steps, dt = 0.1) {
 	let t = 0;
-	return steps.map((step) => {
+	const next = () => (t = Number((t + dt).toFixed(3)));
+	return steps.flatMap((step) => {
 		const [[verb, value]] = Object.entries(step);
 		// Time for what the last step started to move; the clock is the script's own.
-		t = Number((t + dt).toFixed(3));
-		const keyed = { t, key: value, wait_s: 15 };
-		if (verb === "click") return { ...keyed, type: "click" };
-		if (verb === "hover") return { ...keyed, type: "move" };
+		const at = next();
+		const keyed = { t: at, key: value, wait_s: 15 };
+		if (verb === "click") return [{ ...keyed, type: "click" }];
+		if (verb === "hover") return [{ ...keyed, type: "move" }];
 		// Letting go of a key that is not held does nothing; the element may be scrolled away.
-		if (verb === "wait") return { ...keyed, type: "key-up", name: "a" };
+		if (verb === "wait") return [{ ...keyed, type: "key-up", name: "a" }];
 		if (verb === "scroll") {
 			const [x, y, dy] = value;
-			return { t, type: "scroll", x, y, dy };
+			return [{ t: at, type: "scroll", x, y, dy }];
 		}
-		if (verb === "type") return { t, type: "type", text: value };
-		if (verb === "press") return { t, type: "key", name: value };
+		if (verb === "drag") {
+			const [from, to] = value;
+			return [
+				{ t: at, key: from, wait_s: 15, type: "down" },
+				{ t: next(), key: to, wait_s: 15, type: "move" },
+				{ t: next(), key: to, wait_s: 15, type: "move" },
+			];
+		}
+		if (verb === "type") return [{ t: at, type: "type", text: value }];
+		if (verb === "press") return [{ t: at, type: "key", name: value }];
 		throw new Error(`Unknown step "${verb}"`);
 	});
 }
@@ -437,13 +497,20 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 }
 
 async function nativeSide() {
-	for (const empty of [false, true]) {
-		const wanted = screens.filter((s) => Boolean(s.empty) === empty && hasNative(s));
-		if (!wanted.length) continue;
-		const dir = empty ? await profile("new", true) : path.join(TEMP, "full");
+	let setupN = 0;
+	for (const group of groupsOf(screens.filter(hasNative))) {
+		const dir = group.empty
+			? await profile("new", true)
+			: group.setup
+				? await profile(`native-setup-${setupN++}`, false)
+				: path.join(TEMP, "full");
 		await host(dir);
+		if (group.setup) {
+			const conn = JSON.parse(fs.readFileSync(path.join(dir, "connection.json"), "utf-8"));
+			await applySetup(conn.port, group.setup);
+		}
 		for (const look of LOOKS) {
-			for (const screen of wanted) {
+			for (const screen of group.screens) {
 				await nativePicture(dir, screen, look).catch((error) =>
 					fail(`native ${screen.name} ${look.look}`, error),
 				);

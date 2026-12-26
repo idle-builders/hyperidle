@@ -143,10 +143,6 @@ pub struct InboxRow<'a> {
     pub change: Option<Change<'a>>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the bell's list draws this, in package 3.8")
-)]
 #[derive(Clone, Copy)]
 pub struct Notification<'a> {
     pub id: &'a str,

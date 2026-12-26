@@ -1,8 +1,13 @@
 use super::*;
-use crate::{app::Session, navigation::refresh_tests::Live, reader::parse_iso_ms};
+use crate::{
+    app::Session, local::Endpoint, navigation::refresh_tests::Live, reader::parse_iso_ms,
+    work::tests::read_http,
+};
 use rune::{KeyEvent, Mods};
 use std::{
-    sync::mpsc,
+    io::Write,
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -334,7 +339,8 @@ fn only_archived_conversations_read_as_all_caught_up() {
         "[]",
     );
     assert!(live.shows("All caught up."));
-    assert!(rows(&live).is_empty());
+    // It is the address, so the fold over it is open.
+    assert_eq!(rows(&live), ["row-th"]);
     // With no open row, the first of all is still what opens.
     assert_eq!(address(&live), "/conversations/th");
 }
@@ -923,4 +929,917 @@ fn refresh_that_reorders_rows_keeps_focus() {
     });
     assert_eq!(rows(&live), ["row-th-ask", "row-th-old", "row-th-new"]);
     assert_eq!(live.focused().as_deref(), Some("row-th-new"));
+}
+
+/// Puts a recorder between the app and its server: what was sent, each as "action body", in
+/// the order it arrived. Call before the first read.
+fn record(live: &mut Live) -> Arc<Mutex<Vec<String>>> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let link = &mut live.rt.state.status.as_mut().unwrap().link;
+    let Endpoint::Local(server) = std::mem::replace(&mut link.endpoint, Endpoint::Local(port))
+    else {
+        panic!("the test server is local")
+    };
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = sent.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let log = log.clone();
+            thread::spawn(move || {
+                let mut stream = stream.unwrap();
+                let request = read_http(&mut stream);
+                let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                let path = head.split(' ').nth(1).unwrap();
+                let name = path.rsplit('/').next().unwrap();
+                log.lock().unwrap().push(format!("{name} {body}"));
+                let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
+                on.write_all(request.as_bytes()).unwrap();
+                std::io::copy(&mut on, &mut stream).unwrap();
+            });
+        }
+    });
+    sent
+}
+
+fn writes(sent: &Mutex<Vec<String>>) -> Vec<String> {
+    let sent = sent.lock().unwrap();
+    sent.iter()
+        .filter(|s| s.starts_with("adjust_") || s.starts_with("edit_"))
+        .cloned()
+        .collect()
+}
+
+/// What was sent, parsed, so the order of the fields says nothing.
+fn parsed(line: &str) -> (String, rune_json::Value) {
+    let (name, body) = line.split_once(' ').unwrap();
+    (name.to_owned(), crate::local::json(body).unwrap())
+}
+
+fn call(name: &str, body: &str) -> (String, rune_json::Value) {
+    (name.to_owned(), crate::local::json(body).unwrap())
+}
+
+fn sent_writes(sent: &Mutex<Vec<String>>) -> Vec<(String, rune_json::Value)> {
+    writes(sent).iter().map(|line| parsed(line)).collect()
+}
+
+const UNREAD_REPLY: &str = r#"{"user":{"id":"u","name":"Finn Olsen"},"inbox":[{"id":"n2","readAt":null,"change":{"object":"thread","objectId":"th-new","kind":"message","actor":"m","at":"2030-01-07T09:57:00Z"}}]}"#;
+
+/// The app at its conversations with every send recorded.
+fn recorded(threads: &str, me: &str) -> (Live, Arc<Mutex<Vec<String>>>) {
+    let mut live = Live::new();
+    let sent = record(&mut live);
+    live.answer("open_user", me);
+    live.answer(
+        "search_users",
+        r#"[{"id":"u","name":"Finn Olsen","teams":[{"id":"t1","name":"Product"}]},{"id":"m","name":"Maya Lin"}]"#,
+    );
+    live.answer("search_threads", threads);
+    live.answer("search_tasks", TASKS);
+    live.answer("search_documents", DOCS);
+    live.answer("adjust_thread", "{}");
+    live.answer("edit_user", "{}");
+    live.rt.update(|s, _| {
+        s.adopt_history();
+        s.moment = parse_iso_ms(MOMENT);
+        s.sync_sidebar();
+    });
+    wait(&mut live, |s| {
+        let data = &s.sidebar.as_ref().unwrap().data;
+        data.threads().is_some() && !data.you().is_empty() && !data.teams().is_empty()
+    });
+    live.rt.frame(1.);
+    sent.lock().unwrap().clear();
+    (live, sent)
+}
+
+/// Works until what was sent has all arrived: `done` looks at it.
+fn until(live: &mut Live, sent: &Mutex<Vec<String>>, done: impl Fn(&[String]) -> bool) {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        live.poll();
+        live.work();
+        if done(&sent.lock().unwrap()) {
+            break;
+        }
+        assert!(Instant::now() < until, "never sent: {sent:?}");
+        thread::sleep(Duration::from_millis(5));
+    }
+    live.poll();
+}
+
+fn at(sent: &[String], action: &str) -> Option<usize> {
+    sent.iter().position(|s| s.starts_with(action))
+}
+
+/// Points at a row, then presses its button.
+fn press_act(live: &mut Live, id: &str) {
+    let (x, y) = live.rt.find(&format!("row-{id}")).expect(id);
+    live.rt.pointer_move(x, y);
+    live.rt.frame(1.);
+    live.click(&format!("act-{id}"));
+}
+
+#[test]
+fn archive_resolves_then_reads_what_you_were_told_and_the_lists_again() {
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    // Only what can be archived has the button: not what still waits on you.
+    assert!(live.rt.find("act-th-new").is_some() && live.rt.find("act-th-old").is_some());
+    assert!(live.rt.find("act-th-ask").is_none() && live.rt.find("act-th-gone").is_none());
+    let was = address(&live);
+    live.answer(
+        "search_threads",
+        &demo_threads().replace(
+            r#""id":"th-new","#,
+            r#""id":"th-new","resolvedAt":"2030-01-07T10:00:00Z","#,
+        ),
+    );
+    // Read by the time the person is asked for again.
+    live.answer(
+        "open_user",
+        &UNREAD_REPLY.replace("null", r#""2030-01-07T10:00:00Z""#),
+    );
+    press_act(&mut live, "th-new");
+    assert_eq!(address(&live), was, "the button never opens the row");
+    assert_eq!(sidebar(&live).writes.len(), 1);
+    until(&mut live, &sent, |sent| at(sent, "open_user").is_some());
+    let log = sent.lock().unwrap().clone();
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("adjust_thread", r#"{"id":"th-new","resolved":true}"#),
+            call("edit_user", r#"{"id":"u","inbox":{"read":["n2"]}}"#),
+        ]
+    );
+    let first = at(&log, "adjust_thread").unwrap();
+    assert!(first < at(&log, "search_threads").unwrap(), "{log:?}");
+    assert!(at(&log, "edit_user") < at(&log, "open_user"), "{log:?}");
+    wait(&mut live, |s| !rows_of(s).iter().any(|id| id == "th-new"));
+    assert!(live.shows("Archived"), "{:?}", live.shown());
+    assert_eq!(address(&live), was);
+}
+
+#[test]
+fn an_archive_the_server_refuses_reads_the_list_again_and_nothing_else() {
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    live.fail("adjust_thread");
+    press_act(&mut live, "th-new");
+    until(&mut live, &sent, |sent| {
+        at(sent, "search_threads").is_some()
+    });
+    for _ in 0..5 {
+        live.work();
+        live.poll();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        sent_writes(&sent),
+        [call("adjust_thread", r#"{"id":"th-new","resolved":true}"#)]
+    );
+    assert_eq!(rows(&live), ["row-th-ask", "row-th-new", "row-th-old"]);
+}
+
+#[test]
+fn the_keyboard_reaches_a_rows_button_after_the_row() {
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    let was = address(&live);
+    live.focus("row-th-new");
+    live.rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    assert_eq!(live.focused().as_deref(), Some("act-th-new"));
+    // A read that lands meanwhile leaves the keyboard where it is.
+    live.rt.update(|s, _| s.changed("conversations"));
+    until(&mut live, &sent, |sent| {
+        at(sent, "search_threads").is_some()
+    });
+    assert_eq!(live.focused().as_deref(), Some("act-th-new"));
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    until(&mut live, &sent, |sent| at(sent, "adjust_thread").is_some());
+    assert_eq!(address(&live), was);
+}
+
+/// `count` archived conversations, the newest first, under one open one.
+fn archived(count: usize) -> String {
+    let mut all = vec![thread_row("th-open", "Open one", "09:59", "")];
+    all.extend((0..count).map(|n| {
+        let id = format!("th-{n:02}");
+        let more = r#","resolvedAt":"2030-01-07T07:30:00Z""#;
+        thread_row(&id, &id, &format!("07:{:02}", 59 - n % 60), more)
+    }));
+    threads(&all)
+}
+
+fn fold(live: &Live) -> Fold {
+    sidebar(live).folds[Spine::Conversations as usize]
+}
+
+fn sidebar(live: &Live) -> &Sidebar {
+    live.rt.state.sidebar.as_ref().unwrap()
+}
+
+/// The ids of the Inbox's open rows.
+fn rows_of(s: &State) -> Vec<String> {
+    let list = s
+        .sidebar
+        .as_ref()
+        .unwrap()
+        .list(Spine::Conversations)
+        .unwrap();
+    list.inbox
+        .iter()
+        .map(|&n| list.items[n].id.clone())
+        .collect()
+}
+
+/// Scrolls the list to its end.
+fn to_the_end(live: &mut Live) {
+    let (x, y) = live.rt.find("nav-list").unwrap();
+    live.rt.wheel(x, y, -100_000.);
+    live.rt.frame(1.);
+    live.rt.frame(1.);
+}
+
+#[test]
+fn archived_folds_away_with_its_count_and_grows_by_twenty() {
+    let mut live = app_with(&archived(45), TASKS);
+    assert_eq!(label(&live, "archived-fold"), "Archived 45");
+    assert_eq!(rows(&live), ["row-th-open"]);
+    live.click("archived-fold");
+    assert_eq!(
+        fold(&live),
+        Fold {
+            open: true,
+            limit: 20
+        }
+    );
+    to_the_end(&mut live);
+    assert_eq!(label(&live, "archived-more"), "Show more (25 left)");
+    assert!(rows(&live).contains(&"row-th-19".into()));
+    assert!(!rows(&live).contains(&"row-th-20".into()));
+    live.click("archived-more");
+    to_the_end(&mut live);
+    assert_eq!(label(&live, "archived-more"), "Show more (5 left)");
+    live.click("archived-more");
+    to_the_end(&mut live);
+    assert!(live.rt.find("archived-more").is_none());
+    assert!(rows(&live).contains(&"row-th-44".into()));
+
+    // It stays as you left it while the app runs.
+    live.click("spine-work");
+    live.click("spine-conversations");
+    assert_eq!(
+        fold(&live),
+        Fold {
+            open: true,
+            limit: 60
+        }
+    );
+    live.rt.update(|s, _| {
+        s.sidebar.as_mut().unwrap().folds[0].open = false;
+    });
+    live.poll();
+    assert_eq!(rows(&live), ["row-th-open"]);
+}
+
+#[test]
+fn opening_an_archived_conversation_unfolds_far_enough_once() {
+    let mut live = app_with(&archived(45), TASKS);
+    live.rt.update(|s, tx| s.follow("/conversations/th-23", tx));
+    live.poll();
+    assert_eq!(
+        fold(&live),
+        Fold {
+            open: true,
+            limit: 40
+        }
+    );
+    // Closed by you, it stays closed for as long as you stay.
+    live.click("archived-fold");
+    live.poll();
+    live.rt.update(|s, _| s.changed("conversations"));
+    for _ in 0..5 {
+        live.work();
+        live.poll();
+    }
+    assert!(!fold(&live).open);
+    // Another page of the fold opens it again, and never shortens it.
+    live.rt.update(|s, tx| s.follow("/conversations/th-02", tx));
+    live.poll();
+    assert_eq!(
+        fold(&live),
+        Fold {
+            open: true,
+            limit: 40
+        }
+    );
+    // An open one asks for nothing.
+    live.click("archived-fold");
+    live.rt
+        .update(|s, tx| s.follow("/conversations/th-open", tx));
+    live.poll();
+    assert!(!fold(&live).open);
+}
+
+/// Three pinned, in this order, and two others.
+fn pinned_threads() -> String {
+    threads(&[
+        thread_row("p0", "First", "09:00", r#","pinned":true,"position":0"#),
+        thread_row("p1", "Second", "09:00", r#","pinned":true,"position":1"#),
+        thread_row("p2", "Third", "09:00", r#","pinned":true,"position":2"#),
+        thread_row("r0", "Recent", "09:30", ""),
+        thread_row("r1", "Older", "08:00", ""),
+    ])
+}
+
+/// The app at My order.
+fn ordered(threads: &str) -> (Live, Arc<Mutex<Vec<String>>>) {
+    let (mut live, sent) = recorded(threads, UNREAD_REPLY);
+    live.click("view-conversations-other");
+    live.poll();
+    (live, sent)
+}
+
+fn centre(live: &Live, key: &str) -> (f32, f32) {
+    live.rt.find(key).expect(key)
+}
+
+/// Presses on a row and moves to a point, without letting go.
+fn drag(live: &mut Live, from: &str, x: f32, y: f32) {
+    let (fx, fy) = centre(live, from);
+    live.rt.pointer_move(fx, fy);
+    live.rt.pointer_down(fx, fy);
+    live.rt.pointer_move(fx, fy + 12.);
+    live.rt.frame(1.);
+    live.rt.pointer_move(x, y);
+    live.rt.frame(1.);
+    live.poll();
+}
+
+fn release(live: &mut Live, x: f32, y: f32) {
+    live.rt.pointer_up(x, y);
+    live.rt.frame(1.);
+    live.poll();
+}
+
+/// The row the line is drawn over.
+fn over(live: &Live) -> Option<String> {
+    let drag = sidebar(live).drag.as_ref()?;
+    drag.over.clone().filter(|over| *over != drag.id)
+}
+
+#[test]
+fn my_order_shows_pinned_over_the_rest() {
+    let (live, _) = ordered(&pinned_threads());
+    assert!(live.shows("Pinned"));
+    assert_eq!(
+        rows(&live),
+        ["row-p0", "row-p1", "row-p2", "row-r0", "row-r1"]
+    );
+    assert!(live.rt.find("archived-fold").is_none());
+    assert!(live.rt.find("act-p0").is_none() && live.rt.find("act-r0").is_none());
+    let (live, _) = ordered(&threads(&[thread_row("r0", "Recent", "09:30", "")]));
+    assert!(!live.shows("Pinned"));
+}
+
+/// Whether the 2pt drop line sits after `row_key` in tree/paint order along its top edge.
+fn drop_line_painted_above(live: &Live, row_key: &str) -> bool {
+    let elements: Vec<_> = live
+        .rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .collect();
+    let (row_i, row_el) = elements
+        .iter()
+        .enumerate()
+        .find(|(_, e)| e.key.as_deref() == Some(row_key))
+        .unwrap_or_else(|| panic!("no {row_key}"));
+    let wrap = row_el.path.rsplit_once('/').map_or("", |(p, _)| p);
+    elements.iter().enumerate().any(|(i, e)| {
+        i > row_i
+            && e.path.rsplit_once('/').map_or("", |(p, _)| p) == wrap
+            && (e.rect[0] - row_el.rect[0]).abs() < 0.5
+            && (e.rect[1] - row_el.rect[1]).abs() < 0.5
+            && (e.rect[2] - row_el.rect[2]).abs() < 0.5
+            && (e.rect[3] - 2.0).abs() < 0.1
+    })
+}
+
+#[test]
+fn a_row_dragged_onto_a_pinned_one_takes_its_place() {
+    let (mut live, sent) = ordered(&pinned_threads());
+    let was = address(&live);
+    let (x, y) = centre(&live, "row-p0");
+    drag(&mut live, "row-p2", x, y);
+    assert_eq!(over(&live).as_deref(), Some("p0"));
+    assert!(
+        drop_line_painted_above(&live, "row-p0"),
+        "drop line must paint above the target row"
+    );
+    // The line stays where it was while the pointer is over what takes no drop.
+    let (ox, oy) = centre(&live, "row-r1");
+    live.rt.pointer_move(ox, oy);
+    live.rt.frame(1.);
+    assert_eq!(over(&live).as_deref(), Some("p0"));
+    assert!(drop_line_painted_above(&live, "row-p0"));
+    live.rt.pointer_move(x, y);
+    live.rt.frame(1.);
+    release(&mut live, x, y);
+    assert!(sidebar(&live).drag.is_none());
+    assert!(!drop_line_painted_above(&live, "row-p0"));
+    assert_eq!(address(&live), was, "a drag opens nothing");
+    until(&mut live, &sent, |sent| {
+        at(sent, "search_threads").is_some()
+    });
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("adjust_thread", r#"{"id":"p2","position":0}"#),
+            call("adjust_thread", r#"{"id":"p0","position":1}"#),
+            call("adjust_thread", r#"{"id":"p1","position":2}"#),
+        ]
+    );
+    let log = sent.lock().unwrap().clone();
+    let last = log.iter().rposition(|s| s.starts_with("adjust_thread"));
+    assert!(last < at(&log, "search_threads"), "{log:?}");
+}
+
+#[test]
+fn a_drag_that_ends_elsewhere_changes_nothing() {
+    let (mut live, sent) = ordered(&pinned_threads());
+    // Onto itself.
+    let (x, y) = centre(&live, "row-p1");
+    drag(&mut live, "row-p1", x, y + 2.);
+    assert_eq!(over(&live), None);
+    release(&mut live, x, y);
+    // Onto a row that is not pinned, and outside the sidebar.
+    for (x, y) in [centre(&live, "row-r1"), (700., 400.)] {
+        drag(&mut live, "row-p1", x, y);
+        release(&mut live, x, y);
+        assert!(sidebar(&live).drag.is_none());
+    }
+    // Given up with Escape.
+    let (x, y) = centre(&live, "row-p0");
+    drag(&mut live, "row-p2", x, y);
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    live.poll();
+    assert!(sidebar(&live).drag.is_none());
+    release(&mut live, x, y);
+    // A row that is not pinned cannot be picked up.
+    drag(&mut live, "row-r0", x, y);
+    assert!(sidebar(&live).drag.is_none());
+    release(&mut live, x, y);
+    assert_eq!(writes(&sent), Vec::<String>::new());
+}
+
+#[test]
+fn a_drag_keeps_on_while_the_list_changes_under_it() {
+    let (mut live, sent) = ordered(&pinned_threads());
+    let (x, y) = centre(&live, "row-p0");
+    drag(&mut live, "row-p2", x, y);
+    let changed = pinned_threads()
+        .replace("Third", "Third, renamed")
+        .replace(r#""position":1"#, r#""position":5"#);
+    live.answer("search_threads", &changed);
+    live.rt.update(|s, _| s.changed("conversations"));
+    wait(&mut live, |s| {
+        let threads = s.sidebar.as_ref().unwrap().data.threads().unwrap();
+        threads.iter().any(|t| t.title == "Third, renamed")
+    });
+    assert_eq!(rows(&live)[..3], ["row-p0", "row-p2", "row-p1"]);
+    let (x, y) = centre(&live, "row-p0");
+    live.rt.pointer_move(x, y);
+    live.rt.frame(1.);
+    release(&mut live, x, y);
+    until(&mut live, &sent, |sent| {
+        at(sent, "search_threads").is_some()
+    });
+    // Worked out from the list as it is at the drop: p0 at 0, p2 at 2, p1 at 5.
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("adjust_thread", r#"{"id":"p2","position":0}"#),
+            call("adjust_thread", r#"{"id":"p0","position":2}"#),
+        ]
+    );
+}
+
+/// `count` pinned conversations.
+fn many_pinned(count: usize) -> String {
+    let all: Vec<_> = (0..count)
+        .map(|n| {
+            let more = format!(r#","pinned":true,"position":{n}"#);
+            thread_row(&format!("p{n:04}"), "Pinned one", "09:00", &more)
+        })
+        .collect();
+    threads(&all)
+}
+
+#[test]
+fn dragging_at_the_edge_scrolls_the_list() {
+    let (mut live, _) = ordered(&many_pinned(80));
+    assert_eq!(rows(&live)[0], "row-p0000");
+    let (x, _) = centre(&live, "row-p0000");
+    let list = live.rt.elements().into_iter();
+    let [_, top, _, height] = list
+        .filter(|e| e.key.as_deref() == Some("nav-list"))
+        .map(|e| e.rect)
+        .next()
+        .unwrap();
+    drag(&mut live, "row-p0001", x, top + height - 4.);
+    for _ in 0..60 {
+        live.rt.frame(0.05);
+    }
+    assert!(
+        !rows(&live).contains(&"row-p0000".into()),
+        "{:?}",
+        rows(&live)
+    );
+    // The row picked up is gone from view, and the drag goes on.
+    assert!(sidebar(&live).drag.is_some());
+    assert!(over(&live).is_some());
+}
+
+#[test]
+fn thousands_of_rows_build_only_those_in_view() {
+    let (mut live, _) = ordered(&many_pinned(2000));
+    assert!(rows(&live).len() < 100, "{}", rows(&live).len());
+    to_the_end(&mut live);
+    assert!(rows(&live).len() < 100);
+
+    let mut live = app_with(&archived(2000), TASKS);
+    live.rt.update(|s, _| {
+        let fold = &mut s.sidebar.as_mut().unwrap().folds[0];
+        *fold = Fold {
+            open: true,
+            limit: 2000,
+        };
+    });
+    live.poll();
+    assert!(rows(&live).len() < 100, "{}", rows(&live).len());
+}
+
+#[test]
+fn while_you_write_the_held_rows_are_archived_and_folded() {
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    live.click("spine-knowledge");
+    live.rt.update(|s, tx| {
+        s.navigation.knowledge.set_test_opened("d1");
+        s.edit_knowledge(false, tx);
+    });
+    live.poll();
+    live.focus("document-edit-body");
+    live.rt.paste(" more");
+    live.poll();
+    live.click("spine-conversations");
+    let moved = demo_threads().replace(
+        r#""id":"th-new","#,
+        r#""id":"th-new","resolvedAt":"2030-01-07T10:00:00Z","#,
+    );
+    live.answer("search_threads", &moved);
+    press_act(&mut live, "th-new");
+    until(&mut live, &sent, |sent| at(sent, "open_user").is_some());
+    wait(&mut live, |s| {
+        let threads = s.sidebar.as_ref().unwrap().data.threads().unwrap();
+        threads.iter().any(|t| t.id == "th-new" && t.resolved)
+    });
+    // Sent, but the list you write beside holds still, with its one archived.
+    assert_eq!(writes(&sent).len(), 2);
+    assert_eq!(rows(&live), ["row-th-ask", "row-th-new", "row-th-old"]);
+    assert_eq!(label(&live, "archived-fold"), "Archived 1");
+    live.click("archived-fold");
+    assert!(rows(&live).contains(&"row-th-gone".into()));
+}
+
+#[test]
+fn archiving_open_row_keeps_it_open_captures_unread_before_write_and_handles_repeat_and_offline() {
+    // 1. Archiving the currently open conversation keeps its address and unfolds Archived,
+    //    and marks only unread notifications known before the write.
+    let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
+    live.click("row-th-new");
+    assert_eq!(address(&live), "/conversations/th-new");
+    assert!(!fold(&live).open);
+    live.answer(
+        "search_threads",
+        &demo_threads().replace(
+            r#""id":"th-new","#,
+            r#""id":"th-new","resolvedAt":"2030-01-07T10:00:00Z","#,
+        ),
+    );
+    // A second unread notification lands in inbox before adjust_thread completes.
+    press_act(&mut live, "th-new");
+    live.answer(
+        "open_user",
+        r#"{"user":{"id":"u","name":"Finn Olsen"},"inbox":[{"id":"n2","readAt":null,"change":{"object":"thread","objectId":"th-new","kind":"message","actor":"m","at":"2030-01-07T09:57:00Z"}},{"id":"n3","readAt":null,"change":{"object":"thread","objectId":"th-new","kind":"message","actor":"m","at":"2030-01-07T09:59:00Z"}}]}"#,
+    );
+    live.rt.update(|s, _| s.changed("user:u"));
+    // Second press while first is under way queues safely.
+    press_act(&mut live, "th-new");
+    assert_eq!(sidebar(&live).writes.len(), 2);
+    until(&mut live, &sent, |s| {
+        s.iter().filter(|l| l.starts_with("adjust_thread")).count() >= 2
+            && at(s, "edit_user").is_some()
+    });
+    // First archive marked only n2 (known before its write).
+    let first_edit = sent_writes(&sent)
+        .into_iter()
+        .find(|(name, _)| name == "edit_user")
+        .unwrap();
+    assert_eq!(
+        first_edit,
+        call("edit_user", r#"{"id":"u","inbox":{"read":["n2"]}}"#)
+    );
+    // Once notifications are read, th-new enters Archived and unfolds while staying open.
+    live.answer(
+        "open_user",
+        &UNREAD_REPLY.replace("null", r#""2030-01-07T10:00:00Z""#),
+    );
+    live.rt.update(|s, _| s.changed("user:u"));
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().folds[Spine::Conversations as usize].open
+    });
+    assert_eq!(address(&live), "/conversations/th-new");
+    assert!(rows(&live).contains(&"row-th-new".into()));
+
+    // 2. Archiving with no connection stays unreported and keeps the list.
+    let (mut live, _) = recorded(&demo_threads(), UNREAD_REPLY);
+    live.rt.state.status.as_mut().unwrap().link.endpoint = Endpoint::Local(1);
+    press_act(&mut live, "th-old");
+    for _ in 0..5 {
+        live.work();
+        live.poll();
+    }
+    assert!(!live.rt.state.lost);
+    assert_eq!(rows(&live), ["row-th-ask", "row-th-new", "row-th-old"]);
+}
+
+#[test]
+fn unfold_handles_late_lists_rows_arriving_above_and_view_switch_scroll() {
+    // 1. Navigating to an archived address before the list arrives unfolds once it lands.
+    let mut live = Live::new();
+    live.answer("open_user", UNREAD_REPLY);
+    live.answer(
+        "search_users",
+        r#"[{"id":"u","name":"Finn Olsen","teams":[{"id":"t1","name":"Product"}]},{"id":"m","name":"Maya Lin"}]"#,
+    );
+    live.answer("search_tasks", TASKS);
+    live.answer("search_documents", DOCS);
+    live.rt.update(|s, tx| {
+        s.adopt_history();
+        s.moment = parse_iso_ms(MOMENT);
+        s.sync_sidebar();
+        s.follow("/conversations/th-23", tx);
+    });
+    live.poll();
+    assert!(!fold(&live).open);
+    live.answer("search_threads", &archived(45));
+    live.rt.update(|s, _| s.changed("conversations"));
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().folds[Spine::Conversations as usize].open
+    });
+    assert_eq!(
+        fold(&live),
+        Fold {
+            open: true,
+            limit: 40
+        }
+    );
+
+    // 2. Closing the fold, then a new archived row arriving above th-23 (shifting archivedIndex),
+    //    re-opens the fold just as React's useEffect([picked, spine, archivedIndex]) does.
+    live.click("archived-fold");
+    live.poll();
+    assert!(!fold(&live).open);
+    let mut more = vec![
+        thread_row("th-open", "Open one", "09:59", ""),
+        thread_row(
+            "th-top-arch",
+            "Newer archived",
+            "09:50",
+            r#","resolvedAt":"2030-01-07T09:50:00Z""#,
+        ),
+    ];
+    for n in 0..45 {
+        more.push(thread_row(
+            &format!("th-{n:02}"),
+            &format!("th-{n:02}"),
+            &format!("07:{:02}", 59 - n % 60),
+            r#","resolvedAt":"2030-01-07T07:30:00Z""#,
+        ));
+    }
+    live.answer("search_threads", &threads(&more));
+    live.rt.update(|s, _| s.changed("conversations"));
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().folds[Spine::Conversations as usize].open
+    });
+
+    // 3. Switching Inbox -> My order -> Inbox keeps fold.open and stays at top of nav-list
+    //    (does not anchor-scroll past Pinned when the first Inbox row moves down in My order).
+    let mut many = vec![
+        thread_row("p0", "Pinned 0", "08:00", r#","pinned":true,"position":0"#),
+        thread_row("p1", "Pinned 1", "08:01", r#","pinned":true,"position":1"#),
+        thread_row("p2", "Pinned 2", "08:02", r#","pinned":true,"position":2"#),
+        thread_row("ask", "Needs you", "09:00", r#","need":"input""#),
+    ];
+    for n in 0..40 {
+        many.push(thread_row(
+            &format!("r{n:02}"),
+            &format!("Rest {n}"),
+            &format!("08:{:02}", 59 - n),
+            r#","resolvedAt":"2030-01-07T07:00:00Z""#,
+        ));
+    }
+    let mut live = app_with(&threads(&many), TASKS);
+    live.click("archived-fold");
+    assert!(fold(&live).open);
+    live.click("view-conversations-other");
+    live.poll();
+    let nav_top = live
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("nav-list"))
+        .unwrap()
+        .rect[1];
+    let p0_top = live
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("row-p0"))
+        .unwrap()
+        .rect[1];
+    assert!(
+        p0_top >= nav_top,
+        "Pinned row must stay visible at top of nav-list (p0={p0_top}, nav={nav_top})"
+    );
+    live.click("view-conversations-inbox");
+    assert!(fold(&live).open);
+}
+
+#[test]
+fn drag_down_equal_positions_press_removed_row_and_workspace_restart() {
+    // 1. Plain press and 2px movement on a draggable row still open it.
+    let (mut live, sent) = ordered(&pinned_threads());
+    let (x, y) = centre(&live, "row-p1");
+    live.rt.pointer_move(x, y);
+    live.rt.pointer_down(x, y);
+    live.rt.pointer_up(x, y);
+    live.rt.frame(1.);
+    live.poll();
+    assert_eq!(address(&live), "/conversations/p1");
+    let (x, y) = centre(&live, "row-p2");
+    live.rt.pointer_move(x, y);
+    live.rt.pointer_down(x, y);
+    live.rt.pointer_move(x + 2., y + 2.);
+    live.rt.frame(1.);
+    live.rt.pointer_up(x + 2., y + 2.);
+    live.rt.frame(1.);
+    live.poll();
+    assert_eq!(address(&live), "/conversations/p2");
+    assert!(writes(&sent).is_empty());
+
+    // 2. Dragging DOWN (p0 onto p2) puts p0 in slot 2.
+    let (x, y) = centre(&live, "row-p2");
+    drag(&mut live, "row-p0", x, y);
+    assert_eq!(over(&live).as_deref(), Some("p2"));
+    release(&mut live, x, y);
+    until(&mut live, &sent, |s| at(s, "search_threads").is_some());
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("adjust_thread", r#"{"id":"p1","position":0}"#),
+            call("adjust_thread", r#"{"id":"p2","position":1}"#),
+            call("adjust_thread", r#"{"id":"p0","position":2}"#),
+        ]
+    );
+
+    // 3. Equal and missing positions sort newest-first and break ties cleanly on drop.
+    let tied = threads(&[
+        thread_row("a", "Older missing", "08:00", r#","pinned":true"#),
+        thread_row("b", "Newer zero", "09:30", r#","pinned":true,"position":0"#),
+        thread_row("c", "Mid zero", "09:00", r#","pinned":true,"position":0"#),
+    ]);
+    let (mut live, sent) = ordered(&tied);
+    assert_eq!(rows(&live), ["row-b", "row-c", "row-a"]);
+    let (x, y) = centre(&live, "row-b");
+    drag(&mut live, "row-a", x, y);
+    release(&mut live, x, y);
+    until(&mut live, &sent, |s| at(s, "search_threads").is_some());
+    assert_eq!(
+        sent_writes(&sent),
+        [
+            call("adjust_thread", r#"{"id":"b","position":1}"#),
+            call("adjust_thread", r#"{"id":"c","position":2}"#),
+        ]
+    );
+
+    // 4. Dragged row deleted or unpinned mid-drag ends safely with 0 writes and reloads.
+    let (mut live, sent) = ordered(&pinned_threads());
+    let (x, y) = centre(&live, "row-p0");
+    drag(&mut live, "row-p2", x, y);
+    let unpinned = pinned_threads().replace(
+        r#""id":"p2","computedTitle":"Third","lastActiveAt":"2030-01-07T09:00:00Z","lastSenderId":"m","lastMessagePreview":"hello","pinned":true,"position":2"#,
+        r#""id":"p2","computedTitle":"Third","lastActiveAt":"2030-01-07T09:00:00Z","lastSenderId":"m","lastMessagePreview":"hello""#,
+    );
+    live.answer("search_threads", &unpinned);
+    live.rt.update(|s, _| s.changed("conversations"));
+    wait(&mut live, |s| {
+        s.sidebar
+            .as_ref()
+            .unwrap()
+            .list(Spine::Conversations)
+            .unwrap()
+            .movable
+            == 2
+    });
+    sent.lock().unwrap().clear();
+    let (x, y) = centre(&live, "row-p0");
+    release(&mut live, x, y);
+    assert!(sidebar(&live).drag.is_none());
+    until(&mut live, &sent, |s| at(s, "search_threads").is_some());
+    assert!(writes(&sent).is_empty());
+
+    // 5. Workspace restart (new boot) and workspace switch during a drag end safely.
+    let (mut live, _) = ordered(&pinned_threads());
+    let (x, y) = centre(&live, "row-p0");
+    drag(&mut live, "row-p2", x, y);
+    let mut restarted = live.rt.state.status.clone().unwrap();
+    restarted.link.boot = "boot-2".into();
+    let (tell, updates) = mpsc::channel();
+    tell.send((Ok(restarted.clone()), None, true)).unwrap();
+    live.rt.state.updates = Some(updates);
+    live.poll();
+    assert!(sidebar(&live).drag.is_some());
+    restarted.link.workspace = "ws-2".into();
+    let (tell, updates) = mpsc::channel();
+    tell.send((Ok(restarted), None, true)).unwrap();
+    live.rt.state.updates = Some(updates);
+    live.poll();
+    release(&mut live, x, y);
+    assert!(sidebar(&live).drag.is_none());
+}
+
+#[test]
+fn keyboard_tabs_through_rows_actions_fold_more_and_past_mounted_rows() {
+    let mut live = app_with(&archived(25), TASKS);
+    live.focus("view-conversations-inbox");
+    let tab = || KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    };
+    for expected in [
+        "view-conversations-other",
+        "row-th-open",
+        "act-th-open",
+        "archived-fold",
+    ] {
+        live.rt.key(tab());
+        live.rt.frame(1.);
+        assert_eq!(live.focused().as_deref(), Some(expected));
+    }
+    // Opening the fold with Enter keeps focus on archived-fold, and Tab enters folded rows.
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
+    assert!(fold(&live).open);
+    assert_eq!(live.focused().as_deref(), Some("archived-fold"));
+    live.rt.key(tab());
+    live.rt.frame(1.);
+    assert_eq!(live.focused().as_deref(), Some("row-th-00"));
+    for _ in 0..20 {
+        live.rt.key(tab());
+        live.rt.frame(1.);
+    }
+    assert_eq!(live.focused().as_deref(), Some("archived-more"));
+    live.rt.key(tab());
+    live.rt.frame(1.);
+    assert_eq!(live.focused().as_deref(), Some("open-you"));
+
+    // In a 2000-row virtual list, Tab steps past the initially mounted window without jumping out.
+    let (mut live, _) = ordered(&many_pinned(2000));
+    let initial = rows(&live).len();
+    assert!(initial < 80);
+    live.focus("row-p0000");
+    for n in 1..=80 {
+        live.rt.key(tab());
+        live.rt.frame(1.);
+        assert_eq!(
+            live.focused().as_deref(),
+            Some(format!("row-p{n:04}").as_str())
+        );
+    }
 }
