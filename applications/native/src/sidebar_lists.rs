@@ -324,10 +324,6 @@ pub(crate) fn month_and_day(days: i64) -> (usize, i64) {
 }
 
 /// The program as a run's name spells it: "claude" is "Claude", as in "Claude for Finn".
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "packages 3.5 to 3.8 name runs with this")
-)]
 pub fn program_name(program: &str) -> String {
     let mut letters = program.chars();
     letters.next().map_or_else(String::new, |first| {

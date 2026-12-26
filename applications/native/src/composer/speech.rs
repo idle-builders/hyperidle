@@ -40,13 +40,12 @@ mod imp {
             let before = &edit.text[..from];
             let after = &edit.text[to..];
             let after_len = after.len();
-            let space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
-            let lead = !said.is_empty() && before.chars().next_back().is_some_and(|c| !space(c));
+            let lead = !said.is_empty() && before.chars().next_back().is_some_and(|c| !js_space(c));
             let tail = !said.is_empty()
                 && after
                     .chars()
                     .next()
-                    .is_some_and(|c| !space(c) && !".,;:!?)]".contains(c));
+                    .is_some_and(|c| !js_space(c) && !".,;:!?)]".contains(c));
             let mut insert = String::new();
             if lead {
                 insert.push(' ');
@@ -208,15 +207,18 @@ mod imp {
                 && !self.conversation.open
                 && !self.find.active
                 && !self.you.open
-                && self.composer.pending.is_none()
-                && !self.composer.edit.is_composing()
-                && self.delivery.is_none()
                 && !self.reader.in_huddle())
             .then_some(scope)
         }
 
         fn start_speech(&mut self, scope: &Scope) {
-            if self.speech_scope() != Some(scope) || self.composer.capture.is_some() {
+            // Not while a message is on its way or a word is half composed.
+            if self.speech_scope() != Some(scope)
+                || self.composer.capture.is_some()
+                || self.composer.pending.is_some()
+                || self.composer.edit.is_composing()
+                || self.delivery_for(scope).is_some()
+            {
                 return;
             }
             let (Some(path), Some(wake)) = (
@@ -228,7 +230,6 @@ mod imp {
             self.composer.speech_problem = None;
             match Helper::spawn(&mut std::process::Command::new(path), wake) {
                 Ok(helper) => {
-                    self.composer.mentions = Mentions::default();
                     self.composer.capture = Some(Capture::new(
                         scope.clone(),
                         helper,
@@ -284,6 +285,7 @@ mod imp {
                                 c.spoke = true;
                             }
                             c.selection.replace(&mut self.composer.edit, &s);
+                            self.composer.active = 0;
                             self.save_edit();
                         }
                     }
@@ -550,7 +552,7 @@ echo '{"kind":"final","text":"last"}'"#,
                     reader
                 },
                 composer: Default::default(),
-                delivery: None,
+                deliveries: Vec::new(),
             };
             s.reader.wake = Some(std::sync::Arc::new(|| {}));
             s.open_composer("thread");
@@ -874,17 +876,17 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             );
             rt.frame(1. / 60.);
 
-            // Active IME preedit hides Record and blocks starting dictation.
+            // While a word is half composed Record stays, and starts nothing.
             rt.update(|_, tx| tx.focus("message-draft", false));
             rt.frame(1. / 60.);
             rt.ime(Ime::Preedit("に".into(), Some((0, 3)), Vec::new()));
             rt.frame(1. / 60.);
             assert!(rt.state.composer.edit.is_composing());
-            assert!(rt.find("dictate").is_none());
+            assert!(rt.find("dictate").is_some());
             rt.update(|st, _| st.start_speech(&scope));
             assert!(rt.state.composer.capture.is_none());
 
-            // Ending preedit restores Record button alongside Start huddle.
+            // Ending the preedit leaves Record beside Start huddle.
             rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
             rt.frame(1. / 60.);
             assert!(!rt.state.composer.edit.is_composing());

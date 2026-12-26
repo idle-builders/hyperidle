@@ -98,7 +98,10 @@ impl Scope {
             .open(&temporary)?;
         let result = (|| {
             file.write_all(data.to_string().as_bytes())?;
-            file.sync_all()?;
+            // Every key saves the draft. Only what is about to be sent must outlive a power cut.
+            if record.key.is_some() {
+                file.sync_all()?;
+            }
             drop(file);
             fs::rename(&temporary, &path)
         })();
@@ -106,7 +109,9 @@ impl Scope {
             let _ = fs::remove_file(&temporary);
         }
         result?;
-        parent_dir.sync_all()?;
+        if record.key.is_some() {
+            parent_dir.sync_all()?;
+        }
         Ok(())
     }
 

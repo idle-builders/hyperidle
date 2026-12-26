@@ -1,13 +1,17 @@
+pub mod mention;
 mod speech;
 use crate::design::compose::{self, CHAT_FORMATS, MessageBox};
+use crate::design::content::js_space;
 use crate::design::controls::{Css, Kind, Size, btn, button};
+use crate::design::marks::{AvatarSize, avatar};
+use crate::design::surfaces::{self, PickerKey};
 use crate::{
     State,
     app::Command,
-    conversation::{Failure, Member, Output, Request},
     draft::{Record, Scope, new_key},
     send::Receipt,
 };
+use mention::Mentionable;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[cfg(target_os = "macos")]
 pub(crate) use speech::speech_path;
@@ -16,6 +20,32 @@ use std::sync::mpsc::{self, Receiver};
 const SAVE_FAILED: &str = "Could not save this message locally.";
 const UNKNOWN: &str = "Delivery unknown. Your message may already have been sent.";
 const CLEAR_FAILED: &str = "Message delivered. Could not clear the local record.";
+const FIELD: &str = "message-draft";
+
+/// What differs between the places a message is written (Composer.tsx's props).
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub label: &'static str,
+    pub placeholder: &'static str,
+    pub picker_head: &'static str,
+    /// What Return and Escape do in the picker.
+    pub picker_keys: (&'static str, &'static str),
+    /// Open with the picker showing everyone, before anything is typed.
+    pub start_picking: bool,
+}
+
+/// Thread.tsx: the reply under a conversation.
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            label: "Reply",
+            placeholder: "Reply, or @someone…",
+            picker_head: "Hand to",
+            picker_keys: ("hand off", "keep it"),
+            start_picking: false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Composer {
@@ -24,67 +54,19 @@ pub struct Composer {
     #[cfg(test)]
     test_helper: Option<std::path::PathBuf>,
     scope: Option<Scope>,
+    place: Place,
     edit: TextEdit,
     pending: Option<Record>,
-    mentions: Mentions,
+    /// The `@` Escape closed the picker for.
+    closed_at: Option<usize>,
+    /// The picker's chosen row.
+    active: usize,
+    /// The picker shows everyone without an `@` typed.
+    opening: bool,
     checked: bool,
     delivered: bool,
     confirm_discard: bool,
     notice: Option<&'static str>,
-}
-
-type SearchReply = Result<Output, Failure>;
-
-#[derive(Default)]
-struct Mentions {
-    focused: bool,
-    dismissed: Option<usize>,
-    selected: usize,
-    requested: String,
-    pending: Option<Receiver<SearchReply>>,
-    results: Option<Result<Vec<Member>, Failure>>,
-}
-
-impl Mentions {
-    fn result(&self, query: &str) -> Option<&Result<Vec<Member>, Failure>> {
-        (self.requested == query)
-            .then_some(self.results.as_ref())
-            .flatten()
-    }
-}
-
-pub(super) fn mention_query(edit: &TextEdit) -> Option<(usize, &str)> {
-    let (start, end) = edit.range();
-    if start != end || edit.is_composing() {
-        return None;
-    }
-    let before = &edit.text[..start];
-    let at = before.rfind('@')?;
-    let query = &before[at + 1..];
-    if !before[..at]
-        .chars()
-        .next_back()
-        .is_none_or(char::is_whitespace)
-        || query.len() > 100
-        || query.chars().any(char::is_control)
-        || query.starts_with(char::is_whitespace)
-        || query
-            .chars()
-            .zip(query.chars().skip(1))
-            .any(|(a, b)| a.is_whitespace() && b.is_whitespace())
-    {
-        return None;
-    }
-    Some((at, query))
-}
-
-pub(super) fn insert_mention(edit: &mut TextEdit, at: usize, handle: &str) {
-    edit.undo_group(|edit| {
-        let (_, focus) = edit.range();
-        let end = focus + usize::from(edit.text[focus..].starts_with(' '));
-        edit.set_selection(at, end);
-        edit.insert(&format!("@{handle} "));
-    });
 }
 
 impl Composer {
@@ -105,121 +87,122 @@ impl Composer {
         &self.edit.text
     }
 
-    fn active_mention(&self) -> Option<(usize, &str)> {
+    #[cfg(test)]
+    pub(crate) fn edit_mut(&mut self) -> &mut TextEdit {
+        &mut self.edit
+    }
+
+    /// The `@` being typed, unless its picker was closed.
+    fn typed(&self) -> Option<(usize, &str)> {
+        mention::typed_mention(&self.edit.text, self.edit.range().0)
+            .filter(|(at, _)| self.closed_at != Some(*at))
+    }
+
+    /// What the picker is asked for.
+    fn query(&self) -> Option<&str> {
         if self.capture.is_some() {
             return None;
         }
-        let (at, query) = mention_query(&self.edit)?;
-        (self.pending.is_none() && self.mentions.dismissed != Some(at)).then_some((at, query))
+        self.typed()
+            .map(|(_, query)| query)
+            .or_else(|| self.opening.then_some(""))
     }
 }
 
 impl State {
-    pub fn poll_mentions(&mut self, tx: &Tx) -> bool {
-        let composer = &mut self.composer;
-        if let Some(at) = composer.mentions.dismissed
-            && composer.edit.text.as_bytes().get(at) != Some(&b'@')
-        {
-            composer.mentions.dismissed = None;
-        }
-        let focused = self.navigation.is_home()
-            && tx.focus_within("message-draft-scroll")
-            && self.reader.can_compose()
-            && !self.conversation.open
-            && !self.find.active
-            && !self.you.open;
-        let mut changed = composer.mentions.focused != focused;
-        composer.mentions.focused = focused;
-        let query = if focused {
-            composer
-                .active_mention()
-                .map(|(_, query)| query.trim().to_owned())
-        } else {
-            None
+    /// Who the picker offers now; none while it is closed.
+    fn mention_options(&self) -> Vec<Mentionable> {
+        let (Some(query), Ok(session), Some(sidebar)) =
+            (self.composer.query(), &self.status, &self.sidebar)
+        else {
+            return Vec::new();
         };
-        let mentions = &mut composer.mentions;
-        if let Some(pending) = &mentions.pending {
-            let result = match pending.try_recv() {
-                Ok(Ok(Output::Members(members))) => Ok(members),
-                Err(mpsc::TryRecvError::Empty) => return changed,
-                _ => Err(Failure::Unavailable),
-            };
-            mentions.pending = None;
-            mentions.selected = 0;
-            mentions.results = Some(result);
-            changed = true;
+        let Some(people) = sidebar.data.people() else {
+            return Vec::new();
+        };
+        mention::matching(mention::mentionables(people, &session.user), query)
+    }
+
+    fn pick_mention(&mut self, name: &str, tx: &mut Tx) {
+        let composer = &mut self.composer;
+        if composer.capture.is_some() {
+            return;
         }
-        let query = query.unwrap_or_default();
-        if query == mentions.requested {
-            return changed;
+        let caret = composer.edit.range().0;
+        let typed = composer.typed().map(|(at, _)| at);
+        let from = typed.unwrap_or(caret);
+        let inside = composer.edit.text[..from]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !js_space(c));
+        let lead = if typed.is_none() && inside { " " } else { "" };
+        composer.edit.undo_group(|edit| {
+            edit.set_selection(from, caret);
+            edit.insert(&format!("{lead}@{name} "));
+        });
+        composer.active = 0;
+        composer.closed_at = Some(from + lead.len());
+        composer.opening = false;
+        self.save_edit();
+        tx.focus(FIELD, false);
+    }
+
+    /// The person typed, pasted, cut or undid something.
+    fn typed_in_box(&mut self) {
+        let composer = &mut self.composer;
+        composer.active = 0;
+        composer.opening = false;
+        // Escape closes the picker for that one `@`; once it is gone, a new one opens it again.
+        if mention::typed_mention(&composer.edit.text, composer.edit.range().0).is_none() {
+            composer.closed_at = None;
         }
-        mentions.selected = 0;
-        mentions.requested = query.clone();
-        mentions.results = None;
-        if !query.is_empty() {
-            if let (Ok(session), Some(commands)) = (&self.status, &self.commands)
-                && !session.user.is_empty()
-            {
-                let (reply, response) = mpsc::channel();
-                if commands
-                    .send(Command::Conversation(
-                        session.clone(),
-                        Request::SearchMentions(query),
-                        reply,
-                    ))
-                    .is_ok()
-                {
-                    mentions.pending = Some(response);
-                } else {
-                    mentions.results = Some(Err(Failure::Unavailable));
-                }
-            } else {
-                mentions.results = Some(Err(Failure::Unavailable));
+        self.save_edit();
+    }
+
+    /// The keys of the box: the open picker's first, then Return, which sends.
+    fn box_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.unknown_delivery() {
+            return false;
+        }
+        let sends = event.key == Key::Enter && !event.mods.shift;
+        if self.composer.capture.is_some() {
+            return sends;
+        }
+        if self.composer.edit.is_composing() {
+            return false;
+        }
+        let options = self.mention_options();
+        match surfaces::picker_key(&event.key, self.composer.active, options.len(), true) {
+            Some(PickerKey::Choose(next)) => self.composer.active = next,
+            Some(PickerKey::Pick(at)) => self.pick_mention(&options[at].name, tx),
+            Some(PickerKey::Close) => {
+                let composer = &mut self.composer;
+                composer.closed_at = composer.typed().map(|(at, _)| at);
+                composer.opening = false;
             }
+            None if sends => self.submit_message(),
+            None => return false,
         }
         true
     }
 
-    fn mention_key(&mut self, event: &KeyEvent) -> bool {
-        let composer = &mut self.composer;
-        let Some((at, query)) = composer.active_mention() else {
-            return false;
-        };
-        if event.mods.cmd
-            || event.mods.ctrl
-            || event.mods.alt
-            || event.mods.shift
-            || event.mods.logo
-        {
-            return false;
-        }
-        if event.key == Key::Escape {
-            composer.mentions.dismissed = Some(at);
-            composer.mentions.selected = 0;
-            return true;
-        }
-        let Some(Ok(options)) = composer.mentions.result(query.trim()) else {
-            return false;
-        };
-        if options.is_empty() {
-            return false;
-        }
-        let selected = composer.mentions.selected.min(options.len() - 1);
-        match event.key {
-            Key::Down => composer.mentions.selected = (selected + 1) % options.len(),
-            Key::Up => composer.mentions.selected = (selected + options.len() - 1) % options.len(),
-            Key::Enter | Key::Tab => {
-                insert_mention(&mut composer.edit, at, options[selected].mention_handle());
-                composer.mentions.dismissed = Some(at);
-                composer.mentions.selected = 0;
-                self.save_edit();
-            }
-            _ => return false,
-        }
-        true
+    fn delivery_for(&self, scope: &Scope) -> Option<&Delivery> {
+        self.deliveries.iter().find(|d| d.scope == *scope)
+    }
+
+    /// What is on its way from this conversation.
+    fn current_delivery(&self) -> Option<&Delivery> {
+        self.delivery_for(self.composer.scope.as_ref()?)
+    }
+
+    /// A message was sent off and its fate is not known: only then is the saved copy shown.
+    fn unknown_delivery(&self) -> bool {
+        self.composer.pending.is_some()
+            && (self.composer.checked || !self.current_delivery().is_some_and(|d| !d.lookup))
     }
 }
 
+/// A message going out, or being looked up: at most one per conversation.
 pub struct Delivery {
     scope: Scope,
     record: Record,
@@ -234,10 +217,18 @@ pub fn valid_text(text: &str) -> bool {
 // The window owns every local record change. The HTTP worker only returns receipts.
 impl State {
     pub fn open_composer(&mut self, thread: &str) {
+        self.open_composer_in(thread, Place::default());
+    }
+
+    pub(crate) fn open_composer_in(&mut self, thread: &str, place: Place) {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
         if self.composer.scope.as_ref() != Some(&scope) {
-            self.composer = Composer::default();
+            self.composer = Composer {
+                place,
+                opening: place.start_picking,
+                ..Composer::default()
+            };
             match scope.load(&self.profile) {
                 Ok(Some(record)) => {
                     self.composer.edit = TextEdit::new(record.text.clone());
@@ -297,11 +288,6 @@ impl State {
         if composer.edit.is_composing() || composer.pending.is_some() {
             return;
         }
-        if let Some(at) = composer.mentions.dismissed
-            && mention_query(&composer.edit).is_none_or(|(current, _)| current != at)
-        {
-            composer.mentions.dismissed = None;
-        }
         if let Some(scope) = &composer.scope {
             let record = Record {
                 text: composer.edit.text.clone(),
@@ -316,18 +302,17 @@ impl State {
         }
     }
 
+    /// Whether Send can be pressed.
     fn can_send(&self) -> bool {
-        self.reader.can_compose()
-            && self.composer.capture.is_none()
-            && self.delivery.is_none()
+        self.composer.capture.is_none()
+            && self.current_delivery().is_none()
             && self.composer.scope.is_some()
             && self.composer.pending.is_none()
-            && !self.composer.edit.is_composing()
-            && valid_text(&self.composer.edit.text)
+            && !self.composer.edit.text.trim_matches(js_space).is_empty()
     }
 
     pub(crate) fn submit_message(&mut self) {
-        if !self.can_send() {
+        if !self.can_send() || self.composer.edit.is_composing() {
             return;
         }
         let composer = &mut self.composer;
@@ -337,14 +322,13 @@ impl State {
             return;
         };
         let record = Record {
-            text: composer.edit.text.trim().to_owned(),
+            text: composer.edit.text.trim_matches(js_space).to_owned(),
             key: Some(key),
         };
         if scope.save(&self.profile, &record).is_err() {
             composer.notice = Some(SAVE_FAILED);
             return;
         }
-        composer.mentions = Mentions::default();
         composer.pending = Some(record.clone());
         composer.speech_problem = None;
         composer.notice = None;
@@ -355,7 +339,7 @@ impl State {
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
             return;
         };
-        if self.delivery.is_some() || session.scope(&scope.thread) != scope {
+        if self.delivery_for(&scope).is_some() || session.scope(&scope.thread) != scope {
             return;
         }
         let (reply, response) = mpsc::channel();
@@ -369,7 +353,7 @@ impl State {
             ))
             .is_ok()
         {
-            self.delivery = Some(Delivery {
+            self.deliveries.push(Delivery {
                 scope,
                 record,
                 lookup,
@@ -392,7 +376,8 @@ impl State {
     }
 
     fn discard_message(&mut self) {
-        if !self.reader.can_compose() || self.delivery.is_some() || !self.composer.checked {
+        if !self.reader.can_compose() || self.current_delivery().is_some() || !self.composer.checked
+        {
             return;
         }
         let composer = &mut self.composer;
@@ -404,6 +389,7 @@ impl State {
         if scope.clear(&self.profile).is_ok() {
             self.composer = Composer {
                 scope: Some(scope.clone()),
+                place: composer.place,
                 ..Composer::default()
             };
         } else {
@@ -412,29 +398,39 @@ impl State {
     }
 
     pub fn poll_delivery(&mut self, tx: &mut Tx) -> bool {
-        let Some(delivery) = &self.delivery else {
-            return false;
-        };
-        let receipt = match delivery.response.try_recv() {
-            Ok(receipt) => receipt,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => Receipt::Unknown,
-        };
+        let mut finished = false;
+        for delivery in std::mem::take(&mut self.deliveries) {
+            let receipt = match delivery.response.try_recv() {
+                Ok(receipt) => receipt,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.deliveries.push(delivery);
+                    continue;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => Receipt::Unknown,
+            };
+            self.finish_delivery(delivery, receipt, tx);
+            finished = true;
+        }
+        finished
+    }
+
+    fn finish_delivery(&mut self, delivery: Delivery, receipt: Receipt, tx: &mut Tx) {
         let Delivery {
             scope,
             record,
             lookup,
             ..
-        } = self.delivery.take().unwrap();
+        } = delivery;
         if !self
             .status
             .as_ref()
             .is_ok_and(|session| session.scope(&scope.thread) == scope)
         {
-            return true;
+            return;
         }
         let visible = self.composer.scope.as_ref() == Some(&scope)
             && self.composer.pending.as_ref() == Some(&record);
+        let had_saved_copy = visible && (lookup || self.composer.checked);
         if receipt == Receipt::Denied {
             let cleared = scope.clear(&self.profile).is_ok();
             if self.reader.is_thread(&scope.thread) {
@@ -446,14 +442,14 @@ impl State {
                 // A conversation that is gone says so itself.
                 self.reader.refresh_now();
             }
-            return true;
+            return;
         }
         if scope.load(&self.profile).ok().flatten().as_ref() != Some(&record) {
             if visible {
                 self.composer.notice = Some(SAVE_FAILED);
                 self.composer.checked = true;
             }
-            return true;
+            return;
         }
         if visible && receipt == Receipt::Sent {
             self.composer.delivered = true;
@@ -491,23 +487,28 @@ impl State {
                 if delivered {
                     self.composer.delivered = false;
                     self.composer.edit = TextEdit::default();
+                    self.composer.closed_at = None;
+                    self.composer.active = 0;
                 }
-                if self.navigation.is_home()
+                // The saved copy took the box's place, and its focus with it.
+                if had_saved_copy
+                    && self.navigation.is_home()
                     && self.reader.can_compose()
                     && !self.conversation.open
                     && !self.find.active
                     && !self.you.open
                 {
-                    tx.focus("message-draft", false);
+                    tx.focus(FIELD, false);
                 }
             } else if !lookup {
                 self.reconcile_composer();
             }
         }
-        true
     }
 }
 
+/// Composer.tsx: the box a message is written in. While a sent message's fate is unknown,
+/// its saved copy stands there instead.
 pub fn view(state: &State) -> El {
     let composer = &state.composer;
     let t = crate::design::theme();
@@ -518,7 +519,7 @@ pub fn view(state: &State) -> El {
     if let Some(record) = composer
         .pending
         .as_ref()
-        .filter(|_| composer.scope.is_some())
+        .filter(|_| composer.scope.is_some() && state.unknown_delivery())
     {
         let mut panel = col().w_full().gap(t.sp_1).child(
             col()
@@ -527,10 +528,7 @@ pub fn view(state: &State) -> El {
                 .scroll(rune::ScrollSpec::default())
                 .child(text(record.text.clone()).wrap().select_text()),
         );
-        let busy = state
-            .delivery
-            .as_ref()
-            .filter(|delivery| Some(&delivery.scope) == composer.scope.as_ref());
+        let busy = state.current_delivery();
         if let Some(delivery) = busy {
             panel = panel.child(
                 text(if delivery.lookup {
@@ -555,12 +553,10 @@ pub fn view(state: &State) -> El {
                     .gap(t.sp_2)
                     .child(
                         button("retry-message", "Retry")
-                            .off(state.delivery.is_some())
                             .on_press(|s: &mut State| s.retry_message()),
                     )
                     .child(
                         button("discard-message", label)
-                            .off(state.delivery.is_some())
                             .on_press(|s: &mut State| s.discard_message()),
                     ),
             );
@@ -571,106 +567,64 @@ pub fn view(state: &State) -> El {
         return col().w_full().children(problem.map(compose::problem));
     }
 
+    let place = composer.place;
     let enabled = state.can_send();
     let bar = compose::format_bar(
         &CHAT_FORMATS,
         None,
         false,
         |s: &mut State, kind, tx: &mut Tx| {
+            // While recording, the words being heard would write over it.
             if s.composer.scope.is_none()
-                || s.composer.pending.is_some()
                 || s.composer.capture.is_some()
                 || s.composer.edit.is_composing()
             {
                 return;
             }
             compose::apply_format(&mut s.composer.edit, kind);
-            s.composer.mentions.dismissed = None;
+            s.composer.closed_at = None;
+            s.composer.active = 0;
             s.save_edit();
-            tx.focus("message-draft", false);
+            tx.focus(FIELD, false);
         },
     );
-    let field = compose::message_field(
-        &composer.edit,
-        "message-draft",
-        "Reply",
-        "Reply, or @someone…",
-    )
-    .on_edit_opt(|s: &mut State| {
-        (s.composer.scope.is_some() && s.composer.pending.is_none() && s.composer.capture.is_none())
-            .then_some(&mut s.composer.edit)
-    })
-    .on_key_preview(|s: &mut State, event, _| {
-        if s.composer.scope.is_none() || s.composer.pending.is_some() {
-            return false;
-        }
-        let sends = event.key == Key::Enter && !event.mods.shift;
-        if s.composer.capture.is_some() {
-            return sends;
-        }
-        if s.mention_key(event) {
-            return true;
-        }
-        if sends && !s.composer.edit.is_composing() {
-            s.submit_message();
-            return true;
-        }
-        false
-    })
-    .on_input_change(|s: &mut State, _| s.save_edit());
+    let field = compose::message_field(&composer.edit, FIELD, place.label, place.placeholder)
+        .on_edit_opt(|s: &mut State| {
+            (s.composer.scope.is_some() && s.composer.capture.is_none() && !s.unknown_delivery())
+                .then_some(&mut s.composer.edit)
+        })
+        .on_key_preview(|s: &mut State, event, tx| s.box_key(event, tx))
+        .on_input_change(|s: &mut State, _| s.typed_in_box());
     let send = btn(Kind::Accent, Size::Composer, "send-message", "Send")
         .focusable(enabled)
         .off(!enabled)
         .on_press(|s: &mut State| s.submit_message());
 
-    let mut above = Vec::new();
-    if composer.mentions.focused
-        && let Some((_, query)) = composer.active_mention()
-    {
-        let mentions = &composer.mentions;
-        if let Some(Ok(options)) = mentions.result(query.trim())
-            && !options.is_empty()
-        {
-            let selected = mentions.selected.min(options.len() - 1);
-            let mut list = col().key("agent-mentions").gap(t.sp_1);
-            for (index, member) in options.iter().enumerate() {
-                let marker = if index == selected { "› " } else { "  " };
-                list = list.child(
-                    text(format!("{marker}{}", member.mention_label()))
-                        .key(format!("agent-mention-{}", member.id)),
-                );
-            }
-            above.push(list);
-        } else {
-            let label = if query.trim().is_empty() {
-                "Type a name or program."
-            } else {
-                match mentions.result(query.trim()) {
-                    Some(Ok(_)) => "No matching people, agents, or programs.",
-                    Some(Err(_)) => "Mention search unavailable.",
-                    None => "Searching mentions…",
-                }
-            };
-            above.push(text(label).color(t.ink_3).key("agent-mention-status"));
-        }
-    }
-    let too_long = (composer.edit.text.encode_utf16().count() > 16_384)
-        .then(|| compose::problem("Message is too long."));
+    let options = state.mention_options();
+    let picker = (!options.is_empty()).then(|| {
+        let chosen = composer.active.min(options.len() - 1);
+        let rows = options.into_iter().enumerate().map(|(i, m)| {
+            let mark = avatar(m.face, &m.initials, AvatarSize::Message);
+            let key = format!("mention-{}", m.id);
+            surfaces::picker_row(key, i == chosen, mark, &m.name, &m.what, m.load)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.pick_mention(&m.name, tx))
+        });
+        surfaces::picker(place.picker_head, rows, Some(place.picker_keys), false)
+    });
     let speech = composer
         .speech_problem
         .as_ref()
         .map(|said| compose::problem(said).key("speech-problem"));
     compose::message_box(
-        "message-draft",
+        FIELD,
         MessageBox {
             field,
             bar,
             record: speech::record_button(state),
             send,
-            above,
-            problem: too_long
+            above: picker.into_iter().collect(),
+            problem: speech
                 .into_iter()
-                .chain(speech)
                 .chain(problem.map(compose::problem))
                 .collect(),
         },

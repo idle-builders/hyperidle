@@ -208,6 +208,7 @@ async function oldStep(page, step) {
 	if (verb === "click") await page.locator(value).first().click();
 	else if (verb === "hover") await page.locator(value).first().hover();
 	else if (verb === "type") await page.keyboard.type(value);
+	else if (verb === "paste") await page.keyboard.insertText(value);
 	else if (verb === "press") await page.keyboard.press(value);
 	else if (verb === "wait") await page.getByText(value).first().waitFor();
 	else if (verb === "scroll") {
@@ -437,7 +438,9 @@ function script(steps, dt = 0.1) {
 				{ t: next(), key: to, wait_s: 15, type: "move" },
 			];
 		}
-		if (verb === "type") return [{ t: at, type: "type", text: value }];
+		// All at once: a step after it must not land among its letters.
+		if (verb === "type") return [{ t: at, type: "type", text: value, every: 0 }];
+		if (verb === "paste") return [{ t: at, type: "paste", text: value }];
 		if (verb === "press") {
 			const name = value.replace(/^Shift\+/, "");
 			return [{ t: at, type: "key", name, shift: name !== value }];

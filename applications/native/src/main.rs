@@ -73,7 +73,7 @@ struct State {
     conversation: conversation::Panel,
     you: you::Panel,
     composer: composer::Composer,
-    delivery: Option<composer::Delivery>,
+    deliveries: Vec<composer::Delivery>,
     updates: Option<Receiver<Update>>,
     live: Option<live::Live>,
     /// The signed-in person's sidebar.
@@ -195,7 +195,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             state.suspend_screens();
             state.navigation.places = Default::default();
             state.suspend_composer();
-            state.delivery = None;
+            state.deliveries.clear();
             state.sidebar = None;
             state.pane = None;
             tx.clear_text_selection();
@@ -231,7 +231,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     changed |= state.poll_delivery(tx);
     changed |= state.poll_speech(tx);
-    changed |= state.poll_mentions(tx);
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
     changed |= state.follow_newest(tx);
@@ -474,7 +473,7 @@ fn initial(profile: PathBuf) -> State {
         reader: reader::Reader::default(),
         you: Default::default(),
         composer: composer::Composer::default(),
-        delivery: None,
+        deliveries: Vec::new(),
         updates: None,
         live: None,
         sidebar: None,

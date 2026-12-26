@@ -12,7 +12,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     use crate::{
         State,
         app::{Command, Session},
-        conversation::{Member, Output, Request},
         draft::new_key,
         local::Connection,
         reader::Reader,
@@ -56,7 +55,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
-        delivery: None,
+        deliveries: Vec::new(),
     };
     state.open_composer("thread");
     let mut runtime = Runtime::new(
@@ -106,43 +105,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     runtime.key_up(enter);
     runtime.paste("again @Ad");
     runtime.frame(1. / 60.);
-    runtime.update(|state, tx| assert!(state.poll_mentions(tx)));
-    let Command::Conversation(_, Request::SearchMentions(query), reply) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected an agent search");
-    };
-    assert_eq!(query, "Ad");
-    reply
-        .send(Ok(Output::Members(vec![
-            Member::test_agent("ada-one", "Ada", "ada-one"),
-            Member::test_agent("ada-two", "Ada", "ada-two"),
-        ])))
-        .ok()
-        .unwrap();
-    runtime.update(|state, tx| assert!(state.poll_mentions(tx)));
-    runtime.frame(1. / 60.);
-    for key in [Key::Down, Key::Enter] {
-        let event = KeyEvent {
-            key,
-            mods: Mods::default(),
-        };
-        runtime.key(event.clone());
-        runtime.key_up(event);
-    }
-    runtime.paste("next @Ad");
-    runtime.frame(1. / 60.);
-    let escape = KeyEvent {
-        key: Key::Escape,
-        mods: Mods::default(),
-    };
-    runtime.key(escape.clone());
-    runtime.key_up(escape);
-    runtime.frame(1. / 60.);
-    runtime.update(|state, tx| {
-        state.poll_mentions(tx);
-    });
-    assert!(requests.try_recv().is_err());
     runtime.key(KeyEvent {
         key: Key::Enter,
         mods: Mods {
@@ -155,7 +117,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         runtime.frame(1. / 60.);
     }
     let draft = scope.load(&profile).unwrap().unwrap();
-    assert_eq!(draft.text, "Hello 🦀\nagain @ada-two next @Ad\nlast");
+    assert_eq!(draft.text, "Hello 🦀\nagain @Ad\nlast");
     assert!(draft.key.is_none());
     let send = KeyEvent {
         key: Key::Enter,
@@ -185,6 +147,9 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     runtime.update(|state, tx| {
         state.poll_delivery(tx);
     });
+    // What was typed while it was on its way stays with it.
+    let mut draft = draft;
+    draft.text.push_str("late");
     assert_eq!(scope.load(&profile).unwrap(), Some(draft.clone()));
     assert!(requests.try_recv().is_err());
     runtime.frame(1. / 60.);
@@ -241,351 +206,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
 }
 
 #[test]
-fn mention_search_replaces_only_the_query_and_keeps_the_caret() {
-    use super::composer::{insert_mention, mention_query};
-    use rune::TextEdit;
-
-    let mut edit = TextEdit::new("🦀 first\n@Ada Lo\nlast");
-    edit.set_caret("🦀 first\n@Ada Lo".len());
-    let (at, query) = mention_query(&edit).unwrap();
-    assert_eq!(query, "Ada Lo");
-    insert_mention(&mut edit, at, "agent-id");
-    assert_eq!(edit.text, "🦀 first\n@agent-id \nlast");
-    assert_eq!(edit.focus, "🦀 first\n@agent-id ".len());
-    assert!(mention_query(&TextEdit::new("mail@Ada")).is_none());
-}
-
-#[test]
-fn mention_before_existing_space_preserves_word_spacing() {
-    let mut edit = rune::TextEdit::new("Check @a now");
-    edit.set_caret("Check @a".len());
-    super::composer::insert_mention(&mut edit, 6, "Mira");
-    assert_eq!(edit.text, "Check @Mira now");
-    assert_eq!(edit.focus, "Check @Mira ".len());
-}
-
-#[test]
-fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
-    use crate::{
-        State,
-        app::{Command, Session},
-        conversation::{Member, Output, Request},
-        draft::new_key,
-        local::Connection,
-        reader::Reader,
-    };
-    use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, col};
-    use std::{fs, sync::mpsc};
-
-    let profile = std::env::temp_dir().join(new_key().unwrap());
-    fs::create_dir(&profile).unwrap();
-    let session = Session {
-        link: Connection {
-            workspace: "workspace".into(),
-            boot: "boot".into(),
-            endpoint: crate::local::Endpoint::Local(1),
-            key: "key".into(),
-        },
-        user: "person".into(),
-    };
-    let scope = session.scope("thread");
-    let (commands, requests) = mpsc::channel();
-    let mut state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        you: Default::default(),
-        profile: profile.clone(),
-        status: Ok(session),
-        notice: None,
-        pending: false,
-        name: TextEdit::default(),
-        company: TextEdit::default(),
-        commands: Some(commands),
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader::test_thread(),
-        composer: Default::default(),
-        delivery: None,
-    };
-    state.open_composer("thread");
-    let mut runtime = Runtime::new(
-        state,
-        |state, _| col().w_full().h_full().child(super::composer::view(state)),
-        (720., 580.),
-        Env::new(false, 2.),
-    );
-    let key = |k: Key| KeyEvent {
-        key: k,
-        mods: Mods::default(),
-    };
-    let rendered_text = |rt: &Runtime<State>, element_key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(element_key) && !el.exiting)
-            .and_then(|el| el.text)
-    };
-
-    runtime.frame(1. / 60.);
-    runtime.update(|_, tx| tx.focus("message-draft", false));
-    runtime.frame(1. / 60.);
-
-    let click = |rt: &mut Runtime<State>, element_key: &str| {
-        let rect = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(element_key))
-            .unwrap()
-            .rect;
-        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-    };
-    let command = |k: char, shift: bool| KeyEvent {
-        key: Key::Command(k),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            shift,
-            ..Mods::default()
-        },
-    };
-    let stored = || scope.load(&profile).unwrap().unwrap().text;
-    runtime.paste("hello");
-    runtime.key(command('a', false));
-    runtime.key_up(command('a', false));
-    click(&mut runtime, "format-bold");
-    assert_eq!(stored(), "**hello**");
-    // The selection stays on the words, so a second button wraps them again.
-    click(&mut runtime, "format-italic");
-    assert_eq!(stored(), "***hello***");
-    for (shift, expected) in [(false, "**hello**"), (true, "***hello***")] {
-        runtime.key(command('z', shift));
-        runtime.key_up(command('z', shift));
-        runtime.frame(1. / 60.);
-        assert_eq!(stored(), expected);
-    }
-    runtime.key(command('a', false));
-    runtime.key_up(command('a', false));
-    click(&mut runtime, "format-link");
-    runtime.paste("example.com");
-    runtime.frame(1. / 60.);
-    assert_eq!(stored(), "[***hello***](https://example.com)");
-    runtime.key(command('a', false));
-    runtime.key_up(command('a', false));
-    runtime.key(key(Key::Backspace));
-    runtime.key_up(key(Key::Backspace));
-
-    // 1. Stale/late reply: type @M (request 1), edit to @Mi before reply 1 arrives.
-    runtime.paste("Hi @M");
-    runtime.frame(1. / 60.);
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    let Command::Conversation(_, Request::SearchMentions(q1), reply1) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected search for M");
-    };
-    assert_eq!(q1, "M");
-
-    runtime.paste("i");
-    runtime.frame(1. / 60.);
-    runtime.update(|s, tx| {
-        s.poll_mentions(tx);
-    });
-    assert!(requests.try_recv().is_err());
-
-    // Late reply for "M" is discarded; fresh search for "Mi" starts immediately.
-    reply1
-        .send(Ok(Output::Members(vec![Member::test_agent(
-            "maya-id", "Maya", "Maya",
-        )])))
-        .unwrap();
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    runtime.frame(1. / 60.);
-    assert_eq!(rendered_text(&runtime, "agent-mention-maya-id"), None);
-    assert_eq!(
-        rendered_text(&runtime, "agent-mention-status").as_deref(),
-        Some("Searching mentions…")
-    );
-    let Command::Conversation(_, Request::SearchMentions(q2), reply2) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected follow-up search for Mi");
-    };
-    assert_eq!(q2, "Mi");
-
-    // 2. Unambiguous Mira displays @Mira (never its 36-char UUID) and inserts @Mira.
-    let mira_uuid = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
-    reply2
-        .send(Ok(Output::Members(vec![Member::test_agent(
-            mira_uuid, "Mira", "Mira",
-        )])))
-        .unwrap();
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    runtime.frame(1. / 60.);
-    let shown = rendered_text(&runtime, &format!("agent-mention-{mira_uuid}")).unwrap();
-    assert_eq!(shown, "› @Mira");
-    assert!(!shown.contains(mira_uuid));
-
-    runtime.key(key(Key::Tab));
-    runtime.key_up(key(Key::Tab));
-    runtime.frame(1. / 60.);
-    assert_eq!(scope.load(&profile).unwrap().unwrap().text, "Hi @Mira ");
-
-    // 3. Ambiguous Ada shows Name (@id), Up wraps around, and Enter inserts @id.
-    runtime.paste("cc @Ad");
-    runtime.frame(1. / 60.);
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    let Command::Conversation(_, Request::SearchMentions(q3), reply3) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected search for Ad");
-    };
-    assert_eq!(q3, "Ad");
-    reply3
-        .send(Ok(Output::Members(vec![
-            Member::test_agent("ada-one", "Ada", "ada-one"),
-            Member::test_agent("ada-two", "Ada", "ada-two"),
-        ])))
-        .unwrap();
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        rendered_text(&runtime, "agent-mention-ada-one").as_deref(),
-        Some("› Ada (@ada-one)")
-    );
-    assert_eq!(
-        rendered_text(&runtime, "agent-mention-ada-two").as_deref(),
-        Some("  Ada (@ada-two)")
-    );
-    runtime.key(key(Key::Up));
-    runtime.key_up(key(Key::Up));
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        rendered_text(&runtime, "agent-mention-ada-two").as_deref(),
-        Some("› Ada (@ada-two)")
-    );
-    runtime.key(key(Key::Enter));
-    runtime.key_up(key(Key::Enter));
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        scope.load(&profile).unwrap().unwrap().text,
-        "Hi @Mira cc @ada-two "
-    );
-
-    // 4. Escape dismisses an in-flight mention and discards its late reply; Enter then adds newline.
-    runtime.paste("@Mi");
-    runtime.frame(1. / 60.);
-    runtime.update(|s, tx| assert!(s.poll_mentions(tx)));
-    let Command::Conversation(_, Request::SearchMentions(_), reply4) = requests.try_recv().unwrap()
-    else {
-        panic!("expected search for Mi");
-    };
-    runtime.key(key(Key::Escape));
-    runtime.key_up(key(Key::Escape));
-    reply4
-        .send(Ok(Output::Members(vec![Member::test_agent(
-            mira_uuid, "Mira", "Mira",
-        )])))
-        .unwrap();
-    runtime.update(|s, tx| {
-        s.poll_mentions(tx);
-    });
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        rendered_text(&runtime, &format!("agent-mention-{mira_uuid}")),
-        None
-    );
-    let newline = KeyEvent {
-        key: Key::Enter,
-        mods: Mods {
-            shift: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(newline.clone());
-    runtime.key_up(newline);
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        scope.load(&profile).unwrap().unwrap().text,
-        "Hi @Mira cc @ada-two @Mi\n"
-    );
-
-    // 5. Cursor / selection / double-space boundaries.
-    let mut selected = TextEdit::new("@Mira");
-    selected.set_selection(1, 5);
-    assert!(super::composer::mention_query(&selected).is_none());
-    assert!(super::composer::mention_query(&TextEdit::new("@Ada  ")).is_none());
-    assert!(super::composer::mention_query(&TextEdit::new("@ Ada")).is_none());
-
-    // 6. Toolbar buttons fit in viewport, persist, restore focus to message-draft, and Mention opens picker mid-word.
-    let elements = runtime.elements();
-    for kind in ["mention", "link", "bold", "italic", "list", "quote", "code"] {
-        let rect = elements
-            .iter()
-            .find(|el| el.key.as_deref() == Some(&format!("format-{kind}")))
-            .expect("format button mounted")
-            .rect;
-        assert!(
-            rect[2] > 0. && rect[0] + rect[2] <= 720.,
-            "format-{kind} overflows viewport: {rect:?}"
-        );
-    }
-    runtime.paste("word");
-    runtime.frame(1. / 60.);
-    click(&mut runtime, "format-mention");
-    let focused = runtime
-        .elements()
-        .into_iter()
-        .find(|el| el.focused && !el.exiting)
-        .and_then(|el| el.key);
-    assert_eq!(focused.as_deref(), Some("message-draft"));
-    assert!(
-        scope
-            .load(&profile)
-            .unwrap()
-            .unwrap()
-            .text
-            .ends_with("word @")
-    );
-    runtime.update(|s, tx| {
-        s.poll_mentions(tx);
-    });
-    runtime.frame(1. / 60.);
-    assert_eq!(
-        rendered_text(&runtime, "agent-mention-status").as_deref(),
-        Some("Type a name or program.")
-    );
-
-    fs::remove_dir_all(profile).unwrap();
-}
-
-#[test]
-fn a_picked_mention_is_one_step_to_undo() {
-    use super::composer::insert_mention;
-    use rune::TextEdit;
-
-    let mut pick = TextEdit::new("Hi @Ad");
-    pick.set_caret(6);
-    insert_mention(&mut pick, 3, "Ada");
-    assert_eq!(pick.text, "Hi @Ada ");
-    assert_eq!(pick.range(), (8, 8));
-    pick.undo();
-    assert_eq!(pick.text, "Hi @Ad");
-    assert_eq!(pick.range(), (6, 6));
-    pick.redo();
-    assert_eq!(pick.text, "Hi @Ada ");
-    assert_eq!(pick.range(), (8, 8));
-}
-
-#[test]
 fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignores_ime_return() {
     use crate::{
         State,
@@ -633,7 +253,7 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
-        delivery: None,
+        deliveries: Vec::new(),
     };
     state.open_composer("thread");
     let mut rt = Runtime::new(
@@ -718,4 +338,761 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
     assert_eq!(focused.as_deref(), Some("message-draft"));
 
     fs::remove_dir_all(profile).unwrap();
+}
+
+mod box_and_picker {
+    //! The box in the conversation, as a person uses it: thread.spec.ts and Composer.tsx.
+
+    use crate::{composer::Place, design::theme, navigation::refresh_tests::Live, route::Route};
+    use rune::{Key, KeyEvent, Mods};
+    use std::{fs, path::PathBuf, time::Instant};
+
+    const PEOPLE: &str = r#"[
+        {"id":"a1","name":"Builder","kind":"ai","ownerUserId":"u","discipline":"Engineering","status":"active"},
+        {"id":"a2","name":"Designer","kind":"ai","ownerUserId":"maya","discipline":"Design","status":"active"},
+        {"id":"a3","name":"Facilitation","kind":"ai","status":"active"},
+        {"id":"u","name":"Finn Olsen","kind":"human","status":"active"},
+        {"id":"h1","name":"Ivy","kind":"human","status":"active"},
+        {"id":"h2","name":"Jon","kind":"human","status":"active"},
+        {"id":"h3","name":"Kim","kind":"human","status":"active"},
+        {"id":"maya","name":"Maya Chen","kind":"human","discipline":"Support","status":"active"},
+        {"id":"old","name":"Old Hand","kind":"human","status":"inactive"},
+        {"id":"r","name":"Retired","kind":"ai","status":"retired"},
+        {"id":"run","name":"Claude for Finn","kind":"ai","run":true,"status":"active"}
+    ]"#;
+    const THREAD: &str = r#"{"thread":{"id":"t","computedTitle":"Rollout"},"messages":[]}"#;
+    const EVERYONE: [&str; 10] = [
+        "a1",
+        "a2",
+        "a3",
+        "h1",
+        "h2",
+        "h3",
+        "maya",
+        "old",
+        "program:claude",
+        "program:codex",
+    ];
+
+    struct Desk {
+        live: Live,
+        profile: PathBuf,
+    }
+
+    impl Drop for Desk {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.profile);
+        }
+    }
+
+    impl Desk {
+        fn open() -> Self {
+            let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+            fs::create_dir(&profile).unwrap();
+            let mut live = Live::new();
+            live.rt.state.profile = profile.clone();
+            live.answer("search_users", PEOPLE);
+            live.answer("open_thread", THREAD);
+            live.rt.update(|s, tx| {
+                s.sync_sidebar();
+                s.go(Route::conversation("t"), tx);
+            });
+            let mut boxed = Self { live, profile };
+            boxed.until("the conversation", |live| {
+                live.rt.find("message-draft").is_some()
+                    && live
+                        .rt
+                        .state
+                        .sidebar
+                        .as_ref()
+                        .is_some_and(|s| s.data.people().is_some())
+            });
+            boxed.live.focus("message-draft");
+            boxed
+        }
+
+        fn until(&mut self, what: &str, done: impl Fn(&Live) -> bool) {
+            let asked = Instant::now();
+            loop {
+                self.live.work();
+                self.live.poll();
+                if done(&self.live) {
+                    break;
+                }
+                assert!(asked.elapsed().as_secs() < 10, "never: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            self.live.poll();
+        }
+
+        fn type_in(&mut self, words: &str) {
+            self.live.rt.paste(words);
+            self.live.poll();
+        }
+
+        fn hit_with(&mut self, key: Key, mods: Mods) {
+            let event = KeyEvent { key, mods };
+            self.live.rt.key(event.clone());
+            self.live.rt.key_up(event);
+            self.live.poll();
+        }
+
+        fn hit(&mut self, key: Key) {
+            self.hit_with(key, Mods::default());
+        }
+
+        fn shift_return(&mut self) {
+            self.hit_with(
+                Key::Enter,
+                Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            );
+        }
+
+        fn delete(&mut self, times: usize) {
+            for _ in 0..times {
+                self.hit(Key::Backspace);
+            }
+        }
+
+        fn words(&self) -> String {
+            self.live.rt.state.composer.draft_text().to_owned()
+        }
+
+        fn has(&self, key: &str) -> bool {
+            self.live
+                .rt
+                .elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+        }
+
+        fn off(&self, key: &str) -> bool {
+            self.live
+                .rt
+                .elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.disabled)
+        }
+
+        /// The ids the picker offers, top to bottom, the chosen one starred.
+        fn offered(&self) -> Vec<String> {
+            let mut rows: Vec<_> = self
+                .live
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.role == "option")
+                .collect();
+            rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+            rows.iter()
+                .map(|e| {
+                    let id = e.key.as_deref().unwrap().strip_prefix("mention-").unwrap();
+                    let chosen = if e.fill == theme().accent_soft {
+                        "*"
+                    } else {
+                        ""
+                    };
+                    format!("{chosen}{id}")
+                })
+                .collect()
+        }
+
+        fn ids(&self) -> Vec<String> {
+            self.offered()
+                .into_iter()
+                .map(|id| id.trim_start_matches('*').to_owned())
+                .collect()
+        }
+
+        fn delivered(&mut self) -> Vec<String> {
+            self.live.work();
+            self.live
+                .sent()
+                .into_iter()
+                .filter(|r| r.starts_with("send_message "))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_bare_at_offers_everyone_over_the_box_with_what_they_do() {
+        let mut b = Desk::open();
+        b.type_in("Thanks @");
+        assert_eq!(b.ids(), EVERYONE, "no cap, no self, no retired, no run");
+        assert_eq!(b.offered()[0], "*a1");
+        for words in [
+            "Hand to",
+            "agents and people, same list",
+            "BU",
+            "Builder",
+            "Your agent · Engineering",
+            "idle",
+            "Maya's agent · Design",
+            "Agent",
+            "MC",
+            "Person · Support",
+            "away",
+            "CL",
+            "claude",
+            "Starts a new Claude run",
+            "CX",
+            "↑↓",
+            " choose",
+            " hand off",
+            "esc",
+            " keep it",
+        ] {
+            assert!(b.live.shows(words), "{words}: {:?}", b.live.shown());
+        }
+        let y = |key: &str| b.live.rt.find(key).unwrap().1;
+        assert!(y("picker") < y("composer-box"), "above the box");
+    }
+
+    #[test]
+    fn arrows_go_round_and_return_and_tab_put_the_name_at_the_caret() {
+        let mut b = Desk::open();
+        b.type_in("@");
+        b.hit(Key::Up);
+        assert_eq!(b.offered().last().unwrap(), "*program:codex");
+        b.hit(Key::Down);
+        b.hit(Key::Down);
+        assert_eq!(b.offered()[1], "*a2");
+        b.hit(Key::Enter);
+        assert_eq!(b.words(), "@Designer ");
+        assert!(!b.has("picker"));
+        assert!(b.delivered().is_empty(), "Return picked, it did not send");
+        b.type_in("and @fac");
+        b.hit(Key::Tab);
+        assert_eq!(b.words(), "@Designer and @Facilitation ");
+        assert_eq!(b.live.focused().as_deref(), Some("message-draft"));
+        b.type_in("x");
+        assert_eq!(b.words(), "@Designer and @Facilitation x");
+    }
+
+    #[test]
+    fn what_follows_the_caret_stays_as_it_is() {
+        let mut b = Desk::open();
+        b.type_in("Check @ma now");
+        for _ in 0.." now".len() {
+            b.hit(Key::Left);
+        }
+        assert_eq!(b.ids(), ["maya"]);
+        b.hit(Key::Enter);
+        // Composer.tsx leaves the space that was there beside the one it writes.
+        assert_eq!(b.words(), "Check @Maya Chen  now");
+        b.type_in("!");
+        assert_eq!(b.words(), "Check @Maya Chen ! now");
+    }
+
+    #[test]
+    fn a_click_picks_and_the_box_keeps_the_keyboard() {
+        let mut b = Desk::open();
+        b.type_in("hi @i");
+        b.live.click("mention-h1");
+        assert_eq!(b.words(), "hi @Ivy ");
+        assert_eq!(b.live.focused().as_deref(), Some("message-draft"));
+        assert!(!b.has("picker"));
+    }
+
+    #[test]
+    fn a_message_is_written_with_the_picker_and_sent_with_return() {
+        let mut b = Desk::open();
+        b.type_in("Thanks @");
+        assert!(b.has("picker"));
+        b.hit(Key::Escape);
+        assert!(!b.has("picker"));
+        b.type_in("Ma");
+        assert!(!b.has("picker"), "esc closed it for that @");
+        b.delete(3);
+        b.type_in("@Ma");
+        assert_eq!(b.ids(), ["maya"]);
+        b.hit(Key::Enter);
+        assert_eq!(b.words(), "Thanks @Maya Chen ");
+        b.type_in("I will read it today.");
+        b.live.answer("send_message", "null");
+        b.hit(Key::Enter);
+        let sent = b.delivered();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            sent[0].contains(r#""text":"Thanks @Maya Chen I will read it today.""#),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn shift_return_starts_a_line_and_the_picker_follows_the_caret() {
+        let mut b = Desk::open();
+        b.type_in("one");
+        b.shift_return();
+        b.type_in("@bu");
+        assert_eq!(b.words(), "one\n@bu");
+        assert_eq!(b.ids(), ["a1"]);
+        b.hit(Key::Left);
+        b.hit(Key::Left);
+        b.hit(Key::Left);
+        assert!(!b.has("picker"), "the caret left the @");
+        b.hit(Key::Right);
+        assert!(b.has("picker"));
+    }
+
+    #[test]
+    fn the_picker_is_opened_by_the_bar_and_nothing_matching_closes_it() {
+        let mut b = Desk::open();
+        b.type_in("word");
+        b.live.click("format-mention");
+        b.live.poll();
+        assert_eq!(b.words(), "word @");
+        assert_eq!(b.ids().len(), 10);
+        assert_eq!(b.live.focused().as_deref(), Some("message-draft"));
+        b.type_in("zzz");
+        assert!(!b.has("picker"));
+        assert!(!b.live.shows("No matching people, agents, or programs."));
+    }
+
+    #[test]
+    fn a_picked_name_is_one_step_to_undo() {
+        let mut b = Desk::open();
+        b.type_in("Hi @bu");
+        b.hit(Key::Enter);
+        b.hit_with(
+            Key::Command('z'),
+            Mods {
+                cmd: true,
+                logo: true,
+                ..Mods::default()
+            },
+        );
+        assert_eq!(b.words(), "Hi @bu");
+    }
+
+    #[test]
+    fn another_place_names_its_box_and_opens_with_everyone() {
+        const BRING: Place = Place {
+            label: "Message",
+            placeholder: "",
+            picker_head: "Bring in",
+            picker_keys: ("bring in", "close"),
+            start_picking: true,
+        };
+        let mut b = Desk::open();
+        b.live.rt.update(|s, _| {
+            s.suspend_composer();
+            s.open_composer_in("t", BRING);
+        });
+        b.live.poll();
+        b.live.focus("message-draft");
+        for words in ["Bring in", " bring in", " close"] {
+            assert!(b.live.shows(words), "{words}");
+        }
+        b.hit(Key::Escape);
+        assert!(!b.has("picker"));
+        b.live.rt.update(|s, _| {
+            s.suspend_composer();
+            s.open_composer_in("t", BRING);
+        });
+        b.live.poll();
+        b.live.focus("message-draft");
+        // Bold leaves `opening` on and puts the caret after `**`, so picking adds a leading space.
+        b.live.click("format-bold");
+        b.live.poll();
+        assert_eq!(b.words(), "****");
+        b.hit(Key::Enter);
+        assert_eq!(b.words(), "** @Builder **", "a space before the name");
+        assert!(!b.has("picker"));
+    }
+
+    #[test]
+    fn a_message_on_its_way_leaves_the_box_as_it_was_but_for_send() {
+        let mut b = Desk::open();
+        b.type_in("  Hold on  ");
+        assert!(!b.off("send-message"));
+        b.hit(Key::Enter);
+        assert!(b.off("send-message"));
+        assert!(b.has("composer-box") && b.has("format-bar"));
+        for gone in ["Sending…", "Checking delivery…", "retry-message"] {
+            assert!(!b.has(gone) && !b.live.shows(gone), "{gone}");
+        }
+        // It can still be written in, and a second Return sends nothing.
+        b.type_in("and more");
+        b.hit(Key::Enter);
+        b.live.answer(
+            "send_message",
+            r#"={"ok":false,"problems":[{"code":"thread_closed","message":"The thread is closed."}]}"#,
+        );
+        b.until("the refusal", |live| live.shows("The thread is closed."));
+        assert_eq!(b.words(), "  Hold on  and more");
+        assert_eq!(b.delivered().len(), 1);
+        assert!(b.delivered()[0].contains(r#""text":"Hold on""#));
+        let y = |key: &str| b.live.rt.find(key).unwrap().1;
+        assert!(y("thread-problem") < y("composer"));
+        assert!(!b.off("send-message"));
+    }
+
+    #[test]
+    fn send_is_off_for_blank_and_no_length_is_refused_here() {
+        let mut b = Desk::open();
+        assert!(b.off("send-message"));
+        b.type_in(" \u{feff}\u{2003} ");
+        assert!(b.off("send-message"));
+        b.type_in(&"a".repeat(20_000));
+        assert!(!b.off("send-message"));
+        assert!(!b.live.shows("Message is too long."));
+    }
+
+    #[test]
+    fn picker_escape_reopen_keys_shrinking_list_selection_and_unloaded_people() {
+        let cmd_z = Mods {
+            cmd: true,
+            logo: true,
+            ..Mods::default()
+        };
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        let mut b = Desk::open();
+
+        // Escape closes only for that @: moving caret away and back keeps it closed;
+        // a second @ opens it; a format button clears closed_at; deleting @ and retyping opens it.
+        b.type_in("hi @ma");
+        assert_eq!(b.ids(), ["maya"]);
+        b.hit(Key::Escape);
+        assert!(!b.has("picker"));
+        b.hit(Key::Left);
+        b.hit(Key::Left);
+        b.hit(Key::Left);
+        b.hit(Key::Right);
+        b.hit(Key::Right);
+        b.hit(Key::Right);
+        assert!(
+            !b.has("picker"),
+            "moving caret keeps Escape closed for that @"
+        );
+        b.type_in(" @bu");
+        assert_eq!(b.ids(), ["a1"], "a second @ opens the picker");
+        b.hit_with(Key::Enter, shift);
+        assert_eq!(b.words(), "hi @ma @Builder ", "Shift+Enter picks when open");
+        b.hit_with(Key::Command('z'), cmd_z);
+        assert_eq!(b.words(), "hi @ma @bu");
+        assert!(
+            !b.has("picker"),
+            "undo back into picked @ keeps closed_at as in old app"
+        );
+        b.live.click("format-list");
+        b.live.poll();
+        assert_eq!(b.words(), "- hi @ma @bu");
+        assert_eq!(b.ids(), ["a1"], "format button clears closed_at");
+        b.hit_with(Key::Tab, shift);
+        assert_eq!(b.words(), "- hi @ma @Builder ", "Shift+Tab picks when open");
+
+        // Selection instead of caret uses selection start (like textarea.selectionStart).
+        b.delete(b.words().len());
+        b.type_in("hi @ma there");
+        // Select "ma " backwards (anchor=7, focus=4 -> range().0 == 4 -> bare `@` at 3).
+        b.live
+            .rt
+            .update(|s, _| s.composer.edit_mut().set_selection(7, 4));
+        b.live.poll();
+        assert_eq!(b.ids().len(), 10, "bare @ at selectionStart=4");
+        b.hit(Key::Enter);
+        assert_eq!(
+            b.words(),
+            "hi @Builder ma there",
+            "picking replaces from @ to selectionStart, keeping selection tail"
+        );
+        // Format Mention with caret inside a word inserts space + @ and opens picker.
+        b.live.rt.update(|s, _| {
+            let e = s.composer.edit_mut();
+            e.set_selection(0, e.text.len());
+            e.insert("hello");
+            e.set_caret(2);
+        });
+        b.live.poll();
+        b.live.click("format-mention");
+        b.live.poll();
+        assert_eq!(b.words(), "he @llo");
+        assert_eq!(b.ids().len(), 10);
+        b.hit(Key::Enter);
+        assert_eq!(b.words(), "he @Builder llo");
+
+        // Every format button with nothing, word, multiline, and emoji selected is one undo step.
+        for (btn_key, initial, sel, expected_text, expected_sel) in [
+            ("format-bold", "", (0, 0), "****", (2, 2)),
+            ("format-bold", "a word b", (2, 6), "a **word** b", (4, 8)),
+            (
+                "format-italic",
+                "one\ntwo\nthree",
+                (5, 10),
+                "one\nt*wo\nth*ree",
+                (6, 11),
+            ),
+            ("format-code", "a 🦀 b", (2, 6), "a `🦀` b", (3, 7)),
+            (
+                "format-link",
+                "a 🦀 b",
+                (2, 6),
+                "a [🦀](https://) b",
+                (17, 17),
+            ),
+            (
+                "format-list",
+                "one\ntwo\nthree",
+                (5, 10),
+                "one\n- two\nthree",
+                (7, 12),
+            ),
+            ("format-quote", "a 🦀 b", (2, 6), "> a 🦀 b", (4, 8)),
+        ] {
+            b.live.rt.update(|s, _| {
+                let e = s.composer.edit_mut();
+                *e = rune::TextEdit::new(initial);
+                e.set_selection(sel.0, sel.1);
+            });
+            b.live.poll();
+            b.live.focus("message-draft");
+            b.live
+                .rt
+                .update(|s, _| s.composer.edit_mut().set_selection(sel.0, sel.1));
+            b.live.poll();
+            b.live.click(btn_key);
+            b.live.poll();
+            assert_eq!(b.words(), expected_text, "{btn_key} on {initial:?}");
+            assert_eq!(
+                b.live.rt.state.composer.edit_mut().range(),
+                expected_sel,
+                "{btn_key} selection on {initial:?}"
+            );
+            b.hit_with(Key::Command('z'), cmd_z);
+            assert_eq!(b.words(), initial, "{btn_key} undoes in one step");
+        }
+
+        // Enter with empty list (@zzz) sends the message.
+        b.live.rt.update(|s, _| {
+            let e = s.composer.edit_mut();
+            e.set_selection(0, e.text.len());
+            e.insert("@zzz");
+        });
+        b.live.poll();
+        assert!(!b.has("picker"));
+        b.live.answer("send_message", "null");
+        b.hit(Key::Enter);
+        let sent = b.delivered();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains(r#""text":"@zzz""#), "{sent:?}");
+    }
+
+    #[test]
+    fn chosen_row_clamps_when_the_people_list_shrinks() {
+        let mut b = Desk::open();
+        b.type_in("@");
+        for _ in 0..7 {
+            b.hit(Key::Down);
+        }
+        assert_eq!(b.offered()[7], "*old");
+        b.live.answer(
+            "search_users",
+            r#"[{"id":"u","name":"Finn Olsen","kind":"human"},{"id":"a1","name":"Builder","kind":"ai"}]"#,
+        );
+        b.live.rt.update(|s, _| s.changed("users"));
+        b.until("shrunk people", |live| {
+            live.rt
+                .elements()
+                .iter()
+                .filter(|e| !e.exiting && e.role == "option")
+                .count()
+                == 3
+        });
+        assert_eq!(b.offered(), ["a1", "program:claude", "*program:codex"]);
+        b.hit(Key::Down);
+        assert_eq!(b.offered(), ["*a1", "program:claude", "program:codex"]);
+    }
+
+    #[test]
+    fn unloaded_or_refused_people_shows_no_picker_not_even_programs() {
+        let profile = std::env::temp_dir().join(crate::draft::new_key().unwrap());
+        fs::create_dir(&profile).unwrap();
+        let mut live = Live::new();
+        live.rt.state.profile = profile.clone();
+        live.refuse("search_users", "Users unavailable");
+        live.answer("open_thread", THREAD);
+        live.rt.update(|s, tx| {
+            s.sync_sidebar();
+            s.go(Route::conversation("t"), tx);
+        });
+        let mut b = Desk { live, profile };
+        b.until("thread loaded", |live| {
+            live.rt.find("message-draft").is_some()
+        });
+        b.live.focus("message-draft");
+        b.type_in("@");
+        assert!(
+            !b.has("picker"),
+            "refused users offers nothing, not even programs"
+        );
+        assert!(!b.live.shows("Users unavailable"));
+    }
+
+    #[test]
+    fn switching_conversation_while_sending_allows_sending_in_the_other_and_retry_keeps_focus() {
+        use crate::{
+            State,
+            app::{Command, Session},
+            draft::new_key,
+            local::Connection,
+            reader::Reader,
+            send::Receipt,
+        };
+        use rune::{Env, Runtime, TextEdit, col};
+        use std::sync::mpsc;
+
+        let profile = std::env::temp_dir().join(new_key().unwrap());
+        fs::create_dir(&profile).unwrap();
+        let session = Session {
+            link: Connection {
+                workspace: "workspace".into(),
+                boot: "boot".into(),
+                endpoint: crate::local::Endpoint::Local(1),
+                key: "key".into(),
+            },
+            user: "person".into(),
+        };
+        let scope_a = session.scope("a");
+        let scope_b = session.scope("b");
+        let (commands, requests) = mpsc::channel();
+        let mut state = State {
+            look: Default::default(),
+            lost: false,
+            navigation: Default::default(),
+            you: Default::default(),
+            profile: profile.clone(),
+            status: Ok(session),
+            notice: None,
+            pending: false,
+            name: TextEdit::default(),
+            company: TextEdit::default(),
+            commands: Some(commands),
+            updates: None,
+            live: None,
+            sidebar: None,
+            wake: None,
+            pane: None,
+            moment: None,
+            find: Default::default(),
+            conversation: Default::default(),
+            reader: Reader::test_thread(),
+            composer: Default::default(),
+            deliveries: Vec::new(),
+        };
+        state.open_composer("a");
+        let mut rt = Runtime::new(
+            state,
+            |state, _| {
+                col()
+                    .w_full()
+                    .h_full()
+                    .child(super::super::composer::view(state))
+            },
+            (720., 580.),
+            Env::new(false, 2.),
+        );
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("message-draft", false));
+        rt.frame(1. / 60.);
+
+        // Send in thread A.
+        rt.paste("First in A");
+        let enter = KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        };
+        rt.key(enter.clone());
+        rt.key_up(enter.clone());
+        rt.frame(1. / 60.);
+        let Command::Deliver(_, s_a, rec_a, false, reply_a) = requests.try_recv().unwrap() else {
+            panic!("expected send for A");
+        };
+        assert_eq!(s_a, scope_a);
+
+        // Switch to thread B while A is still in flight: Send is enabled in B!
+        rt.update(|s, _| s.open_composer("b"));
+        rt.frame(1. / 60.);
+        rt.update(|_, tx| tx.focus("message-draft", false));
+        rt.frame(1. / 60.);
+        rt.paste("First in B");
+        rt.frame(1. / 60.);
+        let send_off = rt
+            .elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("send-message") && el.disabled);
+        assert!(!send_off, "Send in B must stay enabled while A is sending");
+        rt.key(enter.clone());
+        rt.key_up(enter);
+        rt.frame(1. / 60.);
+        let Command::Deliver(_, s_b, rec_b, false, reply_b) = requests.try_recv().unwrap() else {
+            panic!("expected send for B");
+        };
+        assert_eq!(s_b, scope_b);
+        assert_eq!(rec_b.text, "First in B");
+
+        // While B is in flight, type extra text in B, then B gets Unknown -> lookup -> Unknown -> Retry -> Refused.
+        rt.paste(" + typed while sending");
+        rt.frame(1. / 60.);
+        reply_b.send(Receipt::Unknown).unwrap();
+        rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+        let Command::Deliver(_, _, _, true, lookup_b) = requests.try_recv().unwrap() else {
+            panic!("expected lookup for B");
+        };
+        lookup_b.send(Receipt::Unknown).unwrap();
+        rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+        rt.frame(1. / 60.);
+        // Retry and Discard appear ONLY now (unknown delivery), and are enabled even while A is in flight!
+        assert!(rt.find("retry-message").is_some());
+        assert!(rt.find("discard-message").is_some());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some("retry-message") && el.disabled)
+        );
+
+        // Click Retry -> Refused keeps the extra typed text and restores focus to message-draft!
+        let (rx, ry) = rt.find("retry-message").unwrap();
+        rt.pointer_down(rx, ry);
+        rt.pointer_up(rx, ry);
+        rt.frame(1. / 60.);
+        let Command::Deliver(_, _, retry_b, false, retry_reply_b) = requests.try_recv().unwrap()
+        else {
+            panic!("expected retry for B");
+        };
+        assert_eq!(retry_b, rec_b);
+        retry_reply_b
+            .send(Receipt::Refused("Too fast".into()))
+            .unwrap();
+        rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+        rt.frame(1. / 60.);
+        assert_eq!(
+            rt.state.composer.draft_text(),
+            "First in B + typed while sending"
+        );
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.focused && !el.exiting)
+            .and_then(|el| el.key);
+        assert_eq!(focused.as_deref(), Some("message-draft"));
+
+        // Now finish A's delivery while still on B: clears A's disk record without touching B.
+        reply_a.send(Receipt::Sent).unwrap();
+        rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+        assert_eq!(scope_a.load(&profile).unwrap(), None);
+        assert_eq!(
+            scope_b.load(&profile).unwrap().unwrap().text,
+            "First in B + typed while sending"
+        );
+        assert!(rt.state.deliveries.is_empty());
+        let _ = rec_a;
+        fs::remove_dir_all(profile).unwrap();
+    }
 }

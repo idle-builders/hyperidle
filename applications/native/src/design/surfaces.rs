@@ -409,8 +409,24 @@ pub enum PickerKey {
     Close,
 }
 
-/// The keys a field handles while its picker shows `count` rows, `chosen` among them: arrows
-/// go round, Return picks, Escape closes, and Tab picks where `tab_picks` (not in a comment).
+/// What a key asks of an open picker of `count` rows with `chosen` among them: arrows go
+/// round, Return picks, Escape closes, and Tab picks where `tab_picks` (not in a comment).
+pub fn picker_key(key: &Key, chosen: usize, count: usize, tab_picks: bool) -> Option<PickerKey> {
+    if count == 0 {
+        return None;
+    }
+    let chosen = chosen.min(count - 1);
+    Some(match key {
+        Key::Down => PickerKey::Choose((chosen + 1) % count),
+        Key::Up => PickerKey::Choose((chosen + count - 1) % count),
+        Key::Enter => PickerKey::Pick(chosen),
+        Key::Tab if tab_picks => PickerKey::Pick(chosen),
+        Key::Escape => PickerKey::Close,
+        _ => return None,
+    })
+}
+
+/// [`picker_key`] for a field that does nothing else with its keys.
 pub fn picker_keys<S: 'static>(
     field: El,
     chosen: usize,
@@ -419,17 +435,8 @@ pub fn picker_keys<S: 'static>(
     on: impl Fn(&mut S, PickerKey, &mut Tx) + 'static,
 ) -> El {
     field.on_key_preview(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
-        if count == 0 {
+        let Some(asked) = picker_key(&ev.key, chosen, count, tab_picks) else {
             return false;
-        }
-        let chosen = chosen.min(count - 1);
-        let asked = match ev.key {
-            Key::Down => PickerKey::Choose((chosen + 1) % count),
-            Key::Up => PickerKey::Choose((chosen + count - 1) % count),
-            Key::Enter => PickerKey::Pick(chosen),
-            Key::Tab if tab_picks => PickerKey::Pick(chosen),
-            Key::Escape => PickerKey::Close,
-            _ => return false,
         };
         on(s, asked, tx);
         true

@@ -51,7 +51,7 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         conversation: Default::default(),
         you: Default::default(),
         composer: Default::default(),
-        delivery: None,
+        deliveries: Vec::new(),
         updates: None,
         live: None,
         sidebar: None,
@@ -170,7 +170,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     assert_eq!(initial, "");
     search_reply
         .send(Ok(Output::Members(vec![
-            Member::test_agent("agent-1", "Mira", "Mira"),
+            Member::test_member("agent-1", "Mira", true),
             Member::program("claude"),
         ])))
         .unwrap();
@@ -275,7 +275,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     };
     search_reply
         .send(Ok(Output::Members(vec![
-            Member::test_agent("agent-1", "Mira", "Mira"),
+            Member::test_member("agent-1", "Mira", true),
             Member::program("claude"),
             Member::program("codex"),
         ])))
@@ -476,8 +476,8 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
         panic!("expected SearchAsk");
     };
     search_reply
-        .send(Ok(Output::Members(vec![Member::test_agent(
-            "agent-1", "Mira", "Mira",
+        .send(Ok(Output::Members(vec![Member::test_member(
+            "agent-1", "Mira", true,
         )])))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_conversation(tx)));

@@ -238,6 +238,11 @@ impl SidebarData {
         rows(self.users.data())
     }
 
+    /// Everyone, once they have been read.
+    pub fn people(&self) -> Option<impl Iterator<Item = &Value>> {
+        self.users.data().map(|data| rows(Some(data)))
+    }
+
     /// An open conversation reads its people again when it changes (Thread.tsx).
     pub fn reload_users(&mut self) {
         self.users.reload();

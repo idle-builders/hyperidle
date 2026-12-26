@@ -632,7 +632,7 @@ mod tests {
             conversation: Default::default(),
             you: Default::default(),
             composer: Default::default(),
-            delivery: None,
+            deliveries: Vec::new(),
             updates: None,
             live: None,
             sidebar: None,

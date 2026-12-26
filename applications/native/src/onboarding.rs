@@ -201,7 +201,7 @@ fn on_home(s: &State) -> bool {
 fn can_switch(s: &State) -> bool {
     on_home(s)
         && !s.pending
-        && s.delivery.is_none()
+        && s.deliveries.is_empty()
         && !s.reader.in_huddle()
         && !s.composer.recording()
         && (s.status.is_err() || (!s.composer.unsaved() && !s.conversation.open))
