@@ -155,7 +155,7 @@ fn what_is_being_written_beside_the_pane_stays() {
     go(&mut live, "/knowledge/d1");
     live.rt.update(|s, tx| {
         s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(false, tx);
+        s.edit_knowledge(tx);
         s.navigation.knowledge.edit_body_for_test("unsent");
     });
     go(&mut live, "/knowledge/d1?app=d");

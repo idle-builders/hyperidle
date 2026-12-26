@@ -142,7 +142,7 @@ pub(crate) struct Places {
     pub(crate) history: History<Kept>,
     owner: Option<(String, String)>,
     /// Unsaved document drafts parked when leaving Knowledge.
-    doc_drafts: std::collections::HashMap<crate::knowledge::DraftKey, crate::knowledge::DocEditor>,
+    doc_drafts: std::collections::HashMap<String, crate::knowledge::DocEditor>,
 }
 
 /// The screen of today that shows a page.
@@ -635,6 +635,7 @@ impl State {
                 if self.navigation.knowledge.opened_id() != Some(&id) {
                     self.open_knowledge_document(id, tx);
                 }
+                self.load_knowledge_list(tx);
             }
             Page::Workflow { id } => self.open_workflow_source((id, None), tx),
             Page::Plugin { team, .. } => {
@@ -651,8 +652,8 @@ impl State {
     }
 
     fn open_knowledge_list(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Knowledge, "knowledge-query", tx) {
-            self.search_knowledge(tx);
+        if self.open_destination(Destination::Knowledge, "knowledge-back", tx) {
+            self.load_knowledge_list(tx);
         }
     }
 
@@ -1112,7 +1113,7 @@ mod walk_tests {
         });
         live.settle();
         live.rt.update(|s, tx| {
-            s.edit_knowledge(false, tx);
+            s.edit_knowledge(tx);
             s.navigation.knowledge.edit_body_for_test("Unsaved notes");
         });
         // Leave Knowledge via Back, then Forward back: draft is still parked for d1.
@@ -1120,7 +1121,7 @@ mod walk_tests {
         assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
         live.rt.update(|s, tx| assert!(s.forward(tx)));
         live.settle();
-        live.rt.update(|s, tx| s.edit_knowledge(false, tx));
+        live.rt.update(|s, tx| s.edit_knowledge(tx));
         assert_eq!(
             live.rt.state.navigation.knowledge.edit_body_text_for_test(),
             "Unsaved notes"

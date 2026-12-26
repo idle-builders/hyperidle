@@ -1425,8 +1425,8 @@ pub(crate) mod tests {
             Some("doc-exact-1")
         );
         assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-close-doc"));
-        // Drain the open_knowledge_document command.
-        let _ = jobs.try_recv().unwrap();
+        // Drain the document's read and the read of where it can move to.
+        assert_eq!(jobs.try_iter().count(), 2);
 
         // 5. Uncertain failure clears detail, hides start button, and shows Retry details.
         rt.update(|s, tx| s.open_people(tx));

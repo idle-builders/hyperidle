@@ -1,6 +1,6 @@
 //! The list below the separator while Work is shown, narrowed to one team or not.
 
-use super::{Sidebar, Spine, Ways, mode, rows};
+use super::{Sidebar, Spine, Ways, mode, section};
 use crate::{
     State,
     design::{nav, surfaces},
@@ -24,7 +24,7 @@ pub(super) fn list(sidebar: &Sidebar, page: &Page) -> Vec<El> {
         place: Some("edit_task"),
         head: None,
     };
-    out.extend(rows(sidebar, Spine::Work, other, EMPTY, ways));
+    out.extend(section(sidebar, Spine::Work, other, EMPTY, ways));
     out
 }
 

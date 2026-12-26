@@ -638,23 +638,41 @@ pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Doc> {
             .cmp(&b.position)
             .then_with(|| compare_words(a.title, b.title))
     });
-    fn under(sorted: &[&DocRow], here: &dyn Fn(&DocRow) -> bool) -> Vec<Doc> {
-        sorted
-            .iter()
-            .filter(|d| here(d))
-            .map(|d| Doc {
+    let mut roots: HashMap<&str, Vec<&DocRow>> = HashMap::new();
+    let mut kids: HashMap<&str, Vec<&DocRow>> = HashMap::new();
+    for d in sorted {
+        match (d.parent_kind, d.parent_id, d.scope_id) {
+            (None, _, Some(team)) => roots.entry(team).or_default().push(d),
+            (Some("document"), Some(parent), _) => kids.entry(parent).or_default().push(d),
+            _ => {}
+        }
+    }
+    fn build<'a>(
+        rows: &[&'a DocRow<'a>],
+        kids: &HashMap<&'a str, Vec<&'a DocRow<'a>>>,
+        seen: &mut HashSet<&'a str>,
+    ) -> Vec<Doc> {
+        let mut out = Vec::with_capacity(rows.len());
+        for d in rows {
+            if !seen.insert(d.id) {
+                continue;
+            }
+            let children = kids
+                .get(d.id)
+                .map_or_else(Vec::new, |under| build(under, kids, seen));
+            out.push(Doc {
                 id: d.id.into(),
                 title: d.title.into(),
                 team: d.scope_id.unwrap_or("").into(),
                 icon: d.icon.filter(|i| !i.is_empty()).map(str::to_owned),
                 note: note_of(d),
-                children: under(sorted, &|c| {
-                    c.parent_kind == Some("document") && c.parent_id == Some(d.id)
-                }),
+                children,
                 space: false,
-            })
-            .collect()
+            });
+        }
+        out
     }
+    let mut seen = HashSet::with_capacity(docs.len());
     teams
         .iter()
         .map(|t| Doc {
@@ -662,9 +680,9 @@ pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Doc> {
             title: t.name.clone(),
             team: t.id.clone(),
             space: true,
-            children: under(&sorted, &|d| {
-                d.scope_id == Some(t.id.as_str()) && d.parent_kind.is_none()
-            }),
+            children: roots
+                .get(t.id.as_str())
+                .map_or_else(Vec::new, |under| build(under, &kids, &mut seen)),
             ..Doc::default()
         })
         .collect()

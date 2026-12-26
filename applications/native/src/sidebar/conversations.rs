@@ -1,6 +1,6 @@
 //! The list below the separator while Conversations is shown.
 
-use super::{Sidebar, Spine, Ways, mode, rows};
+use super::{Sidebar, Spine, Ways, mode, section};
 use crate::{State, design::nav, reader::object};
 use rune::El;
 
@@ -25,7 +25,7 @@ pub(super) fn list(sidebar: &Sidebar, picked: Option<&str>) -> Vec<El> {
         place: Some("adjust_thread"),
         head: Some("Pinned"),
     };
-    out.extend(rows(sidebar, Spine::Conversations, other, EMPTY, ways));
+    out.extend(section(sidebar, Spine::Conversations, other, EMPTY, ways));
     out
 }
 

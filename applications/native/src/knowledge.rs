@@ -1,6 +1,6 @@
 #[path = "documents.rs"]
 mod documents;
-use crate::design::controls::{Css, button, input};
+use crate::design::controls::{Css, button};
 use crate::route::{Page, Route};
 use crate::{
     State,
@@ -8,7 +8,7 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{Failure, object, post, string},
 };
-pub(crate) use documents::{DraftKey, Editor as DocEditor};
+pub(crate) use documents::Editor as DocEditor;
 use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_http::Client;
 use rune_json::Value;
@@ -49,13 +49,10 @@ impl Format {
 
 #[derive(Debug, PartialEq)]
 pub struct Document {
-    pub(crate) icon: Option<String>,
     pub(crate) id: String,
     pub(crate) title: String,
     pub(crate) parent: Option<String>,
     pub(crate) position: u64,
-    pub(crate) format: Format,
-    pub(crate) status: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -227,18 +224,14 @@ impl DocumentView {
     }
 }
 
-pub struct Search(pub String);
+/// The documents a document can be moved under.
+pub struct List;
 
-impl Request for Search {
+impl Request for List {
     type Output = Vec<Document>;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
-        let query = self.0.trim();
-        let body = if query.is_empty() {
-            object([("inTree", true.into())])
-        } else {
-            object([("inTree", true.into()), ("text", query.into())])
-        };
+        let body = object([("inTree", true.into())]);
         let data = post(client, &session.link, "/api/actions/search_documents", body)
             .map_err(|_| UNAVAILABLE)?;
         let rows = data.as_array().ok_or(UNEXPECTED)?;
@@ -266,18 +259,11 @@ impl Request for Search {
                 .unwrap_or("Untitled")
                 .to_owned();
             let position = row.get("position").and_then(Value::as_u64).unwrap_or(0);
-            let format = string(row, "format")
-                .map(Format::parse)
-                .unwrap_or(Format::Other);
-            let status = optional_string(row, "status")?;
             docs.push(Document {
-                icon: optional_string(row, "icon")?,
                 id: id.to_owned(),
                 title,
                 parent,
                 position,
-                format,
-                status,
             });
         }
         Ok(docs)
@@ -413,7 +399,8 @@ type PreviewOpener = Box<dyn FnMut(&str) -> Option<PreviewWindow>>;
 #[derive(Default)]
 pub struct Panel {
     editor: documents::Editor,
-    drafts: std::collections::HashMap<documents::DraftKey, documents::Editor>,
+    /// Drafts set aside, by the document each edits.
+    drafts: std::collections::HashMap<String, documents::Editor>,
     #[cfg(target_os = "macos")]
     preview: Option<Preview>,
     #[cfg(target_os = "macos")]
@@ -423,10 +410,7 @@ pub struct Panel {
     seen: Option<(String, navigation::Pending<()>)>,
     seen_notice: Option<&'static str>,
     pub(crate) discussion: crate::discussion::Panel,
-    pub(crate) query: TextEdit,
     pending: Option<Pending<Vec<Document>>>,
-    /// The words the tree was read for.
-    asked: String,
     list_again: navigation::Again<Vec<Document>>,
     doc_again: navigation::Again<OpenOutcome>,
     pub(crate) rows: Vec<Document>,
@@ -434,7 +418,6 @@ pub struct Panel {
     pub(crate) sharing: crate::sharing::Panel,
     opening: Option<Pending<OpenOutcome>>,
     pub(crate) selected: Option<String>,
-    search_notice: Option<&'static str>,
     pub(crate) doc_notice: Option<&'static str>,
 }
 
@@ -520,15 +503,12 @@ impl Panel {
         });
     }
 
-    pub(crate) fn stash_drafts(&mut self) -> std::collections::HashMap<DraftKey, DocEditor> {
+    pub(crate) fn stash_drafts(&mut self) -> std::collections::HashMap<String, DocEditor> {
         self.park_draft();
         std::mem::take(&mut self.drafts)
     }
 
-    pub(crate) fn restore_drafts(
-        &mut self,
-        drafts: std::collections::HashMap<DraftKey, DocEditor>,
-    ) {
+    pub(crate) fn restore_drafts(&mut self, drafts: std::collections::HashMap<String, DocEditor>) {
         self.drafts.extend(drafts);
     }
 
@@ -669,7 +649,7 @@ impl State {
         if p.selected.is_none() {
             return;
         }
-        let return_id = p.selected.take();
+        p.selected = None;
         p.park_draft();
         p.sharing = crate::sharing::Panel::default();
         p.seen = None;
@@ -680,18 +660,11 @@ impl State {
         p.opened = None;
         p.doc_notice = None;
         tx.clear_text_selection();
-        if let Some(id) = return_id
-            && p.rows.iter().any(|row| row.id == id)
-        {
-            let key = format!("document-{id}");
-            tx.focus(key.clone(), false);
-            tx.scroll_into_view(key);
-        } else {
-            tx.focus("knowledge-query", false);
-        }
+        tx.focus("knowledge-back", false);
     }
 
-    pub fn search_knowledge(&mut self, tx: &mut Tx) {
+    /// Reads the documents this one can be moved under, unless that was done.
+    pub(crate) fn load_knowledge_list(&mut self, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
         }
@@ -700,44 +673,12 @@ impl State {
             tx.clear_text_selection();
             return;
         }
-        if self.navigation.knowledge.query.preedit().is_some() {
-            return;
-        }
-        // Searching shows the list, so the address no longer names a document.
-        let history = &mut self.navigation.places.history;
-        if matches!(history.current().page, Page::Document { .. }) {
-            history.replace(Page::Knowledge.into());
-        }
         let p = &mut self.navigation.knowledge;
-        p.park_draft();
-        p.sharing = crate::sharing::Panel::default();
-        p.seen = None;
-        p.seen_notice = None;
-        p.discussion.leave();
-        p.opening = None;
-        p.close_preview();
-        p.opened = None;
-        p.selected = None;
-        p.pending = None;
-        p.list_again = Default::default();
-        p.rows.clear();
-        p.search_notice = None;
-        p.doc_notice = None;
-        tx.clear_text_selection();
-        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            p.asked.clone_from(&p.query.text);
-            p.pending = navigation::dispatch(commands, session, Search(p.asked.clone()));
-        }
-        if p.pending.is_none() {
-            p.search_notice = Some(UNAVAILABLE);
-        }
-    }
-
-    /// A list reached from a document that was opened by its address has nothing yet.
-    pub(crate) fn load_knowledge_list(&mut self, tx: &mut Tx) {
-        let p = &self.navigation.knowledge;
-        if p.rows.is_empty() && p.pending.is_none() {
-            self.search_knowledge(tx);
+        if p.rows.is_empty()
+            && p.pending.is_none()
+            && let (Ok(session), Some(commands)) = (&self.status, &self.commands)
+        {
+            p.pending = navigation::dispatch(commands, session, List);
         }
     }
 
@@ -759,12 +700,10 @@ impl State {
         let mut changed = false;
         if p.pending.is_none()
             && !saving
-            && let Some(Ok(rows)) = p
-                .list_again
-                .poll(commands, session, || Search(p.asked.clone()))
+            && let Some(Ok(rows)) = p.list_again.poll(commands, session, || List)
         {
             changed = rows != p.rows;
-            (p.rows, p.search_notice) = (rows, None);
+            p.rows = rows;
         }
         if p.opening.is_some() || saving || p.seen.is_some() {
             return changed;
@@ -837,17 +776,6 @@ impl State {
                 Ok(OpenOutcome::Denied(id)) => {
                     if p.selected.as_deref() == Some(id.as_str()) {
                         p.drop_denied_document(&id, tx);
-                        // Arriving from elsewhere, the way back comes first; in the list, the search.
-                        let history = &self.navigation.places.history;
-                        let came = history.previous().map(|route| &route.page);
-                        let focus = if matches!(history.current().page, Page::Document { .. })
-                            && !matches!(came, Some(Page::Knowledge) | None)
-                        {
-                            "knowledge-back"
-                        } else {
-                            "knowledge-query"
-                        };
-                        tx.focus(focus, false);
                     }
                 }
                 Err(message) => {
@@ -858,7 +786,7 @@ impl State {
                     if p.selected.is_some() {
                         tx.focus("knowledge-doc-retry", false);
                     } else {
-                        tx.focus("knowledge-query", false);
+                        tx.focus("knowledge-back", false);
                     }
                 }
             }
@@ -866,14 +794,11 @@ impl State {
         }
         changed |= self.reread_knowledge(tx);
         changed |= self.navigation.knowledge.reconcile_preview();
-        if let Some(result) = Pending::poll(&mut self.navigation.knowledge.pending, UNAVAILABLE) {
-            let p = &mut self.navigation.knowledge;
-            match result {
-                Ok(rows) => {
-                    p.rows = rows;
-                    p.search_notice = None;
-                }
-                Err(message) => p.search_notice = Some(message),
+        let p = &mut self.navigation.knowledge;
+        // A failed read leaves no document to move under, as before the first answer.
+        if let Some(result) = Pending::poll(&mut p.pending, UNAVAILABLE) {
+            if let Ok(rows) = result {
+                p.rows = rows;
             }
             changed = true;
         }
@@ -886,48 +811,6 @@ fn icon_title(icon: &Option<String>, title: &str) -> String {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map_or_else(|| title.to_owned(), |v| format!("{v} {title}"))
-}
-
-fn tree_label(doc: &Document) -> String {
-    let title = icon_title(&doc.icon, &doc.title);
-    let mut tags = Vec::new();
-    if doc.format == Format::Html {
-        tags.push("HTML");
-    }
-    if doc.status.as_deref() == Some("proposed") {
-        tags.push("Draft");
-    }
-    if tags.is_empty() {
-        title
-    } else {
-        format!("{} · {}", title, tags.join(" · "))
-    }
-}
-
-fn tree_view(panel: &Panel) -> El {
-    let mut list = col().key("knowledge-tree-list").gap(6.).w_full();
-    for (doc, depth) in ordered_tree(&panel.rows) {
-        let id = doc.id.clone();
-        let selected = panel.selected.as_deref() == Some(doc.id.as_str());
-        let mut item = button(format!("document-{}", doc.id), &tree_label(doc))
-            .grow(1.)
-            .shrink()
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.go(Route::document(&id), tx);
-            });
-        if selected {
-            item = item.fill(crate::design::theme().sunk);
-        }
-        let mut line = row().key(format!("document-row-{}", doc.id)).w_full();
-        if depth > 0 {
-            line = line.child(
-                el().key(format!("document-indent-{}", doc.id))
-                    .w((depth.min(8) as f32) * 12.),
-            );
-        }
-        list = list.child(line.child(item));
-    }
-    list
 }
 
 fn detail_view(panel: &Panel) -> El {
@@ -1133,18 +1016,8 @@ pub fn view(state: &State, base: El) -> El {
     let doc_open = panel.selected.is_some() || panel.opened.is_some();
     let mut page = base
         .on_key_preview(|s: &mut State, event, tx| {
-            if event.mods.cmd
-                && !event.mods.shift
-                && !event.mods.alt
-                && !event.mods.ctrl
-                && matches!(event.key, Key::Command('f'))
-            {
-                tx.focus("knowledge-query", false);
-                return true;
-            }
             if matches!(event.key, Key::Escape)
                 && event.mods == Mods::default()
-                && s.navigation.knowledge.query.preedit().is_none()
                 && !s.navigation.knowledge.editor.active
                 && !s.navigation.knowledge.sharing.preediting()
             {
@@ -1168,25 +1041,7 @@ pub fn view(state: &State, base: El) -> El {
                 .key("knowledge-heading")
                 .font(TextStyle::new(19., 650.))
                 .color(ink),
-        )
-        .child(
-            row()
-                .key("knowledge-search-row")
-                .gap(8.)
-                .child(
-                    input(&panel.query, "knowledge-query", "Search knowledge")
-                        .on_edit(|s: &mut State| &mut s.navigation.knowledge.query)
-                        .on_submit(|s: &mut State, tx: &mut Tx| s.search_knowledge(tx)),
-                )
-                .child(
-                    button("knowledge-search", "Search")
-                        .on_press(|s: &mut State, tx: &mut Tx| s.search_knowledge(tx)),
-                ),
         );
-    page = page.child(
-        button("document-create", "New Markdown document")
-            .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(true, tx)),
-    );
     if panel
         .opened
         .as_ref()
@@ -1194,55 +1049,21 @@ pub fn view(state: &State, base: El) -> El {
     {
         page = page.child(
             button("document-edit", "Edit Markdown")
-                .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(false, tx)),
-        );
-    }
-    if let Some(doc) = &panel.opened
-        && documents::child_team(doc).is_some()
-        && !panel.editor.active
-        && panel.opening.is_none()
-    {
-        let session = state.status.clone();
-        let id = doc.id.clone();
-        let version = doc.version;
-        page = page.child(
-            button("document-create-child", "New document inside this one").on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    if s.status == session {
-                        s.new_child_document(&id, version, tx);
-                    }
-                },
-            ),
+                .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(tx)),
         );
     }
     page = page.child(documents::view(panel));
-    if let Some(message) = panel.search_notice {
+    if doc_open {
         page = page.child(
-            text(message)
-                .key("knowledge-search-notice")
-                .color(muted)
-                .wrap(),
+            col()
+                .key("knowledge-detail-pane")
+                .grow(1.)
+                .shrink()
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .child(detail_view(panel)),
         );
-        if panel.pending.is_none() {
-            page = page.child(
-                button("knowledge-retry", "Retry")
-                    .on_press(|s: &mut State, tx: &mut Tx| s.search_knowledge(tx)),
-            );
-        }
-    } else if panel.pending.is_some() {
-        page = page.child(
-            text("Loading knowledge…")
-                .key("knowledge-loading")
-                .color(muted),
-        );
-    } else if panel.rows.is_empty() && !doc_open && panel.doc_notice.is_none() {
-        page = page.child(
-            text("No knowledge found")
-                .key("knowledge-empty")
-                .color(muted),
-        );
-    }
-    if !doc_open && let Some(message) = panel.doc_notice {
+    } else if let Some(message) = panel.doc_notice {
         page = page.child(
             text(message)
                 .key("knowledge-doc-notice")
@@ -1250,43 +1071,7 @@ pub fn view(state: &State, base: El) -> El {
                 .wrap(),
         );
     }
-    if doc_open {
-        let mut split = row()
-            .key("knowledge-split")
-            .grow(1.)
-            .shrink()
-            .w_full()
-            .gap(12.);
-        if !panel.rows.is_empty() {
-            split = split.child(
-                col()
-                    .key("knowledge-tree-pane")
-                    .w(220.)
-                    .shrink()
-                    .scroll(ScrollSpec::default())
-                    .child(tree_view(panel)),
-            );
-        }
-        split = split.child(
-            col()
-                .key("knowledge-detail-pane")
-                .grow(1.)
-                .shrink()
-                .scroll(ScrollSpec::default())
-                .child(detail_view(panel)),
-        );
-        page.child(split)
-    } else {
-        page.child(
-            col()
-                .key("knowledge-tree-scroll")
-                .grow(1.)
-                .shrink()
-                .w_full()
-                .scroll(ScrollSpec::default())
-                .child(tree_view(panel)),
-        )
-    }
+    page
 }
 
 #[cfg(test)]
@@ -1501,7 +1286,7 @@ pub(crate) mod tests {
                 ),
                 (
                     "search_documents",
-                    r#"{"inTree":true,"text":"Hello"}"#,
+                    r#"{"inTree":true}"#,
                     "200 OK",
                     r#"{"ok":true,"data":[
                         {"id":"art","title":"Thread Artifact","parentKind":"thread","parentId":"t1","position":0,"format":"markdown","as":"artifact"},
@@ -1560,7 +1345,7 @@ pub(crate) mod tests {
         });
 
         let client = no_proxy_client();
-        let rows = Search(String::new()).run(&client, &session).unwrap();
+        let rows = List.run(&client, &session).unwrap();
         // Real server returns Checklist before Welcome; tree traversal puts Welcome (0) before Checklist (1).
         let tree = ordered_tree(&rows);
         assert_eq!(
@@ -1570,8 +1355,8 @@ pub(crate) mod tests {
             vec![("Welcome", 0), ("Checklist", 1)]
         );
 
-        // Text search sends inTree:true, skips non-document parentKind artifacts and duplicate IDs.
-        let filtered = Search(" Hello ".into()).run(&client, &session).unwrap();
+        // Non-document parentKind artifacts and duplicate IDs are skipped.
+        let filtered = List.run(&client, &session).unwrap();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, "d");
 
@@ -1623,23 +1408,36 @@ pub(crate) mod tests {
         };
         let (p1, p2) = (open("p1"), open("p2"));
         assert_eq!(p2.body, "Kept");
+        let mut with_icon = doc;
+        with_icon.icon = Some("🌱".into());
         let tx = mpsc::channel().0;
         let mut st = state_with(PathBuf::new(), Ok(session.clone()), tx, Default::default());
         st.navigation.destination = Destination::Knowledge;
         let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
         let fa = "Author: Author name unavailable";
         let fv = "Visibility: Private · user name unavailable";
-        for (d, wa, wv) in [
-            (doc, "Author: Ada", "Visibility: Harbor Studio (team)"),
-            (p1, "Author: Ada", "Visibility: Mira (user)"),
-            (p2, fa, fv),
+        for (d, wt, wa, wv) in [
+            (
+                with_icon,
+                "🌱 Checklist",
+                "Author: Ada",
+                "Visibility: Harbor Studio (team)",
+            ),
+            (p1, "N", "Author: Ada", "Visibility: Mira (user)"),
+            (p2, "N", fa, fv),
         ] {
             rt.update(|s, _| {
                 let k = &mut s.navigation.knowledge;
                 (k.selected, k.opened) = (Some(d.id.clone()), Some(d));
             });
             rt.frame(1. / 60.);
-            let t: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            let elements = rt.elements();
+            let title = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("knowledge-doc-title"))
+                .and_then(|e| e.text.as_deref());
+            assert_eq!(title, Some(wt));
+            let t: Vec<_> = elements.into_iter().filter_map(|e| e.text).collect();
             assert!(t.iter().any(|x| x == wa) && t.iter().any(|x| x == wv));
             assert!(!t.iter().any(|x| x.contains("u1") || x.contains("u2")));
         }
@@ -1659,36 +1457,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn document_icon_labels_keep_titles_and_draft_tags() {
-        let mut doc = Document {
-            id: "d".into(),
-            title: "Notes".into(),
-            icon: Some("🌱".into()),
-            parent: None,
-            position: 0,
-            format: Format::Markdown,
-            status: Some("proposed".into()),
-        };
-        assert_eq!(tree_label(&doc), "🌱 Notes · Draft");
-        assert_eq!(icon_title(&doc.icon, &doc.title), "🌱 Notes");
-        doc.icon = Some("   ".into());
-        assert_eq!(tree_label(&doc), "Notes · Draft");
-        assert_eq!(icon_title(&doc.icon, &doc.title), "Notes");
-        doc.icon = None;
-        assert_eq!(tree_label(&doc), "Notes · Draft");
-        assert_eq!(icon_title(&doc.icon, &doc.title), "Notes");
+    fn a_documents_icon_stands_before_its_title() {
+        assert_eq!(icon_title(&Some("🌱".into()), "Notes"), "🌱 Notes");
+        assert_eq!(icon_title(&Some("   ".into()), "Notes"), "Notes");
+        assert_eq!(icon_title(&None, "Notes"), "Notes");
     }
 
     #[test]
     fn ordered_tree_handles_orphans_and_cycles_without_misindenting() {
         let orphan = vec![Document {
-            icon: None,
             id: "c".into(),
             title: "Orphan".into(),
             parent: Some("missing-parent".into()),
             position: 0,
-            format: Format::Markdown,
-            status: None,
         }];
         let tree = ordered_tree(&orphan);
         assert_eq!(tree.len(), 1);
@@ -1696,22 +1477,16 @@ pub(crate) mod tests {
 
         let cyclic = vec![
             Document {
-                icon: None,
                 id: "b".into(),
                 title: "B".into(),
                 parent: Some("a".into()),
                 position: 0,
-                format: Format::Markdown,
-                status: None,
             },
             Document {
-                icon: None,
                 id: "a".into(),
                 title: "A".into(),
                 parent: Some("b".into()),
                 position: 0,
-                format: Format::Markdown,
-                status: None,
             },
         ];
         let tree = ordered_tree(&cyclic);
@@ -1764,46 +1539,15 @@ pub(crate) mod tests {
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);
 
-        // Open Knowledge: focuses query, fits search row in viewport.
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
         rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-query"));
-        let elements = rt.elements();
-        let rect = |key| {
-            elements
-                .iter()
-                .find(|el| el.key.as_deref() == Some(key))
-                .unwrap()
-                .rect
-        };
-        let input_rect = rect("knowledge-query");
-        let btn_rect = rect("knowledge-search");
-        assert!(
-            input_rect[2] >= 200. && btn_rect[2] >= 40. && btn_rect[0] + btn_rect[2] <= 720.,
-            "knowledge search row layout broken: input={input_rect:?} btn={btn_rect:?}"
-        );
-
-        let Command::Screen(_, search_job) = jobs.recv().unwrap() else {
+        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-back"));
+        let Command::Screen(_, list_job) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        search_job(&client, &s, &|| true);
+        list_job(&client, &s, &|| true);
         rt.update(|s, tx| assert!(s.poll_screen(tx)));
         rt.frame(1. / 60.);
-
-        // Tree renders Welcome before Checklist in vertical layout.
-        let welcome_y = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("document-640eefd2-ae00-4d53-b087-f9b373020868"))
-            .unwrap()
-            .rect[1];
-        let checklist_y = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("document-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104"))
-            .unwrap()
-            .rect[1];
-        assert!(welcome_y < checklist_y);
 
         // Rapid open A then B: stale A reply is cancelled and never overwrites B.
         rt.update(|s, tx| {
@@ -1826,14 +1570,6 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-close-doc"));
         let elements = rt.elements();
-        let tree_item = elements
-            .iter()
-            .find(|e| {
-                !e.exiting
-                    && e.key.as_deref() == Some("document-640eefd2-ae00-4d53-b087-f9b373020868")
-            })
-            .unwrap()
-            .rect;
         let close_btn = elements
             .iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some("knowledge-close-doc"))
@@ -1849,11 +1585,10 @@ pub(crate) mod tests {
             .unwrap()
             .rect;
         assert!(
-            tree_item[0] + tree_item[2] <= close_btn[0]
-                && close_btn[0] + close_btn[2] <= 720.
+            close_btn[0] + close_btn[2] <= 720.
                 && body_el[2] >= 200.
                 && body_el[0] + body_el[2] <= 720.,
-            "split layout broken: tree={tree_item:?} close={close_btn:?} body={body_el:?}"
+            "page layout broken: close={close_btn:?} body={body_el:?}"
         );
         assert!(elements.iter().any(|e| {
             !e.exiting && e.key.as_deref() == Some("child-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
@@ -1891,18 +1626,23 @@ pub(crate) mod tests {
             !e.exiting && e.key.as_deref() == Some("ancestor-640eefd2-ae00-4d53-b087-f9b373020868")
         }));
 
-        // Cmd+F focuses search input.
-        rt.key(KeyEvent {
-            key: Key::Command('f'),
-            mods: Mods {
-                cmd: true,
-                ..Mods::default()
-            },
+        // Active IME preedit blocks Escape from closing document or screen.
+        let markdown = DocumentView::parse(
+            crate::local::json(REAL_OPEN_RESPONSE)
+                .unwrap()
+                .get("data")
+                .unwrap(),
+            "3a78fa2d-7bb5-4ff8-b9c2-0ca327990104",
+        )
+        .unwrap();
+        rt.update(|s, tx| {
+            let p = &mut s.navigation.knowledge;
+            p.sharing.opened(&markdown);
+            p.selected = Some(markdown.id.clone());
+            p.opened = Some(markdown);
+            tx.focus("document-title-edit", false);
         });
         rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-query"));
-
-        // Active IME preedit blocks Escape from closing document or screen.
         rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
         rt.frame(1. / 60.);
         rt.key(KeyEvent {
@@ -1914,7 +1654,7 @@ pub(crate) mod tests {
         rt.ime(Ime::Commit("あ".into()));
         rt.frame(1. / 60.);
 
-        // Escape with document open closes document and returns focus to its tree button.
+        // Escape with document open closes the document.
         rt.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
@@ -1922,10 +1662,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Knowledge);
         assert!(rt.state.navigation.knowledge.opened.is_none());
-        assert_eq!(
-            focused_key(&rt).as_deref(),
-            Some("document-3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
-        );
+        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-back"));
 
         // Denied open clears opened/selected, removes denied doc from rows, and restores valid focus.
         rt.update(|s, tx| {
@@ -1948,7 +1685,7 @@ pub(crate) mod tests {
                 .iter()
                 .any(|r| r.id == "3a78fa2d-7bb5-4ff8-b9c2-0ca327990104")
         );
-        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-query"));
+        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-back"));
 
         // Escape with no document open returns to Home and leaves no focus.
         rt.key(KeyEvent {
@@ -1960,46 +1697,6 @@ pub(crate) mod tests {
         assert_eq!(focused_key(&rt), None);
 
         server.join().unwrap();
-    }
-
-    #[test]
-    fn failed_search_shows_retry_and_late_reply_after_new_search_is_ignored() {
-        let (commands, jobs) = mpsc::channel();
-        let s = session("w", "u", 1);
-        let state = state_with(PathBuf::new(), Ok(s.clone()), commands, Default::default());
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        rt.frame(1. / 60.);
-        let Command::Screen(_, initial_job) = jobs.recv().unwrap() else {
-            panic!()
-        };
-
-        // Typing and pressing Enter cancels the initial search.
-        rt.paste("Check");
-        let enter = KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        };
-        rt.key(enter.clone());
-        rt.key_up(enter);
-        rt.frame(1. / 60.);
-        let Command::Screen(_, second_job) = jobs.recv().unwrap() else {
-            panic!()
-        };
-
-        // Late initial job cannot deliver a stale error or result.
-        initial_job(&no_proxy_client(), &s, &|| false);
-        rt.update(|s, tx| assert!(!s.poll_screen(tx)));
-
-        // Failing active search surfaces Retry button.
-        second_job(&no_proxy_client(), &s, &|| false);
-        rt.update(|s, tx| assert!(s.poll_screen(tx)));
-        rt.frame(1. / 60.);
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some("knowledge-retry"))
-        );
     }
 
     #[test]
@@ -2221,14 +1918,6 @@ pub(crate) mod tests {
             "close document did not close preview"
         );
 
-        // 4. Searching knowledge closes preview.
-        load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
-        rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
-        let w3 = windows.lock().unwrap().last().unwrap().clone();
-        rt.update(|s, tx| s.search_knowledge(tx));
-        let _ = jobs.recv().unwrap();
-        assert!(w3.load(Ordering::SeqCst), "search did not close preview");
-
         // 5. Denied document closes preview.
         load_html(&mut rt, "h1", 2, "<h1>v2</h1>");
         rt.update(|s, tx| s.open_html_preview("h1", 2, tx));
@@ -2300,14 +1989,12 @@ impl Panel {
         self.doc_notice = Some(DENIED);
         self.editor.deny(id);
         tx.clear_text_selection();
-        tx.focus("knowledge-query", false);
+        tx.focus("knowledge-back", false);
     }
 
     pub(crate) fn sync_saved_document(&mut self, doc: &DocumentView) {
         if let Some(row) = self.rows.iter_mut().find(|r| r.id == doc.id) {
-            row.icon = doc.icon.clone();
             row.title = doc.title.clone();
-            row.status = doc.status.clone();
             row.position = doc.position;
             let ok = doc.parent_kind.as_deref() == Some("document");
             row.parent = ok.then(|| doc.parent_id.clone()).flatten();

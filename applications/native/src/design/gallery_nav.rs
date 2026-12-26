@@ -289,7 +289,9 @@ fn doc(id: &str, title: &str) -> Doc {
 
 fn tree_parts() -> Vec<El> {
     let row = |doc: &Doc, open, current| {
-        nav::tree_row(doc, open, current, |_, button| button.on_press(none))
+        nav::tree_row(doc, doc.children.len(), open, current, |_, button| {
+            button.on_press(none)
+        })
     };
     let mut space = doc("sp", "Design");
     space.space = true;

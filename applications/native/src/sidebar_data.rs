@@ -23,6 +23,7 @@ pub struct SidebarData {
     tasks: Load,
     docs: Load,
     revision: u64,
+    docs_reads: u64,
 }
 
 fn rows(value: Option<&Value>) -> impl Iterator<Item = &Value> {
@@ -143,6 +144,7 @@ impl SidebarData {
                 &["documents"],
             ),
             revision: 0,
+            docs_reads: 0,
         }
     }
 
@@ -193,14 +195,23 @@ impl SidebarData {
 
     /// Takes what has arrived. Returns whether anything did.
     pub fn poll(&mut self) -> bool {
+        let docs = self.docs.poll();
+        if docs && self.docs.problem().is_none() {
+            self.docs_reads += 1;
+        }
         let changed = self
             .loads()
             .into_iter()
-            .fold(false, |changed, load| load.poll() | changed);
+            .fold(docs, |changed, load| load.poll() | changed);
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }
         changed
+    }
+
+    /// How many times the documents have been answered.
+    pub fn docs_reads(&self) -> u64 {
+        self.docs_reads
     }
 
     /// Bumps whenever any sidebar read lands a new answer.

@@ -30,37 +30,15 @@ enum CompareOutcome {
     AccessDenied(String),
 }
 
-#[derive(Hash, PartialEq, Eq)]
-pub(crate) enum DraftKey {
-    New,
-    Child(String),
-    Edit(String),
-}
-
-pub(super) fn child_team(doc: &DocumentView) -> Option<&str> {
-    if doc.scope_kind != "team"
-        || doc.slot != "ordinary"
-        || doc.status.as_deref() == Some("archived")
-        || !matches!(doc.parent_kind.as_deref(), None | Some("document"))
-    {
-        return None;
-    }
-    doc.scope_id.as_deref().filter(|id| !id.is_empty())
-}
-
 #[derive(Default)]
 pub struct Editor {
     key: crate::transport::WriteKey,
-    parent: Option<String>,
     pub(super) active: bool,
     /// Something was typed since it was opened.
     pub(super) typed: bool,
     title: TextEdit,
     pub(super) body: TextEdit,
     target: Option<(String, u64)>,
-    teams: Vec<crate::task_api::Team>,
-    team: Option<String>,
-    loading: Option<Pending<Vec<crate::task_api::Team>>>,
     saving: Option<Pending<DocumentView>>,
     notice: Option<&'static str>,
     blocked: bool,
@@ -78,7 +56,6 @@ impl Panel {
         e.typed = false;
         e.latest = None;
         e.comparing = None;
-        e.loading = None;
         if e.saving.take().is_some() {
             e.notice = Some(UNCERTAIN);
             e.compare = Some(CompareReason::Uncertain);
@@ -96,22 +73,9 @@ impl Panel {
         if e.compare == Some(CompareReason::Conflict) {
             e.notice = Some(CONFLICT);
         }
-        self.drafts.insert(
-            match (&e.target, &e.parent) {
-                (Some((id, _)), _) => DraftKey::Edit(id.clone()),
-                (_, Some(id)) => DraftKey::Child(id.clone()),
-                _ => DraftKey::New,
-            },
-            e,
-        );
-    }
-}
-
-pub struct Teams;
-impl Request for Teams {
-    type Output = Vec<crate::task_api::Team>;
-    fn run(self, _: &Client, session: &Session) -> navigation::Result<Self::Output> {
-        crate::task_api::teams(&session.link).map_err(|_| "Teams unavailable. Reopen the editor.")
+        if let Some((id, _)) = &e.target {
+            self.drafts.insert(id.clone(), e);
+        }
     }
 }
 
@@ -156,12 +120,10 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
                 .any(|p| string(p, "code") == Some("status_from_archived"))
             {
                 Err(ARCHIVED)
-            } else if problems.iter().any(|p| {
-                matches!(
-                    string(p, "code"),
-                    Some("not_found" | "parent_not_found" | "forbidden_parent")
-                )
-            }) {
+            } else if problems
+                .iter()
+                .any(|p| string(p, "code") == Some("not_found"))
+            {
                 Err(NOT_FOUND)
             } else {
                 Err(REFUSED)
@@ -173,42 +135,15 @@ fn post_edit(client: &Client, link: &Connection, body: Value) -> navigation::Res
 
 pub struct Save {
     key: crate::transport::WriteKey,
-    parent: Option<String>,
-    target: Option<(String, u64)>,
+    target: (String, u64),
     title: String,
     body: String,
-    team: Option<String>,
 }
 impl Save {
     fn ack(&self, data: &Value) -> navigation::Result<DocumentView> {
-        let raw = data.get("document").ok_or(UNEXPECTED)?;
-        let id = string(raw, "id")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or(UNEXPECTED)?;
-        if let Some((expected, _)) = &self.target
-            && id != expected
-        {
-            return Err(UNEXPECTED);
-        }
+        let (id, old) = &self.target;
         let doc = DocumentView::parse(data, id)?;
-        if doc.format != Format::Markdown {
-            return Err(UNEXPECTED);
-        }
-        if let Some((_, old)) = &self.target {
-            if doc.version != old + 1 {
-                return Err(UNEXPECTED);
-            }
-        } else if doc.version != 1 {
-            return Err(UNEXPECTED);
-        }
-        if let Some(parent) = &self.parent
-            && (doc.parent_kind.as_deref() != Some("document")
-                || doc.parent_id.as_ref() != Some(parent)
-                || doc.scope_kind != "team"
-                || doc.scope_id != self.team
-                || doc.id == *parent)
-        {
+        if doc.format != Format::Markdown || doc.version != old + 1 {
             return Err(UNEXPECTED);
         }
         Ok(doc)
@@ -218,29 +153,16 @@ impl Save {
         if self.title.trim().is_empty() {
             return Err("Enter a title.");
         }
-        let mut fields = vec![
-            ("title".into(), self.title.trim().into()),
-            ("body".into(), self.body.as_str().into()),
-        ];
-        if let Some((id, version)) = &self.target {
-            if id.trim().is_empty() || *version == 0 {
-                return Err(REFUSED);
-            }
-            fields.push(("id".into(), id.as_str().into()));
-            fields.push(("version".into(), (*version).into()));
-        } else {
-            let team = self.team.as_deref().ok_or("Choose a team.")?;
-            fields.push(("format".into(), "markdown".into()));
-            fields.push(("scopeKind".into(), "team".into()));
-            fields.push(("scopeId".into(), team.into()));
-            if let Some(id) = &self.parent {
-                fields.push((
-                    "parent".into(),
-                    object([("kind", "document".into()), ("id", id.as_str().into())]),
-                ));
-            }
+        let (id, version) = &self.target;
+        if id.trim().is_empty() || *version == 0 {
+            return Err(REFUSED);
         }
-        Ok(Value::Object(fields.into_iter().collect()))
+        Ok(object([
+            ("title", self.title.trim().into()),
+            ("body", self.body.as_str().into()),
+            ("id", id.as_str().into()),
+            ("version", (*version).into()),
+        ]))
     }
 }
 impl Request for Save {
@@ -340,9 +262,7 @@ impl Editor {
     }
 
     pub(super) fn deny(&mut self, id: &str) {
-        if self.parent.as_deref() == Some(id)
-            || self.target.as_ref().is_some_and(|(doc_id, _)| doc_id == id)
-        {
+        if self.target.as_ref().is_some_and(|(doc_id, _)| doc_id == id) {
             self.comparing = None;
             self.saving = None;
             self.latest = None;
@@ -418,42 +338,7 @@ impl State {
         tx.focus("document-edit-body", false);
     }
 
-    pub(super) fn new_child_document(&mut self, id: &str, version: u64, tx: &mut Tx) {
-        if self.navigation.destination != Destination::Knowledge
-            || !self.navigation.same_session(&self.status)
-        {
-            return;
-        }
-        let p = &mut self.navigation.knowledge;
-        if p.editor.active || p.opening.is_some() || p.selected.as_deref() != Some(id) {
-            return;
-        }
-        let Some(team) = p
-            .opened
-            .as_ref()
-            .filter(|d| d.id == id && d.version == version)
-            .and_then(child_team)
-        else {
-            return;
-        };
-        let mut e = p
-            .drafts
-            .remove(&DraftKey::Child(id.into()))
-            .unwrap_or_else(|| Editor {
-                active: true,
-                parent: Some(id.into()),
-                team: Some(team.into()),
-                ..Default::default()
-            });
-        if e.team.as_deref() != Some(team) {
-            e.blocked = true;
-            e.notice =
-                Some("The parent moved to another team. Copy your draft before starting again.");
-        }
-        p.editor = e;
-        tx.focus("document-edit-title", false);
-    }
-    pub fn edit_knowledge(&mut self, create: bool, tx: &mut Tx) {
+    pub fn edit_knowledge(&mut self, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
         }
@@ -466,36 +351,29 @@ impl State {
         if p.editor.active {
             return;
         }
+        let Some(doc) = &p.opened else {
+            return;
+        };
+        if doc.format != Format::Markdown {
+            return;
+        }
+        if let Some(mut draft) = p.drafts.remove(&doc.id) {
+            if draft.target.as_ref().is_some_and(|(_, v)| *v < doc.version) {
+                draft.compare = Some(CompareReason::Conflict);
+                draft.blocked = true;
+                draft.notice = Some(CONFLICT);
+            }
+            p.editor = draft;
+            tx.focus("document-edit-body", false);
+            return;
+        }
         let mut editor = Editor {
             active: true,
+            target: Some((doc.id.clone(), doc.version)),
             ..Default::default()
         };
-        if !create {
-            let Some(doc) = &p.opened else {
-                return;
-            };
-            if doc.format != Format::Markdown {
-                return;
-            }
-            if let Some(mut draft) = p.drafts.remove(&DraftKey::Edit(doc.id.clone())) {
-                if draft.target.as_ref().is_some_and(|(_, v)| *v < doc.version) {
-                    draft.compare = Some(CompareReason::Conflict);
-                    draft.blocked = true;
-                    draft.notice = Some(CONFLICT);
-                }
-                p.editor = draft;
-                tx.focus("document-edit-body", false);
-                return;
-            }
-            editor.title.text = doc.title.clone();
-            editor.body.text = doc.body.clone();
-            editor.target = Some((doc.id.clone(), doc.version));
-        } else if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            if let Some(draft) = p.drafts.remove(&DraftKey::New) {
-                editor = draft;
-            }
-            editor.loading = navigation::dispatch(commands, session, Teams);
-        }
+        editor.title.text = doc.title.clone();
+        editor.body.text = doc.body.clone();
         p.editor = editor;
         tx.focus("document-edit-title", false);
     }
@@ -518,24 +396,14 @@ impl State {
         {
             return;
         }
-        if let Some(id) = &e.parent
-            && (p.selected.as_ref() != Some(id)
-                || p.opening.is_some()
-                || !p
-                    .opened
-                    .as_ref()
-                    .is_some_and(|doc| &doc.id == id && child_team(doc) == e.team.as_deref()))
-        {
-            e.notice = Some("Parent unavailable. Draft kept.");
+        let Some(target) = e.target.clone() else {
             return;
-        }
+        };
         let request = Save {
             key: e.key.clone(),
-            parent: e.parent.clone(),
-            target: e.target.clone(),
+            target,
             title: e.title.text.clone(),
             body: e.body.text.clone(),
-            team: e.team.clone(),
         };
         if let Err(message) = request.payload() {
             e.notice = Some(message);
@@ -613,43 +481,19 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(result) = Pending::poll(&mut p.editor.loading, UNAVAILABLE) {
-        match result {
-            Ok(teams) => p.editor.teams = teams,
-            Err(message) => p.editor.notice = Some(message),
-        }
-        changed = true;
-    }
     if let Some(result) = Pending::poll(&mut p.editor.saving, UNCERTAIN) {
         match result {
             Ok(mut doc) => {
                 preserve_names(&mut doc, p.opened.as_ref());
                 p.sync_saved_document(&doc);
-                let created = p.editor.target.is_none();
-                if created {
-                    p.discussion = Default::default();
-                    p.seen = None;
-                    p.seen_notice = None;
-                }
-                let created_id = created.then(|| doc.id.clone());
-                if created || p.selected.as_deref() == Some(doc.id.as_str()) {
-                    p.selected = Some(doc.id.clone());
+                if p.selected.as_deref() == Some(doc.id.as_str()) {
                     p.sharing.opened(&doc);
                     p.opened = Some(doc);
                 }
                 p.editor = Editor {
-                    notice: Some("Saved. Search to refresh documents."),
+                    notice: Some("Saved."),
                     ..Default::default()
                 };
-                if let Some(id) = created_id
-                    && state.adopt_history()
-                {
-                    state
-                        .navigation
-                        .places
-                        .history
-                        .push(crate::route::Route::document(id));
-                }
             }
             Err(message) => {
                 p.editor.notice = Some(message);
@@ -661,12 +505,7 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                     _ => None,
                 };
                 if message == NOT_FOUND
-                    && let Some(id) = p
-                        .editor
-                        .target
-                        .as_ref()
-                        .map(|(id, _)| id.clone())
-                        .or_else(|| p.editor.parent.clone())
+                    && let Some((id, _)) = p.editor.target.clone()
                 {
                     if p.selected.as_deref() == Some(id.as_str()) {
                         p.drop_denied_document(&id, tx);
@@ -714,37 +553,6 @@ pub fn view(panel: &Panel) -> El {
                 .on_edit(|s: &mut State| &mut s.navigation.knowledge.editor.body)
                 .on_input_change(|s: &mut State, _| s.navigation.knowledge.editor.typed = true),
         );
-    if e.parent.is_some() {
-        page = page.child(note("This document will use the parent’s team."));
-    } else if e.target.is_none() {
-        page = page.child(note("Team"));
-        if e.loading.is_some() {
-            page = page.child(note("Loading teams…"));
-        }
-        for team in &e.teams {
-            let id = team.id.clone();
-            let label = if e.team.as_deref() == Some(&team.id) {
-                format!("✓ {}", team.name)
-            } else {
-                team.name.clone()
-            };
-            page = page.child(
-                button(format!("document-team-{}", team.id), &label).on_press(
-                    move |s: &mut State, tx: &mut Tx| {
-                        if !s.navigation.same_session(&s.status) {
-                            s.suspend_screens();
-                            tx.clear_text_selection();
-                            return;
-                        }
-                        let e = &mut s.navigation.knowledge.editor;
-                        if e.saving.is_none() && !e.blocked {
-                            e.team = Some(id.clone());
-                        }
-                    },
-                ),
-            );
-        }
-    }
     if e.comparing.is_some() {
         page = page.child(note("Loading latest revision…"));
     }
@@ -808,7 +616,7 @@ pub fn view(panel: &Panel) -> El {
                 let focus = if p.selected.is_some() || p.opened.is_some() {
                     "knowledge-close-doc"
                 } else {
-                    "knowledge-query"
+                    "knowledge-back"
                 };
                 tx.focus(focus, false);
             },
@@ -823,11 +631,9 @@ mod tests {
     fn edit_payload_and_ack_require_the_opened_version() {
         let save = Save {
             key: Default::default(),
-            parent: None,
-            target: Some(("d".into(), 4)),
+            target: ("d".into(), 4),
             title: "Title".into(),
             body: "# Draft".into(),
-            team: None,
         };
         let payload = save.payload().unwrap();
         assert_eq!(payload.get("version").and_then(Value::as_u64), Some(4));
@@ -853,46 +659,8 @@ mod tests {
             save.ack(&object([("id", "d".into()), ("version", 5u64.into())]))
                 .is_err()
         );
-        let create = Save {
-            key: Default::default(),
-            parent: None,
-            target: None,
-            title: "New".into(),
-            body: "body".into(),
-            team: Some("team".into()),
-        };
-        assert_eq!(string(&create.payload().unwrap(), "scopeId"), Some("team"));
         // Edit must never send format so an HTML doc cannot be overwritten as markdown.
         assert!(payload.get("format").is_none());
-        assert_eq!(
-            string(&create.payload().unwrap(), "format"),
-            Some("markdown")
-        );
-        let child = Save {
-            key: Default::default(),
-            parent: Some("parent".into()),
-            ..create
-        };
-        let body = child.payload().unwrap();
-        let parent = body.get("parent").unwrap();
-        assert_eq!(string(parent, "id"), Some("parent"));
-        assert_eq!(string(parent, "kind"), Some("document"));
-        assert_eq!(string(&body, "scopeId"), Some("team"));
-        assert!(child.ack(&doc_view("child", "markdown", 1)).is_err());
-        let nested = |id: &str, parent: &str, team: &str| {
-            json(&format!(
-                r#"{{"document":{{"id":"{id}","title":"New","body":"body","format":"markdown","version":1,"updatedBy":"u","scopeKind":"team","scopeId":"{team}","parentKind":"document","parentId":"{parent}"}}}}"#
-            ))
-            .unwrap()
-        };
-        for (id, parent, team, ok) in [
-            ("child", "parent", "team", true),
-            ("child", "other", "team", false),
-            ("child", "parent", "other", false),
-            ("parent", "parent", "team", false),
-        ] {
-            assert_eq!(child.ack(&nested(id, parent, team)).is_ok(), ok);
-        }
         // Ack must reject HTML document responses.
         assert!(save.ack(&doc_view("d", "html", 5)).is_err());
     }
@@ -985,11 +753,9 @@ mod behavior {
 
         let uncertain = Save {
             key: Default::default(),
-            parent: None,
-            target: Some(("doc".into(), 4)),
+            target: ("doc".into(), 4),
             title: "Title".into(),
             body: "# My draft".into(),
-            team: None,
         }
         .run(&no_proxy_client(), &session)
         .unwrap_err();
@@ -1092,13 +858,10 @@ mod behavior {
             .unwrap();
             opened.author_name = Some("Ada".into());
             p.rows.push(Document {
-                icon: None,
                 id: "doc".into(),
                 title: "Old title".into(),
                 parent: None,
                 position: 0,
-                format: Format::Markdown,
-                status: Some("proposed".into()),
             });
             p.selected = Some("doc".into());
             p.opened = Some(opened);
@@ -1248,13 +1011,10 @@ mod behavior {
             rt.update(|s, _| {
                 let p = &mut s.navigation.knowledge;
                 p.rows.push(Document {
-                    icon: None,
                     id: id.into(),
                     title: "Doc".into(),
                     parent: None,
                     position: 0,
-                    format: Format::Markdown,
-                    status: Some("proposed".into()),
                 });
                 p.selected = Some(id.into());
                 let e = &mut p.editor;
@@ -1425,7 +1185,7 @@ mod behavior {
         );
         assert!(!rt.state.navigation.knowledge.editor.active);
 
-        // Closing document or searching while a comparison is loaded clears editor & comparison.
+        // Closing the document while a comparison is loaded clears editor & comparison.
         rt.update(|s, _| {
             let e = &mut s.navigation.knowledge.editor;
             e.target = Some(("doc-b".into(), 2));
@@ -1460,7 +1220,7 @@ mod behavior {
                 )
                 .unwrap(),
             );
-            s.edit_knowledge(false, tx);
+            s.edit_knowledge(tx);
         });
         let e = &rt.state.navigation.knowledge.editor;
         assert_eq!(e.body.text, "Body A");
@@ -1494,13 +1254,6 @@ mod behavior {
                 .version,
             4
         );
-        // Starting a new search clears editor and loaded comparison.
-        rt.update(|s, tx| s.search_knowledge(tx));
-        let _ = jobs.recv().unwrap();
-        rt.state.navigation.knowledge.pending = None;
-        assert!(!rt.state.navigation.knowledge.editor.active);
-        assert!(rt.state.navigation.knowledge.editor.latest.is_none());
-
         // Discarding a draft while Compare is in-flight cancels the late Compare job.
         rt.update(|s, _| {
             let p = &mut s.navigation.knowledge;
@@ -1536,111 +1289,48 @@ mod behavior {
     }
 
     #[test]
-    fn real_create_and_edit_contract_updates_opened_version_and_protects_html() {
+    fn real_edit_contract_updates_opened_version_and_protects_html() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let session = session("w", "u", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
-            for (path, must_have, must_omit, body) in [
-                (
-                    "open_user",
-                    vec![],
-                    vec![],
-                    r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#.into(),
-                ),
-                (
-                    "edit_document",
-                    vec![r#""format":"markdown""#, r#""scopeKind":"team""#, r#""scopeId":"team-1""#],
-                    vec![r#""id":"#],
-                    doc_view("new-1", "Runbook", "Step 1", "markdown", 1),
-                ),
-                (
-                    "edit_document",
-                    vec![r#""id":"new-1""#, r#""version":1"#],
-                    vec![r#""format""#],
-                    doc_view("new-1", "Runbook", "Step 2", "markdown", 2),
-                ),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let req = read_http_request(&mut stream);
-                assert!(req.starts_with(&format!("POST /api/actions/{path} ")), "{req}");
-                assert!(req.to_lowercase().contains("x-api-key: secret"));
-                for pat in must_have {
-                    assert!(req.contains(pat), "{pat} missing in {req}");
-                }
-                for pat in must_omit {
-                    assert!(!req.contains(pat), "{pat} unexpected in {req}");
-                }
-                write_http(&mut stream, "200 OK", &body);
-            }
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert!(req.starts_with("POST /api/actions/edit_document "), "{req}");
+            assert!(req.to_lowercase().contains("x-api-key: secret"));
+            assert!(req.contains(r#""id":"new-1""#) && req.contains(r#""version":1"#));
+            assert!(!req.contains(r#""format""#), "{req}");
+            write_http(
+                &mut stream,
+                "200 OK",
+                &doc_view("new-1", "Runbook", "Step 2", "markdown", 2),
+            );
         });
-        let (commands, jobs) = mpsc::channel();
-        let state = state_with(
-            Default::default(),
-            Ok(session.clone()),
-            commands,
-            Default::default(),
+        let (mut rt, jobs) = knowledge(&session);
+        // An HTML document has no Edit Markdown and refuses the editor.
+        select(
+            &mut rt,
+            parsed(&doc_view("h1", "App", "<h1>Hi</h1>", "html", 3), "h1"),
         );
-        let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
-
-        // Opened HTML doc hides Edit Markdown and refuses edit_knowledge(false).
-        let html = DocumentView::parse(
-            json(&doc_view("h1", "App", "<h1>Hi</h1>", "html", 3))
-                .unwrap()
-                .get("data")
-                .unwrap(),
-            "h1",
-        )
-        .unwrap();
-        rt.update(|s, _| {
-            s.navigation.knowledge.selected = Some("h1".into());
-            s.navigation.knowledge.opened = Some(html);
-        });
-        rt.frame(1. / 60.);
-        assert!(
-            !rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("document-edit"))
-        );
-        rt.update(|s, tx| s.edit_knowledge(false, tx));
+        assert!(!shown(&rt, "document-edit"));
+        rt.update(|s, tx| s.edit_knowledge(tx));
         assert!(!rt.state.navigation.knowledge.editor.active);
 
-        // Creating Markdown while HTML is open omits id and opens the new v1 doc.
-        rt.update(|s, tx| s.edit_knowledge(true, tx));
-        run_job(&jobs, &session);
-        rt.update(|s, tx| assert!(poll(s, tx)));
-        rt.update(|s, _| {
-            let e = &mut s.navigation.knowledge.editor;
-            e.title.text = "Runbook".into();
-            e.body.text = "Step 1".into();
-            e.team = Some("team-1".into());
-        });
-        rt.update(State::save_knowledge);
-        run_job(&jobs, &session);
-        rt.update(|s, tx| assert!(poll(s, tx)));
-        let opened = rt.state.navigation.knowledge.opened.as_ref().unwrap();
-        assert_eq!((opened.id.as_str(), opened.version), ("new-1", 1));
-        assert_eq!(
-            rt.state.navigation.knowledge.sharing.title.text,
-            opened.title
-        );
-
         // Edit advances opened version to 2 without sending format.
-        rt.update(|s, tx| s.edit_knowledge(false, tx));
+        select(
+            &mut rt,
+            parsed(
+                &doc_view("new-1", "Runbook", "Step 1", "markdown", 1),
+                "new-1",
+            ),
+        );
+        click(&mut rt, "document-edit");
         rt.update(|s, _| s.navigation.knowledge.editor.body.text = "Step 2".into());
-        rt.update(State::save_knowledge);
-        run_job(&jobs, &session);
-        rt.update(|s, tx| assert!(poll(s, tx)));
+        click(&mut rt, "document-save");
+        finish(&mut rt, &jobs, &session);
         let opened = rt.state.navigation.knowledge.opened.as_ref().unwrap();
         assert_eq!((opened.version, opened.body.as_str()), (2, "Step 2"));
         server.join().unwrap();
     }
-
-    const PARENT: (&str, &str) = (
-        r#""parentKind":null,"parentId":null"#,
-        r#""parentKind":"document","parentId":"parent""#,
-    );
 
     fn parsed(raw: &str, id: &str) -> DocumentView {
         DocumentView::parse(json(raw).unwrap().get("data").unwrap(), id).unwrap()
@@ -1708,222 +1398,26 @@ mod behavior {
     }
 
     #[test]
-    fn clicked_child_is_created_in_one_request_and_opens_without_parent_state() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let session = session("w", "u", listener.local_addr().unwrap().port());
-        let server = thread::spawn(move || {
-            for (path, body, response) in [
-                ("search_documents", None, r#"{"ok":true,"data":[{"id":"parent"}]}"#.to_owned()),
-                (
-                    "open_user",
-                    None,
-                    r#"{"ok":true,"data":{"user":{"id":"u","kind":"human"},"follows":[{"id":"f","event":"document.changed","objectId":"parent","paused":false}]}}"#.into(),
-                ),
-                (
-                    "edit_document",
-                    Some(object([
-                        ("title", "Runbook".into()),
-                        ("body", "Step 1".into()),
-                        ("format", "markdown".into()),
-                        ("scopeKind", "team".into()),
-                        ("scopeId", "team-1".into()),
-                        (
-                            "parent",
-                            object([("kind", "document".into()), ("id", "parent".into())]),
-                        ),
-                    ])),
-                    doc_view("child", "Runbook", "Step 1", "markdown", 1)
-                        .replace(PARENT.0, PARENT.1),
-                ),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let req = read_http_request(&mut stream);
-                assert!(req.starts_with(&format!("POST /api/actions/{path} ")), "{req}");
-                if let Some(expected) = body {
-                    let sent = json(req.split_once("\r\n\r\n").unwrap().1).unwrap();
-                    assert_eq!(sent, expected);
-                }
-                write_http(&mut stream, "200 OK", &response);
-            }
-        });
-        let (mut rt, jobs) = knowledge(&session);
-        select(
-            &mut rt,
-            parsed(&doc_view("parent", "Plan", "Body", "markdown", 3), "parent"),
-        );
-        click(&mut rt, "document-follow-load");
-        finish(&mut rt, &jobs, &session);
-        assert!(shown(&rt, "document-follow"));
-
-        click(&mut rt, "document-create-child");
-        assert!(!shown(&rt, "document-create-child"));
-        type_in(&mut rt, "document-edit-title", "Runbook");
-        type_in(&mut rt, "document-edit-body", "Step 1");
-        click(&mut rt, "document-save");
-        finish(&mut rt, &jobs, &session);
-        server.join().unwrap();
-
-        assert!(jobs.try_recv().is_err());
-        let p = &rt.state.navigation.knowledge;
-        assert_eq!(p.selected.as_deref(), Some("child"));
-        assert_eq!(
-            p.opened.as_ref().unwrap().parent_id.as_deref(),
-            Some("parent")
-        );
-        assert!(!p.editor.active);
-        // The parent's follow state must not appear as the child's.
-        assert!(!shown(&rt, "document-follow"));
-        assert!(shown(&rt, "document-follow-load"));
-    }
-
-    #[test]
-    fn child_save_refused_for_parent_access_drops_parent_and_keeps_draft() {
-        for code in ["forbidden_parent", "parent_not_found"] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let session = session("w", "u", listener.local_addr().unwrap().port());
-            let server = thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let _ = read_http_request(&mut stream);
-                write_http(
-                    &mut stream,
-                    "422 Unprocessable Entity",
-                    &format!(r#"{{"ok":false,"problems":[{{"code":"{code}","path":"parent"}}]}}"#),
-                );
-            });
-            let (mut rt, jobs) = knowledge(&session);
-            select(
-                &mut rt,
-                parsed(
-                    &doc_view("parent", "Plan", "Secret", "markdown", 3),
-                    "parent",
-                ),
-            );
-            click(&mut rt, "document-create-child");
-            type_in(&mut rt, "document-edit-title", "Mine");
-            click(&mut rt, "document-save");
-            finish(&mut rt, &jobs, &session);
-            server.join().unwrap();
-
-            let p = &rt.state.navigation.knowledge;
-            assert!(p.selected.is_none() && p.opened.is_none(), "{code}");
-            assert!(p.editor.active && p.editor.blocked);
-            assert_eq!(p.editor.title.text, "Mine");
-            assert_eq!(p.editor.notice, Some(NOT_FOUND));
-
-            // Opening another document cannot adopt the denied parent's draft.
-            select(
-                &mut rt,
-                parsed(&doc_view("other", "Other", "Body", "markdown", 1), "other"),
-            );
-            click(&mut rt, "document-create-child");
-            let e = &rt.state.navigation.knowledge.editor;
-            assert_eq!(e.parent.as_deref(), Some("other"));
-            assert!(e.title.text.is_empty() && !e.blocked);
-            assert!(jobs.try_recv().is_err());
-        }
-    }
-
-    #[test]
-    fn child_creation_is_offered_only_inside_ordinary_team_tree_documents() {
-        let session = session("w", "u", 1);
-        let (mut rt, _jobs) = knowledge(&session);
-        let base = doc_view("parent", "Plan", "Body", "markdown", 3);
-        let team = r#""scopeKind":"team","scopeId":"team-1""#;
-        for (raw, offered) in [
-            (base.clone(), true),
-            (base.replace("markdown", "html"), true),
-            (
-                base.replace(PARENT.0, r#""parentKind":"document","parentId":"top""#),
-                true,
-            ),
-            (
-                base.replace(PARENT.0, r#""parentKind":"task","parentId":"t""#),
-                false,
-            ),
-            (
-                base.replace(PARENT.0, r#""parentKind":"thread","parentId":"t""#),
-                false,
-            ),
-            (base.replace("ordinary", "brief"), false),
-            (base.replace("proposed", "archived"), false),
-            (
-                base.replace(team, r#""scopeKind":"factory","scopeId":null"#),
-                false,
-            ),
-            (
-                base.replace(team, r#""scopeKind":"user","scopeId":"u""#),
-                false,
-            ),
-        ] {
-            select(&mut rt, parsed(&raw, "parent"));
-            assert_eq!(shown(&rt, "document-create-child"), offered, "{raw}");
-        }
-    }
-
-    #[test]
-    fn drafts_stay_separate_and_stale_selection_never_sends_a_child() {
+    fn drafts_stay_separate_and_a_workspace_switch_never_sends_one() {
         let session = session("w", "u", 1);
         let (mut rt, jobs) = knowledge(&session);
-        let doc =
-            |id: &str, version| parsed(&doc_view(id, "Plan", "Body", "markdown", version), id);
+        let doc = |id: &str| parsed(&doc_view(id, "Plan", "Body", "markdown", 1), id);
         for id in ["a", "b"] {
-            select(&mut rt, doc(id, 1));
-            click(&mut rt, "document-create-child");
-            type_in(&mut rt, "document-edit-title", &format!("Child of {id}"));
+            select(&mut rt, doc(id));
+            click(&mut rt, "document-edit");
+            type_in(&mut rt, "document-edit-title", &format!("of {id}"));
         }
-        select(&mut rt, doc("a", 1));
-        click(&mut rt, "document-edit");
-        type_in(&mut rt, "document-edit-body", "changed ");
-        select(&mut rt, doc("a", 1));
-        click(&mut rt, "document-create");
-        let _ = jobs.recv().unwrap();
-        type_in(&mut rt, "document-edit-title", "Top level");
-
         for id in ["a", "b"] {
-            select(&mut rt, doc(id, 1));
-            click(&mut rt, "document-create-child");
+            select(&mut rt, doc(id));
+            click(&mut rt, "document-edit");
             let e = &rt.state.navigation.knowledge.editor;
-            assert_eq!(e.title.text, format!("Child of {id}"));
-            assert_eq!(e.parent.as_deref(), Some(id));
+            assert!(
+                e.title.text.contains(&format!("of {id}")),
+                "{}",
+                e.title.text
+            );
+            assert_eq!(e.target.as_ref().unwrap().0, id);
         }
-        select(&mut rt, doc("a", 1));
-        click(&mut rt, "document-edit");
-        let e = &rt.state.navigation.knowledge.editor;
-        assert!(e.target.is_some() && e.parent.is_none());
-        assert!(e.body.text.contains("changed"));
-        select(&mut rt, doc("a", 1));
-        click(&mut rt, "document-create");
-        let _ = jobs.recv().unwrap();
-        let e = &rt.state.navigation.knowledge.editor;
-        assert_eq!(e.title.text, "Top level");
-        assert!(e.parent.is_none() && e.target.is_none());
-
-        // A press for an earlier selection or revision opens nothing.
-        select(&mut rt, doc("a", 2));
-        rt.update(|s, tx| {
-            s.new_child_document("b", 1, tx);
-            s.new_child_document("a", 1, tx);
-        });
-        assert!(!rt.state.navigation.knowledge.editor.active);
-
-        // Save refuses once the parent is another document, moved team, or is reloading.
-        click(&mut rt, "document-create-child");
-        for (id, team) in [("b", "team-1"), ("a", "team-2")] {
-            rt.update(|s, tx| {
-                let p = &mut s.navigation.knowledge;
-                let mut other = doc(id, 2);
-                other.scope_id = Some(team.into());
-                p.selected = Some(id.into());
-                p.opened = Some(other);
-                s.save_knowledge(tx);
-            });
-            assert!(rt.state.navigation.knowledge.editor.saving.is_none());
-        }
-        assert!(jobs.try_recv().is_err());
-        assert_eq!(
-            rt.state.navigation.knowledge.editor.title.text,
-            "Child of a"
-        );
 
         // A workspace switch leaves the screen without sending the draft.
         rt.update(|s, tx| {

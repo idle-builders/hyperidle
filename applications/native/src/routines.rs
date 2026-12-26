@@ -1196,6 +1196,8 @@ mod tests {
                 && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
                 && jobs.try_recv().is_ok()
         );
+        // And the read of where the document can move to.
+        assert!(jobs.try_recv().is_ok());
         let saved = r#"[{"id":"wf-1","teamId":"t1","name":"Build!","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"}]}]"#;
         rt.update(|s, tx| {
             s.open_destination(Destination::Workflows, "workflows-refresh", tx);

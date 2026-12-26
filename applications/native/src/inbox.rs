@@ -1401,6 +1401,8 @@ pub(crate) mod tests {
             rt.update(|s, tx| s.open_inbox_object(source, tx));
             assert_eq!(address(&rt), expected);
             step(&mut rt);
+            // A document also reads where it can move to.
+            let _ = jobs.try_iter().count();
             rt.update(|s, tx| assert!(s.back(tx)));
             assert_eq!(address(&rt), "/conversations");
             assert!(rt.state.navigation.is_home());

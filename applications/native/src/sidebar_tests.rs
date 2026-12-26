@@ -12,6 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "sidebar_knowledge_tests.rs"]
+mod knowledge_list;
+
 const MOMENT: &str = "2030-01-07T10:00:00Z";
 
 fn thread_row(id: &str, title: &str, at: &str, more: &str) -> String {
@@ -389,7 +392,7 @@ fn while_you_write_the_conversations_hold_still() {
     live.click("spine-knowledge");
     live.rt.update(|s, tx| {
         s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(false, tx);
+        s.edit_knowledge(tx);
     });
     live.poll();
     // Looking at the editor is not yet writing.
@@ -740,7 +743,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     live.click("spine-knowledge");
     live.rt.update(|s, tx| {
         s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(false, tx);
+        s.edit_knowledge(tx);
     });
     live.poll();
     live.focus("document-edit-body");
@@ -815,7 +818,7 @@ fn cmd_k_and_ctrl_k_respect_first_start_and_do_not_edit_text_when_signed_in() {
     live.click("spine-knowledge");
     live.rt.update(|s, tx| {
         s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(false, tx);
+        s.edit_knowledge(tx);
     });
     live.poll();
     live.focus("document-edit-body");
@@ -1499,7 +1502,7 @@ fn while_you_write_the_held_rows_are_archived_and_folded() {
     live.click("spine-knowledge");
     live.rt.update(|s, tx| {
         s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(false, tx);
+        s.edit_knowledge(tx);
     });
     live.poll();
     live.focus("document-edit-body");

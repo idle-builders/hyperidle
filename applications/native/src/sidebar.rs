@@ -22,6 +22,7 @@ use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
 use rune_http::Client;
 use rune_json::Value;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fs,
     path::Path,
@@ -291,6 +292,9 @@ struct Cache {
     /// The same for all teams together.
     open_tasks: usize,
     first_doc: Option<String>,
+    /// How many documents the tree is made of. `None` until the first answer.
+    documents: Option<usize>,
+    tree: Vec<knowledge::Node>,
     /// Conversations that are new since they were held.
     new: usize,
     unread: usize,
@@ -316,6 +320,9 @@ pub struct Sidebar {
     /// The team whose page the address was last seen on.
     team_page: Option<String>,
     writes: Vec<(Option<Pending<()>>, Then)>,
+    shelf: knowledge::Shelf,
+    /// Documents being made, with the tree row each was asked from.
+    adding: Vec<(Option<Pending<String>>, String)>,
 }
 
 impl Sidebar {
@@ -335,6 +342,8 @@ impl Sidebar {
             team_menu: false,
             team_page: None,
             writes: Vec::new(),
+            shelf: Default::default(),
+            adding: Vec::new(),
         }
     }
 
@@ -402,13 +411,22 @@ impl Sidebar {
             let items = knowledge_items(rows, you, &names, &teams, &inbox, clock);
             List::new(items, |_| (Vec::new(), 0))
         });
+        let documents = docs.as_ref().map(Vec::len);
+        let nested = docs
+            .as_deref()
+            .map(|rows| knowledge_tree(rows, &teams))
+            .unwrap_or_default();
+        let first_doc = first_doc(&nested).map(str::to_owned);
+        let mut tree = Vec::new();
+        knowledge::flatten(nested, 0, &mut tree);
         self.cache = Cache {
             stamp: Some(stamp),
             lists: [conversations, work, knowledge],
             teams: team_counts,
             open_tasks,
-            first_doc: docs
-                .and_then(|rows| first_doc(&knowledge_tree(&rows, &teams)).map(str::to_owned)),
+            first_doc,
+            documents,
+            tree,
             new: self.held.as_ref().zip(threads).map_or(0, |(held, now)| {
                 new_since(&held.at, now.iter().map(|t| (t.id, t.last_active_at)))
             }),
@@ -581,7 +599,7 @@ impl State {
     pub(crate) fn follow_address(&mut self) -> bool {
         let route = self.navigation.places.history.current();
         if let Some(sidebar) = &mut self.sidebar {
-            sidebar.follow(route) | sidebar.unfold(&route.page)
+            sidebar.follow(route) | sidebar.unfold(&route.page) | sidebar.shelve(&route.page)
         } else {
             false
         }
@@ -678,6 +696,7 @@ impl State {
     pub(crate) fn poll_sidebar(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.follow_address();
         changed |= self.poll_writes();
+        changed |= self.poll_adding(tx);
         let writing = self.writing();
         let clock = self.clock();
         let Some(sidebar) = &mut self.sidebar else {
@@ -695,7 +714,8 @@ impl State {
         }
         changed |= self.start_at(tx);
         if let Some(sidebar) = &mut self.sidebar {
-            changed |= sidebar.unfold(&self.navigation.places.history.current().page);
+            let page = &self.navigation.places.history.current().page;
+            changed |= sidebar.unfold(page) | sidebar.shelve(page);
         }
         changed
     }
@@ -766,6 +786,9 @@ impl State {
         sidebar.hold(writing, clock);
         sidebar.sync(clock);
         sidebar.spine = spine;
+        let page = &self.navigation.places.history.current().page;
+        sidebar.unfold(page);
+        sidebar.shelve(page);
         let home = sidebar.home(spine).unwrap_or_else(|| spine.bare());
         if writing {
             return;
@@ -885,6 +908,11 @@ enum Entry {
     Fold { count: usize, open: bool },
     Folded(usize),
     More(usize),
+    Library { count: usize, open: bool },
+    TreeTop,
+    Node(usize),
+    Icons(usize),
+    NoDocuments,
 }
 
 /// A section's list from top to bottom.
@@ -934,14 +962,20 @@ fn entries(
 }
 
 impl Entry {
-    fn key(self, list: &List) -> &str {
+    fn key<'a>(self, list: &'a List, sidebar: &'a Sidebar) -> Cow<'a, str> {
+        let node = |kind, at| sidebar.node_key(at).map(|id| format!("{kind}:{id}").into());
         match self {
-            Entry::Row { item, .. } | Entry::Folded(item) => &list.items[item].id,
-            Entry::Head(_) => "head",
-            Entry::Separator => "separator",
-            Entry::Empty(_) => "empty",
-            Entry::Fold { .. } => "fold",
-            Entry::More(_) => "more",
+            Entry::Row { item, .. } | Entry::Folded(item) => list.items[item].id.as_str().into(),
+            Entry::Head(_) => "head".into(),
+            Entry::Separator => "separator".into(),
+            Entry::Empty(_) => "empty".into(),
+            Entry::Fold { .. } => "fold".into(),
+            Entry::More(_) => "more".into(),
+            Entry::Library { .. } => "library".into(),
+            Entry::TreeTop => "tree-top".into(),
+            Entry::Node(at) => node("tree", at).unwrap_or_default(),
+            Entry::Icons(at) => node("icons", at).unwrap_or_default(),
+            Entry::NoDocuments => "no-documents".into(),
         }
     }
 
@@ -968,7 +1002,10 @@ impl Entry {
                 let act = ways
                     .archive
                     .filter(|_| item.can_archive)
-                    .map(|archive| archive_button(&item.id, archive));
+                    .map(|archive| archive_button(&item.id, archive))
+                    .or_else(|| {
+                        (spine == Spine::Knowledge && item.fresh).then(|| seen_button(&item.id))
+                    });
                 nav::nrow_wrap(button, act, dragging)
             }
             Entry::Folded(item) => {
@@ -995,12 +1032,17 @@ impl Entry {
                     }
                 })
             }
+            Entry::Library { count, open } => knowledge::library(count, open),
+            Entry::TreeTop => nav::tree_wrap([]),
+            Entry::Node(at) => sidebar.node(at, picked),
+            Entry::Icons(at) => sidebar.icons(at),
+            Entry::NoDocuments => knowledge::no_documents(),
         }
     }
 }
 
-/// A section's list. Only what is in and near view is built.
-fn rows(
+/// A section's list of conversations or tasks.
+fn section(
     sidebar: &Sidebar,
     spine: Spine,
     order: bool,
@@ -1013,13 +1055,34 @@ fn rows(
         place: ways.place.filter(|_| order),
         ..ways
     };
-    let entries: Rc<[Entry]> = entries(sidebar, spine, order, nothing, ways).into();
+    let entries = entries(sidebar, spine, order, nothing, ways);
+    let fold = sidebar.folds[spine as usize];
+    rows(
+        sidebar,
+        spine,
+        order,
+        ways,
+        entries,
+        (fold.open, fold.limit),
+    )
+}
+
+/// A section's list. Only what is in and near view is built. `version` moves whenever its rows
+/// change while the data does not.
+fn rows(
+    sidebar: &Sidebar,
+    spine: Spine,
+    order: bool,
+    ways: Ways,
+    entries: Vec<Entry>,
+    version: impl std::hash::Hash,
+) -> Option<El> {
+    let entries: Rc<[Entry]> = entries.into();
     let count = entries.len();
     if count == 0 {
         return None;
     }
     let keys = entries.clone();
-    let fold = sidebar.folds[spine as usize];
     let mode = if order { "order" } else { "inbox" };
     let rows = col()
         .key(format!("rows-{}-{mode}", spine.name().to_lowercase()))
@@ -1031,8 +1094,11 @@ fn rows(
             count,
             52., // about one row
             move |s: &State, n| {
-                let list = s.sidebar.as_ref().and_then(|sidebar| sidebar.list(spine));
-                list.map_or("", |list| keys[n].key(list)).into()
+                let found = s.sidebar.as_ref();
+                let found = found.and_then(|sidebar| Some((sidebar, sidebar.list(spine)?)));
+                found.map_or_else(Default::default, |(sidebar, list)| {
+                    keys[n].key(list, sidebar)
+                })
             },
             // A box of its own keeps a part's margins inside the height the list measures.
             move |s: &State, n| {
@@ -1043,8 +1109,19 @@ fn rows(
                 )
             },
         )
-        .virtual_rows_version((sidebar.cache.stamp.clone(), order, fold.open, fold.limit));
+        .virtual_rows_version((sidebar.cache.stamp.clone(), order, version));
     Some(rows)
+}
+
+/// Marks what changed in a document as seen.
+fn seen_button(id: &str) -> El {
+    let id = id.to_owned();
+    nav::nrow_act(format!("act-{id}"), nav::Act::Seen).on_press(move |s: &mut State| {
+        if let Some(sidebar) = &s.sidebar {
+            let read = sidebar.unread_about("document", &id);
+            s.mark_read(read);
+        }
+    })
 }
 
 /// A section's view switch: Inbox, or the other view of that section.
@@ -1076,7 +1153,7 @@ pub fn view(state: &State, sidebar: &Sidebar) -> El {
     let list = match spine {
         Spine::Conversations => conversations::list(sidebar, picked),
         Spine::Work => work::list(sidebar, &route.page),
-        Spine::Knowledge => knowledge::list(sidebar),
+        Spine::Knowledge => knowledge::list(sidebar, &route.page),
     };
     let me = matches!(&route.page, Page::Person { id, .. } if id == "me");
     let you = nav::nav_you(

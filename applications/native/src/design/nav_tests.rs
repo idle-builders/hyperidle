@@ -123,12 +123,18 @@ fn view(_: &S, cx: &mut Cx<S>) -> El {
             [does(nav::nav_more("more", 2), "more")],
         ),
         nav::tree_wrap([
-            nav::tree_row(&space, true, false, bind),
+            nav::tree_row(&space, space.children.len(), true, false, bind),
             nav::tree_kids([
-                nav::tree_row(&space.children[0], false, false, bind),
-                nav::tree_row(&current_doc, false, true, bind),
+                nav::tree_row(
+                    &space.children[0],
+                    space.children[0].children.len(),
+                    false,
+                    false,
+                    bind,
+                ),
+                nav::tree_row(&current_doc, current_doc.children.len(), false, true, bind),
             ]),
-            nav::tree_row(&empty_space, false, false, bind),
+            nav::tree_row(&empty_space, empty_space.children.len(), false, false, bind),
         ])
         .key("tree-wrap"),
         surfaces::icon_pick([

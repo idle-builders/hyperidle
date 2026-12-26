@@ -680,6 +680,12 @@ pub fn tree_kids(rows: impl IntoIterator<Item = El>) -> El {
         .children(rows)
 }
 
+/// app.css `.tree`: the room beside one line of the tree.
+pub fn tree_line(part: El) -> El {
+    let t = theme();
+    col().pl(t.sp_3).pr(t.sp_2).child(part)
+}
+
 /// The buttons of a [`tree_row`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TreePart {
@@ -693,14 +699,20 @@ pub enum TreePart {
     Add,
 }
 
-/// app.css `.tree-row`: a team's space or a document. `open` says whether what is inside shows.
-/// `bind` adds what each button does.
-pub fn tree_row(doc: &Doc, open: bool, current: bool, bind: impl Fn(TreePart, El) -> El) -> El {
+/// app.css `.tree-row`: a team's space or a document, with how many rows are inside it. `open`
+/// says whether they show. `bind` adds what each button does.
+pub fn tree_row(
+    doc: &Doc,
+    kids: usize,
+    open: bool,
+    current: bool,
+    bind: impl Fn(TreePart, El) -> El,
+) -> El {
     let t = theme();
     let id = &doc.id;
     // In the old app a team space always carries a `children` array (even `[]`), so it always gets
     // a fold button and shows `0` when folded.
-    let parent = doc.space || !doc.children.is_empty();
+    let parent = doc.space || kids > 0;
     let fold = if parent {
         bind(TreePart::Fold, tree_fold(format!("tree-{id}-fold"), open))
     } else {
@@ -741,11 +753,7 @@ pub fn tree_row(doc: &Doc, open: bool, current: bool, bind: impl Fn(TreePart, El
         .into_iter()
         .chain(doc.space.then_some("space"))
         .map(tree_note);
-    let count = (parent && !open).then(|| {
-        text(doc.children.len().to_string())
-            .font(t.t_meta)
-            .color(t.ink_3)
-    });
+    let count = (parent && !open).then(|| text(kids.to_string()).font(t.t_meta).color(t.ink_3));
     let line = row()
         .key(format!("tree-{id}"))
         .items_center()

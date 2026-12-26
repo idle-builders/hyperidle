@@ -36,7 +36,13 @@ impl Program {
 pub fn local_programs(profile: &Path) -> (Vec<Program>, Option<&'static str>) {
     let snapshot = || {
         let socket = UnixStream::connect(profile.join("runner/runner.sock")).ok()?;
-        socket.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        // On macOS, SO_RCVTIMEO returns EINVAL if the peer already wrote and closed the socket,
+        // even though the buffered bytes are still ready to read without blocking.
+        if let Err(err) = socket.set_read_timeout(Some(Duration::from_secs(5)))
+            && err.kind() != std::io::ErrorKind::InvalidInput
+        {
+            return None;
+        }
         let mut data = String::new();
         socket.take(512).read_to_string(&mut data).ok()?;
         json(&data).filter(|value| value.as_object().is_some())
