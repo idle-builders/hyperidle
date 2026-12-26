@@ -1,9 +1,9 @@
 use crate::design::controls::{Css, accent, button, fact_switch, input};
-use crate::design::marks::meta;
+use crate::design::{marks::meta, theme};
 use crate::{State, local::WindowLock, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
 use hyperidle_login::{self as login, Login as AtLogin};
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
+use rune::{El, ScrollSpec, TextStyle, Tx, Waker, col, text};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -766,14 +766,14 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub fn view(s: &State, w: &Welcome) -> El {
-    let muted = Color::srgb(0x655e53);
-    let ink = Color::srgb(0x282622);
+    let muted = theme().ink_2;
+    let ink = theme().ink;
     let mut page = col()
         .w_full()
         .h_full()
         .padding(36.)
         .gap(14.)
-        .fill(Color::srgb(0xf7f5ef))
+        .fill(theme().canvas)
         .child(text("HyperIdle").font(TextStyle::new(32., 650.)).color(ink));
     let title = |label: &'static str| text(label).font(TextStyle::new(18., 550.)).color(ink);
     match &w.step {
@@ -943,7 +943,7 @@ pub fn view(s: &State, w: &Welcome) -> El {
     }
     page.child(
         text(s.notice.unwrap_or(""))
-            .color(Color::srgb(0x9e3d27))
+            .color(theme().diff_out_ink)
             .wrap(),
     )
 }

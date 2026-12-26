@@ -62,7 +62,7 @@
 | C29 | No message reactions | `layers/core-ui/src/Thread.tsx`, `layers/core-ui/src/Msg.tsx` | `applications/native/src/reader.rs` | `same` | | low |
 | C30 | No file attachments / uploads in composer | `layers/core-ui/src/Composer.tsx` | `applications/native/src/composer.rs` | `same` | | low |
 | C31 | No slash commands in composer | `layers/core-ui/src/Composer.tsx` | `applications/native/src/composer.rs` | `same` | | low |
-| C32 | Flat thread reply box: label `"Reply"`, placeholder `"Reply, or @someone…"` | `layers/core-ui/src/Thread.tsx:663-670` | `applications/native/src/composer.rs:689-695` | `differs` | Native labels the box `"Message"` with placeholder `"Write a message…"`. | low |
+| C32 | Flat thread reply box: label `"Reply"`, placeholder `"Reply, or @someone…"` | `layers/core-ui/src/Thread.tsx:663-670` | `applications/native/src/composer.rs` `composer()`, `design/compose.rs` | `done` | Same words. | low |
 
 ### Formatting, rich text, and paste
 

@@ -1,5 +1,6 @@
 mod speech;
-use crate::design::controls::{Css, accent, button};
+use crate::design::compose::{self, CHAT_FORMATS, MessageBox};
+use crate::design::controls::{Css, Kind, Size, btn, button};
 use crate::{
     State,
     app::Command,
@@ -7,9 +8,7 @@ use crate::{
     draft::{Record, Scope, new_key},
     send::Receipt,
 };
-use rune::{
-    Color, El, Key, KeyEvent, TextEdit, TextStyle, Tx, auto_grow, col, row, text, text_input,
-};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[cfg(target_os = "macos")]
 pub(crate) use speech::speech_path;
 use std::sync::mpsc::{self, Receiver};
@@ -86,125 +85,6 @@ pub(super) fn insert_mention(edit: &mut TextEdit, at: usize, handle: &str) {
         edit.set_selection(at, end);
         edit.insert(&format!("@{handle} "));
     });
-}
-
-pub(super) fn format_text(edit: &mut TextEdit, kind: &str) -> bool {
-    if edit.is_composing()
-        || !matches!(
-            kind,
-            "bold" | "italic" | "link" | "code" | "list" | "quote" | "mention"
-        )
-    {
-        return false;
-    }
-    edit.undo_group(|edit| {
-        let (start, end) = edit.range();
-        match kind {
-            "bold" | "italic" => {
-                let delim = if kind == "bold" { "**" } else { "*" };
-                let selected = &edit.text[start..end];
-                let value = format!("{delim}{selected}{delim}");
-                edit.insert(&value);
-                edit.set_selection(start + delim.len(), end + delim.len());
-            }
-            "link" => {
-                let selected = &edit.text[start..end];
-                let value = format!("[{selected}](https://)");
-                let caret = if start == end {
-                    start + 1
-                } else {
-                    start + value.len() - 1
-                };
-                edit.insert(&value);
-                edit.set_selection(caret, caret);
-            }
-            "code" => {
-                let selected = &edit.text[start..end];
-                if selected.contains('\n') {
-                    let lead = if start > 0 && !edit.text[..start].ends_with('\n') {
-                        "\n"
-                    } else {
-                        ""
-                    };
-                    let trail = if end < edit.text.len() && !edit.text[end..].starts_with('\n') {
-                        "\n"
-                    } else {
-                        ""
-                    };
-                    let value = format!("{lead}```\n{selected}\n```{trail}");
-                    let inner = start + lead.len() + 4;
-                    edit.insert(&value);
-                    edit.set_selection(inner, inner + (end - start));
-                } else {
-                    let value = format!("`{selected}`");
-                    edit.insert(&value);
-                    edit.set_selection(start + 1, end + 1);
-                }
-            }
-            "list" | "quote" => {
-                let prefix = if kind == "list" { "- " } else { "> " };
-                let line_start = edit.text[..start].rfind('\n').map_or(0, |i| i + 1);
-                let span_end = if start < end && edit.text[..end].ends_with('\n') {
-                    end - 1
-                } else {
-                    end
-                };
-                let block = &edit.text[line_start..span_end];
-                let mut lines = 0usize;
-                let value = block
-                    .split('\n')
-                    .map(|line| {
-                        lines += 1;
-                        format!("{prefix}{line}")
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let added = lines * prefix.len();
-                edit.set_selection(line_start, span_end);
-                edit.insert(&value);
-                edit.set_selection(start + prefix.len(), end + added);
-            }
-            "mention" => {
-                let gap = if start > 0
-                    && !edit.text[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(char::is_whitespace)
-                {
-                    " "
-                } else {
-                    ""
-                };
-                let selected = &edit.text[start..end];
-                let value = format!("{gap}@{selected}");
-                edit.insert(&value);
-            }
-            _ => unreachable!(),
-        }
-    });
-    true
-}
-
-fn format_shortcut(event: &KeyEvent) -> Option<&'static str> {
-    let no_extra = !event.mods.alt
-        && !event.mods.shift
-        && if cfg!(any(target_os = "macos", target_os = "ios")) {
-            !event.mods.ctrl
-        } else {
-            !event.mods.logo
-        };
-    if !no_extra {
-        return None;
-    }
-    match &event.key {
-        Key::Command('b') if event.mods.cmd || event.mods.is_empty() => Some("bold"),
-        Key::Command('i') if event.mods.cmd || event.mods.is_empty() => Some("italic"),
-        Key::Command('k') if event.mods.cmd || event.mods.is_empty() => Some("link"),
-        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("b") => Some("bold"),
-        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("i") => Some("italic"),
-        Key::Text(k) if event.mods.cmd && k.eq_ignore_ascii_case("k") => Some("link"),
-        _ => None,
-    }
 }
 
 impl Composer {
@@ -478,7 +358,7 @@ impl State {
             return;
         };
         let record = Record {
-            text: composer.edit.text.clone(),
+            text: composer.edit.text.trim().to_owned(),
             key: Some(key),
         };
         if scope.save(&self.profile, &record).is_err() {
@@ -607,14 +487,13 @@ impl State {
             self.refresh_after_send(&scope.thread, !lookup && visible, tx);
             (!settled).then_some(CLEAR_FAILED)
         } else if let Receipt::Refused(message) = receipt {
+            let text = if visible {
+                self.composer.edit.text.clone()
+            } else {
+                record.text
+            };
             settled = scope
-                .save(
-                    &self.profile,
-                    &Record {
-                        text: record.text,
-                        key: None,
-                    },
-                )
+                .save(&self.profile, &Record { text, key: None })
                 .is_ok();
             Some(if settled { message } else { SAVE_FAILED })
         } else {
@@ -649,137 +528,17 @@ impl State {
 
 pub fn view(state: &State) -> El {
     let composer = &state.composer;
-    let muted = Color::srgb(0x655e53);
-    let mut panel = col().w_full().gap(5.);
-    if composer.scope.is_some() && composer.pending.is_none() {
-        let enabled = state.can_send();
-        let mut formats = row().gap(5.);
-        for (kind, label) in [
-            ("mention", "Mention"),
-            ("link", "Link"),
-            ("bold", "Bold"),
-            ("italic", "Italic"),
-            ("list", "List"),
-            ("quote", "Quote"),
-            ("code", "Code"),
-        ] {
-            formats = formats.child(button(format!("format-{kind}"), label).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    if s.composer.scope.is_none()
-                        || s.composer.pending.is_some()
-                        || s.composer.capture.is_some()
-                    {
-                        return;
-                    }
-                    if format_text(&mut s.composer.edit, kind) {
-                        if kind == "mention" {
-                            s.composer.mentions.dismissed = None;
-                        }
-                        s.save_edit();
-                    }
-                    tx.focus("message-draft", false);
-                },
-            ));
-        }
-        if composer.capture.is_none() {
-            panel = panel.child(formats);
-        }
-        panel = panel
-            .child(
-                auto_grow(
-                    text_input(&composer.edit, TextStyle::new(15., 400.))
-                        .highlight()
-                        .key("message-draft")
-                        .label("Message")
-                        .placeholder("Write a message…", muted)
-                        .return_inserts_newline(true)
-                        .indent_with_tab(false)
-                        .on_edit_opt(|s: &mut State| {
-                            (s.composer.scope.is_some()
-                                && s.composer.pending.is_none()
-                                && s.composer.capture.is_none())
-                            .then_some(&mut s.composer.edit)
-                        })
-                        .on_key_preview(|s: &mut State, event, tx| {
-                            if s.composer.scope.is_none()
-                                || s.composer.pending.is_some()
-                                || s.composer.capture.is_some()
-                            {
-                                return false;
-                            }
-                            if s.mention_key(event) {
-                                return true;
-                            }
-                            if !s.composer.edit.is_composing()
-                                && let Some(kind) = format_shortcut(event)
-                            {
-                                if !tx.key_repeat() && format_text(&mut s.composer.edit, kind) {
-                                    s.save_edit();
-                                }
-                                return true;
-                            }
-                            false
-                        })
-                        .on_input_change(|s: &mut State, _| s.save_edit())
-                        .on_submit(|s: &mut State, _| s.submit_message())
-                        .color(Color::srgb(0x282622))
-                        .w_full(),
-                    2,
-                    5,
-                )
-                .key("message-draft-scroll"),
-            )
-            .child(
-                speech::controls(state, row().gap(8.)).child(
-                    accent("send-message", "Send")
-                        .focusable(enabled)
-                        .off(!enabled)
-                        .on_press(|s: &mut State| s.submit_message()),
-                ),
-            );
-        if composer.mentions.focused
-            && let Some((_, query)) = composer.active_mention()
-        {
-            let mentions = &composer.mentions;
-            if let Some(Ok(options)) = mentions.result(query.trim())
-                && !options.is_empty()
-            {
-                let selected = mentions.selected.min(options.len() - 1);
-                let mut list = col().key("agent-mentions").gap(3.);
-                for (index, member) in options.iter().enumerate() {
-                    let marker = if index == selected { "› " } else { "  " };
-                    list = list.child(
-                        text(format!("{marker}{}", member.mention_label()))
-                            .key(format!("agent-mention-{}", member.id)),
-                    );
-                }
-                panel = panel.child(list);
-            } else {
-                let label = if query.trim().is_empty() {
-                    "Type a name or program."
-                } else {
-                    match mentions.result(query.trim()) {
-                        Some(Ok(_)) => "No matching people, agents, or programs.",
-                        Some(Err(_)) => "Mention search unavailable.",
-                        None => "Searching mentions…",
-                    }
-                };
-                panel = panel.child(text(label).color(muted).key("agent-mention-status"));
-            }
-        }
-        if composer.edit.text.encode_utf16().count() > 16_384 {
-            panel = panel.child(text("Message is too long.").color(muted));
-        }
-        if let Some(reason) = &composer.speech_problem {
-            panel = panel.child(
-                text(reason.clone())
-                    .color(muted)
-                    .wrap()
-                    .key("speech-problem"),
-            );
-        }
-    } else if let Some(record) = &composer.pending {
-        panel = panel.child(
+    let t = crate::design::theme();
+    let problem = composer
+        .confirm_discard
+        .then_some(UNKNOWN)
+        .or(composer.notice);
+    if let Some(record) = composer
+        .pending
+        .as_ref()
+        .filter(|_| composer.scope.is_some())
+    {
+        let mut panel = col().w_full().gap(t.sp_1).child(
             col()
                 .h(44.)
                 .w_full()
@@ -797,7 +556,7 @@ pub fn view(state: &State) -> El {
                 } else {
                     "Sending…"
                 })
-                .color(muted),
+                .color(t.ink_3),
             );
         } else if composer.delivered {
             panel = panel.child(
@@ -811,7 +570,7 @@ pub fn view(state: &State) -> El {
             };
             panel = panel.child(
                 row()
-                    .gap(8.)
+                    .gap(t.sp_2)
                     .child(
                         button("retry-message", "Retry")
                             .off(state.delivery.is_some())
@@ -824,13 +583,114 @@ pub fn view(state: &State) -> El {
                     ),
             );
         }
+        return compose::composer([panel].into_iter().chain(problem.map(compose::problem)));
     }
-    if let Some(notice) = composer
-        .confirm_discard
-        .then_some(UNKNOWN)
-        .or(composer.notice)
+    if composer.scope.is_none() {
+        return col().w_full().children(problem.map(compose::problem));
+    }
+
+    let enabled = state.can_send();
+    let bar = compose::format_bar(
+        &CHAT_FORMATS,
+        None,
+        false,
+        |s: &mut State, kind, tx: &mut Tx| {
+            if s.composer.scope.is_none()
+                || s.composer.pending.is_some()
+                || s.composer.capture.is_some()
+                || s.composer.edit.is_composing()
+            {
+                return;
+            }
+            compose::apply_format(&mut s.composer.edit, kind);
+            s.composer.mentions.dismissed = None;
+            s.save_edit();
+            tx.focus("message-draft", false);
+        },
+    );
+    let field = compose::message_field(
+        &composer.edit,
+        "message-draft",
+        "Reply",
+        "Reply, or @someone…",
+    )
+    .on_edit_opt(|s: &mut State| {
+        (s.composer.scope.is_some() && s.composer.pending.is_none() && s.composer.capture.is_none())
+            .then_some(&mut s.composer.edit)
+    })
+    .on_key_preview(|s: &mut State, event, _| {
+        if s.composer.scope.is_none() || s.composer.pending.is_some() {
+            return false;
+        }
+        let sends = event.key == Key::Enter && !event.mods.shift;
+        if s.composer.capture.is_some() {
+            return sends;
+        }
+        if s.mention_key(event) {
+            return true;
+        }
+        if sends && !s.composer.edit.is_composing() {
+            s.submit_message();
+            return true;
+        }
+        false
+    })
+    .on_input_change(|s: &mut State, _| s.save_edit());
+    let send = btn(Kind::Accent, Size::Composer, "send-message", "Send")
+        .focusable(enabled)
+        .off(!enabled)
+        .on_press(|s: &mut State| s.submit_message());
+
+    let mut above = Vec::new();
+    if composer.mentions.focused
+        && let Some((_, query)) = composer.active_mention()
     {
-        panel = panel.child(text(notice).color(muted).wrap());
+        let mentions = &composer.mentions;
+        if let Some(Ok(options)) = mentions.result(query.trim())
+            && !options.is_empty()
+        {
+            let selected = mentions.selected.min(options.len() - 1);
+            let mut list = col().key("agent-mentions").gap(t.sp_1);
+            for (index, member) in options.iter().enumerate() {
+                let marker = if index == selected { "› " } else { "  " };
+                list = list.child(
+                    text(format!("{marker}{}", member.mention_label()))
+                        .key(format!("agent-mention-{}", member.id)),
+                );
+            }
+            above.push(list);
+        } else {
+            let label = if query.trim().is_empty() {
+                "Type a name or program."
+            } else {
+                match mentions.result(query.trim()) {
+                    Some(Ok(_)) => "No matching people, agents, or programs.",
+                    Some(Err(_)) => "Mention search unavailable.",
+                    None => "Searching mentions…",
+                }
+            };
+            above.push(text(label).color(t.ink_3).key("agent-mention-status"));
+        }
     }
-    panel
+    let too_long = (composer.edit.text.encode_utf16().count() > 16_384)
+        .then(|| compose::problem("Message is too long."));
+    let speech = composer
+        .speech_problem
+        .as_ref()
+        .map(|said| compose::problem(said).key("speech-problem"));
+    compose::message_box(
+        "message-draft",
+        MessageBox {
+            field,
+            bar,
+            record: speech::record_button(state),
+            send,
+            above,
+            problem: too_long
+                .into_iter()
+                .chain(speech)
+                .chain(problem.map(compose::problem))
+                .collect(),
+        },
+    )
 }

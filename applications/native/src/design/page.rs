@@ -1,0 +1,589 @@
+//! What a page is made of (app.css `.detail`, `.tk-page`, `.tbox`, `.who`, `.pair`): the frame
+//! with its fixed header, the titles and breadcrumbs, the two columns with the info box, and the
+//! rows. A button here is returned without its `.on_press`.
+
+use super::controls::pressable;
+use super::{Theme, theme};
+use rune::{
+    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, col, rich, row,
+    text,
+};
+
+/// The key of the part of a page that scrolls. Its width is what the old container query read.
+pub const SCROLL: &str = "detail-scroll";
+/// app.css `@container (max-width: 760px)`: one column.
+const STACK_AT: f32 = 760.;
+/// app.css `@container (max-width: 480px)`: the workflow rows collapse.
+pub const NARROW_AT: f32 = 480.;
+/// app.css `.tk-main > *`.
+const MEASURE: f32 = 720.;
+
+/// Whether the part of the page that scrolls is `limit` wide or narrower inside its padding,
+/// as a container query: the window's width does not matter, an app open beside the page narrows
+/// the pane. [`page`] needs no measuring; the workflow rows ask with [`NARROW_AT`].
+pub fn pane_at_most<S>(cx: &mut Cx<S>, limit: f32) -> bool {
+    let pad = 2. * theme().sp_6; // app.css .detail-scroll
+    cx.layout_size(SCROLL)
+        .is_some_and(|[width, _]| width - pad <= limit)
+}
+
+/// app.css `.detail`: the header stays, the rest scrolls under it.
+pub fn detail(head: Option<El>, body: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let scroll = col()
+        .key(SCROLL)
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .padding(t.sp_6)
+        .gap(t.sp_5)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .children(body);
+    col()
+        .key("detail")
+        .w_full()
+        .h_full()
+        .min_h(0.)
+        .children(head)
+        .child(scroll)
+}
+
+/// app.css `.detail-head`: a kind's chip, a title and what goes beside it.
+pub fn detail_head(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row()
+        .key("detail-head")
+        .w_full()
+        .items_center()
+        .gap(t.sp_3)
+        .px(t.sp_6)
+        .py(t.sp_4)
+        .border_sides([0., 0., t.line_w, 0.], t.line)
+        .border_layout()
+        .children(parts)
+}
+
+/// app.css `.detail-head h2`.
+pub fn head_title(words: &str) -> El {
+    let t = theme();
+    text(words.to_owned())
+        .font(t.t_title)
+        .color(t.ink)
+        .role("heading")
+        .level(2)
+        .truncate()
+        .shrink()
+}
+
+/// app.css `.detail-head > .meta`: what is left of the line.
+pub fn head_meta(words: &str) -> El {
+    let t = theme();
+    text(words.to_owned())
+        .font(t.t_meta)
+        .color(t.ink_3)
+        .truncate()
+        .grow(1.)
+        .shrink()
+        .flex_basis(0.)
+}
+
+/// app.css `.doc-state`.
+pub fn doc_state(words: &str) -> El {
+    let t = theme();
+    text(words.to_owned()).font(t.t_meta).color(t.ink_3)
+}
+
+/// app.css `.page-title`.
+pub fn page_title(words: &str) -> El {
+    let t = theme();
+    heading_text(words, title_style(), t)
+        .level(1)
+        .mb(t.sp_3)
+        .max_w(MEASURE)
+}
+
+/// app.css `.page-title.who-title`: an avatar, then the name.
+pub fn who_title(mark: El, name: &str) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .gap(t.sp_3)
+        .mb(t.sp_3)
+        .max_w(MEASURE)
+        .child(mark)
+        .child(
+            heading_text(name, title_style(), t)
+                .level(1)
+                .min_w(0.)
+                .shrink(),
+        )
+}
+
+fn title_style() -> rune::TextStyle {
+    let mut font = theme().t_title;
+    font.size = 32.; // app.css .page-title
+    font.weight = 700.; // app.css .page-title
+    font.line_height = 38.4; // app.css .page-title
+    font
+}
+
+fn heading_text(words: &str, font: rune::TextStyle, t: Theme) -> El {
+    text(words.to_owned())
+        .font(font)
+        .color(t.ink)
+        .role("heading")
+        .wrap()
+}
+
+/// app.css `.stand`: where it stands, under the title.
+pub fn stand(words: &str) -> El {
+    let t = theme();
+    let mut font = t.t_lead;
+    font.weight = 500.; // app.css .stand
+    row().items_center().gap(t.sp_3).max_w(MEASURE).child(
+        text(words.to_owned())
+            .font(font)
+            .color(t.ink)
+            .wrap()
+            .min_w(0.)
+            .shrink(),
+    )
+}
+
+/// app.css `.tk-main h3`: a section's name and a few words about it.
+pub fn section_head(title: &str, tally: &str) -> El {
+    let t = theme();
+    let mut font = t.t_title;
+    font.size = 17.; // app.css .tk-main h3
+    font.line_height = 22.95; // app.css .tk-main h3
+    let head = row()
+        .items_baseline()
+        .gap(t.sp_3)
+        .mt(t.sp_5)
+        .max_w(MEASURE)
+        .child(heading_text(title, font, t).level(3).min_w(0.).shrink());
+    if tally.is_empty() {
+        head
+    } else {
+        head.child(
+            text(tally.to_owned())
+                .font(t.t_meta)
+                .color(t.ink_3)
+                .wrap()
+                .min_w(0.)
+                .shrink(),
+        )
+    }
+}
+
+/// app.css `.crumbs`: the way back ([`crumb`]s), then where you are.
+pub fn crumbs(label: &str, back: impl IntoIterator<Item = El>, here: &str) -> El {
+    let t = theme();
+    let mut font = t.t_meta;
+    font.weight = 600.; // app.css .crumbs span
+    row()
+        .key("crumbs")
+        .role("navigation")
+        .label(label.to_owned())
+        .flex_wrap()
+        .items_baseline()
+        .gaps(t.sp_1, t.sp_2)
+        .max_w(MEASURE)
+        .children(back)
+        .child(
+            text(here.to_owned())
+                .font(font)
+                .color(t.ink)
+                .wrap()
+                .current(Current::True),
+        )
+}
+
+pub fn crumb(key: impl Into<String>, name: &str) -> El {
+    let t = theme();
+    // The mark is part of the words, to follow the last line of a name that wraps, with its
+    // leading space widened to the exact `--sp-2` gap of `.crumbs button::after`.
+    let said = format!("{name}\u{a0}›");
+    let mark_at = said.len() - '›'.len_utf8();
+    let space_w = rune::text::measure("\u{a0}", &[], t.t_meta, None).0;
+    let mark = Span::new(mark_at, said.len()).color(t.ink_3);
+    let gap = SpanStyle::new(name.len(), mark_at).letter_spacing(t.sp_2 - space_w);
+    let underline = TextDecoration::underline(0..name.len()).offset(3.); // app.css .crumbs button
+    pressable(key, name)
+        .radius(t.r_sm)
+        .max_w_full()
+        .min_w(0.)
+        .hover_group_pointer()
+        .child(
+            rich(said, vec![mark])
+                .font(t.t_meta)
+                .color(t.ink_2)
+                .wrap()
+                .align(Align::Center) // a browser's button centres its words
+                .min_w(0.)
+                .shrink()
+                .span_style(gap)
+                .text_decoration(underline)
+                .a11y_exclude(name.len()..mark_at + '›'.len_utf8())
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+        )
+}
+
+/// app.css `.tk-main`: what is in it is no wider than reads well. Append a graph or a part,
+/// which may be, with `.child`.
+pub fn column(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .key("tk-main")
+        .w_full()
+        .min_w(0.)
+        .gap(t.sp_3)
+        .children(parts.into_iter().map(|part| part.max_w(MEASURE)))
+}
+
+/// app.css `.tk-page`: the column and the info box beside it, which stays in view as the column
+/// scrolls; under it when the page is [`STACK_AT`] wide or narrower.
+pub fn page(main: El, side: El) -> El {
+    let t = theme();
+    let side_width = 272.; // app.css .tk-page
+    // The line breaks exactly when the old container query turned to one column. Beside the
+    // column the box's share of the free space is nothing; alone on its line it takes it all.
+    let fits = STACK_AT + 0.01 - side_width - t.sp_6;
+    row()
+        .key("tk-page")
+        .role("article")
+        .flex_wrap()
+        .items_start()
+        .w_full()
+        .max_w(1120.) // app.css .tk-page
+        .self_center()
+        .gap(t.sp_6)
+        .pt(t.sp_5)
+        .pb(t.sp_9)
+        .child(main.grow(1e6).shrink().min_w(0.).flex_basis(fits))
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .flex_basis(side_width)
+                // As `top: 0`, which counts from inside the scrolling part's padding.
+                .sticky_top(t.sp_6)
+                .child(side),
+        )
+}
+
+/// app.css `.page`: a document's column, with room at its right for the comments.
+pub fn doc_page(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .w_full()
+        .max_w(1040.) // app.css .page
+        .self_center()
+        .pt(t.sp_5)
+        .pr(272. + t.sp_6) // app.css .page
+        .pb(t.sp_9)
+        .pl(t.sp_7)
+        .gap(t.sp_2)
+        .children(parts)
+}
+
+/// app.css `.tbox`: the info box. `label` says aloud what it is about.
+pub fn tbox(label: &str, parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let frame = col()
+        .key("tbox")
+        .role("complementary")
+        .label(label.to_owned())
+        .w_full()
+        .gap(t.sp_2)
+        .padding(t.sp_4)
+        .radius(t.r)
+        .border(t.line_w, t.line)
+        .border_layout()
+        .fill(t.surface)
+        .children(parts);
+    t.sh_1
+        .iter()
+        .fold(frame, |frame, &shadow| frame.box_shadow(shadow))
+}
+
+fn words(words: &str, font: rune::TextStyle, color: rune::Color) -> El {
+    text(words.to_owned()).font(font).color(color).wrap()
+}
+
+/// app.css `.tbox-head`.
+pub fn tbox_head(name: &str, state: &str) -> El {
+    let t = theme();
+    let mut strong = t.t_strong;
+    strong.weight = 600.; // app.css .tbox-name
+    col()
+        .gap(2.) // app.css .tbox-head
+        .child(words(name, strong, t.ink))
+        .child(words(state, t.t_meta, t.ink_3))
+}
+
+/// app.css `.tbox-acts`: buttons of [`controls::Size::Small`].
+pub fn tbox_acts(buttons: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row().flex_wrap().gap(t.sp_2).mt(t.sp_1).children(buttons)
+}
+
+/// app.css `.tbox-facts`: its children are [`fact`]s.
+pub fn tbox_facts(facts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .role("list")
+        .gap(3.) // app.css .tbox-facts
+        .mt(t.sp_1)
+        .children(facts)
+}
+
+pub fn fact(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_meta, t.ink_2).role("listitem")
+}
+
+/// app.css `.tbox-wrap`: a path or an address, which has no spaces to break at.
+pub fn fact_path(said: &str) -> El {
+    fact(said).wrap_anywhere()
+}
+
+/// A fact that ends in a [`tbox_link`].
+pub fn fact_with(lead: &str, link: El) -> El {
+    let t = theme();
+    let space = rune::text::measure(" ", &[], t.t_meta, None).0;
+    row()
+        .role("listitem")
+        .flex_wrap()
+        .items_baseline()
+        .gaps(0., space)
+        .child(words(lead, t.t_meta, t.ink_2))
+        .child(link)
+}
+
+/// app.css `.tbox-link`.
+pub fn tbox_link(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    let underline = TextDecoration::underline(0..label.len()).offset(2.); // app.css .tbox-link
+    pressable(key, label)
+        .self_start()
+        .justify_start()
+        .max_w_full()
+        .min_w(0.)
+        .radius(t.r_sm)
+        .child(
+            words(label, t.t_meta, t.ink_2)
+                .min_w(0.)
+                .shrink()
+                .text_decoration(underline),
+        )
+}
+
+/// app.css `.tbox-sec`: a part of the box under its own line.
+pub fn tbox_sec(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .gap(t.sp_2)
+        .mt(t.sp_2)
+        .pt(t.sp_3)
+        .border_sides([t.line_w, 0., 0., 0.], t.line)
+        .border_layout()
+        .children(parts)
+}
+
+/// app.css `.tbox h4`; `sub` may be empty.
+pub fn tbox_title(title: &str, sub: &str) -> El {
+    let t = theme();
+    let mut font = t.t_label;
+    font.weight = 600.; // app.css .tbox h4
+    let head = row()
+        .items_baseline()
+        .gap(t.sp_2)
+        .child(words(title, font, t.ink).role("heading").level(4).shrink());
+    if sub.is_empty() {
+        head
+    } else {
+        head.child(words(sub, t.t_meta, t.ink_3).shrink())
+    }
+}
+
+/// app.css `.tbox-none`: what is said where there is nothing to list.
+pub fn none(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_meta, t.ink_3)
+}
+
+/// How a run of the box's "Runs" stands, app.css `.tbox-session__*`.
+pub enum Run<'a> {
+    Notes(&'a str),
+    Failure(&'a str),
+    /// It ended and left no words.
+    Empty(&'a str),
+}
+
+/// app.css `.tbox-session`: who ran, what came of it, and when.
+pub fn tbox_session(agent: &str, run: Run, when: Option<&str>) -> El {
+    let t = theme();
+    let said = match run {
+        Run::Notes(said) => words(said, t.t_meta, t.ink_2).wrap_anywhere(),
+        Run::Failure(said) => words(said, t.t_meta, t.diff_out_ink).wrap_anywhere(),
+        Run::Empty(said) => rich(said.to_owned(), vec![Span::new(0, said.len()).italic()])
+            .font(t.t_meta)
+            .color(t.ink_3)
+            .wrap_anywhere(),
+    };
+    col()
+        .gap(t.sp_1)
+        .child(words(agent, t.t_label, t.ink_2))
+        .child(said)
+        .children(when.map(|when| words(when, t.t_meta, t.ink_3)))
+}
+
+/// app.css `.who`: someone, what they do and what they are doing. `large` is a person heading
+/// their agents, `.crew > .who`.
+pub fn who(
+    key: impl Into<String>,
+    mark: El,
+    name: &str,
+    what: Option<&str>,
+    now: &str,
+    large: bool,
+    off: bool,
+) -> El {
+    let t = theme();
+    let mut strong = name_style(t);
+    if large {
+        strong.size = 16.; // app.css .crew > .who .who-name
+        strong.line_height = 23.2; // app.css .crew > .who .who-name
+    }
+    let label = [name, what.unwrap_or(""), now]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let row = pressable(key, &label)
+        .justify_start()
+        .w_full()
+        .gap(t.sp_3)
+        .padding(t.sp_2)
+        .radius(t.r)
+        .child(mark)
+        .child(
+            col()
+                .w(240.) // app.css .who
+                .min_w(0.)
+                .shrink()
+                .child(words(name, strong, t.ink))
+                .children(what.map(|what| words(what, t.t_meta, t.ink_3))),
+        )
+        .child(
+            words(now, t.t_meta, t.ink_2)
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .flex_basis(0.),
+        );
+    if off {
+        row.disabled(true).cursor(Cursor::Default) // app.css .who:disabled
+    } else {
+        row.hover_fill(t.sunk)
+    }
+}
+
+fn name_style(t: Theme) -> rune::TextStyle {
+    let mut strong = t.t_strong;
+    strong.weight = 600.; // app.css .who-name
+    strong
+}
+
+/// app.css `.who--plain`: a row that is not a user, a skill or a service.
+pub fn who_plain(name: &str, now: &str) -> El {
+    let t = theme();
+    row()
+        .w_full()
+        .items_baseline()
+        .gap(t.sp_3)
+        .px(t.sp_2)
+        .py(t.sp_1)
+        .child(
+            words(name, name_style(t), t.ink)
+                .w(352.) // app.css .who--plain
+                .min_w(0.)
+                .shrink(),
+        )
+        .child(
+            words(now, t.t_meta, t.ink_2)
+                .min_w(0.)
+                .grow(1.)
+                .shrink()
+                .flex_basis(0.),
+        )
+}
+
+/// app.css `.adds`: rows that start where the text does, their hover wider than it.
+pub fn adds(rows: impl IntoIterator<Item = El>) -> El {
+    col().mx(-theme().sp_2).children(rows)
+}
+
+fn pair_what(what: &str, color: rune::Color) -> El {
+    let mut font = theme().t_body;
+    font.line_height = 20.25; // app.css .pair-what
+    words(what, font, color)
+}
+
+/// app.css `.pair`: a fact and a few words about it. `there` is false for `.pair--off`.
+pub fn pair(what: &str, why: Option<&str>, there: bool) -> El {
+    let t = theme();
+    let ink = if there { t.ink } else { t.ink_3 };
+    col()
+        .child(pair_what(what, ink))
+        .children(why.map(|why| words(why, t.t_meta, t.ink_3)))
+}
+
+/// app.css `.pair--go`: a fact that opens a page of its own.
+pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
+    let t = theme();
+    // The underline darkens under the pointer: two of the words, one for each.
+    let line = |color| {
+        pair_what(what, t.ink).text_decoration(
+            TextDecoration::underline(0..what.len())
+                .offset(3.) // app.css .pair--go .pair-what
+                .color(color),
+        )
+    };
+    let label = match why {
+        Some(why) => format!("{what} {why}"),
+        None => what.to_owned(),
+    };
+    let instant = rune::Anim::INSTANT;
+    let words_of_it = col()
+        .child(
+            line(t.line_strong)
+                .group_opacity(1., 0.)
+                .group_motion(instant, instant),
+        )
+        .child(
+            line(t.ink_3)
+                .a11y_hidden()
+                .absolute(0., 0.)
+                .w_full()
+                .group_opacity(0., 1.)
+                .group_motion(instant, instant),
+        );
+    pressable(key, &label)
+        .justify_start()
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(words_of_it)
+                .children(why.map(|why| words(why, t.t_meta, t.ink_3))),
+        )
+}

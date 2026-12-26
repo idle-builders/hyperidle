@@ -2,6 +2,8 @@
 
 // The screens rebuilt later take up the controls only the gallery draws today.
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
+pub mod compose;
+#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod content;
 #[cfg(test)]
 mod content_tests;
@@ -9,10 +11,16 @@ mod content_tests;
 pub mod controls;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;
+#[cfg(any(debug_assertions, test))]
+mod gallery_page;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod icons;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod marks;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod page;
+#[cfg(test)]
+mod page_tests;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod surfaces;
 #[cfg(test)]

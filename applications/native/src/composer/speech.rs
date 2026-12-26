@@ -327,29 +327,35 @@ mod imp {
         }
     }
 
-    pub(in crate::composer) fn controls(state: &State, panel: El) -> El {
-        let Some(scope) = state.speech_scope().cloned() else {
-            return panel;
-        };
+    /// Composer.tsx's Record, where this computer can write down speech.
+    pub(in crate::composer) fn record_button(state: &State) -> Option<El> {
+        // A huddle already writes down what you say.
+        if state.reader.in_huddle() && state.helper_path().is_some() {
+            return Some(
+                record("dictate", "Record", false)
+                    .off(true)
+                    .help("Your words are already written down in the huddle"),
+            );
+        }
+        let scope = state.speech_scope().cloned()?;
         match &state.composer.capture {
             None => {
-                if state.helper_path().is_none() || state.reader.wake.is_none() {
-                    return panel;
-                }
-                panel.child(
+                state.helper_path()?;
+                state.reader.wake.as_ref()?;
+                Some(
                     record("dictate", "Record", false)
                         .on_press(move |s: &mut State| s.start_speech(&scope)),
                 )
             }
-            Some(c) if c.scope != scope => panel,
+            Some(c) if c.scope != scope => None,
             Some(c) if c.stopped_at.is_none() => {
                 let id = c.id;
-                panel.child(
+                Some(
                     record("dictate", "Stop", true)
                         .on_press(move |s: &mut State| s.stop_speech(&scope, id)),
                 )
             }
-            Some(_) => panel.child(record("dictate", "Stopping…", true).off(true)),
+            Some(_) => Some(record("dictate", "Stop", true).off(true)),
         }
     }
 
@@ -885,9 +891,9 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             rt.pointer_up(rx, ry);
             rt.frame(1. / 60.);
             assert!(rt.state.composer.recording());
-            // While recording, huddle controls and format bar are hidden and Send is disabled.
+            // While recording, huddle controls are hidden and Send is disabled.
             assert!(rt.find("start-huddle").is_none());
-            assert!(rt.find("format-bold").is_none());
+            assert!(rt.find("format-bold").is_some());
 
             let limit = Instant::now() + Duration::from_secs(3);
             while rt.state.composer.edit.text != "Hi 世界!" {
@@ -946,7 +952,12 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             rt.pointer_up(hx, hy);
             rt.frame(1. / 60.);
             assert!(rt.state.reader.in_huddle());
-            assert!(rt.find("dictate").is_none());
+            // Record stays, off: the huddle already writes down what is said.
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|el| el.key.as_deref() == Some("dictate") && el.disabled)
+            );
             rt.update(|st, _| st.start_speech(&scope));
             assert!(rt.state.composer.capture.is_none());
         }
@@ -1025,11 +1036,11 @@ mod imp {
         }
     }
 
-    pub(in crate::composer) fn controls(_: &State, panel: El) -> El {
-        panel
+    pub(in crate::composer) fn record_button(_: &State) -> Option<El> {
+        None
     }
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) use imp::path as speech_path;
-pub(super) use imp::{Capture, controls};
+pub(super) use imp::{Capture, record_button};

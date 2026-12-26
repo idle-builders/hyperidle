@@ -76,7 +76,7 @@ fn words(label: &str, style: TextStyle, color: rune::Color) -> El {
         .wrap()
 }
 
-fn tap(t: Theme) -> Curve {
+pub(super) fn tap(t: Theme) -> Curve {
     let [a, b, c, d] = t.ease;
     Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d))
 }
@@ -424,6 +424,8 @@ pub(super) fn underlined(key: impl Into<String>, label: &str, hover: rune::Color
     let underline = TextDecoration::underline(0..label.len()).offset(3.); // app.css .tbox-more
     pressable(key, label)
         .self_start()
+        .justify_start()
+        .max_w_full()
         .radius(t.r_sm)
         .hover_group_pointer()
         .child(
@@ -431,6 +433,8 @@ pub(super) fn underlined(key: impl Into<String>, label: &str, hover: rune::Color
                 .font(t.t_meta)
                 .color(t.ink_3)
                 .wrap()
+                .min_w(0.)
+                .shrink()
                 .text_decoration(underline)
                 .group_color(hover)
                 .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),

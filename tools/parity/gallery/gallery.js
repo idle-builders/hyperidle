@@ -356,6 +356,102 @@ const content = () =>
 	].join("")}</div>`;
 sections.push(["Content", content]);
 
+// The page parts of design/gallery_page.rs, in the classes of Shift, People, Plugins and Composer.
+const PAGE_WORD = "Supercalifragilisticexpialidocious_proration_engine_configuration_value";
+const PAGE_WHAT = "Writes and checks pages, keeps the numbers right and asks when unsure";
+const chipq = (words) => chipOf("chip--quiet", words);
+const head = (inner) => `<header class="detail-head">${inner}</header>`;
+const h3 = (title, tally) => `<div class="tk-main" style="gap: 0"><h3>${title} <span>${tally}</span></h3></div>`;
+const none = (words) => `<p class="tbox-none">${words}</p>`;
+const stood = (words) => `<p class="stand">${words}</p>`;
+const h1 = (words, cls = "") => `<h1 class="page-title ${cls}">${words}</h1>`;
+const crumbs = (label, back, here) =>
+	`<nav class="crumbs" aria-label="${label}">${back.map(([id, words]) => `<button type="button" id="${id}">${words}</button>`).join("")}<span aria-current="true">${here}</span></nav>`;
+const tbtn = (id, words, cls = "") => `<button type="button" id="${id}" class="btn ${cls}">${words}</button>`;
+const more = (id, words) => `<button type="button" id="${id}" class="tbox-more">${words}</button>`;
+const sec = (title, sub, inner) => `<section class="tbox-sec"><h4>${title} ${sub && `<span>${sub}</span>`}</h4>${inner}</section>`;
+const pairOf = (what, why, cls = "") => `<div class="pair ${cls}"><span class="pair-what">${what}</span><span class="pair-why">${why}</span></div>`;
+const run = (who, kind, said, when) =>
+	`<div class="tbox-session"><span class="tbox-session__agent">${who}</span><p class="tbox-session__${kind}">${said}</p>${when ? `<span class="tbox-session__when">${when}</span>` : ""}</div>`;
+const tbox = (inner) => `<aside class="tbox" aria-label="About this task">${inner}</aside>`;
+const boxHead = `<div class="tbox-head"><span class="tbox-name">Draft the pricing page</span><span class="tbox-state">Claude is on it</span></div>`;
+const facts = (inner) => `<ul class="tbox-facts">${inner}</ul>`;
+const infoBox = () => tbox(
+	boxHead +
+	`<div class="tbox-acts">${tbtn("p-act", "Following") + tbtn("p-act-go", "Start", "btn--accent") + tbtn("p-act-hold", "Put on hold") + tbtn("p-act-stop", "Stop task")}</div>` +
+	facts(`<li>Asked by Ada Lovelace yesterday</li><li class="tbox-wrap">/Users/ada/projects/a-very-long-folder-name/pricing-page</li><li>Came from <button type="button" id="p-link" class="tbox-link">Thread · Plan names and what they cost</button></li>`) +
+	sec("Documents", "2 open",
+		`<button type="button" id="p-go" class="pair pair--go"><span class="pair-what">Instructions, skills and memory</span><span class="pair-why">3 documents</span></button>` +
+		pairOf("Plain fact", "and why it matters") +
+		pairOf("Folder not linked", "something that is not there", "pair--off") +
+		more("p-more", "Show 2 more, made while working on its parts")) +
+	sec("Plugins", "ready-made agents and skills", none("No plugin yet.") + more("p-add", "Add a plugin")) +
+	sec("Runs", "",
+		run("Claude for Ada", "notes", "Running", "2m ago") +
+		run("Codex for Finn", "failure", "The build failed.", "1h ago") +
+		run("Claude for Ada", "notes", "Wrote the first draft.") +
+		run("Claude for Ada", "empty", "Ended", "3d ago")),
+);
+const framed = (id, width, height) => shown(id, width,
+	`<section class="detail" style="flex: 1; min-height: 0">${head(`${chipq("Task")}<span class="doc-state">Claude is on it</span>`)}<div class="detail-scroll"><article class="tk-page"><div class="tk-main">${h1("Pricing page")}${stood("Claude is writing the first draft.")}<p style="font: var(--t-lead)">A page is a column of what there is to read, with the info box beside it.</p><h3>Parts <span>2 of 5 done</span></h3>${none("Nothing yet.")}</div>${tbox(boxHead + facts("<li>Asked by Ada Lovelace yesterday</li>"))}</article></div></section>`,
+	`height: ${height}px`);
+const who = (id, face, initials, person, what, now, attrs = "") =>
+	`<button type="button" id="${id}" class="who" ${attrs}>${avatarOf(face, initials)}<span class="who-text"><span class="who-name">${person}</span>${what ? `<span class="who-what">${what}</span>` : ""}</span><span class="who-now">${now}</span></button>`;
+const plain = (name, now) => `<div class="who who--plain"><span class="who-name">${name}</span><span class="who-now">${now}</span></div>`;
+const whoRows = (id, width) => shown(id, width,
+	`<div class="crew" style="margin: 0">${who("p-who-a", "human", "AL", "Ada Lovelace", "Design", "2 things wait")}</div>` +
+	who("p-who-b", "claude", "CL", "Claude for Ada", PAGE_WHAT, "On the pricing page") +
+	who("p-who-off", "gemini", "GE", "A skill that is not installed", "", "comes with the plugin", "disabled") +
+	`<div class="adds">${plain("Release notes", "Writes what changed, in plain words") + plain("A service with a very long name that goes on to a second line", "Watches the deploys")}</div>`);
+const CHAT = ["mention", "link", "bold", "italic", "list", "quote", "code"];
+const DOC = ["heading", "list", "checklist", "table", "quote", "code", "bold", "italic", "link", "mention"];
+const INLINE = ["bold", "italic", "link", "mention"];
+const fmt = (kinds, { active = "", floating = false, id = "" } = {}) =>
+	`<div class="fmt ${floating ? "fmt--floating" : ""}" role="toolbar" aria-label="Add formatting">${kinds.map((kind, i) =>
+		`<span class="fmt-item">${i > 0 && INLINE.includes(kind) !== INLINE.includes(kinds[i - 1]) ? `<span class="fmt-sep"></span>` : ""}<button type="button" ${id && `id="${id}-format-${kind}"`} class="fmt-b" aria-pressed="${active === kind}">${svg(16, sized(16), stroke(1.4), FORMATS[kind])}${kind[0].toUpperCase() + kind.slice(1)}</button></span>`).join("")}</div>`;
+const floatOver = (id, width, height) => shown(id, width, fmt(DOC, { active: "heading", floating: true }), `position: relative; height: ${height}px`);
+const boxed = (id, width, { value = "", record = "Record", on = false, off = false, send = false, problem = "", bare = "" } = {}) => {
+	const recording = record
+		? `<button type="button" id="${id}-rec" class="btn composer-record" aria-pressed="${on}" ${off ? "disabled" : ""}>${record}</button>`
+		: "";
+	const composer = `<div class="composer"><div class="composer-col"><div class="composer-box"><textarea id="${id}-field" rows="1" placeholder="Reply to Ada…" aria-label="Reply">${value}</textarea><div class="composer-row">${fmt(CHAT, { id })}${recording}<button type="button" id="${id}-send" class="btn btn--accent" ${send ? "" : "disabled"}>Send</button></div></div>${problem && `<p class="composer-problem">${problem}</p>`}</div></div>`;
+	return shown(id, width, bare ? `<div class="${bare}">${composer}</div>` : composer);
+};
+const pageParts = () => {
+	const lines = Array.from({ length: 9 }, (_, i) => `Line ${i + 1}`).join("\n");
+	const ready = { send: true };
+	return `<div class="g-col" style="gap: var(--sp-4)">${[
+		shown("p-head", 700, head(`${chipq("Person")}<span class="doc-state">${PAGE_WHAT}</span>`)),
+		shown("p-head-long", 420, head(`${chipq("Task")}<h2>A title that is far too long for the header of a narrow pane</h2><span class="meta">and a few words after it that are cut as well</span>`)),
+		shown("p-titles", 640, h1("Pricing page") + h1(`<span class="avatar avatar--human">AL</span>Ada Lovelace`, "who-title") + stood("Working on two things.") + h3("Waiting for you", "3") + none("Nothing waits here.")),
+		shown("p-titles-narrow", 300, h1("A page title that goes on to more lines than one") + h1(PAGE_WORD) + stood("A long sentence of where it stands, which goes on to a second line.") + h3("Instructions, skills and memory", "12 of them")),
+		shown("p-crumbs", 560, crumbs("Where you are", [["p-crumb-a", "Product"], ["p-crumb-b", "You"]], "Claude for Ada")),
+		shown("p-crumbs-narrow", 260, crumbs("Where you are in this task", [["p-crumb-c", "The whole task"], ["p-crumb-d", "A part with a long name that wraps onto lines"]], "Write the launch note for Monday")),
+		framed("p-page", 900, 520),
+		framed("p-page-narrow", 640, 640),
+		shown("p-doc", 900, `<article class="page">${h1("Pricing page")}<p style="font: var(--t-body)">A document's column leaves room at its right for the comments on it.</p></article>`),
+		shown("p-tbox", 272, infoBox()),
+		whoRows("p-who", 640),
+		whoRows("p-who-narrow", 340),
+		shown("p-fmt-chat", 560, fmt(CHAT, { id: "p-fmt-chat" })),
+		shown("p-fmt-pressed", 560, fmt(CHAT, { active: "bold" })),
+		shown("p-fmt-doc", 900, fmt(DOC)),
+		shown("p-fmt-narrow", 300, fmt(CHAT)),
+		floatOver("p-float", 900, 120),
+		floatOver("p-float-narrow", 360, 200),
+		boxed("p-box", 700),
+		boxed("p-box-filled", 700, { value: "@Ada can you look at this?", ...ready }),
+		boxed("p-box-tall", 700, { value: lines, ...ready }),
+		boxed("p-box-narrow", 360, { value: `${PAGE_WORD} then ordinary words that go on to a second line of the box.`, ...ready }),
+		boxed("p-box-record", 700, { record: "Stop", on: true }),
+		boxed("p-box-stopping", 700, { record: "Stop", on: true, off: true }),
+		boxed("p-box-call", 700, { off: true }),
+		boxed("p-box-problem", 700, { problem: "The microphone is off for HyperIdle." }),
+		boxed("p-box-bare", 640, { record: "", bare: "task-reply" }),
+	].join("")}</div>`;
+};
+sections.push(["Page", pageParts]);
+
 document.body.insertAdjacentHTML(
 	"afterbegin",
 	el("g-page", "", row("var(--sp-2)", looks) +

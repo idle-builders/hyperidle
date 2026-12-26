@@ -34,6 +34,7 @@ pub(super) struct Fields {
     reason: TextEdit,
     reasoned: TextEdit,
     link: TextEdit,
+    pub(super) page: super::gallery_page::Fields,
 }
 
 impl Default for Fields {
@@ -52,6 +53,7 @@ impl Default for Fields {
                 "The numbers on the second page are from last year, so the totals do not add up.",
             ),
             link: TextEdit::default(),
+            page: Default::default(),
         }
     }
 }
@@ -132,6 +134,12 @@ pub(super) fn view(state: &Gallery, cx: &mut Cx<Gallery>) -> El {
                 .gap(t.sp_3)
                 .child(text("Content").font(t.t_title))
                 .child(content_states(t)),
+        )
+        .child(
+            col()
+                .gap(t.sp_3)
+                .child(text("Page").font(t.t_title))
+                .child(super::gallery_page::states(&state.fields.page)),
         )
 }
 

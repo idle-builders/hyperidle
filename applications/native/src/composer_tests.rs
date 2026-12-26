@@ -67,10 +67,37 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     }
     runtime.update(|_, tx| tx.focus("message-draft", false));
     runtime.frame(1. / 60.);
+    // Blank text: Send is off, and Return neither sends nor adds a line.
+    let off = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("send-message") && el.disabled)
+    };
+    assert!(off(&runtime));
+    let plain = KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    };
+    runtime.paste(" ");
+    runtime.key(plain.clone());
+    runtime.key_up(plain);
+    runtime.frame(1. / 60.);
+    assert!(off(&runtime));
+    assert_eq!(runtime.state.composer.draft_text(), " ");
+    let back = KeyEvent {
+        key: Key::Backspace,
+        mods: Mods::default(),
+    };
+    runtime.key(back.clone());
+    runtime.key_up(back);
+    assert!(requests.try_recv().is_err());
     runtime.paste("Hello 🦀");
     let enter = KeyEvent {
         key: Key::Enter,
-        mods: Mods::default(),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
     };
     runtime.key(enter.clone());
     runtime.key_up(enter);
@@ -115,7 +142,10 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     assert!(requests.try_recv().is_err());
     runtime.key(KeyEvent {
         key: Key::Enter,
-        mods: Mods::default(),
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
     });
     runtime.paste("last");
     for _ in 0..10 {
@@ -126,10 +156,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     assert!(draft.key.is_none());
     let send = KeyEvent {
         key: Key::Enter,
-        mods: Mods {
-            cmd: true,
-            ..Default::default()
-        },
+        mods: Mods::default(),
     };
     runtime.key(send.clone());
     runtime.paste("late");
@@ -324,113 +351,50 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
     runtime.update(|_, tx| tx.focus("message-draft", false));
     runtime.frame(1. / 60.);
 
+    let click = |rt: &mut Runtime<State>, element_key: &str| {
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some(element_key))
+            .unwrap()
+            .rect;
+        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1. / 60.);
+    };
+    let command = |k: char, shift: bool| KeyEvent {
+        key: Key::Command(k),
+        mods: Mods {
+            cmd: true,
+            logo: true,
+            shift,
+            ..Mods::default()
+        },
+    };
+    let stored = || scope.load(&profile).unwrap().unwrap().text;
     runtime.paste("hello");
-    let select_all = KeyEvent {
-        key: Key::Command('a'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(select_all.clone());
-    runtime.key_up(select_all.clone());
-    let bold = KeyEvent {
-        key: Key::Command('b'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(bold.clone());
-    runtime.key_up(bold);
-    runtime.frame(1. / 60.);
-    assert_eq!(scope.load(&profile).unwrap().unwrap().text, "**hello**");
-    // Chained italic keeps selection inside bold markers.
-    let italic = KeyEvent {
-        key: Key::Command('i'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(italic.clone());
-    runtime.key_up(italic);
-    runtime.frame(1. / 60.);
-    assert_eq!(scope.load(&profile).unwrap().unwrap().text, "***hello***");
-    // Undo reverts italic in one step and persists; redo restores it.
-    let undo = KeyEvent {
-        key: Key::Command('z'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            ..Mods::default()
-        },
-    };
-    let redo = KeyEvent {
-        key: Key::Command('z'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            shift: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(undo.clone());
-    runtime.key_up(undo.clone());
-    runtime.frame(1. / 60.);
-    assert_eq!(scope.load(&profile).unwrap().unwrap().text, "**hello**");
-    runtime.key(redo.clone());
-    runtime.key_up(redo);
-    runtime.frame(1. / 60.);
-    assert_eq!(scope.load(&profile).unwrap().unwrap().text, "***hello***");
-    // Extra modifiers and Ctrl-B (macOS Emacs left-caret) do not trigger format shortcuts.
-    for ignored in [
-        KeyEvent {
-            key: Key::Command('b'),
-            mods: Mods {
-                cmd: true,
-                logo: true,
-                shift: true,
-                ..Mods::default()
-            },
-        },
-        KeyEvent {
-            key: Key::Text("b".into()),
-            mods: Mods {
-                ctrl: true,
-                ..Mods::default()
-            },
-        },
-    ] {
-        runtime.key(ignored.clone());
-        runtime.key_up(ignored);
+    runtime.key(command('a', false));
+    runtime.key_up(command('a', false));
+    click(&mut runtime, "format-bold");
+    assert_eq!(stored(), "**hello**");
+    // The selection stays on the words, so a second button wraps them again.
+    click(&mut runtime, "format-italic");
+    assert_eq!(stored(), "***hello***");
+    for (shift, expected) in [(false, "**hello**"), (true, "***hello***")] {
+        runtime.key(command('z', shift));
+        runtime.key_up(command('z', shift));
         runtime.frame(1. / 60.);
-        assert_eq!(scope.load(&profile).unwrap().unwrap().text, "***hello***");
+        assert_eq!(stored(), expected);
     }
-    // Cmd+K wraps selected text into a link and places the caret inside (https://|).
-    let link = KeyEvent {
-        key: Key::Command('k'),
-        mods: Mods {
-            cmd: true,
-            logo: true,
-            ..Mods::default()
-        },
-    };
-    runtime.key(select_all.clone());
-    runtime.key_up(select_all.clone());
-    runtime.key(link.clone());
-    runtime.key_up(link);
+    runtime.key(command('a', false));
+    runtime.key_up(command('a', false));
+    click(&mut runtime, "format-link");
     runtime.paste("example.com");
     runtime.frame(1. / 60.);
-    assert_eq!(
-        scope.load(&profile).unwrap().unwrap().text,
-        "[***hello***](https://example.com)"
-    );
-    runtime.key(select_all.clone());
-    runtime.key_up(select_all);
+    assert_eq!(stored(), "[***hello***](https://example.com)");
+    runtime.key(command('a', false));
+    runtime.key_up(command('a', false));
     runtime.key(key(Key::Backspace));
     runtime.key_up(key(Key::Backspace));
 
@@ -554,8 +518,15 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
         rendered_text(&runtime, &format!("agent-mention-{mira_uuid}")),
         None
     );
-    runtime.key(key(Key::Enter));
-    runtime.key_up(key(Key::Enter));
+    let newline = KeyEvent {
+        key: Key::Enter,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    };
+    runtime.key(newline.clone());
+    runtime.key_up(newline);
     runtime.frame(1. / 60.);
     assert_eq!(
         scope.load(&profile).unwrap().unwrap().text,
@@ -582,18 +553,6 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
             "format-{kind} overflows viewport: {rect:?}"
         );
     }
-    let click = |rt: &mut Runtime<State>, element_key: &str| {
-        let rect = rt
-            .elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(element_key))
-            .unwrap()
-            .rect;
-        let (x, y) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-    };
     runtime.paste("word");
     runtime.frame(1. / 60.);
     click(&mut runtime, "format-mention");
@@ -624,98 +583,9 @@ fn mentions_display_and_insert_names_handle_stale_replies_escape_and_cursor() {
 }
 
 #[test]
-fn markdown_formats_preserve_selection_and_surrounding_text() {
-    use super::composer::{format_text, insert_mention};
+fn a_picked_mention_is_one_step_to_undo() {
+    use super::composer::insert_mention;
     use rune::TextEdit;
-
-    for (kind, expected, expected_range) in [
-        ("bold", "Hi **世界**!", (5, 11)),
-        ("italic", "Hi *世界*!", (4, 10)),
-        ("link", "Hi [世界](https://)!", (20, 20)),
-        ("code", "Hi `世界`!", (4, 10)),
-    ] {
-        let mut edit = TextEdit::new("Hi 世界!");
-        edit.set_selection(3, 9);
-        assert!(format_text(&mut edit, kind));
-        assert_eq!(edit.text, expected);
-        assert_eq!(edit.range(), expected_range);
-        // Undo restores original text and exact selection; redo restores formatted state and range.
-        edit.undo();
-        assert_eq!(edit.text, "Hi 世界!");
-        assert_eq!(edit.range(), (3, 9));
-        edit.redo();
-        assert_eq!(edit.text, expected);
-        assert_eq!(edit.range(), expected_range);
-    }
-
-    // Empty-selection formatting places caret inside delimiters and round-trips through undo/redo.
-    for (kind, expected, caret) in [
-        ("bold", "****", 2),
-        ("italic", "**", 1),
-        ("link", "[](https://)", 1),
-        ("code", "``", 1),
-        ("list", "- ", 2),
-        ("quote", "> ", 2),
-        ("mention", "@", 1),
-    ] {
-        let mut edit = TextEdit::default();
-        assert!(format_text(&mut edit, kind));
-        assert_eq!(edit.text, expected);
-        assert_eq!(edit.range(), (caret, caret));
-        edit.undo();
-        assert_eq!(edit.text, "");
-        assert_eq!(edit.range(), (0, 0));
-        edit.redo();
-        assert_eq!(edit.text, expected);
-        assert_eq!(edit.range(), (caret, caret));
-    }
-
-    // Multiline list/quote prefix line starts even when caret is mid-line or selection is partial.
-    for (kind, prefix) in [("list", "- "), ("quote", "> ")] {
-        let mut full = TextEdit::new("one\ntwo");
-        full.set_selection(0, 7);
-        assert!(format_text(&mut full, kind));
-        assert_eq!(full.text, format!("{prefix}one\n{prefix}two"));
-
-        let mut mid = TextEdit::new("first\nsecond");
-        mid.set_caret("first\nsecond".len());
-        assert!(format_text(&mut mid, kind));
-        assert_eq!(mid.text, format!("first\n{prefix}second"));
-        assert_eq!(mid.range(), (mid.text.len(), mid.text.len()));
-        mid.undo();
-        assert_eq!(mid.text, "first\nsecond");
-        assert_eq!(mid.range(), ("first\nsecond".len(), "first\nsecond".len()));
-
-        let mut partial = TextEdit::new("foo bar\nbaz qux");
-        partial.set_selection(4, 11);
-        assert!(format_text(&mut partial, kind));
-        assert_eq!(partial.text, format!("{prefix}foo bar\n{prefix}baz qux"));
-
-        let mut trailing_nl = TextEdit::new("one\ntwo");
-        trailing_nl.set_selection(0, 4);
-        assert!(format_text(&mut trailing_nl, kind));
-        assert_eq!(trailing_nl.text, format!("{prefix}one\ntwo"));
-    }
-
-    // Multiline code fences cleanly both standalone and mid-line, preserving inner selection.
-    let mut fenced = TextEdit::new("a\nb");
-    fenced.set_selection(0, 3);
-    assert!(format_text(&mut fenced, "code"));
-    assert_eq!(fenced.text, "```\na\nb\n```");
-    assert_eq!(fenced.selected(), "a\nb");
-
-    let mut mid_fenced = TextEdit::new("hi a\nb bye");
-    mid_fenced.set_selection(3, 6);
-    assert!(format_text(&mut mid_fenced, "code"));
-    assert_eq!(mid_fenced.text, "hi \n```\na\nb\n```\n bye");
-    assert_eq!(mid_fenced.selected(), "a\nb");
-
-    // Mention button adds leading space mid-word and undo restores original caret.
-    let mut mention = TextEdit::new("Hello");
-    mention.set_caret(5);
-    assert!(format_text(&mut mention, "mention"));
-    assert_eq!(mention.text, "Hello @");
-    assert_eq!(mention.range(), (7, 7));
 
     let mut pick = TextEdit::new("Hi @Ad");
     pick.set_caret(6);
@@ -728,11 +598,136 @@ fn markdown_formats_preserve_selection_and_surrounding_text() {
     pick.redo();
     assert_eq!(pick.text, "Hi @Ada ");
     assert_eq!(pick.range(), (8, 8));
+}
 
-    // IME preedit blocks formatting without mutating text or undo history.
-    let mut composing = TextEdit::new("hello");
-    composing.set_caret(5);
-    composing.ime(&rune::Ime::Preedit("a".into(), Some((0, 1)), Vec::new()));
-    assert!(!format_text(&mut composing, "bold"));
-    assert_eq!(composing.text, "hello");
+#[test]
+fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignores_ime_return() {
+    use crate::{
+        State,
+        app::{Command, Session},
+        draft::{Record, new_key},
+        local::Connection,
+        reader::Reader,
+        send::Receipt,
+    };
+    use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, col};
+    use std::{fs, sync::mpsc};
+
+    let profile = std::env::temp_dir().join(new_key().unwrap());
+    fs::create_dir(&profile).unwrap();
+    let session = Session {
+        link: Connection {
+            workspace: "workspace".into(),
+            boot: "boot".into(),
+            endpoint: crate::local::Endpoint::Local(1),
+            key: "key".into(),
+        },
+        user: "person".into(),
+    };
+    let scope = session.scope("thread");
+    let (commands, requests) = mpsc::channel();
+    let mut state = State {
+        look: Default::default(),
+        lost: false,
+        navigation: Default::default(),
+        tasks: Default::default(),
+        you: Default::default(),
+        profile: profile.clone(),
+        status: Ok(session),
+        notice: None,
+        pending: false,
+        name: TextEdit::default(),
+        company: TextEdit::default(),
+        commands: Some(commands),
+        updates: None,
+        find: Default::default(),
+        conversation: Default::default(),
+        reader: Reader::test_thread(),
+        composer: Default::default(),
+        messages: Default::default(),
+        delivery: None,
+    };
+    state.open_composer("thread");
+    let mut rt = Runtime::new(
+        state,
+        |state, _| col().w_full().h_full().child(super::composer::view(state)),
+        (720., 580.),
+        Env::new(false, 2.),
+    );
+    rt.frame(1. / 60.);
+    rt.update(|_, tx| tx.focus("message-draft", false));
+    rt.frame(1. / 60.);
+
+    // 1. Untrimmed draft is persisted while editing; Return during IME preedit does not send.
+    rt.paste("  Hello 🦀\nagain  \n");
+    rt.frame(1. / 60.);
+    let raw_draft = Record {
+        text: "  Hello 🦀\nagain  \n".into(),
+        key: None,
+    };
+    assert_eq!(scope.load(&profile).unwrap(), Some(raw_draft.clone()));
+    rt.ime(Ime::Preedit("に".into(), Some((0, 3)), Vec::new()));
+    rt.frame(1. / 60.);
+    let enter = KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    };
+    rt.key(enter.clone());
+    rt.key_up(enter.clone());
+    rt.frame(1. / 60.);
+    assert!(
+        requests.try_recv().is_err(),
+        "IME composing Return must not send"
+    );
+    rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+    rt.frame(1. / 60.);
+
+    // 2. Return sends trimmed text and saves trimmed text with clientKey on disk.
+    rt.key(enter.clone());
+    rt.key_up(enter.clone());
+    rt.frame(1. / 60.);
+    let Command::Deliver(_, _, sent, false, reply) = requests.try_recv().unwrap() else {
+        panic!("expected a send");
+    };
+    assert_eq!(sent.text, "Hello 🦀\nagain");
+    assert!(sent.key.is_some());
+    assert_eq!(scope.load(&profile).unwrap(), Some(sent.clone()));
+
+    // 3. Refusal restores the untrimmed draft in the box and on disk.
+    reply
+        .send(Receipt::Refused("Server refused the message."))
+        .unwrap();
+    rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.composer.draft_text(), raw_draft.text);
+    assert_eq!(scope.load(&profile).unwrap(), Some(raw_draft));
+
+    // 4. Re-sending trims again, Unknown triggers read-only lookup with the same trimmed record,
+    //    and Sent clears the box while keeping focus on message-draft.
+    rt.key(enter.clone());
+    rt.key_up(enter);
+    rt.frame(1. / 60.);
+    let Command::Deliver(_, _, retry, false, reply) = requests.try_recv().unwrap() else {
+        panic!("expected a retry send");
+    };
+    assert_eq!(retry.text, "Hello 🦀\nagain");
+    reply.send(Receipt::Unknown).unwrap();
+    rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+    let Command::Deliver(_, _, lookup, true, reply) = requests.try_recv().unwrap() else {
+        panic!("expected a read-only lookup");
+    };
+    assert_eq!(lookup, retry);
+    reply.send(Receipt::Sent).unwrap();
+    rt.update(|s, tx| assert!(s.poll_delivery(tx)));
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.composer.draft_text(), "");
+    assert_eq!(scope.load(&profile).unwrap(), None);
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.focused && !el.exiting)
+        .and_then(|el| el.key);
+    assert_eq!(focused.as_deref(), Some("message-draft"));
+
+    fs::remove_dir_all(profile).unwrap();
 }

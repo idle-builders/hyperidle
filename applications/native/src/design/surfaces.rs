@@ -15,7 +15,7 @@ pub const REASON_HEIGHT: f32 = 114.;
 
 /// app.css `.pal, .dlg, …`: the glass over `surface`, lit along its top edge. Call it before
 /// adding children.
-fn glass(surface: El, radius: f32, shadows: &[Shadow]) -> El {
+pub(super) fn glass(surface: El, radius: f32, shadows: &[Shadow]) -> El {
     let t = theme();
     let lit = radius - t.line_w;
     let tall = 2. * radius;

@@ -27,6 +27,9 @@ const SURFACES = ["menu", "for", "dialog", "dialog-problem", "reject", "reject-f
 // Formatted text, messages, cards, the loop and made things.
 const CONTENT = ["rich", "rich-narrow", "rich-long", "msg", "msg-plain", "msg-narrow", "event", "card", "card-answered", "card-narrow", "reviews", "reviews-narrow", "session", "loop", "loop-closes", "loop-review", "made", "made-narrow", "pane", "pane-failed"].map((n) => `c-${n}`);
 const PRESSABLE = ["c-said-name", "c-said-avatar", "c-opt-a", "c-opt-b", "c-done-a", "c-done-b", "c-app", "c-made-doc", "c-look"];
+// The page parts. A key with a slash is one that repeats: the old side joins it with a dash.
+const PAGE = ["head", "head-long", "titles", "titles-narrow", "crumbs", "crumbs-narrow", "page", "page-narrow", "doc", "tbox", "who", "who-narrow", "fmt-chat", "fmt-pressed", "fmt-doc", "fmt-narrow", "float", "float-narrow", "box", "box-filled", "box-tall", "box-narrow", "box-record", "box-stopping", "box-call", "box-problem", "box-bare"].map((n) => `p-${n}`);
+const PAGE_PRESS = ["p-crumb-a", "p-crumb-d", "p-act", "p-act-go", "p-link", "p-go", "p-more", "p-who-a", "p-who-b", "p-fmt-chat/format-bold", "p-box-filled-send", "p-box-record-rec"];
 // state, the stage, and what in it is pointed at or focused
 const ON_SURFACES = [
 	["hover", [["s-menu", "s-team-1"], ["s-dialog", "s-quiet"], ["s-dialog", "dialog-done"], ["s-picker", "s-who-0"], ["s-failed", "failed-retry"], ["s-hint-skip", "s-hint-skip-it"]]],
@@ -35,20 +38,27 @@ const ON_SURFACES = [
 ];
 // state, the controls and marks it is pictured on
 const STATES = [
-	["rest", [...MARKS, ...NODES, ...CONTENT]],
-	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES, ...PRESSABLE]],
-	["pressed", [...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open", "c-said-name", "c-opt-a", "c-app", "c-made-doc", "c-look"]],
-	["focus", [...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more", ...PRESSABLE.filter((id) => !id.startsWith("c-done") && id !== "c-said-avatar")]],
-	["click", FIELDS.filter((id) => id !== "c-select")],
+	["rest", [...MARKS, ...NODES, ...CONTENT, ...PAGE]],
+	["hover", [...BUTTONS, ...OTHERS, "c-in", "c-select", "m-chip-button", ...NODES, ...PRESSABLE, ...PAGE_PRESS, "p-who-off"]],
+	["pressed", [...BUTTONS.slice(0, 4), "c-tool", "c-seg", "c-chip", "c-switch", "c-link", "m-chip-button", "n-open", "c-said-name", "c-opt-a", "c-app", "c-made-doc", "c-look", "p-act-go", "p-who-a", "p-fmt-chat/format-bold"]],
+	["focus", [...BUTTONS.filter((id) => !id.startsWith("c-off")), ...OTHERS, "c-select", "m-chip-button", "n-open", "n-pressed", "n-path", "n-more", ...PRESSABLE.filter((id) => !id.startsWith("c-done") && id !== "c-said-avatar"), ...PAGE_PRESS]],
+	["click", [...FIELDS.filter((id) => id !== "c-select"), "p-box-field", "p-box-filled-field"]],
 	["select", ["c-text"]],
 ];
 const PAD = 6;
-const { browser, page } = await open(old, { ...size, height: 16000 }, 2); // a browser's window holds it whole
+const { browser, page } = await open(old, { ...size, height: 24000 }, 2); // a browser's window holds it whole
 const media = await page.context().newCDPSession(page);
 const data = (png) => `data:image/png;base64,${png.toString("base64")}`;
 const around = ({ x, y, width, height }) => ({ x: x - PAD, y: y - PAD, width: width + 2 * PAD, height: height + 2 * PAD });
 
 // `on` is what in the pictured box the state is about, when it is not the box itself.
+// The path's keys hold the id's, in order, and end as it ends.
+const at = (path, id) => {
+	const keys = path.split("/");
+	const wanted = id.split("/");
+	if (keys.at(-1) !== wanted.at(-1)) return false;
+	return wanted.every((key) => keys.includes(key));
+};
 const oldShot = async (scheme, state, id, on = id, solid = false) => {
 	await page.emulateMedia({ colorScheme: scheme });
 	await media.send("Emulation.setEmulatedMedia", {
@@ -56,10 +66,10 @@ const oldShot = async (scheme, state, id, on = id, solid = false) => {
 	});
 	await page.goto("http://parity/gallery.html", { waitUntil: "networkidle" });
 	await page.evaluate(() => document.fonts.ready);
-	const box = await page.locator(`#${id}`).boundingBox();
-	const target = page.locator(`#${on}`);
-	const at = await target.boundingBox();
-	const middle = [at.x + at.width / 2, at.y + at.height / 2];
+	const box = await page.locator(`#${id.replace("/", "-")}`).first().boundingBox();
+	const target = page.locator(`#${on.replace("/", "-")}`).first();
+	const rect = await target.boundingBox();
+	const middle = [rect.x + rect.width / 2, rect.y + rect.height / 2];
 	if (state === "hover") await page.mouse.move(...middle);
 	if (state === "pressed") {
 		await page.mouse.move(...middle);
@@ -88,14 +98,19 @@ const resting = new Map();
 const nativeSnap = (scheme, state, id, solid, down) => {
 	const [png, tree, steps] = ["shot.png", "tree.json", "steps.json"].map((f) => join(tmp, f));
 	writeFileSync(steps, JSON.stringify(script(state, id, down)));
-	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: "ignore" });
+	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: ["ignore", "ignore", process.env.SNAP_LOG ? "inherit" : "ignore"] });
 	return { png: readFileSync(png), elements: JSON.parse(readFileSync(tree)).elements };
 };
 // Where everything is before any scrolling, to reach what lies below the window.
 const places = new Map();
+// A key that repeats is pointed at by its whole path. Focus takes a key alone and finds the first.
+const keyOf = (scheme, state, id) => {
+	if (!id.includes("/")) return id;
+	return state === "focus" ? id.split("/").at(-1) : places.get(scheme).find((e) => at(e.path, id)).path;
+};
 const scrollFor = (scheme, id) => {
 	if (!places.has(scheme)) places.set(scheme, nativeSnap(scheme, "rest", id, false, 0).elements);
-	const found = places.get(scheme).find((e) => e.path.split("/").at(-1) === id);
+	const found = places.get(scheme).find((e) => at(e.path, id));
 	if (!found) throw new Error(`the native gallery has no ${id}`);
 	const [, y, , height] = found.rect;
 	if (y + height + PAD <= size.height) return 0;
@@ -106,8 +121,8 @@ const nativeRun = (scheme, state, id, on = id, solid = false) => {
 	const down = scrollFor(scheme, id);
 	const kept = `${scheme} ${solid} ${down}`;
 	if (state === "rest" && !resting.has(kept)) resting.set(kept, nativeSnap(scheme, state, on, solid, down));
-	const { png, elements } = state === "rest" ? resting.get(kept) : nativeSnap(scheme, state, on, solid, down);
-	const found = elements.find((e) => e.path.split("/").at(-1) === id);
+	const { png, elements } = state === "rest" ? resting.get(kept) : nativeSnap(scheme, state, keyOf(scheme, state, on), solid, down);
+	const found = elements.find((e) => at(e.path, id));
 	if (!found) throw new Error(`the native gallery has no ${id}`);
 	const [x, y, width, height] = found.rect;
 	return { png, box: { x, y, width, height } };
