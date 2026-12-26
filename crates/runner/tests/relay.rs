@@ -363,6 +363,8 @@ fn resume_linkage_and_task_handoff_fallback() {
     assert_eq!(row.get::<_, Option<&str>>(2), Some("T-1"));
     let v: Value = serde_json::from_str(row.get(3)).unwrap();
     assert_eq!(v["resume"]["harnessSessionId"], "prov-empty");
+    // It still says which conversation it was called from.
+    assert_eq!(v["callingThreadId"], "th");
     // A resumed task run keeps the folder it has: no context is baked again.
     assert!(v.get("contextBundle").is_none());
     assert!(v.get("transcript").is_none());

@@ -4670,6 +4670,18 @@ fn all_pre_start_refusals_match_old_app() {
     )
     .unwrap();
 
+    // Work that carries no settings for its agent is refused the same way.
+    let unbaked = queue::enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"e","taskId":"e","defaultAgentId":"bot",
+            "streamId":"task:e","sourceCorrelation":{"taskId":"e"}
+        }),
+        "ref-unbaked",
+        "2026-01-01T00:00:01.500Z",
+    )
+    .unwrap();
+
     // 2. Unwritable space -> failed, Error, session_id NULL, server ended/failed.
     let blocker = l.h.spaces.path().join("blocker-file");
     std::fs::write(&blocker, "x").unwrap();
@@ -4702,6 +4714,11 @@ fn all_pre_start_refusals_match_old_app() {
     for (id, code, needle) in [
         (
             &deact,
+            "TargetAgentNotRunnableError",
+            "not a runnable AI agent",
+        ),
+        (
+            &unbaked,
             "TargetAgentNotRunnableError",
             "not a runnable AI agent",
         ),
@@ -4754,6 +4771,26 @@ fn all_pre_start_refusals_match_old_app() {
             .get::<_, i64>(0),
         0
     );
+
+    // 5. Well-formed baked agentConfig admits even if the live user row was deactivated after bake.
+    worker.pool = crate::pool::Pool::new(&[crate::Program::Claude], None);
+    l.h.ws()
+        .execute("UPDATE users SET status='retired' WHERE id='bot'", &[])
+        .unwrap();
+    let baked_active = queue::enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"f","taskId":"f","defaultAgentId":"bot",
+            "streamId":"task:f","sourceCorrelation":{"taskId":"f"},
+            "agentConfig":{"kind":"ai","status":"active"}
+        }),
+        "ref-baked-active",
+        "2026-01-01T00:00:05.000Z",
+    )
+    .unwrap();
+    l.tick(&mut worker);
+    l.settle(&mut worker);
+    assert_eq!(l.status(&baked_active), "completed");
 
     worker.shutdown().unwrap();
 }
@@ -4838,4 +4875,198 @@ fn failed_report_sweep_recovers_and_idle_seconds_tracks_due_work() {
     l.release.store(true, Ordering::SeqCst);
     l.settle(&mut worker);
     worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_killed_task_loses_its_worktree_and_a_task_still_open_keeps_it() {
+    use crate::mounts::tests::repo;
+    crate::mounts::tests::isolate();
+    let h = Harness::new("killed");
+    h.seed_basic_workspace();
+    h.ws()
+        .batch_execute(
+            "UPDATE tasks SET state='killed' WHERE id='task-1';
+             INSERT INTO tasks(id,team_id,title,owner_agent_id,state,thread_id,created_at,updated_at)
+             SELECT 'open',team_id,title,owner_agent_id,'accepted',thread_id,created_at,updated_at
+             FROM tasks WHERE id='task-1'",
+        )
+        .unwrap();
+    let root = std::fs::canonicalize(h.spaces.path()).unwrap();
+    let project = repo(&root.join("project"));
+    let space = root.join("Bot");
+    std::fs::create_dir(&space).unwrap();
+    std::os::unix::fs::symlink(&project, space.join("project")).unwrap();
+    for task in ["task-1", "open"] {
+        let folder = space.join("tasks").join(task);
+        std::fs::create_dir_all(&folder).unwrap();
+        crate::mounts::mount(&space, &folder, None).unwrap();
+    }
+    h.local()
+        .execute(
+            "INSERT INTO agent_run_config(agent_user_id,space_path) VALUES('bot',$1)",
+            &[&space.to_str().unwrap()],
+        )
+        .unwrap();
+    let mut worker = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    wait_until(Duration::from_secs(20), || {
+        worker.tick().unwrap();
+        worker.finish_cleanup();
+        !space.join("tasks/task-1/project").exists()
+    });
+    assert!(space.join("tasks/open/project/README.md").is_file());
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn a_held_agent_given_a_new_key_is_listened_for_with_it() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = asked.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 2048];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            record
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buf[..read]).to_lowercase());
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let asked_count = |key: &str| {
+        let line = format!("x-api-key: {key}\r\n");
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.contains(&line))
+            .count()
+    };
+    let held = |key: &str| {
+        vec![AgentRunnerKeyRow {
+            agent_id: "bot".into(),
+            agent_key: key.into(),
+            moved_away: false,
+        }]
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut live = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_secs(1),
+        initial_delay: Duration::from_millis(25),
+        max_delay: Duration::from_millis(25),
+        ping: Duration::from_secs(1),
+    });
+    live.sync(&rt, addr, "person-key", &held("first"));
+    wait_until(Duration::from_secs(10), || asked_count("first") >= 1);
+    live.sync(&rt, addr, "person-key", &held("second"));
+    wait_until(Duration::from_secs(10), || asked_count("second") >= 1);
+    asked.lock().unwrap().clear();
+    wait_until(Duration::from_secs(10), || asked_count("second") >= 3);
+    assert_eq!(
+        asked_count("first"),
+        0,
+        "old key listener must stop after key rotation"
+    );
+    live.stop(&rt);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_quitting_runner_saves_edits_notes_and_session_end_before_hosts_limit() {
+    #[derive(Clone)]
+    struct Noop;
+    impl rmcp::ServerHandler for Noop {}
+
+    let h = Harness::new("quit_stubborn");
+    h.seed_basic_workspace();
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let script = dir.path().join("stubborn-claude");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntrap \"printf 'written on term' > knowledge/on-term.md\" TERM\nmkdir -p knowledge work\nprintf 'written before quit' > knowledge/from-stubborn.md\nprintf 'handover before quit' > work/task-notes.md\ntouch '{}'\nwhile :; do sleep 1; done\n",
+            ready.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let bin = script.clone();
+    let mut worker = Worker::open_with(
+        &h.local,
+        h.addr,
+        "person-key",
+        h.spaces.path(),
+        move |req: TurnRequest| {
+            let bin = bin.clone();
+            async move {
+                let bridge = crate::Bridge::start(Noop).await.unwrap();
+                let run = crate::Run {
+                    program: crate::Program::Claude,
+                    space: &req.space,
+                    bridge: &bridge,
+                    agent: &req.agent,
+                };
+                let result = run
+                    .steered(&bin, &req.prompt, None, req.cancel, req.steer)
+                    .await;
+                bridge.stop().await;
+                result
+            }
+        },
+    )
+    .unwrap();
+    let mut db = h.local();
+    enqueue(
+        &mut db,
+        &json!({
+            "sourceKind":"task","sourceId":"task-1","taskId":"task-1",
+            "defaultAgentId":"bot","streamId":"task:task-1",
+            "sourceCorrelation":{"taskId":"task-1"},
+            "contextBundle":{"kind":"task","task":{"id":"task-1","title":"T"},"documents":[]}
+        }),
+        "quit-stubborn",
+        "2026-01-01T00:00:00.000Z",
+    )
+    .unwrap();
+    worker.tick().unwrap();
+    wait_until(Duration::from_secs(10), || ready.exists());
+
+    // Quit while the program ignores SIGTERM: must finish before host RUNNER_STOP_TIMEOUT (3 s)
+    // and persist both written documents and the ended/stopped session with handover notes.
+    let started = Instant::now();
+    worker.shutdown().unwrap();
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(1400) && took < Duration::from_secs(3),
+        "shutdown took {took:?}"
+    );
+    let mut ws = h.ws();
+    for (title, want) in [
+        ("from stubborn", "written before quit"),
+        ("on term", "written on term"),
+    ] {
+        let doc: String = ws
+            .query_one("SELECT body FROM documents WHERE title=$1", &[&title])
+            .unwrap()
+            .get(0);
+        assert_eq!(doc, want, "{title}");
+    }
+    let sess = ws
+        .query_one(
+            "SELECT state, outcome, handover_notes FROM agent_sessions WHERE task_id='task-1'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(sess.get::<_, &str>(0), "ended");
+    assert_eq!(sess.get::<_, Option<&str>>(1), Some("stopped"));
+    assert_eq!(sess.get::<_, Option<&str>>(2), Some("handover before quit"));
 }

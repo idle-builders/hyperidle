@@ -2,7 +2,7 @@
 
 Independent code-level verification of all 148 rows marked `same` across `a-design-system.md` through `j-desktop-deployment.md`.
 
-**Summary:** 148 rows checked · **122 `yes`** · **24 `partly`** (10 `medium`, 14 `low`) · **2 `no`** (2 `high`).
+**Summary:** 148 rows checked · **123 `yes`** · **23 `partly`** (10 `medium`, 13 `low`) · **2 `no`** (2 `high`).
 
 | Row | Holds (yes/no/partly) | What differs, exactly | Old file:line | Rust file:line | Weight |
 |---|---|---|---|---|---|
@@ -134,7 +134,7 @@ Independent code-level verification of all 148 rows marked `same` across `a-desi
 | I1 | yes | | `layers/agent-execution/harness-registry/src/adapter-pool.ts`, `codex-app-server-adapter.ts` | `crates/runner/src/worker.rs:329-336` | low |
 | I6 | yes | | `layers/agent-execution/harness-registry/src/codex-app-server-adapter.ts` | `crates/runner/src/lib.rs:328-353,404-410,468-471` | low |
 | I19 | yes | | `layers/agent-orchestration/run-orchestration/src/context.ts:753-768` | `crates/runner/src/context.rs:208,334-340,556-558` | low |
-| I24 | partly | YAML frontmatter stripping, `{{product}}` substitution (preserving unknown `{{...}}`), and 4000-token persona budget match, but native adds a 12,000-char ceiling clip on truncated personas (`clip_text(&truncated, 12_000)`), which old `truncatePersona` does not apply. | `layers/agent-orchestration/run-orchestration/src/context.ts:154-205` | `crates/runner/src/context_text.rs:115-232` | low |
+| I24 | yes | | `layers/agent-orchestration/run-orchestration/src/context.ts:154-205` | `crates/runner/src/context_text.rs:115-232` | low |
 | I25 | yes | | `layers/agent-orchestration/run-orchestration/src/context.ts:878` | `crates/runner/src/context.rs:565-567` | low |
 | I27 | yes | | `layers/agent-orchestration/run-orchestration/src/context.ts:590-645` | `crates/runner/src/context.rs:150-245` | low |
 | I36 | yes | | `layers/agent-orchestration/src/runner/action-tools.ts:1-51` | `crates/runner/src/actions.rs:120-219` | low |

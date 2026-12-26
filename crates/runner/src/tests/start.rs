@@ -89,12 +89,21 @@ fn configured(model: &str, options: &str) -> Agent {
 async fn claude_gets_the_old_rights_model_and_effort() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("args");
-    let body = format!("printf '%s\\n' \"$@\" > '{}'\n{RESULT}", log.display());
+    let cwd = dir.path().join("cwd");
+    let body = format!(
+        "pwd -P > '{}'\nprintf '%s\\n' \"$@\" > '{}'\n{RESULT}",
+        cwd.display(),
+        log.display()
+    );
     let agent = configured("opus", r#"{"effort":"high","variant":"max"}"#);
     for resume in [None, Some("s0")] {
         turn(Program::Claude, &agent, dir.path(), &body, resume)
             .await
             .unwrap();
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(&cwd).unwrap().trim()),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
         let args = lines(log.clone());
         assert_eq!(after(&args, "--permission-mode"), Some("bypassPermissions"));
         assert_eq!(after(&args, "--model"), Some("opus"));
@@ -648,4 +657,109 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr","turn":{"id
         crate::error_usage(&codex_err),
         Some(&serde_json::json!({"input": 20, "output": 7}))
     );
+}
+
+#[tokio::test]
+async fn a_stopped_program_gets_the_old_time_to_end_and_less_when_the_runner_quits() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let script = write_script(
+        dir.path(),
+        "stubborn",
+        &format!(
+            "trap '' TERM\ntouch '{}'\nwhile :; do sleep 1; done",
+            ready.display()
+        ),
+    );
+    let bridge = bridge().await;
+    let agent = Agent::default();
+    for (program, quit_after, least, most) in [
+        (Program::Claude, None, 5_000, 8_000),
+        (Program::Codex, None, 3_000, 5_000),
+        (Program::Claude, Some(0), 1_500, 2_900),
+        // Quitting while a 5 s stop is already running shortens it to the remaining QUIT_GRACE,
+        // and kills immediately once QUIT_GRACE has already elapsed.
+        (Program::Claude, Some(400), 1_500, 2_900),
+        (Program::Claude, Some(1_600), 1_550, 2_800),
+    ] {
+        let _ = std::fs::remove_file(&ready);
+        let (cancel, quit) = (CancellationToken::new(), CancellationToken::new());
+        let (input, inbox) = tokio::sync::mpsc::unbounded_channel::<Input>();
+        let steer = Steer {
+            gate: crate::returns::Gate::new(None, false, "a"),
+            inbox,
+            open: Default::default(),
+            started: None,
+            quit: quit.clone(),
+        };
+        let run = Run {
+            program,
+            space: dir.path(),
+            bridge: &bridge,
+            agent: &agent,
+        };
+        let stop = async {
+            while !ready.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if quit_after == Some(0) {
+                quit.cancel();
+            }
+            cancel.cancel();
+            let started = std::time::Instant::now();
+            if let Some(delay) = quit_after.filter(|&d| d > 0) {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                quit.cancel();
+            }
+            started
+        };
+        let (result, stopped) = tokio::join!(
+            run.steered(&script, "hi", None, cancel.clone(), steer),
+            stop
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let took = stopped.elapsed().as_millis();
+        assert!(
+            (least..most).contains(&took),
+            "{program:?} {quit_after:?}: {took}ms"
+        );
+        drop(input);
+    }
+
+    // A program that ends by itself does not wait for stop_grace.
+    for (program, body) in [
+        (Program::Claude, RESULT.to_owned()),
+        (Program::Codex, codex(dir.path(), DONE)),
+    ] {
+        let started = std::time::Instant::now();
+        turn(program, &agent, dir.path(), &body, None)
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{program:?} self-exit waited {:?}",
+            started.elapsed()
+        );
+    }
+    bridge.stop().await;
+}
+
+#[tokio::test]
+async fn a_program_that_is_not_there_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let bridge = bridge().await;
+    let run = Run {
+        program: Program::Claude,
+        space: dir.path(),
+        bridge: &bridge,
+        agent: &Agent::default(),
+    };
+    let gone = run
+        .turn_with_binary(&dir.path().join("claude"), "hi", None, Default::default())
+        .await;
+    assert_eq!(
+        failure(gone),
+        "CliHarnessAdapter: binary not found — 'claude' is not installed or not on PATH"
+    );
+    bridge.stop().await;
 }

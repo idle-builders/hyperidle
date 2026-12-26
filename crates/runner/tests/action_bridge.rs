@@ -113,6 +113,18 @@ async fn agent_calls() {
                 Json(json!({"ok": true, "data": []}))
             }),
         );
+    let router = router.route(
+        "/api/actions/open_thread",
+        post(|headers: HeaderMap| async move {
+            let run: Value =
+                serde_json::from_str(headers["x-hyperidle-run"].to_str().unwrap()).unwrap();
+            assert_eq!(
+                run,
+                json!({"sessionId": "s", "taskId": null, "threadId": "th"})
+            );
+            Json(json!({"ok": true, "data": {}}))
+        }),
+    );
     let (addr, server) = spawn_router(router).await;
 
     // Empty thread normalizes to null just like empty task.
@@ -175,6 +187,13 @@ async fn agent_calls() {
     // Activate key: plain message and null review must not record review_sessions.
     local
         .batch_execute("UPDATE agent_runner_keys SET agent_key = 'secret', moved_away = 0")
+        .await
+        .unwrap();
+
+    // A run called from a conversation says which.
+    Actions::new(local.clone(), addr, "bot", "s", None, Some("th"))
+        .unwrap()
+        .call("open_thread", json!({"id": "th"}))
         .await
         .unwrap();
     assert_eq!(

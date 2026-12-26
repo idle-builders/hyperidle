@@ -389,6 +389,15 @@ fn discover_filters_and_validation_guards() {
     sent.sort();
     assert_eq!(sent, ["a", "b"]);
 
+    // After a restart the kept keys are used again: nothing is claimed a second time.
+    drop(owner);
+    let mut owner =
+        Owner::new(Client::connect(&runner_url, NoTls).unwrap(), addr, "person").unwrap();
+    owner.discover().unwrap();
+    owner.check().unwrap();
+    assert!(owner.cancellation("a").is_some() && owner.cancellation("b").is_some());
+    assert_eq!(claimed_paths.lock().unwrap().len(), 2);
+
     // HTTP 400 validation errors from take() surface as Error::Refused, not Unavailable.
     assert!(matches!(owner.take(""), Err(Error::Refused)));
 

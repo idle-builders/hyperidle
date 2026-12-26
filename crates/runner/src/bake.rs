@@ -149,6 +149,8 @@ mod tests {
             "ancestors":[{"id":"h", "description":"<b>goal</b>", "descriptionFormat":"html"}]
         });
         let request = task(&me, &view, &[], Some("handover"));
+        assert_eq!(request["callingThreadId"], "q");
+        assert_eq!(request["sourceCorrelation"]["threadId"], "q");
         let context = &request["contextBundle"];
         assert_eq!(context["team"], json!({"id":"t", "name":"Team"}));
         assert_eq!(context["task"]["description"], "<p>shown</p>");

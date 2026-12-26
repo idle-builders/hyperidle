@@ -105,7 +105,9 @@ async fn cancellation_stops_helpers_even_when_the_parent_exits() {
     let pid = group.0.id().unwrap() as i32;
     let mut reader = BufReader::new(group.0.stdout.take().unwrap()).lines();
     assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("ready"));
-    group.stop().await;
+    group
+        .stop(Program::Codex.stop_grace(), &Default::default())
+        .await;
     assert!(
         wait_group_dead(pid),
         "A program helper survived cancellation"
@@ -123,7 +125,9 @@ async fn stop_escalates_to_sigkill_when_leader_ignores_sigterm() {
     let pid = group.0.id().unwrap() as i32;
     let mut reader = BufReader::new(group.0.stdout.take().unwrap()).lines();
     assert_eq!(reader.next_line().await.unwrap().as_deref(), Some("ready"));
-    group.stop_with_grace(Duration::from_millis(50)).await;
+    group
+        .stop(Duration::from_millis(50), &Default::default())
+        .await;
     assert!(wait_group_dead(pid), "Leader ignored SIGTERM and survived");
     assert!(group.0.id().is_none(), "Leader should be reaped");
 }
@@ -536,6 +540,10 @@ done
         "space path must be TOML-escaped:\n{args}"
     );
 
+    // The tools are named on the command line, the token by its variable.
+    assert!(args.contains(&format!("mcp_servers.hyperidle.url=\"{}\"", bridge.url)));
+    assert!(args.contains("mcp_servers.hyperidle.bearer_token_env_var=\"HYPERIDLE_MCP_TOKEN\""));
+
     let rpc = std::fs::read_to_string(&rpc_log).unwrap();
     assert!(
         rpc.contains(r#""ephemeral":false"#),
@@ -796,6 +804,21 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
             "expected COUNT-{expected} in body: {body}"
         );
     }
+    // A call that names no session is refused and runs nothing.
+    let (status, _, _) = http_request(
+        &addr,
+        "POST",
+        &path,
+        &[
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ],
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bump","arguments":{}}})
+            .to_string(),
+    )
+    .await
+    .unwrap();
+    assert!((400..500).contains(&status), "{status}");
     assert_eq!(calls1.load(Ordering::SeqCst), 2);
     assert_eq!(calls2.load(Ordering::SeqCst), 0);
 

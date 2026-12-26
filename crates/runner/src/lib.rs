@@ -124,6 +124,13 @@ impl Program {
             Self::Codex => "codex",
         }
     }
+    /// How long a program asked to end has before it is killed.
+    fn stop_grace(self) -> Duration {
+        Duration::from_secs(match self {
+            Self::Claude => 5,
+            Self::Codex => 3,
+        })
+    }
 }
 /// What the agent's run settings say about the program it starts.
 #[derive(Clone, Debug, Default)]
@@ -218,6 +225,8 @@ pub(crate) struct Steer {
     pub open: Arc<AtomicBool>,
     /// Told the program's own id for the conversation as soon as it is known.
     pub started: Option<oneshot::Sender<String>>,
+    /// Cancelled when the runner itself quits.
+    pub quit: CancellationToken,
 }
 impl Steer {
     fn started(&mut self, id: &str) {
@@ -405,6 +414,9 @@ fn peek(pid: u32) -> Option<Option<i32>> {
     }
 }
 
+/// The most a quitting runner waits: the host kills it after 3 s.
+const QUIT_GRACE: Duration = Duration::from_millis(1500);
+
 struct Group(Child, Option<Child>);
 impl Group {
     fn new(child: Child) -> Self {
@@ -431,9 +443,6 @@ impl Group {
             }
         }
     }
-    async fn stop(&mut self) {
-        self.stop_with_grace(Duration::from_secs(3)).await;
-    }
     fn exited_now(&self) -> bool {
         self.0.id().is_some_and(|pid| peek(pid).is_some())
     }
@@ -448,14 +457,23 @@ impl Group {
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
     }
-    async fn stop_with_grace(&mut self, grace: Duration) {
+    /// Asks the group to end and kills it after `grace`, or sooner when the runner quits.
+    async fn stop(&mut self, grace: Duration, quit: &CancellationToken) {
         if let Some(pid) = self.0.id()
             && peek(pid).is_none()
         {
+            let started = tokio::time::Instant::now();
             self.signal(libc::SIGTERM);
             // Keep the leader unreaped until we have stopped its entire group.
             // Otherwise a helper ignoring TERM can outlive the process we waited on.
-            let _ = tokio::time::timeout(grace, self.exited()).await;
+            tokio::select! {
+                _ = self.exited() => {}
+                _ = tokio::time::sleep(grace) => {}
+                _ = async {
+                    quit.cancelled().await;
+                    tokio::time::sleep_until(started + QUIT_GRACE).await;
+                } => {}
+            }
         }
         self.signal(libc::SIGKILL);
         let _ = self.0.wait().await;
@@ -712,7 +730,14 @@ impl Run<'_> {
             returns::install_hook(&space, &self.bridge.url, &self.bridge.token)?;
             command.args(["--settings", ".claude/settings.json"]);
         }
-        let child = command.spawn()?;
+        let quit = steer.as_ref().map(|s| s.quit.clone()).unwrap_or_default();
+        let child = command.spawn().map_err(|e| match (self.program, e.kind()) {
+            // The person reads these words when their run could not finish.
+            (Program::Claude, io::ErrorKind::NotFound) => io::Error::other(
+                "CliHarnessAdapter: binary not found — 'claude' is not installed or not on PATH",
+            ),
+            _ => e,
+        })?;
         let mut child = Group::new(child);
         let stderr = Stderr::drain(child.0.stderr.take().unwrap());
         let mut stream = Stream {
@@ -756,7 +781,7 @@ impl Run<'_> {
             usage,
             ..
         } = stream;
-        child.stop().await;
+        child.stop(self.program.stop_grace(), &quit).await;
         let said = stderr.lines(self.program).await;
         if cancel.is_cancelled() {
             return Err(turn_error(

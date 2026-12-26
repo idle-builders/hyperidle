@@ -588,6 +588,7 @@ impl Worker {
                 inbox,
                 open: taking,
                 started: Some(started),
+                quit: quitting.clone(),
             };
             let bridge = Bridge::open(actions.clone(), Some(actions.gate.clone())).await?;
             let ended = CancellationToken::new();

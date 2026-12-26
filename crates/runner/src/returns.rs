@@ -275,6 +275,9 @@ mod tests {
             ("edit_task", json!({"id":"t","title":"New"}), false),
             ("edit_task", json!(null), false),
             ("open_task", json!({"id":"t","state":"done"}), false),
+            // Only a message asks or calls someone.
+            ("edit_task", json!({"id":"t","review":{}}), false),
+            ("edit_task", json!({"id":"t","text":"@Pat"}), false),
             ("return_status", json!({}), false),
             ("send_message", json!({"text":"posted"}), false),
             ("edit_task", json!({"id":"t","state":"done"}), true),
@@ -295,6 +298,10 @@ mod tests {
         for gate in [conversation, detached] {
             assert_eq!(
                 after(gate(), "send_message", json!({"text":"hi @Pat"})),
+                (true, false)
+            );
+            assert_eq!(
+                after(gate(), "send_message", json!({"verdict":{"choice":"yes"}})),
                 (true, false)
             );
             assert_eq!(

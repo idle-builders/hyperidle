@@ -232,3 +232,58 @@ fn task_notes_preservation_empty_handover_and_about_suffix_collisions() {
         r#"{"knowledgeItemId":"k","action":"review","teamId":"t","scopeId":"s"}"#
     );
 }
+
+#[test]
+fn each_kind_of_document_lands_where_it_belongs_and_nowhere_else() {
+    let temp = tempfile::tempdir().unwrap();
+    let turn = lease(json!({"contextBundle": {"kind": "thread", "documents": [
+        {"id": "p", "title": "Persona", "body": "told in the prompt", "slot": "prompt"},
+        {"id": "mine", "title": "About me", "body": "mine", "slot": "agent_file", "agentBindingId": "bot"},
+        {"id": "theirs", "title": "About Sam", "body": "theirs", "slot": "agent_file", "agentBindingId": "sam"},
+        {"id": "skill", "title": "Deploy", "body": "steps", "slot": "skill"},
+        {"id": "rule", "title": "Rule", "body": "rule", "slot": "rule"},
+        {"id": "plain", "title": "Note", "body": "note", "slot": "ordinary"}
+    ]}}));
+    prepare(temp.path(), "s", "now", &turn).unwrap();
+
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(temp.path().join(".fabric/manifest.json")).unwrap())
+            .unwrap();
+    let mut written: Vec<_> = manifest["items"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, item)| {
+            (
+                id.as_str(),
+                item["source_path"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    written.sort();
+    let zones: Vec<_> = written
+        .iter()
+        .map(|(id, path)| (*id, path.rsplit_once('/').unwrap().0))
+        .collect();
+    assert_eq!(
+        zones,
+        [
+            ("plain", "knowledge"),
+            ("rule", "knowledge/rules"),
+            ("skill", ".claude/skills/Deploy"),
+            ("theirs", "knowledge/people"),
+        ]
+    );
+    for dir in [".claude", ".agents"] {
+        let skill = temp.path().join(dir).join("skills/Deploy/SKILL.md");
+        assert_eq!(fs::read_to_string(skill).unwrap(), "steps");
+    }
+    for (folder, files) in [
+        ("knowledge", 3),
+        ("knowledge/people", 1),
+        ("knowledge/rules", 1),
+    ] {
+        let found = fs::read_dir(temp.path().join(folder)).unwrap().count();
+        assert_eq!(found, files, "{folder}");
+    }
+}

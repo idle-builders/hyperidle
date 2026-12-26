@@ -35,6 +35,7 @@ async fn start(program: Program, gate: Gate, body: &str) -> Running {
         inbox,
         open: open.clone(),
         started: Some(started),
+        quit: Default::default(),
     };
     let cancel = CancellationToken::new();
     let (space, stopping) = (dir.path().to_owned(), cancel.clone());
@@ -221,6 +222,20 @@ sleep 1"#,
     assert!(!run.say("too late", false).await);
     assert!(!run.open.load(Ordering::Acquire));
     run.end().await.unwrap();
+
+    // A child that exits early (closing stdin before emitting a result) refuses deliver cleanly.
+    let gate = conversation();
+    hand_in(&gate);
+    let gone = start(Program::Claude, gate, "IFS= read -r _\n: > exited\nexit 0").await;
+    for _ in 0..500 {
+        if gone.dir.path().join("exited").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!gone.say("after exit", false).await);
+    gone.end().await.unwrap();
 }
 
 #[tokio::test]
@@ -286,15 +301,42 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     let url = bridge.url.strip_prefix("http://").unwrap();
     let (addr, path) = url.split_once('/').unwrap();
     let path = format!("/{path}/return-status");
-    let bearer = format!("Bearer {}", bridge.token);
+    let token = bridge.token.clone();
+    let bearer = format!("Bearer {token}");
     let post = async |sent: &str| {
         http_request(addr, "POST", &path, &[("Authorization", sent)], "{}")
             .await
             .unwrap()
     };
-    for wrong in ["", "Bearer nope", bridge.token.as_str()] {
+    let bad_bearers = [
+        String::new(),
+        "Bearer nope".into(),
+        token.clone(),
+        format!("Basic {token}"),
+        format!("Bearer prefix-{token}"),
+        format!("Bearer {token}-suffix"),
+        format!("bearer {token}"),
+    ];
+    for wrong in &bad_bearers {
         assert_eq!(post(wrong).await.0, 401, "{wrong:?}");
     }
+    // Unknown token is rejected across methods and even when return-status bearer matches URL.
+    for method in ["GET", "POST", "DELETE"] {
+        let (status, _, _) = http_request(addr, method, "/api/mcp/unknown-token", &[], "")
+            .await
+            .unwrap();
+        assert_eq!(status, 404, "{method}");
+    }
+    let (status, _, _) = http_request(
+        addr,
+        "POST",
+        "/api/mcp/unknown-token/return-status",
+        &[("Authorization", "Bearer unknown-token")],
+        "{}",
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 404);
     for _ in 0..2 {
         let (status, _, body) = post(&bearer).await;
         assert_eq!(status, 200);
@@ -302,7 +344,13 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     }
     let (status, _, body) = post(&bearer).await;
     assert_eq!((status, body.as_str()), (200, ""));
+    let addr = addr.to_owned();
     bridge.stop().await;
+    assert!(
+        http_request(&addr, "POST", &path, &[("Authorization", &bearer)], "{}")
+            .await
+            .is_err()
+    );
 }
 
 /// A Codex that runs `on_turn` for each turn `$n` and `on_steer` for each steering message. A
@@ -562,6 +610,10 @@ cat > /dev/null"#,
     assert!(run.say("now ask", false).await);
     std::fs::write(run.dir.path().join("sent"), "").unwrap();
     run.until("in", "now ask").await;
+    // Only once the first result is heard does the input end.
+    while run.open.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     ask(&gate);
     std::fs::write(run.dir.path().join("asked"), "").unwrap();
     let turn = run.end().await.unwrap();

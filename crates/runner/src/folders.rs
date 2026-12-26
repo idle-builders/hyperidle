@@ -296,6 +296,8 @@ mod tests {
             add(&space, &missing, None)?,
             json!({"ok": false, "code": "SOURCE_NOT_FOUND"})
         );
+        assert_eq!(remove(&space, "broken")?, json!({"ok": true}));
+        assert!(fs::symlink_metadata(space.join("broken")).is_err());
         assert_eq!(fs::read_to_string(file)?, "keep");
         Ok(())
     }
