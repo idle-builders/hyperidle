@@ -13,11 +13,12 @@ pub async fn record(
     let text = |key: &str| input[key].as_str();
     let id = text("id").unwrap();
     let state = text("state").unwrap();
-    let attempt = input["attempt"].as_f64().map(|n| n as i32);
+    // As text: one too large for the column fails in the database, as it did before.
+    let attempt = input["attempt"].as_f64().map(|n| n.to_string());
     const UPSERT: &str = "INSERT INTO agent_sessions AS s
  (id,agent_id,task_id,thread_id,state,outcome,attempt,failure_reason,handover_notes,
  queued_at,started_at,ended_at,received_report_ids)
- VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7,1),$8,$9,
+ VALUES ($1,$2,$3,$4,$5,$6,COALESCE($7::text::int,1),$8,$9,
  CASE WHEN $5='queued' THEN $10::text END,
  CASE WHEN $5='running' THEN $10 END,
  CASE WHEN $5='ended' THEN $10 END,
@@ -25,7 +26,7 @@ pub async fn record(
  ON CONFLICT (id) DO UPDATE SET
  state=CASE WHEN s.state='ended' THEN s.state ELSE EXCLUDED.state END,
  outcome=CASE WHEN s.state='ended' THEN s.outcome ELSE EXCLUDED.outcome END,
- attempt=CASE WHEN s.state='ended' THEN s.attempt ELSE COALESCE($7,s.attempt) END,
+ attempt=CASE WHEN s.state='ended' THEN s.attempt ELSE COALESCE($7::text::int,s.attempt) END,
  failure_reason=CASE WHEN s.state='ended' THEN s.failure_reason ELSE EXCLUDED.failure_reason END,
  handover_notes=CASE WHEN s.state='ended' THEN s.handover_notes ELSE EXCLUDED.handover_notes END,
  started_at=CASE WHEN s.state='ended' THEN s.started_at ELSE COALESCE(EXCLUDED.started_at,s.started_at) END,

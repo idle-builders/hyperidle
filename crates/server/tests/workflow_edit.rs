@@ -62,7 +62,8 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(bad.1["problems"][0]["code"], "not_found");
     let ran = edit(json!({"run":["first","last"]})).await;
     assert_eq!(ran.0, 200, "{ran:?}");
-    assert_eq!(ran.1["data"][0]["name"], "Daily");
+    // The item before the refused one stays saved.
+    assert_eq!(ran.1["data"][0]["name"], "Lost");
     let row=db.read().await.query_one("SELECT (SELECT count(*) FROM tasks WHERE workflow_id=$1),(SELECT count(*) FROM inbox WHERE reason='task_run'),(SELECT count(*) FROM messages WHERE payload::jsonb->'refs'->0->>'identityId'='other')",&[&id.as_str()]).await.unwrap();
     for (i, n) in [2, 1, 1].iter().enumerate() {
         assert_eq!(row.get::<_, i64>(i), *n)
@@ -88,10 +89,14 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap()
             .get::<_, String>(0)
     };
-    assert_eq!(due().await, "2020");
+    // A step that fails to start has had its run.
+    assert_ne!(due().await, "2020");
     db.read()
         .await
-        .batch_execute("ALTER TABLE tasks DROP CONSTRAINT fail_fire")
+        .batch_execute(
+            "UPDATE workflow_steps SET next_run_at='2020' WHERE id='first';
+             ALTER TABLE tasks DROP CONSTRAINT fail_fire",
+        )
         .await
         .unwrap();
     assert_eq!(inbox.tick_workflows(at).await.unwrap(), 1);
@@ -524,7 +529,238 @@ async fn exercise_regressions(url: &str, schema: &str) {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(bad_next, "2020");
+    assert_ne!(bad_next, "2020");
+
+    // 11. Refused item first, middle, last across add/change/remove/run + live updates + concurrent calls.
+    let mut ws = {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::{connect_async, tungstenite::Message};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(b"POST /api/auth/ws-token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-API-Key: secret\r\nConnection: close\r\n\r\n{}")
+            .await
+            .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        let body: Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let (mut ws, _) = connect_async(format!(
+            "ws://{addr}/api/ws?token={}",
+            body["token"].as_str().unwrap()
+        ))
+        .await
+        .unwrap();
+        let _ = ws.next().await;
+        for topic in ["documents", "tasks"] {
+            ws.send(Message::Text(
+                json!({"type":"subscribe","topic":topic}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+            let _ = ws.next().await;
+        }
+        ws
+    };
+    let drain = async |ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >| {
+        use futures_util::StreamExt;
+        let mut got = Vec::new();
+        while let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(std::time::Duration::from_millis(150), ws.next()).await
+        {
+            if let Ok(text) = frame.to_text()
+                && let Ok(v) = serde_json::from_str::<Value>(text)
+            {
+                got.push(format!(
+                    "{} {}",
+                    v["topic"].as_str().unwrap_or(""),
+                    v["kind"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        got
+    };
+
+    // First item refused -> nothing saved, no WS updates.
+    let first_bad = act(
+        "secret",
+        json!({"add":[
+            {"teamId":"t","name":"BadFirst","steps":[{"who":{"type":"agent","agentId":"nope"}}]},
+            {"teamId":"t","name":"NeverReached","steps":[{"who":{"type":"program","program":"claude"},"prompt":"Never"}]}
+        ]}),
+    )
+    .await;
+    assert_eq!(first_bad.0, 422);
+    assert!(drain(&mut ws).await.is_empty());
+    assert_eq!(
+        db.read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM workflows WHERE name IN ('BadFirst','NeverReached')",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+
+    // Middle item refused -> first stays + emits its prompt document.created; third never runs.
+    let mid_bad = act(
+        "secret",
+        json!({"add":[
+            {"teamId":"t","name":"KeptBefore","steps":[{"id":"kept_s","who":{"type":"agent","agentId":"agent"},"prompt":"Kept prompt"}]},
+            {"teamId":"t","name":"BadMid","steps":[{"who":{"type":"agent","agentId":"nope"}}]},
+            {"teamId":"t","name":"SkippedAfter","steps":[{"who":{"type":"program","program":"claude"},"prompt":"Skipped"}]}
+        ]}),
+    )
+    .await;
+    assert_eq!(mid_bad.0, 422);
+    let mid_ws = drain(&mut ws).await;
+    assert_eq!(mid_ws, ["documents document.created"]);
+    let kept_id: String = db
+        .read()
+        .await
+        .query_one("SELECT id FROM workflows WHERE name='KeptBefore'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        db.read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM workflows WHERE name IN ('BadMid','SkippedAfter')",
+                &[]
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+
+    // Last item refused across add + change + remove + run -> earlier items stay and emit their live updates.
+    let rm_wf = act(
+        "secret",
+        json!({"add":[{"teamId":"t","name":"ToRemove","steps":[{"who":{"type":"agent","agentId":"agent"}}]}]}),
+    )
+    .await;
+    assert_eq!(rm_wf.0, 200);
+    let rm_id = rm_wf.1["data"][0]["id"].as_str().unwrap().to_owned();
+    let _ = drain(&mut ws).await;
+    let last_bad = act(
+        "secret",
+        json!({
+            "add":[{"teamId":"t","name":"AddedBeforeLast","steps":[{"who":{"type":"agent","agentId":"agent"},"prompt":"Added prompt"}]}],
+            "change":[{"id":kept_id,"name":"KeptRenamed"}],
+            "remove":[rm_id],
+            "run":["kept_s","no_such_step"]
+        }),
+    )
+    .await;
+    assert_eq!(last_bad.0, 422);
+    let last_ws = drain(&mut ws).await;
+    assert!(
+        last_ws.contains(&"documents document.created".to_owned())
+            && last_ws.contains(&"tasks task.created".to_owned()),
+        "{last_ws:?}"
+    );
+    let after_last = db
+        .read()
+        .await
+        .query_one(
+            "SELECT
+               (SELECT count(*) FROM workflows WHERE name='AddedBeforeLast'),
+               (SELECT name FROM workflows WHERE id=$1),
+               (SELECT count(*) FROM workflows WHERE id=$2),
+               (SELECT count(*) FROM tasks WHERE workflow_step_id='kept_s')",
+            &[&kept_id, &rm_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            after_last.get::<_, i64>(0),
+            after_last.get::<_, &str>(1),
+            after_last.get::<_, i64>(2),
+            after_last.get::<_, i64>(3)
+        ),
+        (1, "KeptRenamed", 0, 1)
+    );
+
+    // Two concurrent edit_workflow calls serialize cleanly without conflict.
+    let (c1, c2) = tokio::join!(
+        act(
+            "secret",
+            json!({"add":[{"teamId":"t","name":"ConcA","steps":[{"who":{"type":"agent","agentId":"agent"}}]}]})
+        ),
+        act(
+            "other-secret",
+            json!({"add":[{"teamId":"t","name":"ConcB","steps":[{"who":{"type":"agent","agentId":"agent"}}]}]})
+        ),
+    );
+    assert_eq!((c1.0, c2.0), (200, 200));
+
+    // Lost DB connection mid-edit_workflow returns an error (never 200), leaves nothing half-written,
+    // and emits no WS live update for the rolled-back step.
+    let _ = drain(&mut ws).await;
+    let kill_db = connect().await;
+    let kill_pid: i32 = kill_db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let kill_inbox =
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(kill_db)));
+    let kill_app = hyperidle_server::router(kill_inbox, "deployment", "1").unwrap();
+    let kill_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let kill_addr = kill_listener.local_addr().unwrap();
+    let kill_server =
+        tokio::spawn(async move { axum::serve(kill_listener, kill_app).await.unwrap() });
+    let mut lock_db = connect().await;
+    let lock_tx = lock_db.transaction().await.unwrap();
+    lock_tx
+        .execute(
+            "SELECT 1 FROM workflows WHERE id=$1 FOR UPDATE",
+            &[&kept_id],
+        )
+        .await
+        .unwrap();
+    let lost_call = tokio::spawn({
+        let kept_id = kept_id.clone();
+        async move {
+            support::action(
+                kill_addr,
+                "edit_workflow",
+                Some("secret"),
+                json!({"change":[{"id":kept_id,"name":"MustRollback","steps":[{"who":{"type":"agent","agentId":"agent"},"prompt":"Should not exist"}]}]}),
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    db.read()
+        .await
+        .execute("SELECT pg_terminate_backend($1)", &[&kill_pid])
+        .await
+        .unwrap();
+    lock_tx.rollback().await.unwrap();
+    let (lost_st, lost_body) = lost_call.await.unwrap();
+    assert_ne!(lost_st, 200, "lost DB must not report saved: {lost_body}");
+    assert_eq!(drain(&mut ws).await, Vec::<String>::new());
+    let still = db
+        .read()
+        .await
+        .query_one(
+            "SELECT (SELECT name FROM workflows WHERE id=$1),(SELECT count(*) FROM documents WHERE body='Should not exist')",
+            &[&kept_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (still.get::<_, &str>(0), still.get::<_, i64>(1)),
+        ("KeptRenamed", 0)
+    );
+    kill_server.abort();
 
     server.abort();
 }

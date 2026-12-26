@@ -18,7 +18,7 @@ pub async fn search(db: &Client, actor: &str, input: Search) -> Result<Vec<Value
             WITH actor_teams AS (
                 SELECT team_id FROM user_teams WHERE user_id = $1
             ), visible_workflows AS (
-                SELECT id, team_id, name, paused FROM workflows
+                SELECT id, team_id, name, paused, updated_at FROM workflows
                 WHERE ($2::text[] IS NULL OR id = ANY($2))
                   AND ($3::text[] IS NULL OR team_id = ANY($3))
                   AND (NOT EXISTS (SELECT 1 FROM actor_teams)
@@ -46,7 +46,7 @@ pub async fn search(db: &Client, actor: &str, input: Search) -> Result<Vec<Value
             FROM visible_workflows w
             LEFT JOIN visible_steps s ON s.workflow_id = w.id
             LEFT JOIN prompts p ON p.parent_id = s.id
-            ORDER BY w.id, s.position, s.id
+            ORDER BY w.updated_at, w.name, w.id, s.position, s.id
             ",
             &[&actor, &input.ids, &team_ids],
         )

@@ -868,139 +868,28 @@ async fn exercise(url: &str, schema: &str) {
         .0,
         200
     );
-    // An applied decision and the corresponding edit commit together.
+    // A proposed change read from its document's discussion names that document.
     let doc = "doc_shared";
-    db.read()
-        .await
-        .execute(
-            "UPDATE documents SET body='😀 old tail',version=7 WHERE id=$1",
-            &[&doc],
-        )
-        .await
-        .unwrap();
-    for (id, start) in [("apply", 3), ("dismiss", 3), ("moved", 2), ("split", 1)] {
-        let payload = json!({"text":"fix","anchor":{"id":"pin","part":doc,"label":"old","spot":{"kind":"range","start":start,"end":start+3}},"change":{"from":"old","to":"new"}});
-        db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ($1,'me',$2,'2026','plain',$3,$1)",&[&id,&shared_doc_tid,&payload.to_string()]).await.unwrap();
-    }
-    let decide = |id: &str, version: i32, state: &str, start: i32| json!({"id":shared_doc_tid,"message":{"id":id,"proposal":{"state":state,"version":version,"from":"old","to":"new","start":start,"end":start+3}}});
-    let (status, read) = support::raw_path(
-        addr,
-        "POST",
-        "/api/reads/read_message",
-        &[
-            ("X-API-Key", "secret"),
-            ("Content-Type", "application/json"),
-        ],
-        &json!({"threadId":shared_doc_tid,"messageId":"apply"}).to_string(),
-    )
-    .await;
-    assert_eq!(status, 200, "{read}");
-    assert_eq!(read["data"]["documentVersion"], 7);
-    assert_eq!(
-        read["data"]["message"]["payload"]["anchor"]["spot"]["start"],
-        3
-    );
-    let mut changed = decide("apply", 7, "applied", 3);
-    changed["message"]["proposal"]["to"] = json!("unseen");
-    assert_eq!(call(changed).await.0, 422);
-    let mut denied = decide("apply", 7, "applied", 3);
-    denied["id"] = json!(bot_doc_tid);
-    assert_eq!(call_as("outsider-secret", denied).await.0, 422);
-    let (status, reply) = call(decide("dismiss", 7, "dismissed", 3)).await;
-    assert_eq!(status, 200, "{reply}");
-    for (id, v, start) in [
-        ("apply", 6, 3),
-        ("moved", 7, 2),
-        ("split", 7, 1),
-        ("apply", 7, 4),
-    ] {
-        assert_eq!(call(decide(id, v, "applied", start)).await.0, 422);
-    }
-    let read_doc = || async {
-        let row = db
-            .read()
-            .await
-            .query_one("SELECT body,version FROM documents WHERE id=$1", &[&doc])
-            .await
-            .unwrap();
-        (row.get::<_, String>(0), row.get::<_, i32>(1))
-    };
-    assert_eq!(read_doc().await, ("😀 old tail".into(), 7));
-    // Lost access refuses before either row changes.
-    for (block, restore, code) in [(
-        "UPDATE documents SET scope_kind='user',scope_id='other' WHERE id='doc_shared'",
-        "UPDATE documents SET scope_kind='factory',scope_id=NULL WHERE id='doc_shared'",
-        "not_found",
-    )] {
-        db.read().await.batch_execute(block).await.unwrap();
-        let (status, reply) = call(decide("apply", 7, "applied", 3)).await;
-        assert_eq!((status, &reply["problems"][0]["code"]), (422, &json!(code)));
-        db.read().await.batch_execute(restore).await.unwrap();
-    }
-    let doc_changes = || async {
-        db.read()
-            .await
-            .query_one(
-                "SELECT count(*) FROM changes WHERE object='document' AND object_id=$1",
-                &[&doc],
-            )
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-    };
-    let before = doc_changes().await;
-    let req = decide("apply", 7, "applied", 3);
-    db.read().await.batch_execute("ALTER TABLE messages ADD CONSTRAINT refuse_settle CHECK(id <> 'apply' OR payload NOT LIKE '%settled%')").await.unwrap();
-    assert_eq!(call(req.clone()).await.0, 500);
-    assert_eq!(read_doc().await, ("😀 old tail".into(), 7));
-    db.read()
-        .await
-        .batch_execute("ALTER TABLE messages DROP CONSTRAINT refuse_settle")
-        .await
-        .unwrap();
-    let (status, reply) = call(req.clone()).await;
-    assert_eq!(status, 200, "{reply}");
-    assert_eq!(read_doc().await, ("😀 new tail".into(), 8));
-    assert_eq!(call(req).await.0, 422);
-    assert_eq!(read_doc().await, ("😀 new tail".into(), 8));
-    assert_eq!(doc_changes().await, before + 1);
-    for (id, state) in [("apply", "applied"), ("dismiss", "dismissed")] {
-        let row = db
-            .read()
-            .await
-            .query_one(
-                "SELECT payload::jsonb #>> '{change,settled,state}' FROM messages WHERE id=$1",
-                &[&id],
-            )
-            .await
-            .unwrap();
-        assert_eq!(row.get::<_, String>(0), state);
-    }
-
-    // An ordinary edit already in progress wins; the waiting apply must not deadlock it.
     let payload = json!({"text":"fix","anchor":{"id":"pin","part":doc,"label":"old","spot":{"kind":"range","start":3,"end":6}},"change":{"from":"old","to":"new"}});
-    db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ('race','me',$1,'2026','plain',$2,'race')",&[&shared_doc_tid,&payload.to_string()]).await.unwrap();
-    db.read()
-        .await
-        .batch_execute("UPDATE documents SET body='😀 old tail',version=20 WHERE id='doc_shared'")
-        .await
-        .unwrap();
-    const EDIT_LOCK: &str = "SELECT pg_advisory_xact_lock(104730,hashtext(current_schema()))";
-    let edit = locker.transaction().await.unwrap();
-    edit.query_one(EDIT_LOCK, &[]).await.unwrap();
-    let request = decide("race", 20, "applied", 3);
-    let waiting = tokio::spawn(async move {
-        support::action(addr, "adjust_thread", Some("secret"), request).await
-    });
-    wait_for_lock_waiters(&observer, schema, 1).await;
-    edit.execute("UPDATE documents SET version=21 WHERE id='doc_shared'", &[])
-        .await
-        .unwrap();
-    edit.commit().await.unwrap();
-    let (status, reply) = waiting.await.unwrap();
-    assert_eq!(status, 422, "{reply}");
-    assert_eq!(reply["problems"][0]["code"], "stale");
-    assert_eq!(read_doc().await, ("😀 old tail".into(), 21));
+    for (id, thread, named) in [
+        ("on-its-document", &shared_doc_tid, json!(doc)),
+        ("elsewhere", &team["id"].as_str().unwrap(), Value::Null),
+    ] {
+        db.read().await.execute("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) VALUES ($1,'me',$2,'2026','plain',$3,$1)",&[&id,thread,&payload.to_string()]).await.unwrap();
+        let (status, read) = support::raw_path(
+            addr,
+            "POST",
+            "/api/reads/read_message",
+            &[
+                ("X-API-Key", "secret"),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({"threadId":thread,"messageId":id}).to_string(),
+        )
+        .await;
+        assert_eq!(status, 200, "{read}");
+        assert_eq!(read["data"]["documentId"], named, "{id}");
+    }
 
     // Two people changing members at once keep both changes, whichever is first.
     let room = call(json!({"members":["other"]})).await.1["data"]["thread"]["id"].clone();
@@ -1067,27 +956,5 @@ async fn exercise(url: &str, schema: &str) {
         json!(["me", "ghost-user"])
     );
 
-    // Duplicate requests racing on separate connections edit once.
-    let db3 = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));
-    let app3 =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db3), "deployment", "1").unwrap();
-    let listener3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr3 = listener3.local_addr().unwrap();
-    let server3 = tokio::spawn(async move { axum::serve(listener3, app3).await.unwrap() });
-    let gate = locker.transaction().await.unwrap();
-    gate.query_one(EDIT_LOCK, &[]).await.unwrap();
-    let [first, second] = [addr, addr3].map(|to| {
-        let request = decide("race", 21, "applied", 3);
-        tokio::spawn(
-            async move { support::action(to, "adjust_thread", Some("secret"), request).await },
-        )
-    });
-    wait_for_lock_waiters(&observer, schema, 2).await;
-    gate.rollback().await.unwrap();
-    let mut statuses = [first.await.unwrap().0, second.await.unwrap().0];
-    statuses.sort();
-    assert_eq!(statuses, [200, 422]);
-    assert_eq!(read_doc().await, ("😀 new tail".into(), 22));
-    server3.abort();
     server.abort();
 }

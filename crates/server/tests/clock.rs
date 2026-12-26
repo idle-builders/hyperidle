@@ -54,7 +54,6 @@ async fn two_clocks_and_restart() {
     a.batch_execute(
         "insert into workflows values('w',false),('p',true);
  insert into workflow_steps values
- ('missed','w','*/5 * * * *','2026-01-01T00:00:00.000Z',null),
  ('later','w','* * * * *','2026-01-02T12:04:00.000Z',null),
  ('paused','p','* * * * *','2026-01-01T12:03:00.000Z',null),
  ('event','w',null,null,null),
@@ -70,8 +69,8 @@ async fn two_clocks_and_restart() {
         tx.batch_execute("select 1/0").await
     }
 
-    // Callback failure rolls back both claim and callback write, and awaits rollback
-    // so another connection sees the row unlocked immediately.
+    // A failed step has had its run: the claim stays, the callback's writes do not,
+    // and another connection sees the row unlocked immediately.
     let err = tick(&mut a, now, fail).await;
     let unlocked_immediately = b
         .query_one(
@@ -82,6 +81,13 @@ async fn two_clocks_and_restart() {
     let fired_after_fail = a.query("select * from fired", &[]).await.unwrap();
 
     // Two independent clocks racing on the same due steps claim each due step once.
+    a.execute(
+        "insert into workflow_steps values
+         ('missed','w','*/5 * * * *','2026-01-01T00:00:00.000Z',null)",
+        &[],
+    )
+    .await
+    .unwrap();
     let (left, right) = tokio::join!(tick(&mut a, now, record), tick(&mut b, now, record));
 
     // A restarted clock on a new connection does not re-fire already advanced/cleared steps.
@@ -113,15 +119,14 @@ async fn two_clocks_and_restart() {
     assert!(err.is_err());
     assert_eq!(
         unlocked_immediately
-            .expect("rollback must complete before tick returns")
-            .get::<_, Option<String>>(0)
-            .as_deref(),
-        Some("2026-01-01T00:00:00.000Z")
+            .expect("the claim must be committed before tick returns")
+            .get::<_, Option<String>>(0),
+        None
     );
     assert!(fired_after_fail.is_empty());
-    assert_eq!(left.unwrap() + right.unwrap(), 2);
+    assert_eq!(left.unwrap() + right.unwrap(), 1);
     assert_eq!(after_restart, 0);
-    assert_eq!(fired, ["bad", "missed"]);
+    assert_eq!(fired, ["missed"]);
     assert_eq!(
         rows,
         vec![
@@ -197,7 +202,7 @@ async fn contention_commit_rollback_and_mid_tick_pause() {
     };
     let (res_a, res_b) = tokio::join!(clock_a, clock_b);
 
-    // 2. Deterministic contention where clock A rolls back while clock B waits -> B wins claim.
+    // 2. Clock A's step fails while clock B waits: A keeps the claim, B finds nothing due.
     admin
         .batch_execute(
             "insert into workflow_steps values
@@ -220,7 +225,7 @@ async fn contention_commit_rollback_and_mid_tick_pause() {
         });
         tokio::pin!(b_fut);
         tokio::select! {
-            _ = &mut b_fut => panic!("second clock must wait for failing claim tx"),
+            _ = &mut b_fut => panic!("second clock must wait for the failing claim tx"),
             _ = tokio::time::sleep(Duration::from_millis(50)) => {}
         }
         release2_tx.send(()).await.unwrap();
@@ -267,9 +272,9 @@ async fn contention_commit_rollback_and_mid_tick_pause() {
     assert_eq!(res_a.unwrap(), 1);
     assert_eq!(res_b.unwrap(), 0);
     assert!(res_a2.is_err());
-    assert_eq!(res_b2.unwrap(), 1);
+    assert_eq!(res_b2.unwrap(), 0);
     assert_eq!(paused_res.unwrap(), 1);
-    assert_eq!(fired, ["a:s1", "b:s2", "p1"]);
+    assert_eq!(fired, ["a:s1", "p1"]);
     assert_eq!(p2_next.as_deref(), Some("2026-01-01T00:01:00.000Z"));
 }
 
@@ -331,7 +336,7 @@ async fn failing_step_does_not_starve_later_due_steps() {
             .expect("poison row lock must be released before tick returns")
             .get::<_, Option<String>>(0)
             .as_deref(),
-        Some("2026-01-01T00:00:00.000Z")
+        Some("2026-01-02T12:05:00.000Z")
     );
     assert_eq!(healthy_next.as_deref(), Some("2026-01-02T12:05:00.000Z"));
     assert_eq!(fired, ["b_healthy"]);
@@ -431,4 +436,66 @@ async fn cadence_and_drain() {
         .len();
     drop_schema(&inspector, &schema).await;
     assert_eq!(fired_count, 2);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL with schema creation"]
+async fn unpause_and_lost_connection() {
+    let mut a = connect().await;
+    let admin = connect().await;
+    let schema = create_schema(&a).await;
+    let set = format!("set search_path={schema}");
+    admin.batch_execute(&set).await.unwrap();
+    a.batch_execute(
+        "insert into workflows values('p',true);
+         insert into workflow_steps values('sp','p','*/5 * * * *','2020-01-01T00:00:00.000Z',null);",
+    )
+    .await
+    .unwrap();
+
+    let now = OffsetDateTime::from_unix_timestamp(1767355400).unwrap();
+    // While paused, due step is skipped and keeps its old next_run_at.
+    assert_eq!(tick(&mut a, now, record).await.unwrap(), 0);
+    // Unpausing causes missed runs while paused to fire once and advance next_run_at.
+    admin
+        .execute("update workflows set paused=false where id='p'", &[])
+        .await
+        .unwrap();
+    assert_eq!(tick(&mut a, now, record).await.unwrap(), 1);
+    assert_eq!(tick(&mut a, now, record).await.unwrap(), 0);
+
+    // Lost database connection mid-step returns an error and commits neither claim nor fire.
+    let (mut doomed, conn) =
+        tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
+            .await
+            .unwrap();
+    let driver = tokio::spawn(conn);
+    doomed.batch_execute(&set).await.unwrap();
+    admin
+        .execute(
+            "update workflow_steps set next_run_at='2020-01-01T00:00:00.000Z' where id='sp'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let lost = tick(&mut doomed, now, async |tx, step| {
+        record(tx, step).await?;
+        driver.abort();
+        tx.batch_execute("select 1").await
+    })
+    .await;
+    assert!(lost.is_err());
+    let (fired_count, next_at): (i64, String) = {
+        let r = admin
+            .query_one(
+                "select (select count(*) from fired), (select next_run_at from workflow_steps where id='sp')",
+                &[],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    drop_schema(&admin, &schema).await;
+    assert_eq!(fired_count, 1);
+    assert_eq!(next_at, "2020-01-01T00:00:00.000Z");
 }

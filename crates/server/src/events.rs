@@ -1,9 +1,9 @@
 use crate::{
     Inbox,
-    changes::Error,
+    changes::{Error, alone},
     workflow_edit::{self, Effects, Trigger},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 
 // Check scope both when the change happens and before firing.
@@ -106,15 +106,15 @@ impl Inbox {
         let mut failed = false;
         for i in 0..64 {
             let mut db = self.db.write().await;
-            let mut tx = db.transaction().await?;
+            let tx = db.transaction().await?;
             let Some(row)=tx.query_opt("SELECT sequence FROM pending_workflow_events WHERE retry_at<=now() ORDER BY retry_at,sequence LIMIT 1 FOR UPDATE SKIP LOCKED",&[]).await? else{
  tx.rollback().await?;break
  };
             let sequence: i64 = row.try_get(0)?;
-            let attempt = tx.transaction().await?;
-            let effects = match deliver(&attempt, sequence).await {
+            // Refused deliveries are final (matching the old server); only unavailable
+            // ones (lock contention, transient DB errors, or a server stop before commit) retry.
+            let effects = match alone(&tx, deliver(&tx, sequence)).await? {
                 Ok(effects) => {
-                    attempt.commit().await?;
                     tx.execute(
                         "DELETE FROM pending_workflow_events WHERE sequence=$1",
                         &[&sequence],
@@ -122,8 +122,19 @@ impl Inbox {
                     .await?;
                     effects
                 }
-                Err(_) => {
-                    attempt.rollback().await?;
+                Err(Error::Problems(problems)) => {
+                    eprintln!(
+                        "WARN [workflow.events] event delivery refused: {}",
+                        json!(problems)
+                    );
+                    tx.execute(
+                        "DELETE FROM pending_workflow_events WHERE sequence=$1",
+                        &[&sequence],
+                    )
+                    .await?;
+                    None
+                }
+                Err(Error::Unavailable) => {
                     tx.execute("UPDATE pending_workflow_events SET retry_at=now()+interval '30 seconds' WHERE sequence=$1",&[&sequence]).await?;
                     failed = true;
                     None

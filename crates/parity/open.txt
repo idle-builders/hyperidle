@@ -147,35 +147,6 @@ edit_plugin/install the bundled librarian as finn	2	body.data[1].contributions[9
 edit_plugin/install the bundled librarian as finn	2	body.data[1].contributions[9].kind	"document"	"workflow"
 edit_plugin/install the bundled librarian as finn	2	body.data[1].contributions[9].manifestKey	"ki_rp_pr_d6dcc59c4eb597a1c63cc183"	"pr_d6dcc59c4eb597a1c63cc183"
 edit_plugin/install the bundled librarian as finn	2	body.data[1].contributions[9].slot	"prompt"	null
-edit_plugin/install the bundled librarian as finn	4	body.data[1].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].name	"A task finishes with a note on how it went"	"Document Decay Sweep"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"ki_rp_pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].event	"task.changed"	null
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].filter	{"state":"done"}	null
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].nextRunAt	null	"<cron Sunday 03:00>"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Run the decay sweep: call search_documents with status='act…#0ecb10b5
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].schedule	null	"0 3 * * 0"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"pa_871abdfbbd957896f094985c"
-edit_plugin/install the bundled librarian as finn	4	body.data[1].teamId	"demo-team-olsen-labs"	"demo-team-product"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].event	null	"task.changed"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].filter	null	{"state":"done"}
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-edit_plugin/install the bundled librarian as finn	4	body.data[2].steps[0].schedule	"0 16 * * 5"	null
-edit_plugin/install the bundled librarian as finn	4	body.data[3].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].name	"Document Decay Sweep"	"Every Friday at 16:00"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].documentId	"ki_rp_pr_26b036349c5fe8c4b2868165"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].nextRunAt	"<cron Sunday 03:00>"	"<load+6d 23:43:00.000>"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].prompt	"Run the decay sweep: call search_documents with status='act…#0ecb10b5	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].schedule	"0 3 * * 0"	"0 16 * * 5"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].steps[0].who.agentId	"pa_871abdfbbd957896f094985c"	"pa_d5f7626ffb7405b49c14547e"
-edit_plugin/install the bundled librarian as finn	4	body.data[3].teamId	"demo-team-product"	"demo-team-olsen-labs"
 edit_plugin/install the bundled librarian as maya	1	body.data.contributions[1].agentId	"pa_871abdfbbd957896f094985c"	null
 edit_plugin/install the bundled librarian as maya	1	body.data.contributions[1].entityId	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
 edit_plugin/install the bundled librarian as maya	1	body.data.contributions[1].key	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
@@ -325,35 +296,6 @@ edit_plugin/install the bundled librarian as maya	2	body.data[1].contributions[9
 edit_plugin/install the bundled librarian as maya	2	body.data[1].contributions[9].kind	"document"	"workflow"
 edit_plugin/install the bundled librarian as maya	2	body.data[1].contributions[9].manifestKey	"ki_rp_pr_d6dcc59c4eb597a1c63cc183"	"pr_d6dcc59c4eb597a1c63cc183"
 edit_plugin/install the bundled librarian as maya	2	body.data[1].contributions[9].slot	"prompt"	null
-edit_plugin/install the bundled librarian as maya	4	body.data[1].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].name	"A task finishes with a note on how it went"	"Document Decay Sweep"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"ki_rp_pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].event	"task.changed"	null
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].filter	{"state":"done"}	null
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].nextRunAt	null	"<cron Sunday 03:00>"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Run the decay sweep: call search_documents with status='act…#0ecb10b5
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].schedule	null	"0 3 * * 0"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"pa_871abdfbbd957896f094985c"
-edit_plugin/install the bundled librarian as maya	4	body.data[1].teamId	"demo-team-olsen-labs"	"demo-team-product"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].event	null	"task.changed"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].filter	null	{"state":"done"}
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-edit_plugin/install the bundled librarian as maya	4	body.data[2].steps[0].schedule	"0 16 * * 5"	null
-edit_plugin/install the bundled librarian as maya	4	body.data[3].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].name	"Document Decay Sweep"	"Every Friday at 16:00"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].documentId	"ki_rp_pr_26b036349c5fe8c4b2868165"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].nextRunAt	"<cron Sunday 03:00>"	"<load+6d 23:43:00.000>"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].prompt	"Run the decay sweep: call search_documents with status='act…#0ecb10b5	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].schedule	"0 3 * * 0"	"0 16 * * 5"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].steps[0].who.agentId	"pa_871abdfbbd957896f094985c"	"pa_d5f7626ffb7405b49c14547e"
-edit_plugin/install the bundled librarian as maya	4	body.data[3].teamId	"demo-team-product"	"demo-team-olsen-labs"
 edit_plugin/install the bundled librarian as builder	1	body.data.contributions[1].agentId	"pa_871abdfbbd957896f094985c"	null
 edit_plugin/install the bundled librarian as builder	1	body.data.contributions[1].entityId	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
 edit_plugin/install the bundled librarian as builder	1	body.data.contributions[1].key	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
@@ -503,35 +445,6 @@ edit_plugin/install the bundled librarian as builder	2	body.data[1].contribution
 edit_plugin/install the bundled librarian as builder	2	body.data[1].contributions[9].kind	"document"	"workflow"
 edit_plugin/install the bundled librarian as builder	2	body.data[1].contributions[9].manifestKey	"ki_rp_pr_d6dcc59c4eb597a1c63cc183"	"pr_d6dcc59c4eb597a1c63cc183"
 edit_plugin/install the bundled librarian as builder	2	body.data[1].contributions[9].slot	"prompt"	null
-edit_plugin/install the bundled librarian as builder	4	body.data[1].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].name	"A task finishes with a note on how it went"	"Document Decay Sweep"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"ki_rp_pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].event	"task.changed"	null
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].filter	{"state":"done"}	null
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].nextRunAt	null	"<cron Sunday 03:00>"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Run the decay sweep: call search_documents with status='act…#0ecb10b5
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].schedule	null	"0 3 * * 0"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"pa_871abdfbbd957896f094985c"
-edit_plugin/install the bundled librarian as builder	4	body.data[1].teamId	"demo-team-olsen-labs"	"demo-team-product"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].event	null	"task.changed"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].filter	null	{"state":"done"}
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-edit_plugin/install the bundled librarian as builder	4	body.data[2].steps[0].schedule	"0 16 * * 5"	null
-edit_plugin/install the bundled librarian as builder	4	body.data[3].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].name	"Document Decay Sweep"	"Every Friday at 16:00"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].documentId	"ki_rp_pr_26b036349c5fe8c4b2868165"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].nextRunAt	"<cron Sunday 03:00>"	"<load+6d 23:43:00.000>"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].prompt	"Run the decay sweep: call search_documents with status='act…#0ecb10b5	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].schedule	"0 3 * * 0"	"0 16 * * 5"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].steps[0].who.agentId	"pa_871abdfbbd957896f094985c"	"pa_d5f7626ffb7405b49c14547e"
-edit_plugin/install the bundled librarian as builder	4	body.data[3].teamId	"demo-team-product"	"demo-team-olsen-labs"
 edit_plugin/install the bundled skills	1	body.data.contributions[1].entityId	"ki_ac4003c18fbe45a3dd258642"	"ki_31e3423f17adb65a9a751a3c"
 edit_plugin/install the bundled skills	1	body.data.contributions[1].key	"ki_ac4003c18fbe45a3dd258642"	"ki_31e3423f17adb65a9a751a3c"
 edit_plugin/install the bundled skills	1	body.data.contributions[1].label	"designer"	"qa-engineer"
@@ -816,35 +729,6 @@ edit_plugin/install bundled twice	3	body.data[1].contributions[9].key	"ki_rp_pr_
 edit_plugin/install bundled twice	3	body.data[1].contributions[9].kind	"document"	"workflow"
 edit_plugin/install bundled twice	3	body.data[1].contributions[9].manifestKey	"ki_rp_pr_d6dcc59c4eb597a1c63cc183"	"pr_d6dcc59c4eb597a1c63cc183"
 edit_plugin/install bundled twice	3	body.data[1].contributions[9].slot	"prompt"	null
-edit_plugin/install bundled twice	5	body.data[1].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install bundled twice	5	body.data[1].name	"A task finishes with a note on how it went"	"Document Decay Sweep"
-edit_plugin/install bundled twice	5	body.data[1].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"ki_rp_pr_26b036349c5fe8c4b2868165"
-edit_plugin/install bundled twice	5	body.data[1].steps[0].event	"task.changed"	null
-edit_plugin/install bundled twice	5	body.data[1].steps[0].filter	{"state":"done"}	null
-edit_plugin/install bundled twice	5	body.data[1].steps[0].id	"pr_5a3ed54df15da893e884a746"	"pr_26b036349c5fe8c4b2868165"
-edit_plugin/install bundled twice	5	body.data[1].steps[0].nextRunAt	null	"<cron Sunday 03:00>"
-edit_plugin/install bundled twice	5	body.data[1].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Run the decay sweep: call search_documents with status='act…#0ecb10b5
-edit_plugin/install bundled twice	5	body.data[1].steps[0].schedule	null	"0 3 * * 0"
-edit_plugin/install bundled twice	5	body.data[1].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"pa_871abdfbbd957896f094985c"
-edit_plugin/install bundled twice	5	body.data[1].teamId	"demo-team-olsen-labs"	"demo-team-product"
-edit_plugin/install bundled twice	5	body.data[2].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install bundled twice	5	body.data[2].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-edit_plugin/install bundled twice	5	body.data[2].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-edit_plugin/install bundled twice	5	body.data[2].steps[0].event	null	"task.changed"
-edit_plugin/install bundled twice	5	body.data[2].steps[0].filter	null	{"state":"done"}
-edit_plugin/install bundled twice	5	body.data[2].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_plugin/install bundled twice	5	body.data[2].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-edit_plugin/install bundled twice	5	body.data[2].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-edit_plugin/install bundled twice	5	body.data[2].steps[0].schedule	"0 16 * * 5"	null
-edit_plugin/install bundled twice	5	body.data[3].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install bundled twice	5	body.data[3].name	"Document Decay Sweep"	"Every Friday at 16:00"
-edit_plugin/install bundled twice	5	body.data[3].steps[0].documentId	"ki_rp_pr_26b036349c5fe8c4b2868165"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install bundled twice	5	body.data[3].steps[0].id	"pr_26b036349c5fe8c4b2868165"	"pr_68f4fc8d2359b620c2696a76"
-edit_plugin/install bundled twice	5	body.data[3].steps[0].nextRunAt	"<cron Sunday 03:00>"	"<load+6d 23:43:00.000>"
-edit_plugin/install bundled twice	5	body.data[3].steps[0].prompt	"Run the decay sweep: call search_documents with status='act…#0ecb10b5	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-edit_plugin/install bundled twice	5	body.data[3].steps[0].schedule	"0 3 * * 0"	"0 16 * * 5"
-edit_plugin/install bundled twice	5	body.data[3].steps[0].who.agentId	"pa_871abdfbbd957896f094985c"	"pa_d5f7626ffb7405b49c14547e"
-edit_plugin/install bundled twice	5	body.data[3].teamId	"demo-team-product"	"demo-team-olsen-labs"
 edit_plugin/install bundled for two teams	1	body.data.contributions[1].agentId	"pa_871abdfbbd957896f094985c"	null
 edit_plugin/install bundled for two teams	1	body.data.contributions[1].entityId	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
 edit_plugin/install bundled for two teams	1	body.data.contributions[1].key	"pr_26b036349c5fe8c4b2868165"	"ki_4ff0416612a692b3d855bf19"
@@ -4624,27 +4508,27 @@ edit_plugin/bad entries are skipped	5	body.data[0].contributions[8].kind	"docume
 edit_plugin/bad entries are skipped	5	body.data[0].contributions[8].label	"On done"	"task.changed"
 edit_plugin/bad entries are skipped	5	body.data[0].contributions[8].manifestKey	"ki_rp_pr_6956754c0316599185284383"	"pr_c766e83191df7ac4f01e8f47"
 edit_plugin/bad entries are skipped	5	body.data[0].contributions[8].slot	"prompt"	null
-edit_plugin/bad entries are skipped	7	body.data[1].id	"pr_a7798ea915edd48723ac441c"	"pr_6956754c0316599185284383"
-edit_plugin/bad entries are skipped	7	body.data[1].name	"Weekly"	"On done"
-edit_plugin/bad entries are skipped	7	body.data[1].steps[0].documentId	null	"ki_rp_pr_6956754c0316599185284383"
+edit_plugin/bad entries are skipped	7	body.data[1].id	"pr_a7798ea915edd48723ac441c"	"pr_c766e83191df7ac4f01e8f47"
+edit_plugin/bad entries are skipped	7	body.data[1].name	"Weekly"	"G"
 edit_plugin/bad entries are skipped	7	body.data[1].steps[0].event	null	"task.changed"
-edit_plugin/bad entries are skipped	7	body.data[1].steps[0].filter	null	{"state":"done"}
-edit_plugin/bad entries are skipped	7	body.data[1].steps[0].id	"pr_a7798ea915edd48723ac441c"	"pr_6956754c0316599185284383"
+edit_plugin/bad entries are skipped	7	body.data[1].steps[0].id	"pr_a7798ea915edd48723ac441c"	"pr_c766e83191df7ac4f01e8f47"
 edit_plugin/bad entries are skipped	7	body.data[1].steps[0].nextRunAt	"<cron Friday 16:00>"	null
-edit_plugin/bad entries are skipped	7	body.data[1].steps[0].prompt	""	"Look."
 edit_plugin/bad entries are skipped	7	body.data[1].steps[0].schedule	"0 16 * * 5"	null
-edit_plugin/bad entries are skipped	7	body.data[2].id	"pr_c766e83191df7ac4f01e8f47"	"pr_a7798ea915edd48723ac441c"
-edit_plugin/bad entries are skipped	7	body.data[2].name	"G"	"Weekly"
-edit_plugin/bad entries are skipped	7	body.data[2].steps[0].event	"task.changed"	null
-edit_plugin/bad entries are skipped	7	body.data[2].steps[0].id	"pr_c766e83191df7ac4f01e8f47"	"pr_a7798ea915edd48723ac441c"
-edit_plugin/bad entries are skipped	7	body.data[2].steps[0].nextRunAt	null	"<cron Friday 16:00>"
-edit_plugin/bad entries are skipped	7	body.data[2].steps[0].schedule	null	"0 16 * * 5"
-edit_plugin/bad entries are skipped	7	body.data[3].id	"pr_6956754c0316599185284383"	"pr_c766e83191df7ac4f01e8f47"
-edit_plugin/bad entries are skipped	7	body.data[3].name	"On done"	"G"
+edit_plugin/bad entries are skipped	7	body.data[2].id	"pr_c766e83191df7ac4f01e8f47"	"pr_6956754c0316599185284383"
+edit_plugin/bad entries are skipped	7	body.data[2].name	"G"	"On done"
+edit_plugin/bad entries are skipped	7	body.data[2].steps[0].documentId	null	"ki_rp_pr_6956754c0316599185284383"
+edit_plugin/bad entries are skipped	7	body.data[2].steps[0].filter	null	{"state":"done"}
+edit_plugin/bad entries are skipped	7	body.data[2].steps[0].id	"pr_c766e83191df7ac4f01e8f47"	"pr_6956754c0316599185284383"
+edit_plugin/bad entries are skipped	7	body.data[2].steps[0].prompt	""	"Look."
+edit_plugin/bad entries are skipped	7	body.data[3].id	"pr_6956754c0316599185284383"	"pr_a7798ea915edd48723ac441c"
+edit_plugin/bad entries are skipped	7	body.data[3].name	"On done"	"Weekly"
 edit_plugin/bad entries are skipped	7	body.data[3].steps[0].documentId	"ki_rp_pr_6956754c0316599185284383"	null
+edit_plugin/bad entries are skipped	7	body.data[3].steps[0].event	"task.changed"	null
 edit_plugin/bad entries are skipped	7	body.data[3].steps[0].filter	{"state":"done"}	null
-edit_plugin/bad entries are skipped	7	body.data[3].steps[0].id	"pr_6956754c0316599185284383"	"pr_c766e83191df7ac4f01e8f47"
+edit_plugin/bad entries are skipped	7	body.data[3].steps[0].id	"pr_6956754c0316599185284383"	"pr_a7798ea915edd48723ac441c"
+edit_plugin/bad entries are skipped	7	body.data[3].steps[0].nextRunAt	null	"<cron Friday 16:00>"
 edit_plugin/bad entries are skipped	7	body.data[3].steps[0].prompt	"Look."	""
+edit_plugin/bad entries are skipped	7	body.data[3].steps[0].schedule	null	"0 16 * * 5"
 edit_plugin/workflow for an agent that is not there	4	body.data.contributions[0].agentId	"pa_bd60d735f33043e4b1f0b5d0"	null
 edit_plugin/workflow for an agent that is not there	4	body.data.contributions[0].entityId	"pr_6956754c0316599185284383"	"ki_ca01fd5ba189935955335926"
 edit_plugin/workflow for an agent that is not there	4	body.data.contributions[0].key	"pr_6956754c0316599185284383"	"ki_ca01fd5ba189935955335926"
@@ -5194,29 +5078,7 @@ edit_plugin/restore a document while off	2	body.data.contributions[7].label	"Pro
 edit_plugin/restore a document while off	2	body.data.contributions[7].manifestKey	"ki_0d9c4e2a916c190247ad4e94"	"pr_68f4fc8d2359b620c2696a76"
 edit_plugin/restore a document while off	2	body.data.contributions[7].slot	"skill"	null
 edit_plugin/install from a folder containing storage	1	body.problems[0].message	"No plugin.json found in folder: $ROOT"	"Source contains the plugin storage directory"
-edit_session/reports are counted once	6	body.data.task.tokensActualJson	"{\"opus\":111,\"haiku\":2}"	"{\"opus\": 111, \"haiku\": 2}"
-edit_session/tokens after the end	5	body.data.task.tokensActualJson	"{\"opus\":7}"	"{\"opus\": 7}"
-edit_session/tokens null word	4	body.data.task.tokensActualJson	"{\"haiku\":1}"	"{\"haiku\": 1}"
-edit_session/tokens empty	4	body.data.task.tokensActualJson	"{\"haiku\":1}"	"{\"haiku\": 1}"
-edit_session/tokens not json	4	body.data.task.tokensActualJson	"{\"haiku\":1}"	"{\"haiku\": 1}"
-edit_session/tokens a number	1	status	200	500
-edit_session/tokens a number	1	body.code	(missing)	"INTERNAL_ERROR"
-edit_session/tokens a number	1	body.data	{"agentId":"demo-agent-builder","attempt":1,"endedAt":null,"…#357e765e	(missing)
-edit_session/tokens a number	1	body.error	(missing)	"Internal server error"
-edit_session/tokens a number	1	body.ok	true	(missing)
-edit_session/tokens a number	2	body.data.startedAt	"<now>"	null
-edit_session/tokens a number	3	body.data[0].startedAt	"<now>"	null
-edit_session/tokens a number	4	body.data.task.tokensActualJson	"{\"haiku\":1}"	"{\"haiku\": 1}"
-edit_session/tokens odd values	1	status	200	500
-edit_session/tokens odd values	1	body.code	(missing)	"INTERNAL_ERROR"
-edit_session/tokens odd values	1	body.data	{"agentId":"demo-agent-builder","attempt":1,"endedAt":null,"…#357e765e	(missing)
-edit_session/tokens odd values	1	body.error	(missing)	"Internal server error"
-edit_session/tokens odd values	1	body.ok	true	(missing)
-edit_session/tokens odd values	2	body.data.startedAt	"<now>"	null
-edit_session/tokens odd values	3	body.data[0].startedAt	"<now>"	null
-edit_session/tokens odd values	4	body.data.task.tokensActualJson	"{\"opus\":\"0x\",\"haiku\":-1,\"other\":7}"	"{\"haiku\": 1}"
-edit_session/tokens on an existing total	2	body.data.task.tokensActualJson	"{\"opus\":10,\"sonnet\":10}"	"{\"opus\": 10, \"sonnet\": 10}"
-edit_session/session input refusals	8	body.details.issues[0].pattern	"/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abA…#acc87371	(missing)
+edit_session/tokens odd values	4	body.data.task.tokensActualJson	"{\"opus\":\"0x\",\"haiku\":-1,\"other\":7}"	"{\"opus\":\"x\",\"haiku\":-1,\"other\":7}"
 edit_user/plugin agent edited is marked	2	body.data[0].contributions[1].agentId	"pa_d5f7626ffb7405b49c14547e"	null
 edit_user/plugin agent edited is marked	2	body.data[0].contributions[1].detachedAt	null	"<load-6d 00:00:00.000>"
 edit_user/plugin agent edited is marked	2	body.data[0].contributions[1].detachedBy	null	"demo-founder"
@@ -5299,17 +5161,6 @@ edit_user/plugin agent edits that do not mark	2	body.data[0].contributions[7].ki
 edit_user/plugin agent edits that do not mark	2	body.data[0].contributions[7].label	"Propose a change to How we work"	"Every Friday at 16:00"
 edit_user/plugin agent edits that do not mark	2	body.data[0].contributions[7].manifestKey	"ki_0d9c4e2a916c190247ad4e94"	"pr_68f4fc8d2359b620c2696a76"
 edit_user/plugin agent edits that do not mark	2	body.data[0].contributions[7].slot	"skill"	null
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].id	"<id 1>"	"demo-wf-growth-weekly-themes"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].name	"Good"	"Support themes, weekly"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].documentId	null	"demo-doc-prompt-demo-wf-growth-weekly-themes"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].id	"<id 2>"	"demo-wf-growth-weekly-themes"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].nextRunAt	null	"<load+2d 14:43:00.000>"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].prompt	""	"Read last week's support tickets and say what people strugg…#211c623c
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].schedule	null	"0 7 * * 1"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].who.agentId	(missing)	"demo-agent-growth"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].who.program	"claude"	(missing)
-edit_workflow/earlier adds stay when a later one fails	2	body.data[0].steps[0].who.type	"program"	"agent"
-edit_workflow/earlier adds stay when a later one fails	2	body.data[1]	{"id":"demo-wf-growth-weekly-themes","name":"Support themes,…#600f07b7	(missing)
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[1].agentId	"pa_d5f7626ffb7405b49c14547e"	null
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[1].detachedAt	"<now>"	"<load-6d 00:00:00.000>"
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[1].entityId	"pr_5a3ed54df15da893e884a746"	"ki_0d9c4e2a916c190247ad4e94"
@@ -5350,35 +5201,6 @@ edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[7].k
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[7].label	"Propose a change to How we work"	"Every Friday at 16:00"
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[7].manifestKey	"ki_0d9c4e2a916c190247ad4e94"	"pr_68f4fc8d2359b620c2696a76"
 edit_workflow/plugin workflow edited is marked	2	body.data[0].contributions[7].slot	"skill"	null
-edit_workflow/rename keeps or moves order	2	body.data[0].id	"pr_5a3ed54df15da893e884a746"	"demo-wf-growth-weekly-themes"
-edit_workflow/rename keeps or moves order	2	body.data[0].name	"A task finishes with a note on how it went"	"Themes renamed"
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"demo-doc-prompt-demo-wf-growth-weekly-themes"
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].event	"task.changed"	null
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].filter	{"state":"done"}	null
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].id	"pr_5a3ed54df15da893e884a746"	"demo-wf-growth-weekly-themes"
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].nextRunAt	null	"<load+2d 14:43:00.000>"
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Read last week's support tickets and say what people strugg…#211c623c
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].schedule	null	"0 7 * * 1"
-edit_workflow/rename keeps or moves order	2	body.data[0].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"demo-agent-growth"
-edit_workflow/rename keeps or moves order	2	body.data[0].teamId	"demo-team-olsen-labs"	"demo-team-product"
-edit_workflow/rename keeps or moves order	2	body.data[1].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_workflow/rename keeps or moves order	2	body.data[1].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].event	null	"task.changed"
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].filter	null	{"state":"done"}
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-edit_workflow/rename keeps or moves order	2	body.data[1].steps[0].schedule	"0 16 * * 5"	null
-edit_workflow/rename keeps or moves order	2	body.data[2].id	"demo-wf-growth-weekly-themes"	"pr_68f4fc8d2359b620c2696a76"
-edit_workflow/rename keeps or moves order	2	body.data[2].name	"Themes renamed"	"Every Friday at 16:00"
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].documentId	"demo-doc-prompt-demo-wf-growth-weekly-themes"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].id	"demo-wf-growth-weekly-themes"	"pr_68f4fc8d2359b620c2696a76"
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].nextRunAt	"<load+2d 14:43:00.000>"	"<load+6d 23:43:00.000>"
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].prompt	"Read last week's support tickets and say what people strugg…#211c623c	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].schedule	"0 7 * * 1"	"0 16 * * 5"
-edit_workflow/rename keeps or moves order	2	body.data[2].steps[0].who.agentId	"demo-agent-growth"	"pa_d5f7626ffb7405b49c14547e"
-edit_workflow/rename keeps or moves order	2	body.data[2].teamId	"demo-team-product"	"demo-team-olsen-labs"
 search_plugins/plain finn	1	body.data[0].contributions[1].agentId	"pa_d5f7626ffb7405b49c14547e"	null
 search_plugins/plain finn	1	body.data[0].contributions[1].detachedAt	null	"<load-6d 00:00:00.000>"
 search_plugins/plain finn	1	body.data[0].contributions[1].detachedBy	null	"demo-founder"
@@ -5850,165 +5672,6 @@ search_plugins/bundled installed for one team	1	body.data.contributions[6].entit
 search_plugins/bundled installed for one team	1	body.data.contributions[6].key	"ki_31e3423f17adb65a9a751a3c"	"ki_b815316a98ee449e75b59e61"
 search_plugins/bundled installed for one team	1	body.data.contributions[6].label	"qa-engineer"	"ops"
 search_plugins/bundled installed for one team	1	body.data.contributions[6].manifestKey	"ki_31e3423f17adb65a9a751a3c"	"ki_b815316a98ee449e75b59e61"
-search_threads/ids	1	body.data[0].computedTitle	"Trial-end confusion, three tickets"	"Trials that convert without a call"
-search_threads/ids	1	body.data[0].createdAt	"<load-1d 08:05:00.000>"	"<load-14d 00:00:00.000>"
-search_threads/ids	1	body.data[0].hostId	"demo-team-support"	"demo-team-product"
-search_threads/ids	1	body.data[0].id	"demo-thread-trial-end"	"thr-demo-task-trials"
-search_threads/ids	1	body.data[0].initiatorId	"demo-human-maya"	"demo-agent-growth"
-search_threads/ids	1	body.data[0].lastActiveAt	"<load-0d 08:00:00.000>"	"<load-0d 01:45:00.000>"
-search_threads/ids	1	body.data[0].lastMessagePreview	"Trial-end explainer"	"Two parts need a person before the test can start: one answ…#c7fc7eaa
-search_threads/ids	1	body.data[0].lastSenderId	"demo-agent-builder"	"demo-agent-growth"
-search_threads/ids	1	body.data[0].members[0]	"demo-human-maya"	"demo-agent-growth"
-search_threads/ids	1	body.data[0].members[1]	"demo-founder"	(missing)
-search_threads/ids	1	body.data[0].members[2]	"demo-agent-builder"	(missing)
-search_threads/ids	1	body.data[0].need	"review"	null
-search_threads/ids	1	body.data[0].title	"Trial-end confusion, three tickets"	"Trials that convert without a call"
-search_threads/ids	1	body.data[2].computedTitle	"Trials that convert without a call"	"Trial-end confusion, three tickets"
-search_threads/ids	1	body.data[2].createdAt	"<load-14d 00:00:00.000>"	"<load-1d 08:05:00.000>"
-search_threads/ids	1	body.data[2].hostId	"demo-team-product"	"demo-team-support"
-search_threads/ids	1	body.data[2].id	"thr-demo-task-trials"	"demo-thread-trial-end"
-search_threads/ids	1	body.data[2].initiatorId	"demo-agent-growth"	"demo-human-maya"
-search_threads/ids	1	body.data[2].lastActiveAt	"<load-0d 01:45:00.000>"	"<load-0d 08:00:00.000>"
-search_threads/ids	1	body.data[2].lastMessagePreview	"Two parts need a person before the test can start: one answ…#c7fc7eaa	"Trial-end explainer"
-search_threads/ids	1	body.data[2].lastSenderId	"demo-agent-growth"	"demo-agent-builder"
-search_threads/ids	1	body.data[2].members[0]	"demo-agent-growth"	"demo-human-maya"
-search_threads/ids	1	body.data[2].members[1]	(missing)	"demo-founder"
-search_threads/ids	1	body.data[2].members[2]	(missing)	"demo-agent-builder"
-search_threads/ids	1	body.data[2].need	null	"review"
-search_threads/ids	1	body.data[2].title	"Trials that convert without a call"	"Trial-end confusion, three tickets"
-search_threads/ids shared finn	1	body.data[0].computedTitle	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared finn	1	body.data[0].createdAt	"<load-1d 08:05:00.000>"	"<load-1d 00:00:00.000>"
-search_threads/ids shared finn	1	body.data[0].id	"demo-thread-trial-end"	"thr-demo-task-refund-wording"
-search_threads/ids shared finn	1	body.data[0].initiatorId	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared finn	1	body.data[0].lastActiveAt	"<load-0d 08:00:00.000>"	"<load-0d 00:03:00.000>"
-search_threads/ids shared finn	1	body.data[0].lastMessagePreview	"Trial-end explainer"	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05
-search_threads/ids shared finn	1	body.data[0].lastSenderId	"demo-agent-builder"	"demo-human-maya"
-search_threads/ids shared finn	1	body.data[0].members[0]	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared finn	1	body.data[0].members[1]	"demo-founder"	"demo-human-maya"
-search_threads/ids shared finn	1	body.data[0].members[2]	"demo-agent-builder"	"demo-founder"
-search_threads/ids shared finn	1	body.data[0].mentionsYou	false	true
-search_threads/ids shared finn	1	body.data[0].need	"review"	null
-search_threads/ids shared finn	1	body.data[0].title	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared finn	1	body.data[1].computedTitle	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared finn	1	body.data[1].createdAt	"<load-0d 11:07:00.000>"	"<load-1d 08:05:00.000>"
-search_threads/ids shared finn	1	body.data[1].hostId	"demo-team-product"	"demo-team-support"
-search_threads/ids shared finn	1	body.data[1].id	"demo-thread-rollout-rule"	"demo-thread-trial-end"
-search_threads/ids shared finn	1	body.data[1].lastActiveAt	"<load-0d 11:00:00.000>"	"<load-0d 08:00:00.000>"
-search_threads/ids shared finn	1	body.data[1].lastMessagePreview	"Rollout rule, written down: will you own it?"	"Trial-end explainer"
-search_threads/ids shared finn	1	body.data[1].lastSenderId	"demo-human-maya"	"demo-agent-builder"
-search_threads/ids shared finn	1	body.data[1].members[2]	(missing)	"demo-agent-builder"
-search_threads/ids shared finn	1	body.data[1].need	"input"	"review"
-search_threads/ids shared finn	1	body.data[1].title	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared finn	1	body.data[2].computedTitle	"Refund wording"	"Rollout rule, written down"
-search_threads/ids shared finn	1	body.data[2].createdAt	"<load-1d 00:00:00.000>"	"<load-0d 11:07:00.000>"
-search_threads/ids shared finn	1	body.data[2].hostId	"demo-team-support"	"demo-team-product"
-search_threads/ids shared finn	1	body.data[2].id	"thr-demo-task-refund-wording"	"demo-thread-rollout-rule"
-search_threads/ids shared finn	1	body.data[2].initiatorId	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared finn	1	body.data[2].lastActiveAt	"<load-0d 00:03:00.000>"	"<load-0d 11:00:00.000>"
-search_threads/ids shared finn	1	body.data[2].lastMessagePreview	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05	"Rollout rule, written down: will you own it?"
-search_threads/ids shared finn	1	body.data[2].members[0]	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared finn	1	body.data[2].members[1]	"demo-human-maya"	"demo-founder"
-search_threads/ids shared finn	1	body.data[2].members[2]	"demo-founder"	(missing)
-search_threads/ids shared finn	1	body.data[2].mentionsYou	true	false
-search_threads/ids shared finn	1	body.data[2].need	null	"input"
-search_threads/ids shared finn	1	body.data[2].title	"Refund wording"	"Rollout rule, written down"
-search_threads/ids shared maya	1	body.data[0].computedTitle	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared maya	1	body.data[0].createdAt	"<load-1d 08:05:00.000>"	"<load-1d 00:00:00.000>"
-search_threads/ids shared maya	1	body.data[0].id	"demo-thread-trial-end"	"thr-demo-task-refund-wording"
-search_threads/ids shared maya	1	body.data[0].initiatorId	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared maya	1	body.data[0].lastActiveAt	"<load-0d 08:00:00.000>"	"<load-0d 00:03:00.000>"
-search_threads/ids shared maya	1	body.data[0].lastMessagePreview	"Trial-end explainer"	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05
-search_threads/ids shared maya	1	body.data[0].lastSenderId	"demo-agent-builder"	"demo-human-maya"
-search_threads/ids shared maya	1	body.data[0].members[0]	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared maya	1	body.data[0].members[1]	"demo-founder"	"demo-human-maya"
-search_threads/ids shared maya	1	body.data[0].members[2]	"demo-agent-builder"	"demo-founder"
-search_threads/ids shared maya	1	body.data[0].title	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared maya	1	body.data[1].computedTitle	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared maya	1	body.data[1].createdAt	"<load-0d 11:07:00.000>"	"<load-1d 08:05:00.000>"
-search_threads/ids shared maya	1	body.data[1].hostId	"demo-team-product"	"demo-team-support"
-search_threads/ids shared maya	1	body.data[1].id	"demo-thread-rollout-rule"	"demo-thread-trial-end"
-search_threads/ids shared maya	1	body.data[1].lastActiveAt	"<load-0d 11:00:00.000>"	"<load-0d 08:00:00.000>"
-search_threads/ids shared maya	1	body.data[1].lastMessagePreview	"Rollout rule, written down: will you own it?"	"Trial-end explainer"
-search_threads/ids shared maya	1	body.data[1].lastSenderId	"demo-human-maya"	"demo-agent-builder"
-search_threads/ids shared maya	1	body.data[1].members[2]	(missing)	"demo-agent-builder"
-search_threads/ids shared maya	1	body.data[1].need	null	"review"
-search_threads/ids shared maya	1	body.data[1].title	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared maya	1	body.data[2].computedTitle	"Refund wording"	"Rollout rule, written down"
-search_threads/ids shared maya	1	body.data[2].createdAt	"<load-1d 00:00:00.000>"	"<load-0d 11:07:00.000>"
-search_threads/ids shared maya	1	body.data[2].hostId	"demo-team-support"	"demo-team-product"
-search_threads/ids shared maya	1	body.data[2].id	"thr-demo-task-refund-wording"	"demo-thread-rollout-rule"
-search_threads/ids shared maya	1	body.data[2].initiatorId	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared maya	1	body.data[2].lastActiveAt	"<load-0d 00:03:00.000>"	"<load-0d 11:00:00.000>"
-search_threads/ids shared maya	1	body.data[2].lastMessagePreview	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05	"Rollout rule, written down: will you own it?"
-search_threads/ids shared maya	1	body.data[2].members[0]	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared maya	1	body.data[2].members[1]	"demo-human-maya"	"demo-founder"
-search_threads/ids shared maya	1	body.data[2].members[2]	"demo-founder"	(missing)
-search_threads/ids shared maya	1	body.data[2].need	"review"	null
-search_threads/ids shared maya	1	body.data[2].title	"Refund wording"	"Rollout rule, written down"
-search_threads/ids shared builder	1	body.data[0].computedTitle	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared builder	1	body.data[0].createdAt	"<load-1d 08:05:00.000>"	"<load-1d 00:00:00.000>"
-search_threads/ids shared builder	1	body.data[0].id	"demo-thread-trial-end"	"thr-demo-task-refund-wording"
-search_threads/ids shared builder	1	body.data[0].initiatorId	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared builder	1	body.data[0].lastActiveAt	"<load-0d 08:00:00.000>"	"<load-0d 00:03:00.000>"
-search_threads/ids shared builder	1	body.data[0].lastMessagePreview	"Trial-end explainer"	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05
-search_threads/ids shared builder	1	body.data[0].lastSenderId	"demo-agent-builder"	"demo-human-maya"
-search_threads/ids shared builder	1	body.data[0].members[0]	"demo-human-maya"	"demo-agent-designer"
-search_threads/ids shared builder	1	body.data[0].members[1]	"demo-founder"	"demo-human-maya"
-search_threads/ids shared builder	1	body.data[0].members[2]	"demo-agent-builder"	"demo-founder"
-search_threads/ids shared builder	1	body.data[0].title	"Trial-end confusion, three tickets"	"Refund wording"
-search_threads/ids shared builder	1	body.data[1].computedTitle	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared builder	1	body.data[1].createdAt	"<load-0d 11:07:00.000>"	"<load-1d 08:05:00.000>"
-search_threads/ids shared builder	1	body.data[1].hostId	"demo-team-product"	"demo-team-support"
-search_threads/ids shared builder	1	body.data[1].id	"demo-thread-rollout-rule"	"demo-thread-trial-end"
-search_threads/ids shared builder	1	body.data[1].lastActiveAt	"<load-0d 11:00:00.000>"	"<load-0d 08:00:00.000>"
-search_threads/ids shared builder	1	body.data[1].lastMessagePreview	"Rollout rule, written down: will you own it?"	"Trial-end explainer"
-search_threads/ids shared builder	1	body.data[1].lastSenderId	"demo-human-maya"	"demo-agent-builder"
-search_threads/ids shared builder	1	body.data[1].members[2]	(missing)	"demo-agent-builder"
-search_threads/ids shared builder	1	body.data[1].need	"input"	null
-search_threads/ids shared builder	1	body.data[1].title	"Rollout rule, written down"	"Trial-end confusion, three tickets"
-search_threads/ids shared builder	1	body.data[2].computedTitle	"Refund wording"	"Rollout rule, written down"
-search_threads/ids shared builder	1	body.data[2].createdAt	"<load-1d 00:00:00.000>"	"<load-0d 11:07:00.000>"
-search_threads/ids shared builder	1	body.data[2].hostId	"demo-team-support"	"demo-team-product"
-search_threads/ids shared builder	1	body.data[2].id	"thr-demo-task-refund-wording"	"demo-thread-rollout-rule"
-search_threads/ids shared builder	1	body.data[2].initiatorId	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared builder	1	body.data[2].lastActiveAt	"<load-0d 00:03:00.000>"	"<load-0d 11:00:00.000>"
-search_threads/ids shared builder	1	body.data[2].lastMessagePreview	"@Finn Olsen can you read the second paragraph before I appr…#e87bfd05	"Rollout rule, written down: will you own it?"
-search_threads/ids shared builder	1	body.data[2].members[0]	"demo-agent-designer"	"demo-human-maya"
-search_threads/ids shared builder	1	body.data[2].members[1]	"demo-human-maya"	"demo-founder"
-search_threads/ids shared builder	1	body.data[2].members[2]	"demo-founder"	(missing)
-search_threads/ids shared builder	1	body.data[2].need	null	"input"
-search_threads/ids shared builder	1	body.data[2].title	"Refund wording"	"Rollout rule, written down"
-search_workflows/paused workflow	2	body.data[0].id	"pr_5a3ed54df15da893e884a746"	"demo-wf-growth-weekly-themes"
-search_workflows/paused workflow	2	body.data[0].name	"A task finishes with a note on how it went"	"Support themes, weekly"
-search_workflows/paused workflow	2	body.data[0].paused	false	true
-search_workflows/paused workflow	2	body.data[0].steps[0].documentId	"ki_rp_pr_5a3ed54df15da893e884a746"	"demo-doc-prompt-demo-wf-growth-weekly-themes"
-search_workflows/paused workflow	2	body.data[0].steps[0].event	"task.changed"	null
-search_workflows/paused workflow	2	body.data[0].steps[0].filter	{"state":"done"}	null
-search_workflows/paused workflow	2	body.data[0].steps[0].id	"pr_5a3ed54df15da893e884a746"	"demo-wf-growth-weekly-themes"
-search_workflows/paused workflow	2	body.data[0].steps[0].nextRunAt	null	"<load+2d 14:43:00.000>"
-search_workflows/paused workflow	2	body.data[0].steps[0].prompt	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce	"Read last week's support tickets and say what people strugg…#211c623c
-search_workflows/paused workflow	2	body.data[0].steps[0].schedule	null	"0 7 * * 1"
-search_workflows/paused workflow	2	body.data[0].steps[0].who.agentId	"pa_d5f7626ffb7405b49c14547e"	"demo-agent-growth"
-search_workflows/paused workflow	2	body.data[0].teamId	"demo-team-olsen-labs"	"demo-team-product"
-search_workflows/paused workflow	2	body.data[1].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-search_workflows/paused workflow	2	body.data[1].name	"Every Friday at 16:00"	"A task finishes with a note on how it went"
-search_workflows/paused workflow	2	body.data[1].steps[0].documentId	"ki_rp_pr_68f4fc8d2359b620c2696a76"	"ki_rp_pr_5a3ed54df15da893e884a746"
-search_workflows/paused workflow	2	body.data[1].steps[0].event	null	"task.changed"
-search_workflows/paused workflow	2	body.data[1].steps[0].filter	null	{"state":"done"}
-search_workflows/paused workflow	2	body.data[1].steps[0].id	"pr_68f4fc8d2359b620c2696a76"	"pr_5a3ed54df15da893e884a746"
-search_workflows/paused workflow	2	body.data[1].steps[0].nextRunAt	"<load+6d 23:43:00.000>"	null
-search_workflows/paused workflow	2	body.data[1].steps[0].prompt	"Read what you wrote down this week. If two or more notes po…#74f47d6a	"If the task has no note on how it went, stop.\n\nRead the n…#ff6926ce
-search_workflows/paused workflow	2	body.data[1].steps[0].schedule	"0 16 * * 5"	null
-search_workflows/paused workflow	2	body.data[2].id	"demo-wf-growth-weekly-themes"	"pr_68f4fc8d2359b620c2696a76"
-search_workflows/paused workflow	2	body.data[2].name	"Support themes, weekly"	"Every Friday at 16:00"
-search_workflows/paused workflow	2	body.data[2].paused	true	false
-search_workflows/paused workflow	2	body.data[2].steps[0].documentId	"demo-doc-prompt-demo-wf-growth-weekly-themes"	"ki_rp_pr_68f4fc8d2359b620c2696a76"
-search_workflows/paused workflow	2	body.data[2].steps[0].id	"demo-wf-growth-weekly-themes"	"pr_68f4fc8d2359b620c2696a76"
-search_workflows/paused workflow	2	body.data[2].steps[0].nextRunAt	"<load+2d 14:43:00.000>"	"<load+6d 23:43:00.000>"
-search_workflows/paused workflow	2	body.data[2].steps[0].prompt	"Read last week's support tickets and say what people strugg…#211c623c	"Read what you wrote down this week. If two or more notes po…#74f47d6a
-search_workflows/paused workflow	2	body.data[2].steps[0].schedule	"0 7 * * 1"	"0 16 * * 5"
-search_workflows/paused workflow	2	body.data[2].steps[0].who.agentId	"demo-agent-growth"	"pa_d5f7626ffb7405b49c14547e"
-search_workflows/paused workflow	2	body.data[2].teamId	"demo-team-product"	"demo-team-olsen-labs"
 send_message/repeat mention	2	status	422	200
 send_message/repeat mention	2	body.data	(missing)	{"message":{"clientKey":"repeat-key-1","createdAt":"<now>","…#fb522b8c
 send_message/repeat mention	2	body.ok	false	true

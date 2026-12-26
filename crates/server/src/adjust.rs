@@ -34,21 +34,6 @@ pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
                             Field("id", Nonempty, true),
                             Field("resolved", Boolean, false),
                             Field("change", Enum(&["applied", "dismissed"]), false),
-                            Field(
-                                "proposal",
-                                Object(
-                                    &[
-                                        Field("state", Enum(&["applied", "dismissed"]), true),
-                                        Field("version", Positive, true),
-                                        Field("from", TextLimit(16384, false), true),
-                                        Field("to", TextLimit(16384, false), true),
-                                        Field("start", Integer { min: 0, max: None }, true),
-                                        Field("end", Integer { min: 0, max: None }, true),
-                                    ],
-                                    true,
-                                ),
-                                false,
-                            ),
                             Field("huddle", Enum(&["join", "leave"]), false),
                         ],
                         true,
@@ -92,107 +77,20 @@ pub fn problems(input: &Value) -> Vec<Value> {
     problems
 }
 
-fn proposal_changed() -> Error {
-    problem(
-        json!({"code":"stale","message":"The proposal or document changed. Reopen the proposal."}),
-    )
-}
-
-fn offset(body: &str, index: u64) -> Option<usize> {
-    let mut left = index;
-    for (byte, c) in body.char_indices() {
-        if left == 0 {
-            return Some(byte);
-        }
-        left = left.checked_sub(c.len_utf16() as u64)?;
-    }
-    (left == 0).then_some(body.len())
-}
-
-async fn apply(
-    tx: &Transaction<'_>,
-    actor: &str,
-    doc: &str,
-    decision: &Value,
-    now: &str,
-) -> Result<Saved, Error> {
-    let row = tx
-        .query_opt(
-            "SELECT body FROM documents WHERE id=$1 AND format='markdown' AND status='active'",
-            &[&doc],
-        )
-        .await?
-        .ok_or_else(proposal_changed)?;
-    let body: &str = row.try_get(0)?;
-    let at = |field: &str| {
-        decision[field]
-            .as_u64()
-            .and_then(|i| offset(body, i))
-            .ok_or_else(proposal_changed)
-    };
-    let range = at("start")?..at("end")?;
-    if body.get(range.clone()) != decision["from"].as_str() {
-        return Err(proposal_changed());
-    }
-    let mut next = body.to_owned();
-    next.replace_range(range, decision["to"].as_str().ok_or_else(proposal_changed)?);
-    let edit =
-        crate::document_input::edit(json!({"id":doc,"version":decision["version"],"body":next}))
-            .map_err(Error::Problems)?;
-    let saved = crate::document_edit::write(tx, actor, &edit, &Value::Null, now).await?;
-    if saved.view["document"]["body"] != next {
-        return Err(proposal_changed());
-    }
-    Ok(saved)
-}
-
 async fn message(
     tx: &Transaction<'_>,
     actor: &str,
     thread: &str,
     msg: &Value,
     now: &str,
-    document: Option<&str>,
-    events: &mut Vec<crate::changes::Event>,
 ) -> Result<Value, Error> {
     let id = msg["id"].as_str().unwrap();
-    let row=tx.query_opt("SELECT type,payload,deleted_at IS NOT NULL OR redacted_at IS NOT NULL,EXISTS(SELECT FROM users WHERE id=$3 AND kind='human') FROM messages WHERE id=$1 AND thread_id=$2 FOR UPDATE",&[&id,&thread,&actor]).await?
+    let row=tx.query_opt("SELECT type,payload,EXISTS(SELECT FROM users WHERE id=$3 AND kind='human') FROM messages WHERE id=$1 AND thread_id=$2 FOR UPDATE",&[&id,&thread,&actor]).await?
  .ok_or_else(||problem(json!({"code":"not_found","message":format!("Message {id} not found in this thread")})))?;
     let payload: Value = serde_json::from_str(row.try_get(1)?).unwrap_or(Value::Null);
-    let normalized;
-    let decision = msg.get("proposal");
-    let msg = if let Some(d) = decision {
-        let anchor = &payload["anchor"];
-        let spot = &anchor["spot"];
-        if row.try_get::<_, bool>(2)?
-            || payload["redacted"] == true
-            || msg.as_object().map(|o| o.len()) != Some(2)
-            || document.is_none()
-            || anchor["part"].as_str() != document
-            || !anchor["review"].is_null()
-            || spot["kind"] != "range"
-            || spot["start"] != d["start"]
-            || spot["end"] != d["end"]
-            || payload["change"]["from"] != d["from"]
-            || payload["change"]["to"] != d["to"]
-        {
-            return Err(proposal_changed());
-        }
-        normalized = json!({"id":id,"change":d["state"]});
-        &normalized
-    } else {
-        msg
-    };
     let (patch, after) =
-        crate::adjust_message::patch(row.try_get(0)?, &payload, msg, actor, row.try_get(3)?, now)
+        crate::adjust_message::patch(row.try_get(0)?, &payload, msg, actor, row.try_get(2)?, now)
             .map_err(problem)?;
-    if let Some(d) = decision.filter(|d| d["state"] == "applied") {
-        events.extend(
-            apply(tx, actor, document.ok_or_else(proposal_changed)?, d, now)
-                .await?
-                .events,
-        );
-    }
     tx.execute("UPDATE messages SET payload=coalesce($2,payload),resolved_at=CASE WHEN $3 THEN $4 ELSE resolved_at END WHERE id=$1",&[&id,&patch.get("payload").map(Value::to_string),&patch.get("resolvedAt").is_some(),&patch["resolvedAt"].as_str()]).await?;
     Ok(after)
 }
@@ -239,14 +137,6 @@ pub async fn write(
     if !issues.is_empty() {
         return Err(Error::Problems(issues));
     }
-    if input["message"]["proposal"]["state"] == "applied" {
-        // Same order as an ordinary edit: taking this after the document row can deadlock with one.
-        tx.query_one(
-            "SELECT pg_advisory_xact_lock(104730,hashtext(current_schema()))",
-            &[],
-        )
-        .await?;
-    }
     let mut events = vec![];
     let id = if let Some(id) = input["id"].as_str() {
         // Read under the thread lock so concurrent huddle leaves cannot overwrite each other.
@@ -278,20 +168,7 @@ pub async fn write(
         let mut before = json!({"id":id});
         let mut after = before.clone();
         if let Some(msg) = input.get("message") {
-            after["message"] = message(
-                tx,
-                actor,
-                id,
-                msg,
-                now,
-                if kind == "document" {
-                    row.try_get(1)?
-                } else {
-                    None
-                },
-                &mut events,
-            )
-            .await?
+            after["message"] = message(tx, actor, id, msg, now).await?
         }
         if input.get("members").is_some() {
             let next = unique(ids(input, "members").into_iter());

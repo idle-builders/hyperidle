@@ -494,6 +494,17 @@ fn order_ties(body: &mut Value, started: OffsetDateTime, made: &[String]) {
     }
 }
 
+/// Threads asked for by id come back in whatever order the old database held them:
+/// who asks looks them up by id.
+fn by_id(request: &Value, body: &mut Value) {
+    if request["action"] == "search_threads"
+        && request["input"]["ids"].is_array()
+        && let Some(list) = body["data"].as_array_mut()
+    {
+        list.sort_by_cached_key(|thread| thread["id"].to_string());
+    }
+}
+
 // ── recording the old server ─────────────────────────────────────────────
 
 struct OldServer {
@@ -1057,8 +1068,11 @@ fn the_rust_server_answers_as_the_old_one_did() {
             .filter(|steps| steps.iter().map(|s| &s["request"]).eq(&case.steps))
             .unwrap_or_else(|| panic!("record again: {}/{}", case.area, case.name));
         let label = format!("{}/{}", case.area, case.name);
-        for (step, (old, (status, body))) in old.iter().zip(got).enumerate() {
+        for (step, (old, (status, mut body))) in old.iter().zip(got).enumerate() {
             let status = json!(status);
+            let mut old = old.clone();
+            by_id(&case.steps[step], &mut old["body"]);
+            by_id(&case.steps[step], &mut body);
             differences(
                 &label,
                 step + 1,

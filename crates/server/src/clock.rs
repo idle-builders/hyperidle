@@ -15,35 +15,22 @@ async fn run_step<T, E: From<Error>>(
         .ok()
         .map(crate::timestamp);
     let tx = db.transaction().await?;
-    let step_result = async {
-        let claimed = tx
-            .execute(
-                "UPDATE workflow_steps s SET next_run_at=$4,updated_at=$5
-                 WHERE s.id=$1 AND s.next_run_at=$2 AND s.schedule=$3
-                 AND EXISTS (SELECT FROM workflows w WHERE w.id=s.workflow_id AND NOT w.paused)",
-                &[&id, &expected, &schedule, &next, &stamp],
-            )
-            .await?;
-        if claimed == 1 {
-            return fire(&tx, id).await.map(Some);
-        }
-        Ok(None)
+    let claimed = tx
+        .execute(
+            "UPDATE workflow_steps s SET next_run_at=$4,updated_at=$5
+             WHERE s.id=$1 AND s.next_run_at=$2 AND s.schedule=$3
+             AND EXISTS (SELECT FROM workflows w WHERE w.id=s.workflow_id AND NOT w.paused)",
+            &[&id, &expected, &schedule, &next, &stamp],
+        )
+        .await?;
+    if claimed != 1 {
+        tx.rollback().await?;
+        return Ok(None);
     }
-    .await;
-    match step_result {
-        Ok(Some(value)) => {
-            tx.commit().await?;
-            Ok(Some(value))
-        }
-        Ok(None) => {
-            tx.rollback().await?;
-            Ok(None)
-        }
-        Err(err) => {
-            let _ = tx.rollback().await;
-            Err(err)
-        }
-    }
+    // A step that fails to start has had its run: the next one is at the next time.
+    let fired = crate::changes::alone(&tx, fire(&tx, id)).await?;
+    tx.commit().await?;
+    fired.map(Some)
 }
 
 /// The callback writes a durable action in the claim transaction.

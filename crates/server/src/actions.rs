@@ -439,6 +439,8 @@ pub(super) async fn stop_session(
     Ok(Json(json!({"ok":true,"data":null})))
 }
 
+const UUID_PATTERN: &str = "/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/";
+
 fn report_uuid(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 36
@@ -473,7 +475,7 @@ fn report_input(input: Value) -> Result<Value, Failure> {
  None if name=="id"=>issues.push(json!({"code":"invalid_type","expected":"string","path":[name],"message":"Invalid input: expected string, received undefined"})),
  None=>{},
  Some(Value::Null) if !matches!(name,"id"|"reportId")=>{},
- Some(Value::String(s)) if name=="reportId" && !report_uuid(s)=>issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":[name],"message":"Invalid UUID"})),
+ Some(Value::String(s)) if name=="reportId" && !report_uuid(s)=>issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":[name],"message":"Invalid UUID","pattern":UUID_PATTERN})),
  Some(v) if !v.is_string()=>issues.push(invalid_type("string",json!([name]),v)),
  _=>{}
  }
@@ -495,17 +497,24 @@ fn report_input(input: Value) -> Result<Value, Failure> {
         }
     }
     if let Some(v) = map.get("attempt") {
-        match v.as_f64(){
- None=>issues.push(invalid_type("number",json!(["attempt"]),v)),
+        match v.as_f64() {
+            None => issues.push(invalid_type("number", json!(["attempt"]), v)),
             Some(n) if n.fract() != 0. => {
                 let mut issue = invalid_type("int", json!(["attempt"]), v);
                 issue["format"] = json!("safeint");
                 issues.push(issue);
             }
- Some(n) if n<1.=>issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["attempt"],"message":"Too small: expected number to be >=1"})),
- Some(n) if n>i32::MAX as f64=>issues.push(json!({"origin":"number","code":"too_big","maximum":i32::MAX,"inclusive":true,"path":["attempt"],"message":"Attempt exceeds database range"})),
- _=>{}
- }
+            Some(n) => {
+                if n < -9007199254740991. {
+                    issues.push(json!({"origin":"int","code":"too_small","minimum":-9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too small: expected int to be >=-9007199254740991"}));
+                }
+                if n < 1. {
+                    issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["attempt"],"message":"Too small: expected number to be >=1"}));
+                } else if n > 9007199254740991. {
+                    issues.push(json!({"origin":"int","code":"too_big","maximum":9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too big: expected int to be <=9007199254740991"}));
+                }
+            }
+        }
     }
     check_keys(
         map,
@@ -975,7 +984,7 @@ async fn save_user(
             });
         }
     };
-    if let Some(device) = device {
+    if let Some(device) = device.filter(|_| !saved.failed) {
         let id = input["id"]
             .as_str()
             .ok_or_else(|| crate::unexpected("save_user: missing validated user id"))?;
@@ -986,17 +995,26 @@ async fn save_user(
         .await
         .map_err(crate::internal)?;
     }
-    receipt.keep(&tx, &actor, &saved.data).await?;
+    if !saved.failed {
+        receipt.keep(&tx, &actor, &saved.data).await?;
+    }
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     for old in saved.revoked {
         ws.inbox.revoke(&old);
+    }
+    // Documents saved in later steps push before the user event (and still push if a subsequent step failed).
+    for event in saved.events {
+        event.publish(&ws.inbox);
     }
     for (person, id) in saved.notices {
         ws.inbox.inserted(person, id)
     }
     for topic in saved.topics {
         ws.inbox.changed(topic)
+    }
+    if saved.failed {
+        return Err(server_error());
     }
     Ok(Json(json!({"ok":true,"data":saved.data})))
 }
@@ -1354,26 +1372,23 @@ pub(super) async fn edit_workflow(
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(Json(json!({"ok":true,"data":data})));
     }
-    let saved =
-        match crate::workflow_edit::write(&tx, &actor, &input, time::OffsetDateTime::now_utc())
+    let failure = |error| match error {
+        crate::changes::Error::Problems(p) => refused(p),
+        crate::changes::Error::Unavailable => server_error(),
+    };
+    let (views, effects) =
+        crate::workflow_edit::write(&tx, &actor, &input, time::OffsetDateTime::now_utc())
             .await
-        {
-            Ok(saved) => saved,
-            Err(e) => {
-                tx.rollback().await.map_err(crate::internal)?;
-                return Err(match e {
-                    crate::changes::Error::Problems(p) => refused(p),
-                    crate::changes::Error::Unavailable => server_error(),
-                });
-            }
-        };
-    let (views, effects) = saved;
-    let views = Value::Array(views);
-    receipt.keep(&tx, &actor, &views).await?;
+            .map_err(failure)?;
+    let views = views.map(Value::Array);
+    if let Ok(views) = &views {
+        receipt.keep(&tx, &actor, views).await?;
+    }
+    // What was saved before a refused item stays, with its live updates.
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     effects.publish(&ws.inbox);
-    Ok(Json(json!({"ok":true,"data":views})))
+    Ok(Json(json!({"ok":true,"data":views.map_err(failure)?})))
 }
 
 pub(super) async fn search_plugins(

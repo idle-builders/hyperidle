@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{net::SocketAddr, time::Duration};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub async fn next_ws(ws: &mut Ws) -> Value {
     let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
         .await

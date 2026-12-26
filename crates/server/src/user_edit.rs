@@ -1,4 +1,4 @@
-use crate::{user_links, user_teams};
+use crate::{changes::alone, document_rows::VISIBLE, user_links, user_teams};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
@@ -8,6 +8,9 @@ pub struct Saved {
     pub data: Value,
     pub notices: Vec<(String, String)>,
     pub topics: Vec<String>,
+    pub events: Vec<crate::changes::Event>,
+    /// A step after the edit itself failed: what was saved before it stays.
+    pub failed: bool,
 }
 
 pub enum Error {
@@ -149,6 +152,7 @@ struct Edit<'a> {
     now: &'a str,
     notices: Vec<(String, String)>,
     topics: Vec<String>,
+    events: Vec<crate::changes::Event>,
 }
 
 impl Edit<'_> {
@@ -158,110 +162,156 @@ impl Edit<'_> {
         }
     }
 
-    async fn change(
-        &mut self,
-        object: &str,
+    /// Appends the `changes` row inside the user's transaction; its live updates,
+    /// follows and workflow events are emitted only if the later steps all succeed.
+    async fn insert_change(
+        &self,
         id: &str,
         before: Option<Value>,
         after: Value,
-    ) -> Result<(), Error> {
+    ) -> Result<Value, Error> {
         let kind = if before.is_none() {
             "created"
         } else {
             "changed"
         };
-        let event = crate::changes::record_at(
-            object, id, self.tx, self.actor, self.now, kind, before, after, None,
+        crate::changes::append(
+            "user", id, self.tx, self.actor, self.now, kind, before, after,
         )
         .await
-        .map_err(|err| match err {
-            crate::changes::Error::Unavailable => Error::Unavailable,
-            crate::changes::Error::Problems(_) => {
-                unavailable("user change recording refused unexpectedly")
-            }
-        })?;
+        .map_err(|_| Error::Unavailable)
+    }
+
+    async fn emit_change(&mut self, id: &str, data: Value) -> Result<(), Error> {
+        let event = crate::changes::notify(self.tx, data, None)
+            .await
+            .map_err(|_| Error::Unavailable)?;
         self.notices.extend(event.notices);
-        self.push_topic(format!("{object}:{id}"));
-        self.push_topic(format!("{object}s"));
+        self.push_topic(format!("user:{id}"));
+        self.push_topic("users".into());
         Ok(())
     }
 
-    async fn documents(
+    /// The identity document, the retired agent's documents and the new key,
+    /// each saved on its own. The first that fails ends the edit.
+    async fn later(
         &mut self,
         id: &str,
         kind: &str,
         name: &str,
         v: &Value,
         creating: bool,
-    ) -> Result<(), Error> {
-        if let Some(value) = v.get("identity") {
-            let title = if kind == "ai" {
-                format!("{name} — identity")
-            } else {
-                format!("About {name}")
-            };
-            let doc = format!("doc_af_{id}");
-            let body = strip_leading_title_heading(value.as_str().unwrap_or_default(), &title);
-            let row=self.tx.query_opt(
-                "INSERT INTO documents (id,title,body,format,status,slot,scope_kind,scope_id,parent_kind,parent_id,version,updated_by,created_at,updated_at,position)
-                SELECT $1,$2,$3,'markdown','active','agent_file','user',$4,'agent',$4,1,$5,$6,$6,
-                  (SELECT coalesce(max(position)+1,0) FROM documents WHERE parent_kind='agent' AND parent_id=$4)
-                WHERE NOT EXISTS (SELECT FROM documents WHERE parent_kind='agent' AND parent_id=$4 AND slot='agent_file') RETURNING position",
-                &[&doc,&title,&body,&id,&self.actor,&self.now]).await?;
-            if let Some(row) = row {
-                self.tx
-                    .execute(
-                        "UPDATE plugin_contributions SET detached_at=$2, detached_by=$3 WHERE kind='document' AND entity_id=$1",
-                        &[&doc, &self.now, &self.actor],
-                    )
-                    .await?;
-                self.change("document",&doc,None,json!({
-                    "id":doc,"title":title,"body":body,"format":"markdown","status":"active","slot":"agent_file",
-                    "scopeKind":"user","scopeId":id,"parentKind":"agent","parentId":id,"updatedBy":self.actor,
-                    "position":row.try_get::<_,i32>(0)?,"discipline":null,"icon":null
-                })).await?;
-            }
+    ) -> Result<Later, tokio_postgres::Error> {
+        let mut later = Later::default();
+        if let Some(body) = v.get("identity")
+            && alone(self.tx, self.identity(id, kind, name, body))
+                .await?
+                .is_err()
+        {
+            later.failed = true;
+            return Ok(later);
         }
         if !creating && kind == "ai" && v["status"] == "retired" {
-            let rows = self
-                .tx
-                .query(
-                    "SELECT id,status,updated_by FROM documents
-                     WHERE parent_kind='agent' AND parent_id=$1 AND status<>'archived'
-                       AND (scope_kind<>'user' OR slot<>'ordinary' OR scope_id=$2
-                            OR EXISTS(SELECT 1 FROM users u WHERE u.id=scope_id AND u.owner_user_id=$2))
-                     ORDER BY position,title
-                     FOR UPDATE",
-                    &[&id, &self.actor],
-                )
-                .await?;
-            if !rows.is_empty() {
-                let ids: Vec<&str> = rows
-                    .iter()
-                    .map(|row| row.try_get(0))
-                    .collect::<Result<_, _>>()?;
-                self.tx
-                    .execute(
-                        "UPDATE documents SET status='archived',version=version+1,updated_by=$2,updated_at=$3
-                         WHERE id=ANY($1)",
-                        &[&ids, &self.actor, &self.now],
-                    )
-                    .await?;
-                for row in rows {
-                    let doc: &str = row.try_get(0)?;
-                    let mut before = json!({"id":doc,"status":row.try_get::<_,&str>(1)?});
-                    let mut after = json!({"id":doc,"status":"archived"});
-                    let previous: &str = row.try_get(2)?;
-                    if previous != self.actor {
-                        before["updatedBy"] = previous.into();
-                        after["updatedBy"] = self.actor.into();
-                    }
-                    self.change("document", doc, Some(before), after).await?;
+            let sql = format!(
+                "SELECT d.id FROM documents d WHERE d.parent_kind='agent' AND d.parent_id=$2
+                 AND {VISIBLE} ORDER BY d.position,d.title LIMIT 200"
+            );
+            for row in self.tx.query(&sql, &[&self.actor, &id]).await? {
+                let edit = json!({"id":row.get::<_, &str>(0),"status":"archived"});
+                // One that may not be archived is left as it is.
+                if matches!(
+                    alone(self.tx, self.document(edit)).await?,
+                    Err(Error::Unavailable)
+                ) {
+                    later.failed = true;
+                    return Ok(later);
                 }
             }
         }
+        if !creating && v["key"] == "new" {
+            match alone(self.tx, rotate_key(self.tx, id, self.now)).await? {
+                Ok((key, revoked, topics)) => {
+                    later.key = Some(key);
+                    later.revoked = revoked;
+                    self.topics.extend(topics);
+                }
+                Err(_) => later.failed = true,
+            }
+        }
+        Ok(later)
+    }
+
+    /// Writes the identity document the first time only: a person's edit is theirs.
+    async fn identity(
+        &mut self,
+        id: &str,
+        kind: &str,
+        name: &str,
+        body: &Value,
+    ) -> Result<(), Error> {
+        if self
+            .tx
+            .query_opt(
+                "SELECT FROM documents WHERE parent_kind='agent' AND parent_id=$1 AND slot='agent_file'",
+                &[&id],
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let title = if kind == "ai" {
+            format!("{name} — identity")
+        } else {
+            format!("About {name}")
+        };
+        self.document(json!({
+            "id":format!("doc_af_{id}"),"title":title,"body":body.as_str().unwrap_or_default(),
+            "slot":"agent_file","status":"active","scopeKind":"user","scopeId":id,
+            "parent":{"kind":"agent","id":id}
+        }))
+        .await
+    }
+
+    async fn document(&mut self, input: Value) -> Result<(), Error> {
+        let saved =
+            crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, self.now, true)
+                .await
+                .map_err(|error| match error {
+                    crate::changes::Error::Unavailable => Error::Unavailable,
+                    crate::changes::Error::Problems(p) => Error::Problems(p),
+                })?;
+        self.events.extend(saved.events);
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct Later {
+    key: Option<String>,
+    revoked: Option<String>,
+    failed: bool,
+}
+
+/// The newest key wins: whoever held the old one is stopped.
+async fn rotate_key(
+    tx: &Transaction<'_>,
+    id: &str,
+    now: &str,
+) -> Result<(String, Option<String>, Vec<String>), Error> {
+    let (key, hash) = new_key()?;
+    let old: Option<String> = tx
+        .query_one(
+            "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash",
+            &[&id, &hash],
+        )
+        .await?
+        .get(0);
+    let mut topics = Vec::new();
+    if old.is_some() {
+        topics = crate::sessions::stop_agents(tx, &[id.to_owned()], now).await?;
+    }
+    Ok((key, old, topics))
 }
 
 fn split_line(s: &str) -> (&str, &str) {
@@ -412,11 +462,12 @@ pub async fn write(
         now,
         notices: vec![],
         topics: vec![],
+        events: vec![],
     };
     if creating {
         insert(tx, id, v, now).await?;
     }
-    let (teams, mut released) = user_teams::apply(tx, id, v, now, creating).await?;
+    let (teams, released) = user_teams::apply(tx, id, v, now, creating).await?;
     let mut before = json!({});
     let mut after = json!({});
     if !creating {
@@ -450,58 +501,55 @@ pub async fn write(
         }
     }
     user_links::apply(tx, id, v, now).await?;
-    let key = if !creating && v["key"] == "new" {
+    if !creating && v["key"] == "new" {
         after["keyRotated"] = true.into();
-        let (key, hash) = new_key()?;
-        let old: Option<String> = tx
-            .query_one(
-                "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash",
-                &[&id, &hash],
-            )
-            .await?
-            .get(0);
-        if let Some(old) = old {
-            released.push((id.to_owned(), old));
-        }
-        Some(key)
-    } else {
-        None
-    };
-    let (ids, revoked): (Vec<_>, Vec<_>) = released.into_iter().unzip();
+    }
+    let (ids, mut revoked): (Vec<_>, Vec<String>) = released.into_iter().unzip();
     if !ids.is_empty() {
         edit.topics
             .extend(crate::sessions::stop_agents(tx, &ids, now).await?);
     }
-    if creating {
+    let main_change = if creating {
         let created = json!({
             "kind": kind, "name": v["name"],
             "role": v["role"].as_str().unwrap_or(if kind=="human"{"member"}else{"agent"}),
             "status": v["status"].as_str().unwrap_or("active"),
             "teamIds": teams, "ownerUserId": v["ownerUserId"]
         });
-        edit.change("user", id, None, created).await?;
+        Some(edit.insert_change(id, None, created).await?)
     } else if after != json!({}) {
-        edit.change("user", id, Some(before), after).await?;
-    } else if v["inbox"]["seen"] == "all" || touches("inbox") {
-        edit.push_topic(format!("user:{id}"));
-    }
+        Some(edit.insert_change(id, Some(before), after).await?)
+    } else {
+        None
+    };
     let name = v["name"]
         .as_str()
         .or_else(|| old["name"].as_str())
         .ok_or_else(|| unavailable("edit_user: stored user missing name"))?;
-    edit.documents(id, kind, name, v, creating).await?;
+    let later = edit.later(id, kind, name, v, creating).await?;
+    revoked.extend(later.revoked);
     // Build the response before commit so a failed read can't hide a successful rotation.
-    let mut data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
-        .await?
-        .ok_or_else(|| unavailable("edit_user: saved user missing from profile"))?;
-    if let Some(key) = key {
-        data["key"] = key.into();
+    let mut data = Value::Null;
+    if !later.failed {
+        if let Some(change_data) = main_change {
+            edit.emit_change(id, change_data).await?;
+        } else if !creating && (v["inbox"]["seen"] == "all" || touches("inbox")) {
+            edit.push_topic(format!("user:{id}"));
+        }
+        data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
+            .await?
+            .ok_or_else(|| unavailable("edit_user: saved user missing from profile"))?;
+        if let Some(key) = later.key {
+            data["key"] = key.into();
+        }
     }
     Ok(Saved {
         revoked,
         data,
         notices: edit.notices,
         topics: edit.topics,
+        events: edit.events,
+        failed: later.failed,
     })
 }
 

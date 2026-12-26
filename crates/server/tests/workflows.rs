@@ -64,11 +64,11 @@ async fn workflow_search() {
            ('org',encode(sha256('org-wide'),'hex'));
          create temp table user_teams(user_id text,team_id text);
          insert into user_teams values ('ada','t1'),('ada','t2');
-         create temp table workflows(id text,team_id text,name text,paused boolean);
+         create temp table workflows(id text,team_id text,name text,paused boolean,updated_at text default '2025');
          insert into workflows values
-           ('w1','t1','Notes',false),
-           ('w2','t2','Empty',true),
-           ('w3','private','Hidden',false);
+           ('w1','t1','Notes',false,'2025-01-01'),
+           ('w2','t2','Empty',true,'2025-01-02'),
+           ('w3','private','Hidden',false,'2025-01-03');
          create temp table workflow_steps(id text,workflow_id text,position int,who text,event text,filter text,schedule text,next_run_at text);
          insert into workflow_steps values
            ('s2','w1',2,'{\"type\":\"person\",\"userId\":\"only-person\"}',null,'bad-json',null,null),

@@ -1,4 +1,4 @@
-use crate::changes::{Error, Saved, problem, record_change};
+use crate::changes::{Error, Saved, alone, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -51,7 +51,7 @@ pub async fn from_message(
         events: vec![],
         nudges: vec![],
     };
-    let Some((id, finished)) = alone(tx, Box::pin(graph.edit(input, true))).await? else {
+    let Some((id, finished)) = follows(tx, Box::pin(graph.edit(input, true))).await? else {
         return Ok(None);
     };
     events.append(&mut graph.events);
@@ -79,28 +79,22 @@ pub async fn finish_parents(
     Ok(())
 }
 
-/// Runs a step that follows from a change already made. The old server committed
-/// each such step by itself: one that fails is logged and takes nothing back.
-async fn alone<T>(
+/// Runs a step that follows from a change already made. One that fails is logged
+/// and takes nothing back.
+async fn follows<T>(
     tx: &Transaction<'_>,
     step: impl Future<Output = Result<T, Error>>,
 ) -> Result<Option<T>, Error> {
-    tx.batch_execute("SAVEPOINT alone").await?;
-    match step.await {
-        Ok(value) => {
-            tx.batch_execute("RELEASE SAVEPOINT alone").await?;
-            Ok(Some(value))
-        }
+    Ok(match alone(tx, step).await? {
+        Ok(value) => Some(value),
         Err(e) => {
-            tx.batch_execute("ROLLBACK TO SAVEPOINT alone; RELEASE SAVEPOINT alone")
-                .await?;
             // An unavailable database has logged its cause already.
             if let Error::Problems(problems) = e {
                 eprintln!("WARN [task.follow] refused: {}", json!(problems));
             }
-            Ok(None)
+            None
         }
-    }
+    })
 }
 
 impl Graph<'_> {
@@ -264,7 +258,7 @@ impl Graph<'_> {
             events: vec![],
             nudges: vec![],
         };
-        let done = alone(self.tx, Box::pin(next.edit(&input, false))).await?;
+        let done = follows(self.tx, Box::pin(next.edit(&input, false))).await?;
         if done.is_some() {
             self.events.append(&mut next.events);
             self.nudges.append(&mut next.nudges);

@@ -515,38 +515,7 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     let addr2 = l2.local_addr().unwrap();
     let srv2 = tokio::spawn(async move { axum::serve(l2, app2).await.unwrap() });
 
-    // 1. Deleted or redacted proposal cannot be applied via message.proposal.
-    for (id, col) in [("prop-del", "deleted_at"), ("prop-red", "redacted_at")] {
-        let payload = json!({"text":"secret","anchor":{"id":"p1","part":"doc1","label":"old","spot":{"kind":"range","start":0,"end":3}},"change":{"from":"old","to":"NEW"}});
-        db.read()
-            .await
-            .execute(
-                &format!("INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key,{col}) VALUES ($1,'me','doc-thr','2025','plain',$2,$1,'2025')"),
-                &[&id, &payload.to_string()],
-            )
-            .await
-            .unwrap();
-        let (st, res) = support::action(
-            addr1,
-            "adjust_thread",
-            Some("me"),
-            json!({"id":"doc-thr","message":{"id":id,"proposal":{"state":"applied","version":1,"from":"old","to":"NEW","start":0,"end":3}}}),
-        )
-        .await;
-        assert_eq!(st, 422, "{res}");
-        assert_eq!(res["problems"][0]["code"], "stale");
-    }
-    assert_eq!(
-        db.read()
-            .await
-            .query_one("SELECT body FROM documents WHERE id='doc1'", &[])
-            .await
-            .unwrap()
-            .get::<_, String>(0),
-        "old text"
-    );
-
-    // 2. Approving finishes task, frees non-failing dependents (middle fails), finishes parents, and asks "Confirm shipping?".
+    // Approving finishes task, frees non-failing dependents (middle fails), finishes parents, and asks "Confirm shipping?".
     //    First send an older card and a current card on leaf; approving the older card moves nothing.
     let (st, old_card) = support::action(
         addr1,

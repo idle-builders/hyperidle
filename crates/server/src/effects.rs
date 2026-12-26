@@ -47,32 +47,7 @@ pub async fn apply(tx: &Transaction<'_>, effect: Effect<'_>) -> Result<(), Error
 
     // Take task row locks before attempt row locks, including on ended reports.
     if let Some(tokens) = tokens.filter(|tokens| !tokens.is_empty() && *tokens != "null") {
-        tx.query_one(
-            "WITH incoming AS (
-                 SELECT COALESCE(jsonb_object_agg(key, NULLIF(value, 'null'::jsonb)::numeric),
-                                 '{}'::jsonb) AS tokens
-                 FROM jsonb_each($2::text::jsonb)
-             ), updated AS (
-                 UPDATE tasks
-                 SET tokens_actual_json = (
-                     SELECT existing.tokens || COALESCE((
-                         SELECT jsonb_object_agg(key,
-                             COALESCE(NULLIF(existing.tokens -> key, 'null'::jsonb)::numeric, 0)
-                             + COALESCE(NULLIF(value, 'null'::jsonb)::numeric, 0))
-                         FROM jsonb_each(incoming.tokens)
-                     ), '{}'::jsonb)
-                     FROM (SELECT COALESCE(
-                         NULLIF(NULLIF(tasks.tokens_actual_json, '')::jsonb, 'null'::jsonb),
-                         '{}'::jsonb) AS tokens) existing
-                 )::text,
-                     updated_at = $3
-                 FROM incoming
-                 WHERE id = $1
-             )
-             SELECT tokens FROM incoming",
-            &[&task, &tokens, &now],
-        )
-        .await?;
+        add_tokens(tx, task, tokens, now).await?;
     }
 
     if let Some((from, to)) = attempt {
@@ -84,6 +59,30 @@ pub async fn apply(tx: &Transaction<'_>, effect: Effect<'_>) -> Result<(), Error
         .await?;
     }
 
+    Ok(())
+}
+
+/// Adds a report's tokens to the task's total, name by name, in the order the
+/// names first came. What is no number is kept as it is; no JSON is an error.
+async fn add_tokens(
+    tx: &Transaction<'_>,
+    task: &str,
+    tokens: &str,
+    now: &str,
+) -> Result<(), Error> {
+    tx.execute(
+        "UPDATE tasks SET updated_at=$3,tokens_actual_json=(
+           SELECT '{'||coalesce(string_agg(to_json(model)||':'||total,',' ORDER BY place),'')||'}' FROM (
+             SELECT key model,min(place) place,
+               coalesce(trim_scale(sum(CASE json_typeof(value) WHEN 'number' THEN value::text::numeric WHEN 'null' THEN 0 END))::text,min(value::text)) total
+             FROM (VALUES (1,coalesce(nullif(tokens_actual_json,''),'{}')::json),(2,$2::text::json)) given(turn,map),
+               json_each(CASE json_typeof(map) WHEN 'object' THEN map ELSE '{}' END) WITH ORDINALITY one(key,value,at),
+               LATERAL (SELECT array[turn,at] place) p
+             GROUP BY key) sums)
+         WHERE id=$1",
+        &[&task, &tokens, &now],
+    )
+    .await?;
     Ok(())
 }
 
@@ -161,13 +160,22 @@ mod tests {
         let mut late = fx("late", "running", None, Some(r#"{"in":7}"#));
         late.current = "ended";
         run(&mut db, late).await.unwrap();
-        for bad in ["bad", "[]", "123", r#"{"in":"1"}"#, r#"{"in":true}"#] {
-            let r1 = run(&mut db, fx("late", "running", None, Some(bad))).await;
-            let r2 = run(&mut db, fx("none", "queued", None, Some(bad))).await;
-            assert!(r1.is_err() && r2.is_err());
+        for bad in ["bad", "{"] {
+            let r = run(&mut db, fx("late", "running", None, Some(bad))).await;
+            assert!(r.is_err(), "{bad}");
         }
-        let q = "SELECT t.state||':'||a.status||':'||(t.tokens_actual_json::jsonb->>'in') FROM tasks t, task_dispatch_attempts a WHERE t.id='late' AND a.task_id='late'";
-        assert_eq!(one(&db, q).await, "accepted:requested:7");
+        let q = "SELECT t.state||':'||a.status||':'||t.tokens_actual_json FROM tasks t, task_dispatch_attempts a WHERE t.id='late' AND a.task_id='late'";
+        assert_eq!(one(&db, q).await, r#"accepted:requested:{"in":7}"#);
+        // What is no number adds nothing, and names keep their order.
+        for odd in ["5", r#"["b"]"#, r#"{"z":2,"in":"1","a":true,"part":1.50}"#] {
+            run(&mut db, fx("late", "queued", None, Some(odd)))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            one(&db, q).await,
+            r#"accepted:requested:{"in":7,"z":2,"a":true,"part":1.5}"#
+        );
         let outs = ["", "completed", "stopped", "failed", "paused"];
         for (i, o) in outs.iter().enumerate() {
             let (id, out) = (format!("o{i}"), (!o.is_empty()).then_some(*o));
@@ -184,8 +192,11 @@ mod tests {
                 run(&mut db, fx(id, s, None, Some(t))).await.unwrap();
             }
         }
-        let q = "SELECT (jsonb_object_agg(id, tokens_actual_json::jsonb) = '{\"e1\":{\"in\":5,\"out\":3.5},\"e2\":{\"in\":5,\"out\":3.5},\"e3\":{\"in\":5,\"out\":3.5},\"e4\":{\"byTier\":{\"f\":1},\"in\":15,\"out\":3.5}}'::jsonb)::text FROM tasks WHERE id LIKE 'e%'";
-        assert_eq!(one(&db, q).await, "true");
+        let q =
+            "SELECT string_agg(tokens_actual_json, ' ' ORDER BY id) FROM tasks WHERE id LIKE 'e%'";
+        let same = r#"{"in":5,"out":3.5}"#;
+        let want = format!(r#"{same} {same} {same} {{"byTier":{{"f":1}},"in":15,"out":3.5}}"#);
+        assert_eq!(one(&db, q).await, want);
     }
 
     #[tokio::test]

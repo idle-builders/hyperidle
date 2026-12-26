@@ -1,6 +1,6 @@
 //! A parent whose parts are all done or stopped finishes by itself, all the way
 //! up, and the task at the top asks a person to confirm shipping.
-use super::{Graph, SYSTEM, alone};
+use super::{Graph, SYSTEM, follows};
 use crate::changes::Error;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -90,7 +90,7 @@ impl Graph<'_> {
             &Value::Null,
             &now,
         ));
-        if let Some(sent) = alone(self.tx, send).await? {
+        if let Some(sent) = follows(self.tx, send).await? {
             self.events.extend(sent.changes);
             self.nudges.extend(sent.nudges);
         }

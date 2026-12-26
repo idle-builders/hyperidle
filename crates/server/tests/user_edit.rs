@@ -20,6 +20,25 @@ async fn edit(addr: SocketAddr, key: &str, input: Value) -> (u16, Value) {
 fn atomic_user_edits() {
     support::migrated(exercise);
 }
+/// Every live update until the socket goes quiet: its topic, then its kind if it has one.
+async fn drain(ws: &mut Ws) -> Vec<String> {
+    let mut told = Vec::new();
+    while let Ok(Some(Ok(frame))) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+    {
+        let Message::Text(text) = frame else {
+            continue;
+        };
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        let topic = frame["topic"].as_str().unwrap().to_owned();
+        told.push(match frame["kind"].as_str() {
+            Some(kind) => format!("{topic} {kind}"),
+            None => topic,
+        });
+    }
+    told
+}
+
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
         .parse::<tokio_postgres::Config>()
@@ -88,16 +107,19 @@ async fn exercise(url: &str, schema: &str) {
     );
     expect_no_ws(&mut ws).await;
 
-    // Atomic rollback on identity insert failure: reverts user, team, changes, and emits zero WS updates.
-    let (st, v) = call(json!({"id":"me","name":"Wrong","teams":["New"],"identity":"FAIL"})).await;
+    // A failed identity insert leaves what was saved before it, and sends no user live update (matching old server).
+    let failing = json!({"id":"me","name":"Kept","teams":["Team","New"],"identity":"FAIL"});
+    let (st, v) = call(failing).await;
     assert_eq!(st, 500, "{v}");
+    expect_no_ws(&mut ws).await;
     let ok: bool = db
         .read()
         .await
         .query_one(
-            "SELECT name='Me'
-               AND NOT EXISTS(SELECT FROM teams WHERE name='New')
-               AND NOT EXISTS(SELECT FROM changes WHERE object_id='me')
+            "SELECT name='Kept'
+               AND EXISTS(SELECT FROM teams WHERE name='New')
+               AND EXISTS(SELECT FROM changes WHERE object_id='me')
+               AND NOT EXISTS(SELECT FROM documents WHERE parent_id='me')
              FROM users WHERE id='me'",
             &[],
         )
@@ -105,7 +127,9 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap()
         .get(0);
     assert!(ok);
-    expect_no_ws(&mut ws).await;
+    let back = json!({"id":"me","name":"Me","teams":["Team"]});
+    assert_eq!(call(back).await.0, 200);
+    let mut ws = ws_connect(addr, "secret", &["users", "user:me", "documents"]).await;
 
     // Create owned agent with identity whose leading ATX H1 matches title -> heading stripped atomically.
     let (st, v) = call(json!({
@@ -122,14 +146,11 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(v["data"]["documentIds"][0]["slot"], "agent_file");
     assert_eq!(v["data"]["documentIds"][0]["id"], doc_id);
     assert_eq!(v["data"]["inbox"], json!([]));
-    // Post-commit WS receives users + documents (never user:me).
+    // Post-commit WS receives documents then users (never user:me), matching old order.
+    assert_eq!(next_ws(&mut ws).await["kind"], "document.created");
     assert_eq!(
         next_ws(&mut ws).await,
         json!({"type":"update","topic":"users"})
-    );
-    assert_eq!(
-        next_ws(&mut ws).await,
-        json!({"type":"update","topic":"documents"})
     );
     let stored_body: String = db
         .read()
@@ -192,13 +213,10 @@ async fn exercise(url: &str, schema: &str) {
         ),
         ("active", 1, "Born retired")
     );
+    assert_eq!(next_ws(&mut ws).await["kind"], "document.created");
     assert_eq!(
         next_ws(&mut ws).await,
         json!({"type":"update","topic":"users"})
-    );
-    assert_eq!(
-        next_ws(&mut ws).await,
-        json!({"type":"update","topic":"documents"})
     );
 
     // Permissions: own_profile_only, cannot_retire, yourself_only, person_only, agents_only, not_assigned_to_you.
@@ -276,7 +294,7 @@ async fn exercise(url: &str, schema: &str) {
     );
     expect_no_ws(&mut ws).await;
 
-    // Rollback on key rotation failure: no change row, no WS nudge, no key leaked.
+    // A failed key rotation leaves the edit before it saved, and leaks no key.
     db.read()
         .await
         .batch_execute(&format!(
@@ -297,8 +315,9 @@ async fn exercise(url: &str, schema: &str) {
             .await
             .unwrap()
             .get::<_, i64>(0),
-        0
+        1
     );
+    // Failed later step does not emit user live update (old server skips eventBus.emit on throw).
     expect_no_ws(&mut ws).await;
     db.read()
         .await
@@ -332,7 +351,7 @@ async fn exercise(url: &str, schema: &str) {
         .read()
         .await
         .query_one(
-            "SELECT \"before\", \"after\" FROM changes WHERE object='user' AND object_id=$1 AND kind='changed'",
+            "SELECT \"before\", \"after\" FROM changes WHERE object='user' AND object_id=$1 AND kind='changed' LIMIT 1",
             &[&id],
         )
         .await
@@ -427,7 +446,7 @@ async fn exercise(url: &str, schema: &str) {
         next_ws(&mut ws).await,
         json!({"type":"update","topic":"users"})
     );
-    // First inject a failure on archiving documents -> whole retirement rolls back, zero WS frames!
+    // A failed archive leaves the retirement saved and the documents as they were, with no user live update.
     db.read()
         .await
         .batch_execute(
@@ -441,18 +460,18 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         500
     );
-    let still_active: bool = db
+    let half: bool = db
         .read()
         .await
         .query_one(
-            "SELECT u.status='active' AND d.status='active'
+            "SELECT u.status='retired' AND d.status='active'
              FROM users u JOIN documents d ON d.id=$2 WHERE u.id=$1",
             &[&id, &doc_id],
         )
         .await
         .unwrap()
         .get(0);
-    assert!(still_active);
+    assert!(half);
     expect_no_ws(&mut other_ws).await;
     db.read()
         .await
@@ -468,19 +487,13 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"users"})
+    // Each archived document is told of like any saved document, followed by users.
+    let told = drain(&mut other_ws).await;
+    assert_eq!(told.last().map(String::as_str), Some("users"), "{told:?}");
+    assert!(
+        told.contains(&format!("document:{doc_id} document.changed")),
+        "{told:?}"
     );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":format!("document:{doc_id}")})
-    );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"documents"})
-    );
-    expect_no_ws(&mut other_ws).await;
     let statuses: Vec<(String, String, i32, String)> = db
         .read()
         .await
@@ -529,15 +542,8 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"users"})
-    );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"documents"})
-    );
-    expect_no_ws(&mut other_ws).await;
+    let told = drain(&mut other_ws).await;
+    assert!(told.contains(&"users".to_owned()), "{told:?}");
     let tb_doc: (String, i32) = {
         let r = db
             .read()
@@ -611,14 +617,8 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"users"})
-    );
-    assert_eq!(
-        next_ws(&mut other_ws).await,
-        json!({"type":"update","topic":"documents"})
-    );
+    let told = drain(&mut other_ws).await;
+    assert!(told.contains(&"users".to_owned()), "{told:?}");
     let detached: Vec<(String, Option<String>)> = db
         .read()
         .await
@@ -660,5 +660,250 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap(),
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
+
+    // Partial failure mid-retire: identity succeeds (emits document.created), doc 1 archives (emits document.changed),
+    // doc 2 fails -> 500, no `users` live update, doc 1 stays archived, doc 2 stays active.
+    let (st, partial_bot) = call(json!({"kind":"ai","name":"HalfRetire","teams":["Team"]})).await;
+    assert_eq!(st, 200, "{partial_bot}");
+    let p_id = partial_bot["data"]["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let _ = drain(&mut other_ws).await;
+    db.read()
+        .await
+        .execute(
+            "INSERT INTO documents(id,title,body,format,status,slot,scope_kind,scope_id,parent_kind,parent_id,version,updated_by,created_at,updated_at,position) VALUES
+             ('p_doc_1','A','ok','markdown','active','ordinary','factory',NULL,'agent',$1,1,'me','2025','2025',1),
+             ('p_doc_2','B','STOP','markdown','active','ordinary','factory',NULL,'agent',$1,1,'me','2025','2025',2)",
+            &[&p_id],
+        )
+        .await
+        .unwrap();
+    db.read()
+        .await
+        .batch_execute("ALTER TABLE documents ADD CONSTRAINT stop_doc2 CHECK(body<>'STOP' OR status<>'archived')")
+        .await
+        .unwrap();
+    let (st, _) = call(json!({"id":p_id,"status":"retired","identity":"Hello"})).await;
+    assert_eq!(st, 500);
+    let told = drain(&mut other_ws).await;
+    assert!(
+        told.contains(&"documents document.created".to_owned()),
+        "{told:?}"
+    );
+    assert!(
+        told.contains(&"documents document.changed".to_owned()),
+        "{told:?}"
+    );
+    assert!(
+        !told.contains(&"users".to_owned()),
+        "no users nudge on partial failure: {told:?}"
+    );
+    let p_statuses: Vec<(String, String)> = db
+        .read()
+        .await
+        .query(
+            "SELECT id, status FROM documents WHERE id IN ('p_doc_1','p_doc_2') ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        p_statuses,
+        vec![
+            ("p_doc_1".into(), "archived".into()),
+            ("p_doc_2".into(), "active".into())
+        ]
+    );
+    db.read()
+        .await
+        .batch_execute("ALTER TABLE documents DROP CONSTRAINT stop_doc2")
+        .await
+        .unwrap();
+
+    // Retiring an agent with 0, 1, 201, and already-archived documents + two concurrent retires.
+    let (st, b0) = call(json!({"kind":"ai","name":"ZeroDocs","teams":["Team"]})).await;
+    assert_eq!(st, 200);
+    let b0_id = b0["data"]["user"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(call(json!({"id":b0_id,"status":"retired"})).await.0, 200);
+
+    let (st, b201) = call(json!({"kind":"ai","name":"ManyDocs","teams":["Team"]})).await;
+    assert_eq!(st, 200);
+    let b201_id = b201["data"]["user"]["id"].as_str().unwrap().to_owned();
+    // Seed 201 docs (0..201 in position order), with doc #0 already archived at version 2.
+    db.read()
+        .await
+        .execute(
+            "INSERT INTO documents(id,title,body,format,status,slot,scope_kind,scope_id,parent_kind,parent_id,version,updated_by,created_at,updated_at,position)
+             SELECT 'many_'||lpad(g::text,3,'0'), 'Doc '||lpad(g::text,3,'0'), 'B', 'markdown',
+                    CASE WHEN g=0 THEN 'archived' ELSE 'active' END,
+                    'ordinary', 'factory', NULL, 'agent', $1,
+                    CASE WHEN g=0 THEN 2 ELSE 1 END,
+                    'me', '2025', '2025', g
+             FROM generate_series(0, 200) g",
+            &[&b201_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        edit(
+            addr,
+            "other-secret",
+            json!({"id":b201_id,"status":"retired"})
+        )
+        .await
+        .0,
+        200
+    );
+    let summary = db
+        .read()
+        .await
+        .query_one(
+            "SELECT
+               (SELECT count(*) FROM documents WHERE parent_id=$1 AND status='archived'),
+               (SELECT status FROM documents WHERE id='many_200'),
+               (SELECT version FROM documents WHERE id='many_000'),
+               (SELECT count(*) FROM changes WHERE object='document' AND object_id LIKE 'many_%')",
+            &[&b201_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            summary.get::<_, i64>(0),
+            summary.get::<_, &str>(1),
+            summary.get::<_, i32>(2),
+            summary.get::<_, i64>(3)
+        ),
+        (200, "active", 3, 200)
+    );
+
+    // Two people retiring the same agent concurrently both succeed cleanly.
+    let (st, race_bot) =
+        call(json!({"kind":"ai","name":"RaceBot","teams":["Team"],"identity":"Bio"})).await;
+    assert_eq!(st, 200);
+    let race_id = race_bot["data"]["user"]["id"].as_str().unwrap().to_owned();
+    let (r1, r2) = tokio::join!(
+        edit(addr, "secret", json!({"id":race_id,"status":"retired"})),
+        edit(
+            addr,
+            "other-secret",
+            json!({"id":race_id,"status":"retired"})
+        ),
+    );
+    assert_eq!((r1.0, r2.0), (200, 200));
+    let race_doc_ver: i32 = db
+        .read()
+        .await
+        .query_one(
+            "SELECT version FROM documents WHERE id=$1",
+            &[&format!("doc_af_{race_id}")],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(race_doc_ver, 3);
+
+    // Lost DB connection inside a later step (retire/archive) returns 500, saves nothing, and sends no WS update.
+    let (st, drop_bot) =
+        call(json!({"kind":"ai","name":"DropBot","teams":["Team"],"identity":"Stay"})).await;
+    assert_eq!(st, 200);
+    let drop_id = drop_bot["data"]["user"]["id"].as_str().unwrap().to_owned();
+    let _ = drain(&mut other_ws).await;
+    // Create a second server whose DB connection is terminated by pg_terminate_backend while blocked on documents lock.
+    let (drop_db, drop_conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(drop_conn);
+    drop_db
+        .batch_execute("SET search_path=public")
+        .await
+        .unwrap();
+    let drop_pid: i32 = drop_db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let drop_app = hyperidle_server::router(
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(drop_db))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    let drop_server =
+        tokio::spawn(async move { axum::serve(drop_listener, drop_app).await.unwrap() });
+    let mut drop_ws = ws_connect(drop_addr, "secret", &["users", "documents"]).await;
+    let _ = drain(&mut drop_ws).await;
+    // Hold the document advisory lock (104730) on the main connection so archive blocks inside `later()`, then kill drop_db!
+    let (lock_db, lock_conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(lock_conn);
+    lock_db
+        .batch_execute("SET search_path=public; BEGIN; SELECT pg_advisory_xact_lock(104730, hashtext(current_schema()));")
+        .await
+        .unwrap();
+    let req = tokio::spawn(edit(
+        drop_addr,
+        "secret",
+        json!({"id":drop_id,"status":"retired"}),
+    ));
+    // Wait until drop_pid is waiting on the advisory lock, then terminate its backend.
+    for _ in 0..50 {
+        let waiting: bool = db
+            .read()
+            .await
+            .query_one(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')",
+                &[&drop_pid],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    db.read()
+        .await
+        .execute("SELECT pg_terminate_backend($1)", &[&drop_pid])
+        .await
+        .unwrap();
+    lock_db.batch_execute("ROLLBACK").await.unwrap();
+    let (drop_st, _) = req.await.unwrap();
+    assert_eq!(
+        drop_st, 500,
+        "lost DB inside retire archive must return 500, never 200"
+    );
+    assert!(drain(&mut drop_ws).await.is_empty());
+    let still_active: (String, String) = {
+        let r = db
+            .read()
+            .await
+            .query_one(
+                "SELECT u.status, d.status FROM users u JOIN documents d ON d.id=$2 WHERE u.id=$1",
+                &[&drop_id, &format!("doc_af_{drop_id}")],
+            )
+            .await
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    assert_eq!(still_active, ("active".into(), "active".into()));
+    drop_server.abort();
     server.abort();
 }

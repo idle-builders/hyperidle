@@ -17,6 +17,21 @@ pub fn unavailable(cause: impl std::fmt::Display) -> Error {
     crate::log_unexpected(cause);
     Error::Unavailable
 }
+/// Runs a step by itself, as the old server committed it: one that fails takes
+/// back nothing but its own writes. The outer error means nothing can be kept.
+pub async fn alone<T, E>(
+    tx: &Transaction<'_>,
+    step: impl Future<Output = Result<T, E>>,
+) -> Result<Result<T, E>, tokio_postgres::Error> {
+    tx.batch_execute("SAVEPOINT alone").await?;
+    let done = step.await;
+    tx.batch_execute(match done {
+        Ok(_) => "RELEASE SAVEPOINT alone",
+        Err(_) => "ROLLBACK TO SAVEPOINT alone; RELEASE SAVEPOINT alone",
+    })
+    .await?;
+    Ok(done)
+}
 pub struct Saved {
     pub view: Value,
     pub events: Vec<crate::changes::Event>,
@@ -36,7 +51,7 @@ pub async fn record_change(
         .to_owned();
     record_at(object, &id, tx, actor, now, kind, before, after, None).await
 }
-pub async fn record_at(
+pub async fn append(
     object: &str,
     id: &str,
     tx: &Transaction<'_>,
@@ -45,8 +60,7 @@ pub async fn record_at(
     kind: &str,
     before: Option<Value>,
     after: Value,
-    woke: Option<&str>,
-) -> Result<crate::changes::Event, Error> {
+) -> Result<Value, Error> {
     let change: String = tx
         .query_one(
             r#"INSERT INTO changes(id,object,object_id,kind,actor,"before","after",at)
@@ -63,16 +77,50 @@ pub async fn record_at(
         )
         .await?
         .try_get(0)?;
+    Ok(
+        json!({"id":change,"object":object,"objectId":id,"kind":kind,"actor":actor,"before":before,"after":after,"at":now}),
+    )
+}
+pub async fn notify(
+    tx: &Transaction<'_>,
+    mut data: Value,
+    woke: Option<&str>,
+) -> Result<Event, Error> {
+    let field = |k: &str| {
+        data[k]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| unavailable(format!("notify: missing {k}")))
+    };
+    let (change, object, id, kind) = (
+        field("id")?,
+        field("object")?,
+        field("objectId")?,
+        field("kind")?,
+    );
     crate::events::enqueue(tx, &change).await?;
-    let mut data = json!({"id":change,"object":object,"objectId":id,"kind":kind,"actor":actor,"before":before,"after":after,"at":now});
     let notices = crate::notices::stage(tx, &data, woke).await?;
     data["kind"] = json!(format!("{object}.{kind}"));
-    let topics = task_topics(tx, object, id, kind, &data["after"]).await?;
+    let topics = task_topics(tx, &object, &id, &kind, &data["after"]).await?;
     Ok(Event {
         data,
         notices,
         topics,
     })
+}
+pub async fn record_at(
+    object: &str,
+    id: &str,
+    tx: &Transaction<'_>,
+    actor: &str,
+    now: &str,
+    kind: &str,
+    before: Option<Value>,
+    after: Value,
+    woke: Option<&str>,
+) -> Result<crate::changes::Event, Error> {
+    let data = append(object, id, tx, actor, now, kind, before, after).await?;
+    notify(tx, data, woke).await
 }
 async fn task_topics(
     tx: &Transaction<'_>,

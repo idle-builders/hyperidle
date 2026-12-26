@@ -253,6 +253,26 @@ async fn apply_once() {
             json!({"type":"update","topic":topic})
         );
     }
+    // Two concurrent different reports of the same session add up tokens cleanly.
+    let c1 = json!({"id":"s-conc","taskId":"t2","state":"queued","reportId":"70000000-0000-4000-8000-000000000011","tokensJson":"{\"fast\":10,\"in\":5}"});
+    let c2 = json!({"id":"s-conc","taskId":"t2","state":"running","reportId":"70000000-0000-4000-8000-000000000012","tokensJson":"{\"fast\":25,\"out\":7}"});
+    let (r1, r2) = tokio::join!(call("bot", &c1), call("bot", &c2));
+    assert_eq!((r1.0, r2.0), (200, 200));
+    let conc_tok: Value = serde_json::from_str(
+        db.read()
+            .await
+            .query_one("SELECT tokens_actual_json FROM tasks WHERE id='t2'", &[])
+            .await
+            .unwrap()
+            .get::<_, &str>(0),
+    )
+    .unwrap();
+    assert_eq!(conc_tok, json!({"fast":35,"in":5,"out":7}));
+    // Drain the 2 batches of nudges on t2 (sessions:running + task:t2 each).
+    for _ in 0..4 {
+        let _ = next_ws(&mut ws).await;
+    }
+
     // Sentinel on t2 proves no stray frames (including user:bot) were queued from prior no-ops.
     assert_eq!(call("bot", &json!({"id":"s2","taskId":"t2","state":"queued","outcome":null,"reportId":"00000000-0000-0000-0000-000000000000"})).await.0, 200);
     for topic in ["sessions:running", "task:t2"] {
@@ -317,7 +337,7 @@ async fn apply_once() {
         ),
         (json!({"id":"s","state":"queued","attempt":0}), "too_small"),
         (
-            json!({"id":"s","state":"queued","attempt":2147483648_i64}),
+            json!({"id":"s","state":"queued","attempt":9007199254740992_i64}),
             "too_big",
         ),
         (
@@ -341,6 +361,9 @@ async fn apply_once() {
             "{bad} -> {err}"
         );
     }
+    // Too large for the column but a safe integer: the database refuses it.
+    let large = json!({"id":"s","state":"queued","attempt":2147483648_i64});
+    assert_eq!(call("bot", &large).await.0, 500);
     let (st, frac) = call("bot", &json!({"id":"s","state":"queued","attempt":1.5})).await;
     assert_eq!(
         (
@@ -349,6 +372,37 @@ async fn apply_once() {
             frac["details"]["issues"][0]["format"].as_str()
         ),
         (400, Some("invalid_type"), Some("safeint"))
+    );
+    // Negative fractional attempt yields only safeint invalid_type; huge negative integer yields both safeint and min(1).
+    let (st, neg_frac) = call("bot", &json!({"id":"s","state":"queued","attempt":-1.5})).await;
+    assert_eq!(
+        (st, neg_frac["details"]["issues"].as_array().unwrap().len()),
+        (400, 1)
+    );
+    assert_eq!(neg_frac["details"]["issues"][0]["format"], "safeint");
+    let (st, huge_neg) = call(
+        "bot",
+        &json!({"id":"s","state":"queued","attempt":-9007199254740992_i64}),
+    )
+    .await;
+    assert_eq!(st, 400);
+    let issues = huge_neg["details"]["issues"].as_array().unwrap();
+    assert_eq!(issues.len(), 2, "{huge_neg}");
+    assert_eq!(
+        (
+            issues[0]["origin"].as_str(),
+            issues[0]["code"].as_str(),
+            issues[0]["minimum"].as_i64()
+        ),
+        (Some("int"), Some("too_small"), Some(-9007199254740991))
+    );
+    assert_eq!(
+        (
+            issues[1]["origin"].as_str(),
+            issues[1]["code"].as_str(),
+            issues[1]["minimum"].as_i64()
+        ),
+        (Some("number"), Some("too_small"), Some(1))
     );
     server.abort();
 }

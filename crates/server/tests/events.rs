@@ -465,6 +465,143 @@ async fn exercise(url: &str, schema: &str) {
         "step's own agent does not trigger itself"
     );
 
+    // Refused delivery (Error::Problems, e.g. bad_step or missing/non-agent owner) is FINAL:
+    // deleted from pending_workflow_events and never retried, even if the step is fixed later.
+    db.read()
+        .await
+        .batch_execute(
+            "INSERT INTO workflows(id,team_id,name,paused,created_at,updated_at)
+               VALUES ('wf-refused','t','Refused flow',false,'2020','2020');
+             INSERT INTO workflow_steps(id,workflow_id,position,who,event,created_at,updated_at)
+               VALUES ('step-refused','wf-refused',0,'{\"type\":\"agent\"}','document.created','2020','2020');",
+        )
+        .await
+        .unwrap();
+    act(
+        "edit_document",
+        json!({"title":"Refused trigger","scopeKind":"team","scopeId":"t"}),
+    )
+    .await;
+    assert_eq!(
+        count("SELECT count(*) FROM pending_workflow_events WHERE step_id='step-refused'").await,
+        1
+    );
+    // Refused step is dropped cleanly (Ok, not DeliveryFailed), leaving 0 pending rows and 0 tasks.
+    let _ = inbox.process_events().await.unwrap();
+    assert_eq!(
+        count("SELECT count(*) FROM pending_workflow_events WHERE step_id='step-refused'").await,
+        0,
+        "refused event delivery must be final and never retried"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE workflow_step_id='step-refused'").await,
+        0
+    );
+    // Fixing the step later must never resurrect the refused delivery.
+    db.read()
+        .await
+        .batch_execute(
+            "UPDATE workflow_steps SET who='{\"type\":\"agent\",\"agentId\":\"agent\"}' WHERE id='step-refused'",
+        )
+        .await
+        .unwrap();
+    assert_eq!(inbox.process_events().await.unwrap(), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE workflow_step_id='step-refused'").await,
+        0
+    );
+    db.read()
+        .await
+        .batch_execute("UPDATE workflows SET paused=true WHERE id='wf-refused'")
+        .await
+        .unwrap();
+
+    // Lost database connection mid-delivery leaves the row pending and nothing half-written,
+    // so a restarted server delivers it once.
+    let before_tidy = count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await;
+    let (drop_db, drop_conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(drop_conn);
+    drop_db
+        .batch_execute("SET search_path=public")
+        .await
+        .unwrap();
+    let drop_pid: i32 = drop_db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let drop_inbox =
+        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(drop_db)));
+    let (mut lock_db, lock_conn) = url
+        .parse::<tokio_postgres::Config>()
+        .unwrap()
+        .dbname(schema)
+        .connect(tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(lock_conn);
+    lock_db
+        .batch_execute("SET search_path=public")
+        .await
+        .unwrap();
+    act(
+        "edit_document",
+        json!({"title":"Survives stop","scopeKind":"team","scopeId":"t"}),
+    )
+    .await;
+    assert_eq!(
+        count("SELECT count(*) FROM pending_workflow_events WHERE step_id='tidy'").await,
+        1
+    );
+    let threads_before_drop = count("SELECT count(*) FROM threads").await;
+    // Hold an exclusive lock on `tasks` so deliver() enters its transaction, acquires the
+    // pending row + workflow lock, creates the task's thread, and blocks on INSERT INTO tasks;
+    // then terminate drop_db's backend mid-delivery.
+    let lock_tx = lock_db.transaction().await.unwrap();
+    lock_tx
+        .execute("LOCK TABLE tasks IN EXCLUSIVE MODE", &[])
+        .await
+        .unwrap();
+    let drop_run = tokio::spawn(async move { drop_inbox.process_events().await });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    db.read()
+        .await
+        .execute("SELECT pg_terminate_backend($1)", &[&drop_pid])
+        .await
+        .unwrap();
+    lock_tx.rollback().await.unwrap();
+    assert!(
+        drop_run.await.unwrap().is_err(),
+        "killed backend mid-delivery must return Err"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM pending_workflow_events WHERE step_id='tidy'").await,
+        1,
+        "lost DB must keep event pending for restart"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await,
+        before_tidy,
+        "lost DB must leave zero half-written tasks"
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM threads").await,
+        threads_before_drop,
+        "lost DB must leave zero half-written threads"
+    );
+    assert_eq!(inbox.process_events().await.unwrap(), 1);
+    assert_eq!(inbox.process_events().await.unwrap(), 0);
+    assert_eq!(
+        count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await,
+        before_tidy + 1
+    );
+
     // Wake via run_events_until: HTTP write wakes the background consumer promptly without 30s sleep.
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let runner_inbox = inbox.clone();
@@ -476,7 +613,9 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     let woke = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            if count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await == 1 {
+            if count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await
+                == before_tidy + 2
+            {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;

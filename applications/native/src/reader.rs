@@ -2904,7 +2904,7 @@ fn proposal_actions_require_current_full_read() {
     let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
         panic!()
     };
-    send.send(Ok(Output::Detail("Proposed change".into(),crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap())))).unwrap();
+    send.send(Ok(Output::Detail("Proposed change".into(),crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap())))).unwrap();
     rt.update(|s, tx| {
         s.poll_reader(tx);
     });
@@ -2913,22 +2913,26 @@ fn proposal_actions_require_current_full_read() {
     assert!(rt.find("dismiss-change").is_some());
 }
 
+/// Serves one reply per request and returns each request's action and input.
 #[cfg(test)]
-fn answer_decision(reply: &'static str) -> (u16, std::thread::JoinHandle<String>) {
-    use std::io::{Read, Write};
+fn answer_decision(
+    replies: Vec<(&'static str, &'static str)>,
+) -> (u16, std::thread::JoinHandle<Vec<(String, String)>>) {
+    use crate::knowledge::tests::{read_http_request, write_http};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let served = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let (mut bytes, mut part) = (Vec::new(), [0; 4096]);
-        while !bytes.ends_with(b"}}}") {
-            let n = stream.read(&mut part).unwrap();
-            assert_ne!(n, 0);
-            bytes.extend_from_slice(&part[..n]);
-        }
-        write!(stream, "HTTP/1.1 {reply}").unwrap();
-        let request = String::from_utf8(bytes).unwrap();
-        request.split_once("\r\n\r\n").unwrap().1.into()
+        replies
+            .into_iter()
+            .map(|(status, body)| {
+                let mut stream = listener.accept().unwrap().0;
+                let request = read_http_request(&mut stream);
+                write_http(&mut stream, status, body);
+                let (head, input) = request.split_once("\r\n\r\n").unwrap();
+                let action = head.split([' ', '/']).nth(4).unwrap();
+                (action.into(), input.into())
+            })
+            .collect()
     });
     (port, served)
 }
@@ -2936,22 +2940,43 @@ fn answer_decision(reply: &'static str) -> (u16, std::thread::JoinHandle<String>
 #[test]
 fn proposal_click_decides_once_and_late_sessions_see_nothing() {
     use rune_http::{Client, ClientConfig, ProxyConfig};
-    const DONE: &str = "200 OK\r\nContent-Length: 57\r\n\r\n{\"ok\":true,\"data\":{\"thread\":{\"id\":\"t\",\"deletedAt\":null}}}";
-    const REFUSED: &str = "422 Refused\r\nContent-Length: 58\r\n\r\n{\"ok\":false,\"problems\":[{\"code\":\"stale\",\"message\":\"old\"}]}";
+    const DOC: &str = r#"{"ok":true,"data":{"document":{"id":"d","title":"Doc","body":"😀 old","format":"markdown","version":7,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
+    const DONE: &str = r#"{"ok":true,"data":{"thread":{"id":"t","deletedAt":null}}}"#;
+    const REFUSED: &str = r#"{"ok":false,"problems":[{"code":"stale","message":"old"}]}"#;
     let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
     let click = |rt: &mut rune::Runtime<State>, key: &str| {
         let (x, y) = rt.find(key).unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
     };
-    for (key, state, reply, notice) in [
-        ("apply-change", "applied", DONE, "Change applied."),
-        ("dismiss-change", "dismissed", DONE, "Change dismissed."),
+    const OPEN: (&str, &str) = ("open_document", r#"{"id":"d"}"#);
+    const EDIT: (&str, &str) = ("edit_document", r#"{"id":"d","version":7,"body":"😀 new"}"#);
+    const APPLIED: (&str, &str) = (
+        "adjust_thread",
+        r#"{"id":"t","message":{"id":"m1","change":"applied"}}"#,
+    );
+    const DISMISSED: (&str, &str) = (
+        "adjust_thread",
+        r#"{"id":"t","message":{"id":"m1","change":"dismissed"}}"#,
+    );
+    for (key, asked, replies, notice) in [
         (
             "apply-change",
-            "applied",
-            REFUSED,
-            "Change unconfirmed. Reopen the proposal to check.",
+            vec![OPEN, EDIT, APPLIED],
+            vec![("200 OK", DOC), ("200 OK", DONE), ("200 OK", DONE)],
+            "Change applied.",
+        ),
+        (
+            "dismiss-change",
+            vec![DISMISSED],
+            vec![("200 OK", DONE)],
+            "Change dismissed.",
+        ),
+        (
+            "apply-change",
+            vec![OPEN, EDIT],
+            vec![("200 OK", DOC), ("422 Refused", REFUSED)],
+            "Someone else saved this document while you were writing. Your text is still here: copy it, then reload to see theirs.",
         ),
     ] {
         for late in [false, true] {
@@ -2965,7 +2990,7 @@ fn proposal_click_decides_once_and_late_sessions_see_nothing() {
             let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
                 panic!()
             };
-            let change = crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
+            let change = crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
             send.send(Ok(Output::Detail("Proposed change".into(), change)))
                 .unwrap();
             rt.update(|s, tx| {
@@ -2981,16 +3006,15 @@ fn proposal_click_decides_once_and_late_sessions_see_nothing() {
                 panic!()
             };
             assert!(rx.try_recv().is_err());
-            let (port, served) = answer_decision(reply);
+            let (port, served) = answer_decision(replies.clone());
             let mut link = session("ws", "me");
             link.link.endpoint = crate::local::Endpoint::Local(port);
             job(&client, &link, &|| true);
-            assert_eq!(
-                json(&served.join().unwrap()),
-                json(&format!(
-                    r#"{{"id":"t","message":{{"id":"m1","proposal":{{"state":"{state}","version":7,"from":"old","to":"new","start":3,"end":6}}}}}}"#
-                ))
-            );
+            let served = served.join().unwrap();
+            assert_eq!(served.len(), asked.len());
+            for ((action, input), (want, body)) in served.iter().zip(&asked) {
+                assert_eq!((action.as_str(), json(input)), (*want, json(body)));
+            }
             rt.update(|s, tx| {
                 if late {
                     s.status = Ok(session("other", "me"));
@@ -3025,7 +3049,7 @@ fn proposal_click_decides_once_and_late_sessions_see_nothing() {
         let me = session("ws", "me");
         s.status = Ok(me.clone());
         s.reader.begin_detail(&me);
-        let change = crate::discussion::Proposal::read(&json(r#"{"documentVersion":7,"message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
+        let change = crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
         s.reader.detail = Some(("m1".into(), "Proposed change".into(), change));
     });
     rt.frame(0.02);

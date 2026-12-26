@@ -1,4 +1,4 @@
-use crate::changes::{Error, problem};
+use crate::changes::{Error, alone, problem};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use tokio_postgres::Transaction;
@@ -207,12 +207,93 @@ pub async fn fire(
     Ok((wf, effects))
 }
 
+/// One thing a call asks for.
+enum Item<'a> {
+    Add(&'a Value),
+    Change(&'a Value),
+    Remove(&'a str),
+    Run(&'a str),
+}
+
+impl Edit<'_> {
+    /// Does one item and returns the workflow to answer with.
+    async fn item(&mut self, item: &Item<'_>) -> Result<Option<String>, Error> {
+        let (tx, actor) = (self.tx, self.actor);
+        match *item {
+            Item::Add(add) => {
+                let team = add["teamId"].as_str().unwrap();
+                allow(tx, actor, team, "teamId").await?;
+                let id = key(tx).await?;
+                let name = add["name"].as_str().unwrap();
+                tx.execute("INSERT INTO workflows(id,team_id,name,paused,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5)",&[&id,&team,&name,&add["paused"].as_bool().unwrap_or(false),&self.now]).await?;
+                let steps = self
+                    .steps(&id, team, name, add["steps"].as_array().unwrap())
+                    .await;
+                if let Err(Error::Problems(_)) = steps {
+                    tx.execute("DELETE FROM workflows WHERE id=$1", &[&id])
+                        .await?;
+                }
+                steps.map(|()| Some(id))
+            }
+            Item::Change(change) => {
+                let id = change["id"].as_str().unwrap();
+                let (team, name) = self.existing(id, "change").await?;
+                let name = change["name"].as_str().unwrap_or(&name);
+                if let Some(steps) = change["steps"].as_array() {
+                    self.steps(id, &team, name, steps).await?
+                }
+                tx.execute(
+                    "UPDATE workflows SET name=$2,paused=coalesce($3,paused),updated_at=$4 WHERE id=$1",
+                    &[&id, &name, &change["paused"].as_bool(), &self.now],
+                )
+                .await?;
+                tx.execute("UPDATE plugin_contributions SET detached_at=$2,detached_by=$3 WHERE kind='workflow' AND entity_id=$1",&[&id,&self.now,&actor]).await?;
+                Ok(Some(id.to_owned()))
+            }
+            Item::Remove(id) => {
+                self.existing(id, "remove").await?;
+                tx.execute("DELETE FROM workflows WHERE id=$1", &[&id])
+                    .await?;
+                Ok(None)
+            }
+            Item::Run(step) => {
+                let (wf, effects) = alone(
+                    tx,
+                    Box::pin(fire(tx, step, Trigger::Manual(actor), &self.now)),
+                )
+                .await??;
+                self.effects.events.extend(effects.events);
+                self.effects.nudges.extend(effects.nudges);
+                Ok(Some(wf))
+            }
+        }
+    }
+
+    /// The team and name of a workflow the asker may edit.
+    async fn existing(&self, id: &str, path: &str) -> Result<(String, String), Error> {
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT team_id,name FROM workflows WHERE id=$1 FOR UPDATE",
+                &[&id],
+            )
+            .await?
+            .ok_or_else(|| fail("not_found", format!("No workflow '{id}'."), path))?;
+        let team: String = row.try_get(0)?;
+        allow(self.tx, self.actor, &team, path).await?;
+        Ok((team, row.try_get(1)?))
+    }
+}
+
+/// Items are kept one by one: the first that fails ends the call and leaves the
+/// earlier ones, so the answer and the effects come apart. The outer error means
+/// nothing can be kept.
 pub async fn write(
     tx: &Transaction<'_>,
     actor: &str,
     input: &Value,
     at: OffsetDateTime,
-) -> Result<(Vec<Value>, Effects), Error> {
+) -> Result<(Result<Vec<Value>, Error>, Effects), Error> {
     use crate::workflows::{Search, search};
     tx.query_one(
         "SELECT pg_advisory_xact_lock(104732,hashtext(current_schema()))",
@@ -226,55 +307,32 @@ pub async fn write(
         now: crate::timestamp(at),
         effects: Effects::default(),
     };
+    let list = |op: &str| input[op].as_array().into_iter().flatten();
+    let items = list("add")
+        .map(Item::Add)
+        .chain(list("change").map(Item::Change))
+        .chain(list("remove").map(|id| Item::Remove(id.as_str().unwrap())))
+        .chain(list("run").map(|id| Item::Run(id.as_str().unwrap())));
     let mut touched = Vec::new();
-    for add in input["add"].as_array().into_iter().flatten() {
-        let team = add["teamId"].as_str().unwrap();
-        allow(tx, actor, team, "teamId").await?;
-        let id = key(tx).await?;
-        let name = add["name"].as_str().unwrap();
-        tx.execute("INSERT INTO workflows(id,team_id,name,paused,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$5)",&[&id,&team,&name,&add["paused"].as_bool().unwrap_or(false),&edit.now]).await?;
-        edit.steps(&id, team, name, add["steps"].as_array().unwrap())
-            .await?;
-        touched.push(id);
-    }
-    for op in ["change", "remove"] {
-        for item in input[op].as_array().into_iter().flatten() {
-            let id = if op == "remove" { item } else { &item["id"] }
-                .as_str()
-                .unwrap();
-            let row = tx
-                .query_opt(
-                    "SELECT team_id,name FROM workflows WHERE id=$1 FOR UPDATE",
-                    &[&id],
-                )
-                .await?
-                .ok_or_else(|| fail("not_found", format!("No workflow '{id}'."), op))?;
-            let team = row.try_get(0)?;
-            allow(tx, actor, team, op).await?;
-            if op == "remove" {
-                tx.execute("DELETE FROM workflows WHERE id=$1", &[&id])
-                    .await?;
-                continue;
+    for item in items {
+        let before = (edit.effects.events.len(), edit.effects.nudges.len());
+        // A refusal keeps what the item had saved before it; a failure does not.
+        let done = alone(tx, async {
+            match edit.item(&item).await {
+                Err(Error::Problems(problems)) => Ok(Err(Error::Problems(problems))),
+                done => done.map(Ok),
             }
-            let name = item["name"].as_str().unwrap_or(row.try_get(1)?);
-            if let Some(steps) = item["steps"].as_array() {
-                edit.steps(id, team, name, steps).await?
+        })
+        .await?;
+        match done {
+            Ok(Ok(id)) => touched.extend(id),
+            Ok(Err(refused)) => return Ok((Err(refused), edit.effects)),
+            Err(failed) => {
+                edit.effects.events.truncate(before.0);
+                edit.effects.nudges.truncate(before.1);
+                return Ok((Err(failed), edit.effects));
             }
-            tx.execute(
-                "UPDATE workflows SET name=$2,paused=coalesce($3,paused),updated_at=$4 WHERE id=$1",
-                &[&id, &name, &item["paused"].as_bool(), &edit.now],
-            )
-            .await?;
-            tx.execute("UPDATE plugin_contributions SET detached_at=$2,detached_by=$3 WHERE kind='workflow' AND entity_id=$1",&[&id,&edit.now,&actor]).await?;
-            touched.push(id.to_owned());
         }
-    }
-    for run in input["run"].as_array().into_iter().flatten() {
-        let (wf, effects) =
-            fire(tx, run.as_str().unwrap(), Trigger::Manual(actor), &edit.now).await?;
-        touched.push(wf);
-        edit.effects.events.extend(effects.events);
-        edit.effects.nudges.extend(effects.nudges);
     }
     let views = search(
         tx.client(),
@@ -285,6 +343,7 @@ pub async fn write(
             agent_id: None,
         },
     )
-    .await?;
+    .await
+    .map_err(Error::from);
     Ok((views, edit.effects))
 }
