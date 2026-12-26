@@ -125,6 +125,56 @@ fn write_executable(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+fn lines(path: &Path) -> usize {
+    fs::read_to_string(path).map_or(0, |s| s.lines().count())
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(40), "{what}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// One request on the control socket, and everything the host answers.
+fn ask(root: &Path, request: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = UnixStream::connect(root.join("host.sock")).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    s.write_all(request.as_bytes()).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    reply
+}
+
+fn next_boot(root: &Path, old: &Value) -> Value {
+    let mut new = Value::Null;
+    until("services came back", || {
+        fs::read(root.join("connection.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|b| {
+                new = b;
+                new["bootId"] != old["bootId"]
+            })
+    });
+    new
+}
+
+/// A bin folder with the real server and this script as the runner.
+fn fake_runner(temp: &Path, name: &str, script: &str) -> std::path::PathBuf {
+    let real = std::path::PathBuf::from(std::env::var_os("HYPERIDLE_BIN_DIR").unwrap());
+    let bin = temp.join(name);
+    fs::create_dir_all(&bin).unwrap();
+    symlink(real.join("hyperidle-server"), bin.join("hyperidle-server")).unwrap();
+    write_executable(
+        &bin.join("hyperidle-runner"),
+        &format!("#!/bin/sh\n{script}"),
+    );
+    bin
+}
+
 #[test]
 fn rejects_pglite_data_paths_without_mutating_profile() {
     let temp = tempfile::tempdir_in("/tmp").unwrap();
@@ -423,7 +473,7 @@ fn private_hosts() {
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     let restart = Instant::now();
     while !pgrep_child(host.0.id(), "hyperidle-runner").is_some_and(|next| next != pid) {
-        assert!(restart.elapsed() < Duration::from_secs(5));
+        assert!(restart.elapsed() < Duration::from_secs(15));
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(
@@ -546,44 +596,40 @@ fn rollback_and_supervision_failure_paths() {
         }
     }
 
-    // 2. Unready runner prints bad line, ignores fd 3, spawns grandchild -> fast rollback, kills group
+    // 2. A runner that cannot start does not keep the workspace closed. Its whole group is
+    //    killed, it is tried again, and a stop during a start is clean.
     {
-        let p = temp.path().join("bad-runner");
-        let bin = temp.path().join("bin-bad-runner");
-        fs::create_dir_all(&bin).unwrap();
-        symlink(
-            real_bin.join("hyperidle-server"),
-            bin.join("hyperidle-server"),
-        )
-        .unwrap();
-        let state = temp.path().join("bad-runner-pids");
-        write_executable(
-            &bin.join("hyperidle-runner"),
+        let p = temp.path().join("bad-start");
+        let state = temp.path().join("bad-start-pids");
+        let bin = fake_runner(
+            temp.path(),
+            "bin-bad-start",
             &format!(
-                "#!/bin/sh\ntrap '' TERM\nsleep 60 &\nsub=$!\nprintf '%s\\n%s\\n' \"$$\" \"$sub\" > \"{0}\"\necho not-ready\nwait\n",
+                "trap '' TERM\nsleep 60 &\nsub=$!\nprintf '%s %s\\n' \"$$\" \"$sub\" >> \"{}\"\necho not-ready\nwait\n",
                 state.display()
             ),
         );
-        let started = Instant::now();
-        let out = command(&p).env("HYPERIDLE_BIN_DIR", &bin).output().unwrap();
-        assert!(!out.status.success());
-        let recorded = fs::read_to_string(&state).unwrap();
-        let mut lines = recorded.lines();
-        let rpid: i32 = lines.next().unwrap().parse().unwrap();
-        let sub_pid: i32 = lines.next().unwrap().parse().unwrap();
-        assert!(process_gone(rpid, Duration::from_secs(5)), "runner leaked");
-        assert!(
-            process_gone(sub_pid, Duration::from_secs(5)),
-            "runner grandchild {sub_pid} leaked (process group not killed)"
-        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, v) = start_cmd(cmd, &p);
+        api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
+        until("tried again", || lines(&state) >= 2);
+        let pids: Vec<i32> = fs::read_to_string(&state)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .split(' ')
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        for pid in pids {
+            assert!(process_gone(pid, Duration::from_secs(5)), "{pid} leaked");
+        }
+        unsafe { libc::kill(host.0.id() as _, libc::SIGTERM) };
+        assert!(host.0.wait().unwrap().success());
         for name in ["host.sock", "connection.json", "postgres/postmaster.pid"] {
             assert!(!p.join(name).exists(), "{name}");
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(35),
-            "rollback took too long: {:?}",
-            started.elapsed()
-        );
     }
 
     // 3. Runner writes extra stdout (no SIGPIPE) and exits non-zero on shutdown -> host exits non-zero
@@ -597,17 +643,20 @@ fn rollback_and_supervision_failure_paths() {
             bin.join("hyperidle-server"),
         )
         .unwrap();
+        let ready_flag = temp.path().join("dirty-runner-ready");
         write_executable(
             &bin.join("hyperidle-runner"),
             &format!(
-                "#!/bin/sh\necho ready\necho extra-log-line\ncat <&3 >/dev/null 2>&1\nif [ -e \"{0}\" ]; then echo present > \"{1}\"; else echo absent > \"{1}\"; fi\nexit 42\n",
+                "#!/bin/sh\necho ready\necho extra-log-line\n: > \"{2}\"\ncat <&3 >/dev/null 2>&1\nif [ -e \"{0}\" ]; then echo present > \"{1}\"; else echo absent > \"{1}\"; fi\nexit 42\n",
                 p.join("connection.json").display(),
                 observed.display(),
+                ready_flag.display(),
             ),
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
         let (mut host, _) = start_cmd(cmd, &p);
+        until("dirty runner up", || ready_flag.exists());
         std::thread::sleep(Duration::from_millis(200));
         assert!(
             host.0.try_wait().unwrap().is_none(),
@@ -660,7 +709,7 @@ fn rollback_and_supervision_failure_paths() {
             let old = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
             assert_eq!(unsafe { libc::kill(old, libc::SIGKILL) }, 0);
             while pgrep_child(host.0.id(), "hyperidle-runner").is_none_or(|pid| pid == old) {
-                assert!(started.elapsed() < Duration::from_secs(5));
+                assert!(started.elapsed() < Duration::from_secs(15));
                 std::thread::sleep(Duration::from_millis(25));
             }
         }
@@ -731,7 +780,9 @@ fn rollback_and_supervision_failure_paths() {
         cmd.env("HYPERIDLE_BIN_DIR", &bin)
             .env("HYPERIDLE_VERSION", "9.9.9");
         let (mut host, v) = start_cmd(cmd, &p);
-        std::thread::sleep(Duration::from_secs(1));
+        until("runner ran", || lines(&starts) == 1);
+        // Longer than the first wait before a restart.
+        std::thread::sleep(Duration::from_secs(2));
         assert_eq!(fs::read_to_string(&starts).unwrap(), "x\n");
         assert_eq!(fs::read_to_string(&saw_version).unwrap(), "");
         api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
@@ -782,6 +833,8 @@ fn rollback_and_supervision_failure_paths() {
             api(&p, &v2, "actions/open_user", json!({}))["data"]["user"]["name"],
             "Ada"
         );
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(lines(&starts), 1, "final also after the services came back");
         // Stop via host.sock (used by `hyperidle stop` and sign-out) works with runner gone.
         {
             use std::io::{Read, Write};
@@ -802,6 +855,7 @@ fn rollback_and_supervision_failure_paths() {
         let bin = temp.path().join("bin-c");
         fs::create_dir_all(&bin).unwrap();
         let told = temp.path().join("told");
+        let up = temp.path().join("up");
         write_executable(
             &bin.join("hyperidle-server"),
             "#!/bin/sh\necho 127.0.0.1:9\ncat <&3 >/dev/null 2>&1\n",
@@ -809,13 +863,15 @@ fn rollback_and_supervision_failure_paths() {
         write_executable(
             &bin.join("hyperidle-runner"),
             &format!(
-                "#!/bin/sh\ntrap 'echo lost >> \"{}\"; exit 1' USR1\necho ready\nwhile kill -0 $PPID; do sleep 0.1; done\n",
-                told.display()
+                "#!/bin/sh\ntrap 'echo lost >> \"{}\"; exit 1' USR1\n: > \"{}\"\necho ready\nwhile kill -0 $PPID; do sleep 0.1; done\n",
+                told.display(),
+                up.display()
             ),
         );
         let mut cmd = command(&p);
         cmd.env("HYPERIDLE_BIN_DIR", &bin);
         let (host, a) = start_cmd(cmd, &p);
+        until("runner up", || up.exists());
         let pid = pgrep_child(host.0.id(), "bin/postgres").unwrap();
         assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
         let started = Instant::now();
@@ -835,6 +891,157 @@ fn rollback_and_supervision_failure_paths() {
         let runner = pgrep_child(host.0.id(), "hyperidle-runner").unwrap();
         unsafe { libc::kill(-runner, libc::SIGKILL) };
         drop(host);
+    }
+
+    // 7. A runner that ends by itself, also with 0, starts again after 1, 2, 4 s. While it
+    //    waits the host answers, brings back a lost database, and a stop ends the wait.
+    {
+        let p = temp.path().join("again");
+        let starts = temp.path().join("again-starts");
+        let bin = fake_runner(
+            temp.path(),
+            "bin-again",
+            &format!(
+                "echo x >> \"{}\"\necho ready\necho boom >&2\nexit 0\n",
+                starts.display()
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let started = Instant::now();
+        let (mut host, v) = start_cmd(cmd, &p);
+        api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
+        until("fourth start waited 8 s", || {
+            lines(&starts) == 4
+                && fs::read_to_string(p.join("logs/runner.log"))
+                    .unwrap_or_default()
+                    .contains("It starts again in 8 s")
+        });
+        assert!(started.elapsed() >= Duration::from_secs(6), "did not wait");
+        let boot = v["bootId"].as_str().unwrap();
+        assert_eq!(ask(&p, "ping"), boot);
+        let call = json!({"type":"state","agentId":"bot","reqId":"r1"});
+        assert_eq!(ask(&p, &format!("call{boot}{call}\n")), "");
+        let pg = pgrep_child(host.0.id(), "bin/postgres").unwrap();
+        assert_eq!(unsafe { libc::kill(pg, libc::SIGKILL) }, 0);
+        let v2 = next_boot(&p, &v);
+        until("fifth start waited 16 s", || {
+            lines(&starts) == 5
+                && fs::read_to_string(p.join("logs/runner.log"))
+                    .unwrap_or_default()
+                    .contains("It starts again in 16 s")
+        });
+        let stopped = Instant::now();
+        let boot = v2["bootId"].as_str().unwrap();
+        assert_eq!(ask(&p, &format!("stop{boot}")), "ok");
+        assert!(host.0.wait().unwrap().success());
+        assert!(stopped.elapsed() < Duration::from_secs(10), "waited out");
+        assert_eq!(lines(&starts), 5);
+        let log = fs::read_to_string(p.join("logs/runner.log")).unwrap();
+        assert!(log.contains("boom"), "{log}");
+    }
+
+    // 8. A runner that does not stop when asked gets 3 s, then it is killed.
+    {
+        let p = temp.path().join("deaf");
+        let pid_file = temp.path().join("deaf-pid");
+        let bin = fake_runner(
+            temp.path(),
+            "bin-deaf",
+            &format!(
+                "trap '' TERM\necho ready\necho $$ > \"{}\"\nwhile :; do sleep 0.1; done\n",
+                pid_file.display()
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, v) = start_cmd(cmd, &p);
+        until("runner up", || lines(&pid_file) == 1);
+        // Wait for the host to observe "ready" before asking it to stop.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(ask(&p, "ping"), v["bootId"].as_str().unwrap());
+        let pid = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let stopped = Instant::now();
+        unsafe { libc::kill(host.0.id() as _, libc::SIGTERM) };
+        assert!(!host.0.wait().unwrap().success());
+        let took = stopped.elapsed();
+        assert!(took >= Duration::from_secs(3), "{took:?}");
+        assert!(took < Duration::from_secs(15), "{took:?}");
+        assert!(process_gone(pid, Duration::from_secs(2)));
+    }
+
+    // 9. A call during a hanging runner start does not delay ping or stop.
+    {
+        use std::io::{Read, Write};
+        let p = temp.path().join("hang-call");
+        let bin = fake_runner(temp.path(), "bin-hang-call", "sleep 60\n");
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, v) = start_cmd(cmd, &p);
+        let boot = v["bootId"].as_str().unwrap().to_owned();
+        let sock = p.join("host.sock");
+        let call_boot = boot.clone();
+        let caller = std::thread::spawn(move || {
+            let mut s = UnixStream::connect(&sock).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+            let req = json!({"type":"state","agentId":"bot","reqId":"hang"});
+            s.write_all(format!("call{call_boot}{req}\n").as_bytes())
+                .unwrap();
+            let mut reply = String::new();
+            let _ = s.read_to_string(&mut reply);
+            reply
+        });
+        std::thread::sleep(Duration::from_millis(150));
+        let t0 = Instant::now();
+        assert_eq!(ask(&p, "ping"), boot);
+        assert_eq!(ask(&p, &format!("stop{boot}")), "ok");
+        assert!(
+            t0.elapsed() < Duration::from_secs(3),
+            "stop delayed {:?}",
+            t0.elapsed()
+        );
+        assert!(host.0.wait().unwrap().success());
+        assert_eq!(caller.join().unwrap(), "");
+    }
+
+    // 10. An unwritable runner.log does not keep the runner from starting.
+    {
+        let p = temp.path().join("nolog");
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+        write_private(
+            &p.join("workspace-id"),
+            "5da661a5-412b-4ce3-b486-d8ca0bfba719",
+        );
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(p.join("logs"))
+            .unwrap();
+        let log = p.join("logs/runner.log");
+        fs::write(&log, "").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o400)).unwrap();
+        let ran = temp.path().join("nolog-ran");
+        let bin = fake_runner(
+            temp.path(),
+            "bin-nolog",
+            &format!(
+                "echo ok > \"{}\"\necho ready\ncat <&3 >/dev/null 2>&1\n",
+                ran.display()
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, v) = start_cmd(cmd, &p);
+        until("runner started without log", || ran.exists());
+        assert_eq!(
+            ask(&p, &format!("stop{}", v["bootId"].as_str().unwrap())),
+            "ok"
+        );
+        assert!(host.0.wait().unwrap().success());
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
 

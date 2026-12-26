@@ -21,7 +21,7 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::RecvTimeoutError,
+        mpsc::{Receiver, RecvTimeoutError},
     },
     thread,
     time::{Duration, Instant},
@@ -32,8 +32,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
-const ROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+const ROLLBACK_TIMEOUT: Duration = Duration::from_millis(500);
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
+const RUNNER_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const QUICK_FAILURE: Duration = Duration::from_secs(10);
+const QUICK_FAILURES: u32 = 7;
+const MAX_PENDING_CALLS: usize = 16;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -403,12 +407,34 @@ fn signal_pid(pid: libc::pid_t, sig: libc::c_int) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether and when a runner that ended starts again.
+#[derive(Default)]
+struct Restarts {
+    quick: u32,
+}
+
+impl Restarts {
+    /// The wait after a run of this length, or `None` to give up.
+    fn after(&mut self, ran: Duration) -> Option<Duration> {
+        self.quick = if ran < QUICK_FAILURE {
+            self.quick + 1
+        } else {
+            0
+        };
+        (self.quick < QUICK_FAILURES)
+            .then(|| Duration::from_secs((1 << self.quick.saturating_sub(1)).min(30)))
+    }
+}
+
+type FirstLine = Receiver<Option<io::Result<String>>>;
+
 struct Service {
     child: Child,
+    launched: Instant,
+    /// `Some` while starting; cleared once the program is ready.
+    first: Option<FirstLine>,
     parent: Option<UnixStream>,
     control: Option<UnixDatagram>,
-    ready: bool,
-    stopped: bool,
     shutdown_timeout: Duration,
 }
 
@@ -418,10 +444,34 @@ impl Service {
     }
 
     fn launch_with_timeouts(
-        mut c: Command,
+        c: Command,
         startup_timeout: Duration,
         shutdown_timeout: Duration,
     ) -> Result<(Self, String)> {
+        let service = Self::spawn(c, shutdown_timeout)?;
+        let first = service.first.as_ref().expect("spawned service has stdout");
+        let deadline = Instant::now() + startup_timeout;
+        let line = loop {
+            if stopping() {
+                return Err("Shutdown requested during startup".into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("Timed out waiting for service startup".into());
+            }
+            match first.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                Ok(Some(Ok(line))) => break line,
+                Ok(Some(Err(e))) => return Err(e.into()),
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err("Service exited during startup".into());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        Ok((service, line))
+    }
+
+    fn spawn(mut c: Command, shutdown_timeout: Duration) -> Result<Self> {
         let (host_end, child_end) = UnixStream::pair()?;
         let raw = child_end.as_raw_fd();
         let child_fd: OwnedFd = if raw < 3 {
@@ -446,12 +496,14 @@ impl Service {
                 Ok(())
             });
         }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let launched = Instant::now();
         let mut service = Self {
             child: c.stdout(Stdio::piped()).process_group(0).spawn()?,
+            launched,
+            first: Some(rx),
             parent: Some(host_end),
             control: None,
-            ready: false,
-            stopped: false,
             shutdown_timeout,
         };
         drop(child_fd);
@@ -460,7 +512,6 @@ impl Service {
             .stdout
             .take()
             .ok_or("Missing service stdout")?;
-        let (tx, rx) = std::sync::mpsc::channel();
         thread::spawn(move || {
             let mut reader = BufReader::new(pipe);
             let mut line = String::new();
@@ -478,29 +529,30 @@ impl Service {
             // Keep draining stdout until EOF so late writes never SIGPIPE the child.
             let _ = io::copy(&mut reader, &mut io::sink());
         });
-        let deadline = Instant::now() + startup_timeout;
-        let line = loop {
-            if stopping() {
-                return Err("Shutdown requested during startup".into());
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err("Timed out waiting for service startup".into());
-            }
-            match rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
-                Ok(Some(Ok(line))) => break line,
-                Ok(Some(Err(e))) => return Err(e.into()),
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err("Service exited during startup".into());
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-            }
+        Ok(service)
+    }
+
+    fn ready(&self) -> bool {
+        self.first.is_none()
+    }
+
+    /// For the runner: notes that it said it is up, or says that this start has failed.
+    fn start_failed(&mut self) -> bool {
+        let Some(first) = &self.first else {
+            return false;
         };
-        Ok((service, line))
+        match first.try_recv() {
+            Ok(Some(Ok(line))) if line == "ready" => {
+                self.first = None;
+                false
+            }
+            Ok(Some(_)) => true,
+            _ => self.launched.elapsed() >= STARTUP_TIMEOUT,
+        }
     }
 
     fn mark_ready(&mut self) {
-        self.ready = true;
+        self.first = None;
     }
 
     fn stop(mut self) -> Result<()> {
@@ -508,10 +560,6 @@ impl Service {
     }
 
     fn shutdown(&mut self) -> Result<()> {
-        if self.stopped {
-            return Ok(());
-        }
-        self.stopped = true;
         if let Some(status) = self.child.try_wait()? {
             self.parent.take();
             self.control.take();
@@ -523,17 +571,18 @@ impl Service {
             .ok_or("Invalid child PID")?;
         self.parent.take();
         self.control.take();
-        if !self.ready {
+        let ready = self.ready();
+        if !ready {
             signal_pid(-pid, libc::SIGTERM)?;
         }
-        let timeout = if self.ready {
+        let timeout = if ready {
             self.shutdown_timeout
         } else {
             self.shutdown_timeout.min(ROLLBACK_TIMEOUT)
         };
         let deadline = Instant::now() + timeout;
         loop {
-            if !self.ready {
+            if !ready {
                 // Observe exit before reaping. A helper forked during TERM can
                 // retain the pipes. Keep the group ID reserved until it is gone.
                 let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -577,22 +626,79 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// Something asked of the runner that it has not answered yet.
+struct PendingCall {
+    client: UnixStream,
+    id: String,
+    wire_id: String,
+    kind: String,
+    until: Instant,
+}
+
 fn drain_control(channel: &UnixDatagram) -> io::Result<()> {
     channel.set_nonblocking(true)?;
     let mut discard = [0u8; 8192];
-    let res = loop {
+    loop {
         match channel.recv(&mut discard) {
             Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::WouldBlock => break Ok(()),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => break Err(e),
+            Err(e) => return Err(e),
         }
-    };
-    let restore = channel.set_nonblocking(false);
-    res.and(restore)
+    }
 }
 
-fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Result<bool> {
+fn format_control_reply(kind: &str, id: &str, reply: &serde_json::Value) -> serde_json::Value {
+    match reply["type"].as_str() {
+        Some("folders") if kind.starts_with("folder_") => {
+            let data = &reply["data"];
+            let fields: &[&str] = &["name", "path", "isGit", "isMissing"];
+            let safe = if kind == "folder_list" {
+                data.as_array().map(|rows| {
+                    serde_json::Value::Array(
+                        rows.iter()
+                            .map(|row| {
+                                let mut item = serde_json::Map::new();
+                                for &key in fields {
+                                    item.insert(key.to_owned(), row[key].clone());
+                                }
+                                item.into()
+                            })
+                            .collect(),
+                    )
+                })
+            } else {
+                data["ok"].as_bool().map(|ok| {
+                    let mut result = serde_json::json!({"ok":ok});
+                    if let Some(code) = data["code"].as_str() {
+                        result["code"] = code.into();
+                    }
+                    result
+                })
+            };
+            serde_json::json!({"type":"folders","reqId":id,"data":safe})
+        }
+        Some("state") if matches!(kind, "state" | "take") => {
+            match (reply["held"].as_bool(), reply["movedAway"].as_bool()) {
+                (Some(held), Some(moved_away)) => serde_json::json!({
+                    "type": "state",
+                    "reqId": id,
+                    "held": held,
+                    "movedAway": moved_away,
+                }),
+                _ => serde_json::json!({"type": "error", "reqId": id}),
+            }
+        }
+        _ => serde_json::json!({"type": "error", "reqId": id}),
+    }
+}
+
+fn accept_control(
+    mut client: UnixStream,
+    boot: &str,
+    runner: Option<&mut Service>,
+    pending: &mut Vec<PendingCall>,
+) -> io::Result<bool> {
     client.set_nonblocking(false)?;
     client.set_read_timeout(Some(Duration::from_millis(250)))?;
     client.set_write_timeout(Some(Duration::from_millis(250)))?;
@@ -607,7 +713,7 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
             return Ok(false);
         }
         let mut line = Vec::new();
-        BufReader::new(client.take(8192)).read_until(b'\n', &mut line)?;
+        BufReader::new((&client).take(8192)).read_until(b'\n', &mut line)?;
         if line.last() != Some(&b'\n') {
             return Ok(false);
         }
@@ -656,86 +762,24 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
         }
-        if runner.stopped || runner.child.try_wait()?.is_some() {
+        let Some(runner) = runner else {
+            return Ok(false);
+        };
+        if pending.len() >= MAX_PENDING_CALLS || runner.child.try_wait()?.is_some() {
             return Ok(false);
         }
         let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-        drain_control(channel)?;
-        channel.send(&payload)?;
-        let until = Instant::now() + Duration::from_secs(12);
-        let mut buf = vec![0; CONTROL_REPLY];
-        while let Some(left) = until
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())
-        {
-            if stopping() || runner.stopped || runner.child.try_wait()?.is_some() {
-                break;
-            }
-            let channel = runner.control.as_ref().ok_or(io::ErrorKind::NotConnected)?;
-            channel.set_read_timeout(Some(left.min(Duration::from_millis(50))))?;
-            let n = match channel.recv(&mut buf) {
-                Ok(n) => n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
-                    ) =>
-                {
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
-            let Ok(reply) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else {
-                continue;
-            };
-            if reply["reqId"].as_str() != Some(wire_id.as_str()) {
-                continue;
-            }
-            let out = match reply["type"].as_str() {
-                Some("folders") if kind.starts_with("folder_") => {
-                    let data = &reply["data"];
-                    let fields: &[&str] = &["name", "path", "isGit", "isMissing"];
-                    let safe = if kind == "folder_list" {
-                        data.as_array().map(|rows| {
-                            serde_json::Value::Array(
-                                rows.iter()
-                                    .map(|row| {
-                                        let mut item = serde_json::Map::new();
-                                        for &key in fields {
-                                            item.insert(key.to_owned(), row[key].clone());
-                                        }
-                                        item.into()
-                                    })
-                                    .collect(),
-                            )
-                        })
-                    } else {
-                        data["ok"].as_bool().map(|ok| {
-                            let mut result = serde_json::json!({"ok":ok});
-                            if let Some(code) = data["code"].as_str() {
-                                result["code"] = code.into();
-                            }
-                            result
-                        })
-                    };
-                    serde_json::json!({"type":"folders","reqId":id,"data":safe})
-                }
-                Some("state") if matches!(kind, "state" | "take") => {
-                    match (reply["held"].as_bool(), reply["movedAway"].as_bool()) {
-                        (Some(held), Some(moved_away)) => serde_json::json!({
-                            "type": "state",
-                            "reqId": id,
-                            "held": held,
-                            "movedAway": moved_away,
-                        }),
-                        _ => serde_json::json!({"type": "error", "reqId": id}),
-                    }
-                }
-                _ => serde_json::json!({"type": "error", "reqId": id}),
-            };
-            client.write_all(out.to_string().as_bytes())?;
-            break;
+        if pending.is_empty() {
+            drain_control(channel)?;
         }
+        channel.send(&payload)?;
+        pending.push(PendingCall {
+            client,
+            id: id.to_owned(),
+            wire_id,
+            kind: kind.to_owned(),
+            until: Instant::now() + Duration::from_secs(12),
+        });
     } else if &op == b"stop" {
         let mut requested = [0; 36];
         client.read_exact(&mut requested)?;
@@ -745,6 +789,44 @@ fn control(client: &mut UnixStream, boot: &str, runner: &mut Service) -> io::Res
         }
     }
     Ok(false)
+}
+
+fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Result<()> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if runner.child.try_wait()?.is_some() {
+        pending.clear();
+        return Ok(());
+    }
+    let Some(channel) = runner.control.as_ref() else {
+        pending.clear();
+        return Ok(());
+    };
+    channel.set_nonblocking(true)?;
+    let mut buf = vec![0; CONTROL_REPLY];
+    while !pending.is_empty() {
+        let n = match channel.recv(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let Ok(reply) = serde_json::from_slice::<serde_json::Value>(&buf[..n]) else {
+            continue;
+        };
+        let Some(wire_id) = reply["reqId"].as_str() else {
+            continue;
+        };
+        if let Some(pos) = pending.iter().position(|c| c.wire_id == wire_id) {
+            let mut call = pending.swap_remove(pos);
+            let out = format_control_reply(&call.kind, &call.id, &reply);
+            let _ = call.client.write_all(out.to_string().as_bytes());
+        }
+    }
+    let now = Instant::now();
+    pending.retain(|c| now < c.until);
+    Ok(())
 }
 
 const CONTROL_REPLY: usize = 128 * 1024;
@@ -991,9 +1073,23 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     } else {
         Mode::Local
     };
+    keep(profile, mode, &bin, &assets, &pg, Restarts::default())
+}
+
+/// Serves the profile until a stop, bringing lost services back once.
+fn keep(
+    profile: Profile,
+    mode: Mode,
+    bin: &Path,
+    assets: &Path,
+    pg: &Path,
+    mut restarts: Restarts,
+) -> Result<()> {
     let mut last_restart: Option<Instant> = None;
+    // When the runner is next due. It lasts across restarts of the services.
+    let mut next = Some(Instant::now());
     loop {
-        match serve(&profile, mode, &bin, &assets, &pg)? {
+        match serve(&profile, mode, bin, assets, pg, &mut restarts, &mut next)? {
             End::Stopped => return Ok(()),
             End::Revoked => return retire_profile(profile),
             End::Lost if last_restart.is_some_and(|t| t.elapsed() < RESTART_WINDOW) => {
@@ -1019,7 +1115,68 @@ enum End {
     Lost,
 }
 
-fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) -> Result<End> {
+fn notify(title: &str, text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::sync::atomic::AtomicU64;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = format!(
+            "hyperidle-host-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let note = rune_notify::Notification::new(id, title)
+            .body(text)
+            .sound(true);
+        rune_notify::post(&note);
+    }
+    let _ = title;
+    eprintln!("{text}");
+}
+
+/// Appends to the log the runner's own errors go to.
+fn runner_log(dir: &Path) -> Result<File> {
+    ensure_private_dir(dir)?;
+    Ok(File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join("runner.log"))?)
+}
+
+/// When a runner that ran this long starts again. Says so when it never will.
+fn again(restarts: &mut Restarts, ran: Duration, logs: &Path, why: &str) -> Option<Instant> {
+    let wait = restarts.after(ran);
+    let then = match wait {
+        Some(wait) => format!("It starts again in {} s", wait.as_secs()),
+        None => "Giving up after repeated failures".into(),
+    };
+    // The log is a help only. Without it the runner is handled all the same.
+    if let Ok(mut log) = runner_log(logs) {
+        let _ = writeln!(log, "The runner {why}. {then}.");
+    }
+    if wait.is_none() {
+        notify(
+            "Agent runner stopped",
+            &format!(
+                "The agent runner stopped unexpectedly and could not restart. Check logs at {}.",
+                logs.display()
+            ),
+        );
+    }
+    wait.map(|wait| Instant::now() + wait)
+}
+
+fn serve(
+    profile: &Profile,
+    mode: Mode,
+    bin: &Path,
+    assets: &Path,
+    pg: &Path,
+    restarts: &mut Restarts,
+    next: &mut Option<Instant>,
+) -> Result<End> {
     let root = if profile.remote.is_some() {
         let root = profile.path.join("runner");
         ensure_private_dir(&root)?;
@@ -1091,6 +1248,7 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         }
         return Ok(End::Stopped);
     }
+    let logs = profile.path.join("logs");
     let spawn = || -> Result<Service> {
         let mut cmd = service("hyperidle-runner", "runner");
         cmd.env("HYPERIDLE_SERVER_URL", &base)
@@ -1107,25 +1265,24 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         socket2::SockRef::from(&host).set_send_buffer_size(8192)?;
         socket2::SockRef::from(&runner).set_recv_buffer_size(16384)?;
         host.set_write_timeout(Some(Duration::from_millis(250)))?;
+        host.set_nonblocking(true)?;
         cmd.stdin(Stdio::from(OwnedFd::from(runner)))
-            .env("HYPERIDLE_CONTROL", "stdin");
-        let (mut worker, line) = Service::launch(cmd)?;
+            .env("HYPERIDLE_CONTROL", "stdin")
+            // Without its log it runs all the same.
+            .stderr(runner_log(&logs).map_or_else(|_| Stdio::null(), Stdio::from));
+        let mut worker = Service::spawn(cmd, RUNNER_STOP_TIMEOUT)?;
         worker.control = Some(host);
-        if line != "ready" {
-            return Err("Worker did not start".into());
-        }
-        worker.mark_ready();
         Ok(worker)
     };
-    let mut runner = spawn()?;
+    // The workspace does not wait for it. What is asked meanwhile waits in its socket.
+    let mut runner: Option<Service> = None;
+    let mut pending: Vec<PendingCall> = Vec::new();
     let boot = Uuid::new_v4().to_string();
     if !stopping() {
         profile.publish(addr, &boot)?;
     }
     let mut revoked = false;
     let mut lost = false;
-    let mut last_restart = None;
-    let mut run_err: Option<Box<dyn std::error::Error>> = None;
     while !stopping() {
         // A shared workspace has no local server, so watch the database itself too.
         if cluster.exited()? {
@@ -1135,118 +1292,132 @@ fn serve(profile: &Profile, mode: Mode, bin: &Path, assets: &Path, pg: &Path) ->
         if let Some(server) = &mut server
             && server.child.try_wait()?.is_some()
         {
-            server.stopped = true;
             lost = true;
             break;
         }
-        if !runner.stopped
-            && let Some(status) = runner.child.try_wait()?
-        {
-            runner.parent.take();
-            runner.control.take();
-            runner.stopped = true;
-            // It said why. The workspace stays open without agents.
-            if status.code() == Some(hyperidle_storage::OUTDATED_EXIT) {
-                continue;
-            }
-            if profile.remote.is_some() && status.code() == Some(hyperidle_storage::REVOKED_EXIT) {
-                revoked = true;
-                break;
-            }
-            if last_restart.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(5)) {
-                run_err = Some("Worker repeatedly stopped".into());
-                break;
-            }
-            last_restart = Some(Instant::now());
-            let mut next = None;
-            let mut last_err = None;
-            for attempt in 0..10 {
-                if stopping() {
-                    break;
+        if next.is_some_and(|at| Instant::now() >= at) {
+            *next = None;
+            match spawn() {
+                Ok(worker) => runner = Some(worker),
+                Err(err) if !stopping() => {
+                    let why = format!("could not start ({err})");
+                    *next = again(restarts, Duration::ZERO, &logs, &why);
                 }
-                if cluster.exited()? {
-                    lost = true;
-                    break;
-                }
-                if let Some(server) = &mut server
-                    && server.child.try_wait()?.is_some()
-                {
-                    server.stopped = true;
-                    lost = true;
-                    break;
-                }
-                match spawn() {
-                    Ok(worker) => {
-                        next = Some(worker);
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = Some(err);
-                        if attempt < 9 {
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                    }
-                }
-            }
-            if let Some(worker) = next {
-                runner = worker;
-            } else if lost {
-                break;
-            } else if !stopping() {
-                run_err = Some(last_err.unwrap_or_else(|| "Worker did not restart".into()));
-                break;
+                Err(_) => break,
             }
         }
-        while let Ok((mut client, _)) = profile.socket.accept() {
-            if control(&mut client, &boot, &mut runner).unwrap_or(false) {
+        if let Some(worker) = &mut runner {
+            let failed = worker.start_failed();
+            let status = worker.child.try_wait()?;
+            if failed || status.is_some() {
+                pending.clear();
+                // A start that failed is a quick failure however long it took.
+                let ran = if worker.ready() {
+                    worker.launched.elapsed()
+                } else {
+                    Duration::ZERO
+                };
+                runner = None;
+                match status.and_then(|s| s.code()) {
+                    // It said why. The workspace stays open without agents.
+                    Some(hyperidle_storage::OUTDATED_EXIT) => {}
+                    Some(hyperidle_storage::REVOKED_EXIT) if profile.remote.is_some() => {
+                        revoked = true;
+                        break;
+                    }
+                    _ if !stopping() => {
+                        let why = status.map_or("did not start".into(), |s| format!("ended ({s})"));
+                        *next = again(restarts, ran, &logs, &why);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if let Some(worker) = &mut runner {
+            let _ = poll_calls(&mut pending, worker);
+        } else {
+            pending.clear();
+        }
+        while let Ok((client, _)) = profile.socket.accept() {
+            if accept_control(client, &boot, runner.as_mut(), &mut pending).unwrap_or(false) {
                 STOP.store(true, Ordering::Release);
                 break;
             }
-            if stopping() || (!runner.stopped && runner.child.try_wait()?.is_some()) {
+            if stopping()
+                || runner
+                    .as_mut()
+                    .is_some_and(|r| !matches!(r.child.try_wait(), Ok(None)))
+            {
                 break;
             }
+        }
+        if let Some(worker) = &mut runner {
+            let _ = poll_calls(&mut pending, worker);
         }
         if stopping() {
             break;
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(if pending.is_empty() {
+            50
+        } else {
+            10
+        }));
     }
 
+    drop(pending);
     let withdraw_err = profile.withdraw_discovery().err();
-    if lost
-        && !runner.stopped
-        && runner.child.try_wait()?.is_none()
-        && let Ok(pid) = libc::pid_t::try_from(runner.child.id())
-    {
-        // Work that keeps bringing the services down must use up its tries. Say so first,
-        // because a closed pipe means a deliberate stop.
-        signal_pid(pid, libc::SIGUSR1)?;
-        let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
-        while runner.child.try_wait()?.is_none() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(25));
+    let mut runner_err = None;
+    let mut outdated = false;
+    let had_runner = runner.is_some();
+    if let Some(mut worker) = runner {
+        worker.start_failed();
+        if lost
+            && worker.child.try_wait()?.is_none()
+            && let Ok(pid) = libc::pid_t::try_from(worker.child.id())
+        {
+            // Work that keeps bringing the services down must use up its tries. Say so first,
+            // because a closed pipe means a deliberate stop.
+            signal_pid(pid, libc::SIGUSR1)?;
+            let limit = if worker.ready() {
+                SHUTDOWN_TIMEOUT
+            } else {
+                ROLLBACK_TIMEOUT
+            };
+            let deadline = Instant::now() + limit;
+            while worker.child.try_wait()?.is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(25));
+            }
+            // Closing the pipe on a stuck runner would turn this into a deliberate stop after all.
+            if worker.child.try_wait()?.is_none() {
+                signal_pid(-pid, libc::SIGKILL)?;
+            }
         }
-        // Closing the pipe on a stuck runner would turn this into a deliberate stop after all.
-        if runner.child.try_wait()?.is_none() {
-            signal_pid(-pid, libc::SIGKILL)?;
+        worker.start_failed();
+        // One that never got up had nothing to save.
+        let ready = worker.ready();
+        runner_err = worker.shutdown().err().filter(|_| ready);
+        match worker.child.try_wait()?.and_then(|s| s.code()) {
+            Some(hyperidle_storage::OUTDATED_EXIT) => {
+                outdated = true;
+                runner_err = None;
+            }
+            Some(hyperidle_storage::REVOKED_EXIT) if profile.remote.is_some() => {
+                revoked = true;
+                runner_err = None;
+            }
+            _ => {}
         }
     }
-    let mut runner_err = runner.shutdown().err();
-    if profile.remote.is_some()
-        && runner.child.try_wait()?.and_then(|s| s.code()) == Some(hyperidle_storage::REVOKED_EXIT)
-    {
-        revoked = true;
-        runner_err = None;
+    // Services that come back start the runner at once, unless it has stopped for good.
+    if lost && !outdated && (had_runner || next.is_some()) {
+        *next = Some(Instant::now());
     }
     let server_err = server.map(Service::stop).transpose().err();
     let cluster_err = cluster.stop().err();
     if revoked {
         return Ok(End::Revoked);
     }
-    let failure = run_err
-        .or(withdraw_err)
-        .or(runner_err)
-        .or(server_err)
-        .or(cluster_err);
+    let failure = withdraw_err.or(runner_err).or(server_err).or(cluster_err);
     if lost && !stopping() {
         // The rest was cut off by the same crash, so their exit errors are expected.
         eprintln!("Workspace services stopped ({failure:?})");
@@ -1340,6 +1511,24 @@ mod tests {
         svc.stop().unwrap();
     }
 
+    fn run_control(
+        client: UnixStream,
+        boot: &str,
+        mut runner: Option<&mut Service>,
+    ) -> io::Result<bool> {
+        let mut pending = Vec::new();
+        let stop = accept_control(client, boot, runner.as_deref_mut(), &mut pending)?;
+        if let Some(worker) = runner {
+            while !pending.is_empty() && !stopping() {
+                poll_calls(&mut pending, worker)?;
+                if !pending.is_empty() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        Ok(stop)
+    }
+
     #[test]
     fn control_correlates_boot_rejects_stale_same_req_id_strips_keys_and_handles_padded_request() {
         let mut cmd = Command::new("/bin/sh");
@@ -1362,7 +1551,7 @@ mod tests {
         let wrong_boot = "00000000-0000-0000-0000-000000000000";
 
         // 1. Wrong bootId must be rejected and never forwarded to runner.
-        let (mut client_a, mut server_a) = UnixStream::pair().unwrap();
+        let (mut client_a, server_a) = UnixStream::pair().unwrap();
         client_a
             .write_all(
                 format!(
@@ -1371,8 +1560,7 @@ mod tests {
                 .as_bytes(),
             )
             .unwrap();
-        assert!(!control(&mut server_a, boot, &mut svc).unwrap());
-        drop(server_a);
+        assert!(!run_control(server_a, boot, Some(&mut svc)).unwrap());
         let mut empty = Vec::new();
         client_a.read_to_end(&mut empty).unwrap();
         assert!(empty.is_empty());
@@ -1426,14 +1614,13 @@ mod tests {
                 .unwrap();
         });
 
-        let (mut client_b, mut server_b) = UnixStream::pair().unwrap();
+        let (mut client_b, server_b) = UnixStream::pair().unwrap();
         let pad = " ".repeat(2200);
         let msg = format!(
             "call{boot}{{{pad}\"type\":\"state\",\"agentId\":\"bot\",\"reqId\":\"same-id\"}}\n"
         );
         client_b.write_all(msg.as_bytes()).unwrap();
-        assert!(!control(&mut server_b, boot, &mut svc).unwrap());
-        drop(server_b);
+        assert!(!run_control(server_b, boot, Some(&mut svc)).unwrap());
         let mut reply = String::new();
         client_b.read_to_string(&mut reply).unwrap();
         responder.join().unwrap();
@@ -1467,7 +1654,7 @@ mod tests {
         svc.control = Some(host_end);
 
         let boot = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
-        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
         client
             .write_all(
                 format!("call{boot}{{\"type\":\"state\",\"agentId\":\"bot\",\"reqId\":\"die\"}}\n")
@@ -1475,13 +1662,169 @@ mod tests {
             )
             .unwrap();
         let start = Instant::now();
-        let _ = control(&mut server, boot, &mut svc);
+        let _ = run_control(server, boot, Some(&mut svc));
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "control hung for {:?} after runner exited",
             start.elapsed()
         );
         let _ = svc.stop();
+    }
+
+    #[test]
+    fn restarts_wait_longer_then_give_up() {
+        let mut restarts = Restarts::default();
+        let quick = QUICK_FAILURE - Duration::from_millis(1);
+        for seconds in [1, 2, 4, 8, 16, 30] {
+            assert_eq!(restarts.after(quick), Some(Duration::from_secs(seconds)));
+        }
+        assert_eq!(restarts.after(Duration::ZERO), None);
+    }
+
+    #[test]
+    fn a_long_run_starts_the_count_again() {
+        let mut restarts = Restarts::default();
+        for _ in 0..4 {
+            restarts.after(Duration::ZERO);
+        }
+        assert_eq!(restarts.after(QUICK_FAILURE), Some(Duration::from_secs(1)));
+        for seconds in [1, 2, 4, 8, 16, 30] {
+            assert_eq!(
+                restarts.after(Duration::ZERO),
+                Some(Duration::from_secs(seconds))
+            );
+        }
+        assert_eq!(restarts.after(Duration::ZERO), None);
+    }
+
+    /// A folder whose runner is this script.
+    fn fake_bin(temp: &Path, script: &str) -> PathBuf {
+        let bin = temp.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let real = env_path("HYPERIDLE_BIN_DIR").expect("HYPERIDLE_BIN_DIR");
+        std::os::unix::fs::symlink(real.join("hyperidle-server"), bin.join("hyperidle-server"))
+            .unwrap();
+        fs::write(bin.join("hyperidle-runner"), format!("#!/bin/sh\n{script}")).unwrap();
+        fs::set_permissions(
+            bin.join("hyperidle-runner"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        bin
+    }
+
+    /// The repository, where the migrations are.
+    fn assets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    #[test]
+    #[ignore = "child process of gives_up_on_a_runner_that_keeps_ending"]
+    fn keeper_child() {
+        let Some(path) = env_path("HI_KEEP") else {
+            return;
+        };
+        unsafe { libc::signal(libc::SIGTERM, stop as *const () as _) };
+        // One quick failure short of giving up, so the test need not wait out the ladder.
+        let restarts = Restarts {
+            quick: QUICK_FAILURES - 1,
+        };
+        let bin = env_path("HI_KEEP_BIN").unwrap();
+        let pg = env_path("HYPERIDLE_PG_BIN").unwrap();
+        let profile = Profile::open(path).unwrap();
+        keep(profile, Mode::Local, &bin, &assets(), &pg, restarts).unwrap();
+    }
+
+    #[test]
+    #[ignore = "packaged PostgreSQL and Rust binaries"]
+    fn gives_up_on_a_runner_that_keeps_ending() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let profile = temp.path().join("profile");
+        let starts = temp.path().join("starts");
+        let bin = fake_bin(
+            temp.path(),
+            &format!("echo x >> \"{}\"\nexit 1\n", starts.display()),
+        );
+        let said = temp.path().join("said");
+        let mut host = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "tests::keeper_child", "--ignored", "--nocapture"])
+            .env("HI_KEEP", &profile)
+            .env("HI_KEEP_BIN", &bin)
+            .stdout(Stdio::null())
+            .stderr(File::create(&said).unwrap())
+            .spawn()
+            .unwrap();
+        let notice = format!(
+            "The agent runner stopped unexpectedly and could not restart. Check logs at {}.",
+            profile.join("logs").display()
+        );
+        let told = || fs::read_to_string(&said).unwrap().matches(&notice).count();
+        let boot = || fs::read_to_string(profile.join("connection.json")).unwrap_or_default();
+        let mut until = |done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(40);
+            while !done() {
+                if let Some(status) = host.try_wait().unwrap() {
+                    panic!(
+                        "keeper_child exited early ({status}): {}",
+                        fs::read_to_string(&said).unwrap_or_default()
+                    );
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(25));
+            }
+        };
+        until(&|| told() == 1);
+        let first = boot();
+        // Stays stopped, also when the services are lost and come back.
+        let data = fs::read_to_string(profile.join("postgres/postmaster.pid")).unwrap();
+        let database = data.lines().next().unwrap().parse().unwrap();
+        signal_pid(database, libc::SIGKILL).unwrap();
+        until(&|| !boot().is_empty() && boot() != first);
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(fs::read_to_string(&starts).unwrap(), "x\n");
+        assert_eq!(told(), 1);
+        assert!(host.try_wait().unwrap().is_none());
+        signal_pid(host.id() as _, libc::SIGTERM).unwrap();
+        assert!(host.wait().unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "packaged PostgreSQL and Rust binaries"]
+    fn a_first_start_that_ends_signed_out_retires_the_sign_in() {
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let path = temp.path().join("joined");
+        let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        fs::write(path.join("workspace-id"), id).unwrap();
+        fs::set_permissions(path.join("workspace-id"), fs::Permissions::from_mode(0o600)).unwrap();
+        let profile = Profile::open_with(path, |_| {
+            Ok(Some(hyperidle_profile::Joined {
+                id: id.into(),
+                identity: hyperidle_profile::Identity {
+                    address: "https://team.example".into(),
+                    person: "ada".into(),
+                    team: "global".into(),
+                },
+                key: "secret-key".into(),
+            }))
+        })
+        .unwrap();
+        // It ends before it ever says it is up.
+        let bin = fake_bin(
+            temp.path(),
+            &format!("exit {}\n", hyperidle_storage::REVOKED_EXIT),
+        );
+        let end = serve(
+            &profile,
+            Mode::Joined,
+            &bin,
+            &assets(),
+            &env_path("HYPERIDLE_PG_BIN").expect("HYPERIDLE_PG_BIN"),
+            &mut Restarts::default(),
+            &mut Some(Instant::now()),
+        )
+        .unwrap();
+        assert!(matches!(end, End::Revoked));
     }
 
     #[test]

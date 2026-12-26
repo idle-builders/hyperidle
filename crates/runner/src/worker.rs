@@ -636,7 +636,6 @@ impl Worker {
                     _ = owner_token.cancelled() => {}
                     _ = async {
                         quitting.cancelled().await;
-                        ended.cancelled().await;
                         tokio::time::sleep(QUIT_SAVE_LIMIT).await;
                     } => {}
                 }

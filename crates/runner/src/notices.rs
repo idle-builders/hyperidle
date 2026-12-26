@@ -121,8 +121,12 @@ pub(crate) fn gave_up(addr: &Server, key: &str, row: &Value) {
     }
 }
 
-/// A notification on this Mac. Only the app's bundle can post one; elsewhere this does nothing.
 pub(crate) fn desktop(text: &str) {
+    notify("HyperIdle", text);
+}
+
+/// A notification on this Mac. Only the app's bundle can post one; elsewhere this only logs.
+fn notify(title: &str, text: &str) {
     #[cfg(target_os = "macos")]
     {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,11 +137,12 @@ pub(crate) fn desktop(text: &str) {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let note = rune_notify::Notification::new(id, "HyperIdle")
+        let note = rune_notify::Notification::new(id, title)
             .body(text)
             .sound(true);
         rune_notify::post(&note);
     }
+    let _ = title;
     eprintln!("{text}");
 }
 

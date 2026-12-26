@@ -996,6 +996,7 @@ dependencies = [
  "hyperidle-profile",
  "hyperidle-storage",
  "libc",
+ "rune-notify",
  "security-framework",
  "serde_json",
  "socket2",
