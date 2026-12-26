@@ -2262,5 +2262,14 @@
 			},
 			"additionalProperties": false
 		}
+	},
+	{
+		"name": "return_status",
+		"description": "Check whether HyperIdle requires you to return your work before stopping. If forceMessage is non-null, call exactly one of: edit_task, send_message. If forceMessage is null, you may stop normally.",
+		"inputSchema": {
+			"$schema": "http://json-schema.org/draft-07/schema#",
+			"type": "object",
+			"properties": {}
+		}
 	}
 ]

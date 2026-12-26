@@ -407,7 +407,10 @@ pub(crate) fn prepare(
     lease: &crate::queue::Lease,
 ) -> io::Result<String> {
     let people = materialize(root, session, now, lease)?;
-    let tools: Value = serde_json::from_str(include_str!("actions.json"))?;
+    let mut tools: Vec<Value> = serde_json::from_str(include_str!("actions.json"))?;
+    // Every run has this one, and what the agent reads never listed it.
+    tools.retain(|tool| tool["name"] != "return_status");
+    let tools = Value::Array(tools);
     let instructions = people + &context_text::instructions(lease, &tools);
     for file in ["AGENTS.md", "CLAUDE.md"] {
         write(&root.join(file), &instructions)?;

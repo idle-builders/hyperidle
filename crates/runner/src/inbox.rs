@@ -8,7 +8,16 @@ use crate::{
 };
 use postgres::{Client, GenericClient, Transaction, error::SqlState};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use tokio::sync::mpsc::UnboundedSender;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -18,6 +27,52 @@ const INBOX_PAGE: usize = 50;
 /// Tries a failing row gets before the runner gives up on it.
 const ROW_FAILURE_LIMIT: u32 = 3;
 
+/// How long a pass waits for a running program to take a row. After that the next pass looks.
+const TAKE_WAIT: Duration = Duration::from_secs(1);
+
+/// A run that may take something said to it.
+pub(crate) struct Reach {
+    pub request: String,
+    pub agent: String,
+    pub session: String,
+    pub thread: Option<String>,
+    pub input: UnboundedSender<crate::Input>,
+    pub open: Arc<AtomicBool>,
+}
+impl Reach {
+    /// Gives it to the program, unless the run is being stopped.
+    fn send(&self, db: &mut Client, text: String, answer: bool) -> Result<Option<Sent>> {
+        if !self.open.load(Ordering::Acquire)
+            || db
+                .query_opt(
+                    "SELECT FROM agent_session_requests
+                     WHERE id=$1 AND status='running' AND termination_reason IS NULL",
+                    &[&self.request],
+                )?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        let (reply, taken) = mpsc::channel();
+        let input = crate::Input {
+            text,
+            answer,
+            reply,
+        };
+        Ok(self.input.send(input).is_ok().then(|| Sent {
+            session: self.session.clone(),
+            reply: Some(taken),
+        }))
+    }
+}
+
+/// A row a live run was given.
+struct Sent {
+    session: String,
+    /// Where the program says whether it took it; gone once it did.
+    reply: Option<mpsc::Receiver<bool>>,
+}
+
 /// What one pass leaves for the next and for the worker. A restarted runner starts empty.
 #[derive(Default)]
 pub struct Memory {
@@ -26,6 +81,33 @@ pub struct Memory {
     pub gave_up: Vec<(String, Value)>,
     /// Retired program runs with nothing left in their inbox: their keys can go back.
     pub(crate) retired: HashSet<String>,
+    /// The runs going on now, oldest first.
+    pub(crate) live: Vec<Reach>,
+    /// Rows given to a live run and not marked read on the server yet, so none is sent twice.
+    sent: HashMap<String, Sent>,
+}
+impl Memory {
+    /// Whether a live run took the row, or `None` while its program has not said.
+    fn taken(&mut self, row_id: &str) -> Option<bool> {
+        let Some(sent) = self.sent.get_mut(row_id) else {
+            return Some(false);
+        };
+        let Some(reply) = &sent.reply else {
+            return Some(true);
+        };
+        match reply.recv_timeout(TAKE_WAIT) {
+            Ok(true) => {
+                sent.reply = None;
+                Some(true)
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            // Refused, or the run ended first.
+            _ => {
+                self.sent.remove(row_id);
+                Some(false)
+            }
+        }
+    }
 }
 
 fn normalize_timestamp(db: &mut impl GenericClient, ts: &str) -> Result<String> {
@@ -366,6 +448,7 @@ fn act(
     row: &Value,
     row_id: &str,
     now: &str,
+    memory: &mut Memory,
 ) -> Result<bool> {
     let agent = me["id"].as_str().ok_or(Error::Unavailable)?;
     let key = door.key;
@@ -378,7 +461,11 @@ fn act(
     }
     match reason {
         Some("message" | "review_answered") => {
-            if !relay::handle(db, door, me, row, now)? {
+            let done = match memory.taken(row_id) {
+                Some(false) => relay::handle(db, door, me, row, now, memory)?,
+                taken => taken.is_some(),
+            };
+            if !done {
                 return Ok(false);
             }
             verify_key(db, agent, key)?;
@@ -464,7 +551,7 @@ pub fn pickup(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or(Error::Unavailable)?;
-            match act(db, &door, me, row, row_id, &now) {
+            match act(db, &door, me, row, row_id, &now, memory) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 // The key was replaced elsewhere: the pass ends here.
@@ -489,6 +576,7 @@ pub fn pickup(
                 "edit_user",
                 json!({"id": agent, "inbox": {"read": [row_id]}}),
             )?;
+            memory.sent.remove(row_id);
             page_acted += 1;
             total_acted += 1;
         }

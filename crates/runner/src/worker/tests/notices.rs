@@ -628,12 +628,9 @@ fn could_not_finish_truncates_covers_not_returned_and_stays_quiet_on_stop_or_han
                 db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
                     .await
                     .unwrap();
-                req.gate.observe(
-                    "send_message",
-                    &json!({"threadId": "th", "text": "done"}),
-                    None,
-                    "bot",
-                );
+                req.steer
+                    .gate
+                    .observe("send_message", &json!({"threadId": "th", "text": "done"}));
                 Err(io::Error::other("prompt is too long"))
             }
         },

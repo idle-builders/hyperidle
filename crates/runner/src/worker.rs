@@ -1,7 +1,7 @@
 //! The profile lock lives on the same connection as recovery and admission.
 use crate::Server;
 use crate::{
-    Agent, Bridge, Run, Turn,
+    Agent, Bridge, Input, Run, Steer, Turn,
     actions::Actions,
     delivery, inbox, notices,
     ownership::{self, Owner},
@@ -17,10 +17,14 @@ use std::{
     collections::HashSet,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
-use tokio::{runtime::Runtime, task::JoinHandle};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
@@ -28,7 +32,7 @@ struct TurnRequest {
     pub agent: crate::Agent,
     pub prompt: String,
     pub space: PathBuf,
-    pub gate: crate::returns::Gate,
+    pub steer: crate::Steer,
     pub cancel: CancellationToken,
 }
 
@@ -162,6 +166,22 @@ struct Active {
     turn: JoinHandle<io::Result<Turn>>,
     harness: &'static str,
     space: PathBuf,
+    thread: Option<String>,
+    input: mpsc::UnboundedSender<Input>,
+    /// Set while the program takes input.
+    open: Arc<AtomicBool>,
+}
+impl Active {
+    fn reach(&self) -> inbox::Reach {
+        inbox::Reach {
+            request: self.lease.id.clone(),
+            agent: self.lease.agent.clone(),
+            session: self.session.clone(),
+            thread: self.thread.clone(),
+            input: self.input.clone(),
+            open: self.open.clone(),
+        }
+    }
 }
 mod cleanup;
 mod live;
@@ -491,6 +511,13 @@ impl Worker {
         let owner_folder = self.owner_folder(&payload)?;
         let root = self.root.clone();
         let ready = self.live.ready.clone();
+        let thread = payload["callingThreadId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let (input, inbox) = mpsc::unbounded_channel();
+        let open = Arc::new(AtomicBool::new(false));
+        let taking = open.clone();
         let turn = self.rt().spawn(async move {
             let _wake = Wake(ready);
             let (agent_space, folder) = (settings.space.clone(), turn_space.clone());
@@ -503,6 +530,24 @@ impl Worker {
             .await
             .map_err(|e| io::Error::other(SetupFailed(io::Error::other(e))))?
             .map_err(|e| io::Error::other(SetupFailed(e)))?;
+            let (started, native) = oneshot::channel::<String>();
+            let (db, row) = (local.clone(), id.clone());
+            // Kept at once: an answer can arrive, or the runner stop, while the program still runs.
+            let record = tokio::spawn(async move {
+                let Ok(native) = native.await else {
+                    return;
+                };
+                if db
+                    .execute(
+                        "UPDATE sessions SET harness_session_id=$2 WHERE id=$1",
+                        &[&row, &native],
+                    )
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Could not record the program's session");
+                }
+            });
             let actions = Actions::new(
                 local,
                 addr,
@@ -512,21 +557,27 @@ impl Worker {
                 payload["callingThreadId"].as_str(),
             )
             .map_err(io::Error::other)?;
-            let gate = actions.gate.clone();
-            let bridge = Bridge::start(actions.clone()).await?;
+            let steer = Steer {
+                gate: actions.gate.clone(),
+                inbox,
+                open: taking,
+                started: Some(started),
+            };
+            let bridge = Bridge::open(actions.clone(), Some(actions.gate.clone())).await?;
             let result = match executor {
                 Executor::Live => {
-                    gate.run(
-                        Run {
-                            program,
-                            space: &turn_space,
-                            bridge: &bridge,
-                            agent: &settings,
-                        },
-                        task.as_deref(),
+                    Run {
+                        program,
+                        space: &turn_space,
+                        bridge: &bridge,
+                        agent: &settings,
+                    }
+                    .steered(
+                        Path::new(program.binary()),
                         &prompt,
                         resume.as_deref(),
                         token.clone(),
+                        steer,
                     )
                     .await
                 }
@@ -535,19 +586,23 @@ impl Worker {
                     run(TurnRequest {
                         agent: settings,
                         space: turn_space.clone(),
-                        gate,
+                        steer,
                         prompt,
                         cancel: token.clone(),
                     })
                     .await
                 }
             };
+            let _ = record.await;
             bridge.stop().await;
             drop(slot);
             let saved = writeback::save(tracked, &turn_space, &root, &actions, &token).await;
-            if result.is_err() && actions.gate.satisfied() {
+            if let Err(err) = &result
+                && actions.gate.returned()
+            {
+                let usage = crate::error_usage(err).cloned();
                 saved?;
-                return Err(io::Error::other(crate::returns::Returned));
+                return Err(io::Error::other(crate::returns::Returned { usage }));
             }
             let turn = result?;
             saved?;
@@ -560,6 +615,9 @@ impl Worker {
             turn,
             harness: program.harness(),
             space,
+            thread,
+            input,
+            open,
         });
         Ok(true)
     }
@@ -765,7 +823,8 @@ impl Worker {
             if !shutdown && !self.active[index].turn.is_finished() {
                 continue;
             }
-            let a = self.active.swap_remove(index);
+            // Kept in the order the runs started: a message goes to the newest.
+            let a = self.active.remove(index);
             self.cleanup_due = true;
             let result = self
                 .rt()
@@ -1111,6 +1170,12 @@ impl Worker {
         let keys = self.sync_live()?;
         for key in &keys {
             let at = timestamp(&mut self.db, 0)?;
+            self.inbox.live = self
+                .active
+                .iter()
+                .filter(|a| !a.turn.is_finished())
+                .map(Active::reach)
+                .collect();
             let picked = inbox::pickup(
                 &mut self.db,
                 self.addr.clone(),

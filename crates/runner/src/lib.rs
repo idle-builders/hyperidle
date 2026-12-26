@@ -7,14 +7,14 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     net::Ipv4Addr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -22,6 +22,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+    sync::{mpsc, oneshot},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
@@ -36,6 +37,13 @@ pub struct Bridge {
 }
 impl Bridge {
     pub async fn start<H: ServerHandler + Clone>(handler: H) -> io::Result<Self> {
+        Self::open(handler, None).await
+    }
+    /// With the route the Stop hook asks before a program stops.
+    async fn open<H: ServerHandler + Clone>(
+        handler: H,
+        gate: Option<returns::Gate>,
+    ) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
@@ -51,7 +59,23 @@ impl Bridge {
             Default::default(),
             config,
         );
-        let app = axum::Router::new().route_service(&path, svc);
+        let mut app = axum::Router::new().route_service(&path, svc);
+        if let Some(gate) = gate {
+            let bearer = format!("Bearer {token}");
+            app = app.route(
+                &format!("{path}/return-status"),
+                axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+                    let allowed = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .is_some_and(|sent| sent.as_bytes() == bearer.as_bytes());
+                    if !allowed {
+                        return (axum::http::StatusCode::UNAUTHORIZED, "Unauthorized".into());
+                    }
+                    let message = gate.push(returns::TOOL_PREFIX).unwrap_or_default();
+                    (axum::http::StatusCode::OK, message)
+                }),
+            );
+        }
         let server = tokio::spawn(
             axum::serve(listener, app)
                 .with_graceful_shutdown(cancel.clone().cancelled_owned())
@@ -177,12 +201,60 @@ pub(crate) fn turn_error(
     }
 }
 
+/// Something for a run that is still going: a message, an answer or a verdict.
+pub(crate) struct Input {
+    pub text: String,
+    /// An answer to what the run asked, not just a message.
+    pub answer: bool,
+    /// Told whether the program took it. Dropped unanswered when it did not.
+    pub reply: std::sync::mpsc::Sender<bool>,
+}
+
+/// What a run that can be spoken to while it works brings along.
+pub(crate) struct Steer {
+    pub gate: returns::Gate,
+    pub inbox: mpsc::UnboundedReceiver<Input>,
+    /// Set once the program can take input.
+    pub open: Arc<AtomicBool>,
+    /// Told the program's own id for the conversation as soon as it is known.
+    pub started: Option<oneshot::Sender<String>>,
+}
+impl Steer {
+    fn started(&mut self, id: &str) {
+        if let Some(started) = self.started.take() {
+            let _ = started.send(id.to_owned());
+        }
+    }
+}
+
+fn add_usage(previous: Option<Value>, next: Option<Value>) -> Option<Value> {
+    let Some(Value::Object(next)) = next else {
+        return previous;
+    };
+    let mut sum = match previous {
+        Some(Value::Object(map)) => map,
+        _ => Default::default(),
+    };
+    for (key, value) in next {
+        let before = sum.get(&key).and_then(Value::as_u64).unwrap_or_default();
+        sum.insert(
+            key,
+            before
+                .saturating_add(value.as_u64().unwrap_or_default())
+                .into(),
+        );
+    }
+    Some(Value::Object(sum))
+}
+
 pub(crate) fn error_usage(err: &io::Error) -> Option<&Value> {
     let cause = err.get_ref()?;
     if let Some(te) = cause.downcast_ref::<TurnError>() {
         te.usage.as_ref()
     } else if let Some(nr) = cause.downcast_ref::<returns::NotReturned>() {
         nr.usage.as_ref()
+    } else if let Some(ret) = cause.downcast_ref::<returns::Returned>() {
+        ret.usage.as_ref()
     } else {
         None
     }
@@ -288,15 +360,7 @@ impl CodexUsage {
         if let Some(cur) = total_counts {
             self.update_total_counts(cur);
         }
-        let sum = self.tokens.get_or_insert_with(|| json!({}));
-        for (key, n) in counts.as_object().unwrap() {
-            sum[key] = json!(
-                sum[key]
-                    .as_u64()
-                    .unwrap_or(0)
-                    .saturating_add(n.as_u64().unwrap_or(0))
-            );
-        }
+        self.tokens = add_usage(self.tokens.take(), Some(counts));
     }
 }
 
@@ -369,6 +433,9 @@ impl Group {
     }
     async fn stop(&mut self) {
         self.stop_with_grace(Duration::from_secs(3)).await;
+    }
+    fn exited_now(&self) -> bool {
+        self.0.id().is_some_and(|pid| peek(pid).is_some())
     }
     /// Waits for the program itself to end, leaving it unreaped so that its group can still
     /// be stopped. Its exit code, unless a signal ended it.
@@ -515,6 +582,7 @@ impl Run<'_> {
                     "--output-format",
                     "stream-json",
                     "--verbose",
+                    "--replay-user-messages",
                     "--strict-mcp-config",
                     "--mcp-config",
                     &config.to_string(),
@@ -597,6 +665,36 @@ impl Run<'_> {
         resume: Option<&str>,
         cancel: CancellationToken,
     ) -> io::Result<Turn> {
+        self.play(binary, prompt, resume, cancel, None).await
+    }
+    /// A run that takes input while it works, stays open while it waits for an answer and is
+    /// reminded to hand its work in before it may stop.
+    pub(crate) async fn steered(
+        &self,
+        binary: &Path,
+        prompt: &str,
+        resume: Option<&str>,
+        cancel: CancellationToken,
+        mut steer: Steer,
+    ) -> io::Result<Turn> {
+        let gate = steer.gate.clone();
+        let turn = self
+            .play(binary, prompt, resume, cancel, Some(&mut steer))
+            .await?;
+        if gate.returned() || gate.waiting() {
+            Ok(turn)
+        } else {
+            Err(io::Error::other(returns::NotReturned { usage: turn.usage }))
+        }
+    }
+    async fn play(
+        &self,
+        binary: &Path,
+        prompt: &str,
+        resume: Option<&str>,
+        cancel: CancellationToken,
+        steer: Option<&mut Steer>,
+    ) -> io::Result<Turn> {
         let resume = match resume {
             Some(id) => Some(valid_id(id)?),
             None => None,
@@ -609,13 +707,18 @@ impl Run<'_> {
             Some(id) => id.to_owned(),
             None => new_session_id()?,
         };
-        let child = self
-            .command_with_binary(binary, &space, resume, &session)?
-            .spawn()?;
+        let mut command = self.command_with_binary(binary, &space, resume, &session)?;
+        if steer.is_some() && self.program == Program::Claude {
+            returns::install_hook(&space, &self.bridge.url, &self.bridge.token)?;
+            command.args(["--settings", ".claude/settings.json"]);
+        }
+        let child = command.spawn()?;
         let mut child = Group::new(child);
         let stderr = Stderr::drain(child.0.stderr.take().unwrap());
         let mut stream = Stream {
-            input: child.0.stdin.take().unwrap(),
+            input: Stdin::new(child.0.stdin.take().unwrap()),
+            line: Vec::new(),
+            steer,
             output: BufReader::new(child.0.stdout.take().unwrap()),
             child: &child,
             pending: VecDeque::new(),
@@ -754,9 +857,83 @@ impl Stderr {
     }
 }
 
+/// Writes to a program's stdin on its own task so a full pipe never stops stdout from being read.
+struct Stdin {
+    tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    writer: JoinHandle<()>,
+}
+impl Stdin {
+    fn new(mut pipe: ChildStdin) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let writer = tokio::spawn(async move {
+            while let Some(bytes) = rx.recv().await {
+                if pipe.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            tx: Some(tx),
+            writer,
+        }
+    }
+    fn open(&self) -> bool {
+        self.tx.as_ref().is_some_and(|tx| !tx.is_closed())
+    }
+    fn send(&mut self, value: &Value) -> bool {
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(format!("{value}\n").into_bytes()).is_ok())
+    }
+    /// Lets queued bytes finish writing, then closes stdin so the program sees EOF.
+    fn close(&mut self) {
+        self.tx = None;
+    }
+}
+impl Drop for Stdin {
+    fn drop(&mut self) {
+        self.writer.abort();
+    }
+}
+
+/// Something on its way into the program. The run waits as before if it does not get there.
+struct Delivery {
+    gate: Option<returns::Gate>,
+    waited: Option<returns::Wait>,
+    reply: std::sync::mpsc::Sender<bool>,
+}
+impl Delivery {
+    fn start(steer: Option<&Steer>, input: Input) -> (String, Self) {
+        let gate = steer.map(|s| s.gate.clone());
+        let delivery = Self {
+            waited: gate.as_ref().and_then(|g| g.resumed(input.answer)),
+            gate,
+            reply: input.reply,
+        };
+        (input.text, delivery)
+    }
+    fn finish(mut self, taken: bool) {
+        if taken {
+            self.waited = None;
+        }
+        let _ = self.reply.send(taken);
+    }
+}
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.restore(self.waited.take());
+        }
+    }
+}
+
 struct Stream<'a> {
-    input: ChildStdin,
+    /// Closing it is how Claude Code is told that nothing more comes.
+    input: Stdin,
     output: BufReader<ChildStdout>,
+    /// The part of the next line read so far.
+    line: Vec<u8>,
+    steer: Option<&'a mut Steer>,
     child: &'a Group,
     pending: VecDeque<Value>,
     /// What the program reported as having gone wrong.
@@ -769,44 +946,79 @@ fn field(v: &Value) -> io::Result<&str> {
     v.as_str()
         .ok_or_else(|| io::Error::other("Missing program result field"))
 }
+/// What a program says, or what is said to it.
+enum Heard {
+    Said(Value),
+    Input(Input),
+    End,
+}
+
+fn user_line(text: &str) -> Value {
+    json!({"type":"user","message":{"role":"user","content":[{"type":"text","text":text}]}})
+}
+
 impl Stream<'_> {
-    async fn send(&mut self, v: Value) -> io::Result<()> {
-        match self.input.write_all(format!("{v}\n").as_bytes()).await {
-            // The program is gone; what it left behind says why.
-            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-            sent => sent,
-        }
+    fn send(&mut self, v: Value) -> bool {
+        self.input.send(&v)
+    }
+    fn can_take_input(&self) -> bool {
+        !self.failed.is_cancelled() && !self.child.exited_now() && self.input.open()
     }
     fn fail(&mut self, message: &str) {
+        self.open(false);
         self.errors.push(message.to_owned());
         self.failed.cancel();
     }
-    /// The next message, or `None` at the end of the output. Lines that are no message are
-    /// skipped, Codex's questions are approved and the errors it reports are kept.
-    async fn read(&mut self) -> io::Result<Option<Value>> {
-        let mut line = Vec::new();
+    fn waiting(&self) -> bool {
+        self.steer.as_ref().is_some_and(|s| s.gate.waiting())
+    }
+    fn started(&mut self, id: &str) {
+        if let Some(steer) = &mut self.steer {
+            steer.started(id);
+        }
+    }
+    fn open(&self, open: bool) {
+        if let Some(steer) = &self.steer {
+            steer.open.store(open, Ordering::Release);
+        }
+    }
+    /// The next message from the program, or with `listen` the next thing said to it. Lines that
+    /// are no message are skipped, Codex's questions are approved and the errors it reports are
+    /// kept.
+    async fn next(&mut self, listen: bool) -> io::Result<Heard> {
         loop {
-            line.clear();
+            let child = self.child;
+            let inbox = self.steer.as_mut().filter(|_| listen);
             // A helper left behind by the program can hold stdout open after it exits.
-            let n = tokio::select! {
+            tokio::select! {
                 biased;
-                res = self.output.read_until(b'\n', &mut line) => res?,
+                input = async {
+                    match inbox {
+                        Some(steer) => match steer.inbox.recv().await {
+                            Some(input) => input,
+                            None => std::future::pending().await,
+                        },
+                        None => std::future::pending().await,
+                    }
+                } => return Ok(Heard::Input(input)),
+                // What was read stays in `line` if something else comes first.
+                read = self.output.read_until(b'\n', &mut self.line) => { read?; }
                 _ = async {
-                    self.child.exited().await;
+                    child.exited().await;
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                } => return Ok(None),
-            };
-            if n == 0 {
-                return Ok(None);
+                } => return Ok(Heard::End),
             }
-            let Ok(v @ Value::Object(_)) = serde_json::from_str(&String::from_utf8_lossy(&line))
-            else {
+            if self.line.is_empty() {
+                return Ok(Heard::End);
+            }
+            let parsed = serde_json::from_str(&String::from_utf8_lossy(&self.line));
+            self.line.clear();
+            let Ok(v @ Value::Object(_)) = parsed else {
                 continue;
             };
             if v.get("method").is_some() {
                 if let Some(id) = v.get("id") {
-                    self.send(json!({"id":id,"result":{"outcome":"approve"}}))
-                        .await?;
+                    self.send(json!({"id":id,"result":{"outcome":"approve"}}));
                     continue;
                 }
                 if v["method"] == "error"
@@ -818,61 +1030,67 @@ impl Stream<'_> {
                     self.fail(message);
                 }
             }
-            return Ok(Some(v));
+            return Ok(Heard::Said(v));
         }
     }
     async fn claude(&mut self, prompt: &str, session: &str) -> io::Result<Turn> {
-        self.send(json!({"type":"user","message":{"role":"user","content":prompt}}))
-            .await?;
-        if let Err(err) = self.input.shutdown().await
-            && !matches!(
-                err.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::NotConnected
-            )
-        {
-            return Err(err);
-        }
-        let mut result = None;
-        while let Some(v) = self.read().await? {
-            if v["type"] == "result" {
-                if let Some(u) = usage(&v["usage"], false) {
-                    self.usage = Some(u);
+        self.send(user_line(prompt));
+        self.started(session);
+        self.open(true);
+        let (mut id, mut text) = (None, String::new());
+        loop {
+            match self.next(true).await? {
+                Heard::Said(v) if v["type"] == "result" => {
+                    // Each message the program was given ends in a result of its own.
+                    self.usage = add_usage(self.usage.take(), usage(&v["usage"], false));
+                    let errored = v["is_error"] == true;
+                    if errored {
+                        self.fail(v["result"].as_str().unwrap_or("Claude run failed"));
+                    }
+                    if let Some(named) = v["session_id"].as_str() {
+                        id = Some(valid_id(named)?.to_owned());
+                    }
+                    if let Some(said) = v["result"].as_str().filter(|s| !s.is_empty()) {
+                        text = said.to_owned();
+                    }
+                    if errored || !self.waiting() {
+                        self.open(false);
+                        self.input.close();
+                    }
                 }
-                if v["is_error"] == true {
-                    self.fail(v["result"].as_str().unwrap_or("Claude run failed"));
+                Heard::Said(_) => {}
+                Heard::Input(input) => {
+                    if !self.can_take_input() {
+                        let _ = input.reply.send(false);
+                        continue;
+                    }
+                    let (text, delivery) = Delivery::start(self.steer.as_deref(), input);
+                    let taken = self.send(user_line(&text));
+                    delivery.finish(taken);
                 }
-                if result.is_none() {
-                    result = Some(v);
-                }
+                Heard::End => break,
             }
         }
+        self.open(false);
         self.child.exited().await;
         // A program that ends without a result and without a complaint has not failed.
-        let v = result.unwrap_or_default();
-        let id = match v["session_id"].as_str() {
-            Some(id) => valid_id(id)?,
-            None => session,
-        };
         Ok(Turn {
-            id: id.into(),
-            text: v["result"].as_str().unwrap_or_default().into(),
-            usage: usage(&v["usage"], false),
+            id: id.unwrap_or_else(|| session.to_owned()),
+            text,
+            usage: self.usage.clone(),
         })
     }
-    async fn request(&mut self, id: i32, method: &str, params: Value) -> io::Result<Value> {
-        self.send(json!({"id":id,"method":method,"params":params}))
-            .await?;
+    async fn request(&mut self, id: i64, method: &str, params: Value) -> io::Result<Value> {
+        self.send(json!({"id":id,"method":method,"params":params}));
         loop {
-            let Some(mut v) = self.read().await? else {
+            let Heard::Said(mut v) = self.next(false).await? else {
                 let code = self.child.exited().await;
                 return Err(io::Error::other(format!(
                     "codex app-server exited (code: {})",
                     code.map_or("null".into(), |c| c.to_string())
                 )));
             };
-            if v.get("method").is_some() {
-                self.pending.push_back(v);
-            } else if v["id"] == id {
+            if v.get("method").is_none() && v["id"] == id {
                 if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
                     return Err(io::Error::other(
                         err["message"].as_str().unwrap_or("JSON-RPC error"),
@@ -881,8 +1099,20 @@ impl Stream<'_> {
                 if let Some(result) = v.get_mut("result") {
                     return Ok(result.take());
                 }
+            } else {
+                self.pending.push_back(v);
             }
         }
+    }
+    async fn start_turn(&mut self, id: i64, thread: &str, text: &str) -> io::Result<String> {
+        let started = self
+            .request(
+                id,
+                "turn/start",
+                json!({"threadId":thread,"input":[{"type":"text","text":text}],"approvalPolicy":"never"}),
+            )
+            .await?;
+        Ok(valid_id(field(&started["turn"]["id"])?)?.to_owned())
     }
     async fn codex(
         &mut self,
@@ -919,6 +1149,7 @@ impl Stream<'_> {
                 "Codex resumed a different thread",
             ));
         }
+        self.started(&id);
         let mut codex_usage = CodexUsage::default();
         if resume.is_some() {
             for pending in &self.pending {
@@ -930,35 +1161,69 @@ impl Stream<'_> {
             }
         }
         self.pending.clear();
-        let started = self
-            .request(
-                3,
-                "turn/start",
-                json!({"threadId":id,"input":[{"type":"text","text":prompt}],"approvalPolicy":"never"}),
-            )
-            .await?;
-        let turn = valid_id(field(&started["turn"]["id"])?)?.to_owned();
+        let mut next_id = 3;
+        let mut turn = self.start_turn(next_id, &id, prompt).await?;
+        let mut turns = vec![turn.clone()];
+        self.open(true);
+        // No turn is running: the run waits for what is said to it next.
+        let mut held = false;
+        let mut steering: HashMap<i64, Delivery> = HashMap::new();
         let mut completed_text: Option<String> = None;
         let mut delta_text = String::new();
-        loop {
-            let v = match self.pending.pop_front() {
-                Some(v) => v,
-                None => match self.read().await? {
-                    Some(v) => v,
-                    None => {
-                        // Only a program that ended badly on its own is quoted.
-                        self.stderr_counts =
-                            self.child.exited().await.is_some_and(|code| code != 0);
-                        break;
-                    }
-                },
+        let mut text = String::new();
+        'turns: loop {
+            let heard = match self.pending.pop_front() {
+                Some(v) => Heard::Said(v),
+                None => self.next(true).await?,
             };
+            let v = match heard {
+                Heard::Said(v) => v,
+                Heard::Input(input) => {
+                    if !self.can_take_input() {
+                        let _ = input.reply.send(false);
+                        continue;
+                    }
+                    let (msg, delivery) = Delivery::start(self.steer.as_deref(), input);
+                    next_id += 1;
+                    if held {
+                        match self.start_turn(next_id, &id, &msg).await {
+                            Ok(started) => {
+                                turns.push(started.clone());
+                                turn = started;
+                                held = false;
+                                delivery.finish(true);
+                            }
+                            Err(_) => delivery.finish(false),
+                        }
+                    } else if self.send(json!({"id":next_id,"method":"turn/steer","params":{
+                        "threadId":id,
+                        "expectedTurnId":turn,
+                        "input":[{"type":"text","text":msg}],
+                    }})) {
+                        steering.insert(next_id, delivery);
+                    } else {
+                        delivery.finish(false);
+                    }
+                    continue;
+                }
+                Heard::End => {
+                    // Only a program that ended badly on its own is quoted.
+                    self.stderr_counts = self.child.exited().await.is_some_and(|code| code != 0);
+                    break;
+                }
+            };
+            if v.get("method").is_none() {
+                if let Some(delivery) = v["id"].as_i64().and_then(|n| steering.remove(&n)) {
+                    delivery.finish(v.get("result").is_some());
+                }
+                continue;
+            }
             let p = &v["params"];
             if p["threadId"] != id {
                 continue;
             }
             match v["method"].as_str() {
-                Some("thread/tokenUsage/updated") if p["turnId"] == turn => {
+                Some("thread/tokenUsage/updated") if turns.iter().any(|t| p["turnId"] == **t) => {
                     codex_usage.record(&p["tokenUsage"]);
                     self.usage = codex_usage.tokens.clone();
                 }
@@ -974,6 +1239,25 @@ impl Stream<'_> {
                     delta_text.clear();
                 }
                 Some("turn/completed") if p["turn"]["id"] == turn => {
+                    // Resolve any in-flight steer before deciding whether this turn may end.
+                    while !steering.is_empty() {
+                        match self.next(false).await? {
+                            Heard::Said(msg) if msg.get("method").is_none() => {
+                                if let Some(delivery) =
+                                    msg["id"].as_i64().and_then(|n| steering.remove(&n))
+                                {
+                                    delivery.finish(msg.get("result").is_some());
+                                }
+                            }
+                            Heard::Said(msg) => self.pending.push_back(msg),
+                            Heard::End => {
+                                self.stderr_counts =
+                                    self.child.exited().await.is_some_and(|code| code != 0);
+                                break 'turns;
+                            }
+                            Heard::Input(_) => unreachable!(),
+                        }
+                    }
                     if p["turn"]["status"] != "completed" && self.errors.is_empty() {
                         let message = p["turn"]["error"]["message"]
                             .as_str()
@@ -981,14 +1265,40 @@ impl Stream<'_> {
                             .unwrap_or("Codex turn failed");
                         return Err(io::Error::other(message));
                     }
-                    break;
+                    let said = completed_text
+                        .take()
+                        .unwrap_or_else(|| std::mem::take(&mut delta_text));
+                    delta_text.clear();
+                    if !said.trim().is_empty() || text.is_empty() {
+                        text = said;
+                    }
+                    let gate = self.steer.as_ref().filter(|_| self.errors.is_empty());
+                    let Some(gate) = gate.map(|s| s.gate.clone()) else {
+                        break;
+                    };
+                    if let Some(reminder) = gate.push(returns::TOOL_PREFIX) {
+                        next_id += 1;
+                        turn = self.start_turn(next_id, &id, &reminder).await?;
+                        turns.push(turn.clone());
+                    } else if gate.waiting() {
+                        held = true;
+                    } else {
+                        break;
+                    }
                 }
                 _ => {}
             }
         }
+        self.open(false);
+        // A turn cut short keeps what it had said.
+        if let Some(said) = completed_text.or((!delta_text.is_empty()).then_some(delta_text))
+            && (!said.trim().is_empty() || text.is_empty())
+        {
+            text = said;
+        }
         Ok(Turn {
             id,
-            text: completed_text.unwrap_or(delta_text),
+            text,
             usage: codex_usage.tokens,
         })
     }

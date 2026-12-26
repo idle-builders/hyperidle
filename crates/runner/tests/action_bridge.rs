@@ -34,6 +34,7 @@ const EXPECTED_CATALOG: &[&str] = &[
     "edit_user",
     "search_plugins",
     "edit_plugin",
+    "return_status",
 ];
 
 async fn temp_local_db() -> Arc<tokio_postgres::Client> {
@@ -100,6 +101,10 @@ async fn agent_calls() {
                     Json(json!({"ok": true, "data": {"message": {"id": id}}}))
                 }
             }),
+        )
+        .route(
+            "/api/actions/edit_task",
+            post(|| async { Json(json!({"ok": true, "data": {}})) }),
         )
         .route(
             "/api/actions/search_tasks",
@@ -209,7 +214,8 @@ async fn agent_calls() {
     for _ in 0..2 {
         assert_eq!(ask().await.unwrap()["message"]["id"], "ask");
     }
-    assert_eq!(outcome().await.as_deref(), Some("completed"));
+    // Asking is not handing in: the run waits.
+    assert_eq!(outcome().await, None);
     let row = local
         .query_one(
             "SELECT id, session_id, created_at FROM review_sessions WHERE review_message_id = 'ask'",
@@ -249,6 +255,12 @@ async fn agent_calls() {
             .get::<_, &str>(0),
         "s"
     );
+
+    actions
+        .call("edit_task", json!({"id": "t", "state": "done"}))
+        .await
+        .unwrap();
+    assert_eq!(outcome().await.as_deref(), Some("completed"));
 
     // Null args normalize to {} (matching core-door `input ?? {}`).
     assert_eq!(

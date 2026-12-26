@@ -623,7 +623,7 @@ async fn failed_turns_keep_their_token_usage() {
         Program::Claude,
         &agent,
         dir.path(),
-        r#"cat >/dev/null
+        r#"IFS= read -r _
 printf '%s\n' '{"type":"result","is_error":true,"session_id":"s1","result":"rate limit","usage":{"input_tokens":12,"output_tokens":4}}'"#,
         None,
     )

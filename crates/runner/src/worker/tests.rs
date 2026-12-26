@@ -139,6 +139,7 @@ impl Harness {
 }
 
 mod notices;
+mod steer;
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
     let start = Instant::now();
@@ -791,12 +792,9 @@ fn a_program_that_fails_after_returning_its_work_is_not_retried() {
                 db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
                     .await
                     .unwrap();
-                req.gate.observe(
-                    "edit_task",
-                    &json!({"id":"task-1","state":"done"}),
-                    Some("task-1"),
-                    "bot",
-                );
+                req.steer
+                    .gate
+                    .observe("edit_task", &json!({"id":"task-1","state":"done"}));
                 Err(io::Error::other("Program ended before result"))
             }
         },
@@ -3045,12 +3043,12 @@ async fn return_requires_success_and_durable_ask_link() {
     );
     let ask = json!({"questionnaire":{"question":"Which?"}});
     assert!(actions.call("send_message", ask.clone()).await.is_err());
-    assert!(!actions.gate.satisfied());
+    assert!(!actions.gate.waiting());
     db.batch_execute("ALTER TABLE review_sessions DROP CONSTRAINT reject")
         .await
         .unwrap();
     actions.call("send_message", ask).await.unwrap();
-    assert!(actions.gate.satisfied());
+    assert!(actions.gate.waiting());
     server.abort();
 }
 

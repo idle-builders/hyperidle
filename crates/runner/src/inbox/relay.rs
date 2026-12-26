@@ -1,4 +1,4 @@
-use super::{Door, Error, Result, lock_queue, queue_error, verify_key, verify_key_tx};
+use super::{Door, Error, Memory, Result, lock_queue, queue_error, verify_key, verify_key_tx};
 use crate::{bake, queue, relay_input};
 use postgres::{Client, GenericClient, error::SqlState};
 use serde_json::{Value, json};
@@ -172,6 +172,14 @@ fn member<'a>(thread: &'a Value, id: &str) -> Option<&'a Value> {
     thread["members"].as_array()?.iter().find(|m| m["id"] == id)
 }
 
+/// A message as a run that was already going reads it.
+fn wrote(thread: &Value, sender: &str, text: &str) -> String {
+    let name = member(thread, sender)
+        .and_then(|m| m["name"].as_str())
+        .unwrap_or(sender);
+    format!("{name} (@{sender}) wrote in the conversation: {text}")
+}
+
 /// One message as a run reads the conversation.
 fn line(thread: &Value, sender: &Value, payload: &Value, kind: &Value) -> Value {
     let mut line = json!({"senderId": sender, "type": kind, "payload": payload.to_string()});
@@ -210,6 +218,7 @@ pub(super) fn handle(
     me: &Value,
     row: &Value,
     now: &str,
+    memory: &mut Memory,
 ) -> Result<bool> {
     let agent = me["id"]
         .as_str()
@@ -247,6 +256,47 @@ pub(super) fn handle(
     if already_queued(db, agent, &row_key, review_key.as_deref())? {
         verify_key(db, agent, door.key)?;
         return Ok(true);
+    }
+
+    // A run that is going takes it at once: an answer or a verdict by the session that asked,
+    // a message by the newest run in the conversation.
+    let live = match message["reviewMessageId"].as_str() {
+        Some(asked) => {
+            let session: Option<String> = db
+                .query_opt(
+                    "SELECT session_id FROM review_sessions WHERE review_message_id=$1",
+                    &[&asked],
+                )?
+                .map(|row| row.try_get(0))
+                .transpose()?;
+            memory
+                .live
+                .iter()
+                .find(|run| run.agent == agent && Some(&run.session) == session.as_ref())
+                .zip(message["said"].as_str().map(str::to_owned))
+                .map(|(run, said)| (run, said, true))
+        }
+        None => memory
+            .live
+            .iter()
+            .rev()
+            .find(|run| run.agent == agent && run.thread.as_deref() == Some(thread_id))
+            .zip(message["text"].as_str())
+            .map(|(run, text)| (run, wrote(&thread, sender, text), false)),
+    };
+    if let Some((run, text, answer)) = live {
+        // One at a time: the program has yet to take what it was given before.
+        let busy = |sent: &super::Sent| sent.session == run.session && sent.reply.is_some();
+        if memory.sent.values().any(busy) {
+            return Ok(false);
+        }
+        if let Some(sent) = run.send(db, text, answer)? {
+            memory.sent.insert(row_id.to_owned(), sent);
+            match memory.taken(row_id) {
+                Some(false) => {}
+                taken => return Ok(taken.is_some()),
+            }
+        }
     }
 
     // One turn at a time per thread; also defers review answers while an active turn settles
@@ -364,13 +414,9 @@ pub(super) fn handle(
             if let Some(task_run) = task_run {
                 request = task_run;
             }
-            let name = member(&thread, sender)
-                .and_then(|m| m["name"].as_str())
-                .unwrap_or(sender);
             let text = message["text"].as_str().unwrap_or_default();
             r["decision"] = json!("message");
-            r["answer"] =
-                json!({"text": format!("{name} (@{sender}) wrote in the conversation: {text}")});
+            r["answer"] = json!({"text": wrote(&thread, sender, text)});
         }
         r["agentConfig"] = config.clone();
         request["resume"] = r;

@@ -36,6 +36,10 @@ const { createMcpSession } = await load(
 );
 
 // The same list, in the same order, as applications/runner/src/index.ts builds it.
+const { returnStatusTool } = await load(
+	"layers/agent-execution/harness-registry/src/return-status-tool.ts",
+);
+const returnStatus = returnStatusTool.forRegistry({ get: () => undefined });
 const catalog = Object.values({
 	...domain.DOCUMENT_ACTIONS,
 	...domain.TASK_ACTIONS,
@@ -51,7 +55,8 @@ const catalog = Object.values({
 
 /** The tool list as a program reads it from the old bridge. */
 async function toolList() {
-	const registry = buildToolRegistry(catalog, {}, {});
+	// Every run also gets its own tool for asking whether it may stop.
+	const registry = buildToolRegistry(catalog, {}, { extraTools: [returnStatus] });
 	const session = createMcpSession({ sessionId: "parity", registry });
 	const send = async (body, client) => {
 		const response = await session.handleRequest(

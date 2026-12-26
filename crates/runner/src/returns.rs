@@ -1,17 +1,39 @@
-use crate::{Run, Turn};
-use serde_json::Value;
+//! Whether a run has handed its work in, waits for an answer, or has to be reminded.
+use serde_json::{Value, json};
 use std::{
-    future::Future,
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::Path,
+    sync::{Arc, Mutex},
 };
-use tokio_util::sync::CancellationToken;
 
+/// Reminders one stretch of work gets before the run ends `not_returned`.
+const MAX_FORCE_RETURNS: u32 = 2;
+pub(crate) const TOOL_PREFIX: &str = "mcp__hyperidle__";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// A review or a questionnaire: only its answer ends the wait.
+    Ask,
+    /// An @mention: any message ends it.
+    Mention,
+}
+
+#[derive(Default)]
+struct State {
+    returned: bool,
+    waiting: Option<Wait>,
+    forced: u32,
+}
+
+/// One run's gate, shared by its tools, its Stop hook and its program.
 #[derive(Default, Clone)]
-pub(crate) struct Gate(Arc<AtomicBool>);
+pub(crate) struct Gate {
+    state: Arc<Mutex<State>>,
+    task: Option<Arc<str>>,
+    agent: Arc<str>,
+    /// The run has a conversation its result belongs in.
+    thread: bool,
+}
 
 fn mentions(text: &str) -> bool {
     text.split(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
@@ -22,24 +44,169 @@ fn mentions(text: &str) -> bool {
         })
 }
 
-fn merge_usage(previous: Option<Value>, next: Option<Value>) -> Option<Value> {
-    let mut merged = serde_json::Map::new();
-    for usage in [previous, next] {
-        if let Some(Value::Object(map)) = usage {
-            for (key, value) in map {
-                let Some(n) = value.as_u64() else {
-                    continue;
-                };
-                let sum = merged
-                    .get(&key)
-                    .and_then(Value::as_u64)
-                    .unwrap_or_default()
-                    .saturating_add(n);
-                merged.insert(key, sum.into());
-            }
+impl Gate {
+    pub(crate) fn new(task: Option<&str>, thread: bool, agent: &str) -> Self {
+        Self {
+            state: Default::default(),
+            task: task.filter(|id| !id.is_empty()).map(Into::into),
+            agent: agent.into(),
+            thread,
         }
     }
-    (!merged.is_empty()).then_some(Value::Object(merged))
+
+    fn returns(&self, name: &str, args: &Value) -> bool {
+        match &self.task {
+            // A run with a task owns it until it hands it over or closes it.
+            Some(id) => {
+                name == "edit_task"
+                    && args["id"] == **id
+                    && (args["state"] == "done"
+                        || args["startRun"] == true
+                        || args.get("ownerAgentId").is_some_and(|o| {
+                            o.is_null()
+                                || o.as_str()
+                                    .is_some_and(|s| !s.is_empty() && s != &*self.agent)
+                        }))
+            }
+            None => name == "send_message",
+        }
+    }
+
+    /// A tool call the server accepted.
+    pub(crate) fn observe(&self, name: &str, args: &Value) {
+        let mut state = self.state.lock().unwrap();
+        let send = name == "send_message";
+        if send
+            && (args.get("review").is_some_and(|v| !v.is_null())
+                || args.get("questionnaire").is_some_and(|v| !v.is_null()))
+        {
+            state.waiting = Some(Wait::Ask);
+        } else if self.returns(name, args) {
+            state.returned = true;
+            state.waiting = None;
+        } else if send
+            && !state.returned
+            && state.waiting.is_none()
+            && args["text"].as_str().is_some_and(mentions)
+        {
+            state.waiting = Some(Wait::Mention);
+        }
+    }
+
+    pub(crate) fn returned(&self) -> bool {
+        self.state.lock().unwrap().returned
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.state.lock().unwrap().waiting.is_some()
+    }
+
+    fn reminder(&self, prefix: &str) -> String {
+        const START: &str = "You have not yet returned your work to HyperIdle. Before this turn can end you must call";
+        match &self.task {
+            Some(id) => format!(
+                "{START} {prefix}edit_task (with id \"{id}\" — your task — and either state \"done\" when it is finished, or ownerAgentId set to whoever carries it on). Call it now. If you need a person's review or answer first, call `{prefix}send_message` with a `review` (or a `questionnaire` for a question) and wait for the reply; a plain message does not wait for an answer."
+            ),
+            None if self.thread => {
+                format!("{START} {prefix}send_message (send your result to a thread). Call it now.")
+            }
+            None => format!(
+                "{START} exactly one of: edit_task (hand the task to another agent by setting its owner), or send_message (send your result to a thread). Choose the one that fits and call it now."
+            ),
+        }
+    }
+
+    fn push_locked(&self, state: &mut State, prefix: &str) -> Option<String> {
+        if state.returned || state.waiting.is_some() || state.forced >= MAX_FORCE_RETURNS {
+            return None;
+        }
+        state.forced += 1;
+        Some(self.reminder(prefix))
+    }
+
+    /// The reminder a run that is about to stop gets, if it gets one. Each one counts.
+    pub(crate) fn push(&self, prefix: &str) -> Option<String> {
+        self.push_locked(&mut self.state.lock().unwrap(), prefix)
+    }
+
+    /// What the `return_status` tool answers.
+    pub(crate) fn status(&self) -> Value {
+        let mut state = self.state.lock().unwrap();
+        let forced = state.forced;
+        let message = self.push_locked(&mut state, "");
+        json!({
+            "returned": state.returned,
+            "exempt": false,
+            "forceCount": forced,
+            "budgetLeft": MAX_FORCE_RETURNS.saturating_sub(forced),
+            "forceMessage": message,
+        })
+    }
+
+    /// Something is about to reach the run. If it ends the wait, the next stretch of work has to
+    /// return again; what was waited for is handed back in case nothing arrives after all.
+    pub(crate) fn resumed(&self, answer: bool) -> Option<Wait> {
+        let mut state = self.state.lock().unwrap();
+        let waiting = state.waiting?;
+        if waiting == Wait::Ask && !answer {
+            return None;
+        }
+        state.waiting = None;
+        state.forced = 0;
+        Some(waiting)
+    }
+
+    pub(crate) fn restore(&self, waiting: Option<Wait>) {
+        let mut state = self.state.lock().unwrap();
+        if !state.returned && state.waiting.is_none() {
+            state.waiting = waiting;
+        }
+    }
+}
+
+/// Claude Code asks this hook before it stops; the hook asks the runner.
+pub(crate) fn install_hook(space: &Path, url: &str, token: &str) -> io::Result<()> {
+    use std::{
+        fs::Permissions,
+        io::Write,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    let dir = space.join(".claude");
+    std::fs::create_dir_all(&dir)?;
+    let script = [
+        "#!/bin/sh",
+        "# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.",
+        &format!("response=$(curl -s -X POST '{url}/return-status' \\"),
+        &format!("  -H 'Authorization: Bearer {token}' \\"),
+        "  -H 'Content-Type: application/json' -d '{}' 2>&1)",
+        "if [ -n \"$response\" ]; then",
+        "  printf \"%s\\n\" \"$response\" >&2",
+        "  exit 2",
+        "fi",
+    ]
+    .join("\n");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o755)
+        .open(dir.join("return-check.sh"))?;
+    file.write_all(script.as_bytes())?;
+    file.set_permissions(Permissions::from_mode(0o755))?;
+    let settings = serde_json::to_string_pretty(&json!({
+        "enableAllProjectMcpServers": true,
+        "enabledMcpjsonServers": ["hyperidle"],
+        "hooks": {
+            "Stop": [{
+                "hooks": [{
+                    "type": "command",
+                    "command": ".claude/return-check.sh",
+                    "bridgeUrl": url,
+                }]
+            }]
+        }
+    }))?;
+    std::fs::write(dir.join("settings.json"), settings)
 }
 
 #[derive(Debug)]
@@ -55,7 +222,9 @@ impl std::error::Error for NotReturned {}
 
 /// The program failed, but only after it had handed the work in.
 #[derive(Debug)]
-pub(crate) struct Returned;
+pub(crate) struct Returned {
+    pub usage: Option<Value>,
+}
 impl std::fmt::Display for Returned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Program failed after returning work to HyperIdle")
@@ -63,136 +232,38 @@ impl std::fmt::Display for Returned {
 }
 impl std::error::Error for Returned {}
 
-impl Gate {
-    pub(crate) fn observe(&self, name: &str, args: &Value, task: Option<&str>, agent: &str) {
-        let task = task.filter(|id| !id.is_empty());
-        let accepted = match name {
-            "edit_task" => {
-                task.is_some_and(|id| args["id"] == id)
-                    && (args["state"] == "done"
-                        || args["startRun"] == true
-                        || args.get("ownerAgentId").is_some_and(|o| {
-                            o.is_null() || o.as_str().is_some_and(|s| !s.is_empty() && s != agent)
-                        }))
-            }
-            "send_message" => {
-                task.is_none()
-                    || !args["review"].is_null()
-                    || !args["questionnaire"].is_null()
-                    || args["text"].as_str().is_some_and(mentions)
-            }
-            _ => false,
-        };
-        if accepted {
-            self.0.store(true, Ordering::Release)
-        }
-    }
-    pub(crate) fn satisfied(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-    fn reminder(&self, task: Option<&str>, n: usize) -> Option<String> {
-        if self.satisfied() || n >= 2 {
-            return None;
-        }
-        Some(match task.filter(|id| !id.is_empty()) {
-            Some(id) => format!(
-                "Return your work to HyperIdle. Call mcp__hyperidle__edit_task with id {id:?} and state \"done\" if finished, or set ownerAgentId to hand it over. If you need an answer first, use mcp__hyperidle__send_message with a review or questionnaire."
-            ),
-            None => {
-                "Return your result to the conversation using mcp__hyperidle__send_message.".into()
-            }
-        })
-    }
-    pub(crate) async fn run_with<F, Fut>(
-        &self,
-        task: Option<&str>,
-        prompt: &str,
-        resume: Option<&str>,
-        cancel: CancellationToken,
-        mut turn_fn: F,
-    ) -> io::Result<Turn>
-    where
-        F: FnMut(String, Option<String>, CancellationToken) -> Fut,
-        Fut: Future<Output = io::Result<Turn>>,
-    {
-        let task = task.filter(|id| !id.is_empty());
-        let mut turn =
-            turn_fn(prompt.to_owned(), resume.map(str::to_owned), cancel.clone()).await?;
-        for n in 0..2 {
-            if self.satisfied() {
-                return Ok(turn);
-            }
-            if cancel.is_cancelled() {
-                return Err(crate::turn_error(
-                    io::ErrorKind::Interrupted,
-                    "Turn cancelled",
-                    turn.usage,
-                ));
-            }
-            let Some(message) = self.reminder(task, n) else {
-                break;
-            };
-            let mut next = match turn_fn(message, Some(turn.id.clone()), cancel.clone()).await {
-                Ok(next) => next,
-                Err(err) => {
-                    let merged = merge_usage(turn.usage, crate::error_usage(&err).cloned());
-                    return Err(crate::turn_error(err.kind(), err.to_string(), merged));
-                }
-            };
-            next.usage = merge_usage(turn.usage, next.usage);
-            if crate::context_text::trim(&next.text).is_empty()
-                && !crate::context_text::trim(&turn.text).is_empty()
-            {
-                next.text = turn.text;
-            }
-            turn = next;
-        }
-        if self.satisfied() {
-            Ok(turn)
-        } else if cancel.is_cancelled() {
-            Err(crate::turn_error(
-                io::ErrorKind::Interrupted,
-                "Turn cancelled",
-                turn.usage,
-            ))
-        } else {
-            Err(io::Error::other(NotReturned { usage: turn.usage }))
-        }
-    }
-    pub(crate) async fn run(
-        &self,
-        run: Run<'_>,
-        task: Option<&str>,
-        prompt: &str,
-        resume: Option<&str>,
-        cancel: CancellationToken,
-    ) -> io::Result<Turn> {
-        let run = &run;
-        self.run_with(
-            task,
-            prompt,
-            resume,
-            cancel,
-            |prompt, resume, cancel| async move {
-                run.turn(&prompt, resume.as_deref(), cancel).await
-            },
-        )
-        .await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
+    fn task() -> Gate {
+        Gate::new(Some("t"), true, "a")
+    }
+    fn conversation() -> Gate {
+        Gate::new(None, true, "a")
+    }
+    fn detached() -> Gate {
+        Gate::new(Some(""), false, "a")
+    }
+    /// Whether it returned, and whether it waits, after one accepted call.
+    fn after(gate: Gate, name: &str, args: Value) -> (bool, bool) {
+        gate.observe(name, &args);
+        (gate.returned(), gate.waiting())
+    }
+
     #[test]
-    fn task_return_requires_own_done_or_handover() {
-        for (name, args, accepted) in [
+    fn a_task_run_returns_only_by_moving_its_own_task_on() {
+        for (name, args, returned) in [
             ("edit_task", json!({"id":"other","state":"done"}), false),
             (
                 "edit_task",
                 json!({"state":"done","ownerAgentId":"b"}),
+                false,
+            ),
+            (
+                "edit_task",
+                json!({"title":"Sub","ownerAgentId":"b"}),
                 false,
             ),
             ("edit_task", json!({"id":"t","ownerAgentId":"a"}), false),
@@ -200,337 +271,227 @@ mod tests {
             ("edit_task", json!({"id":"t","ownerAgentId":123}), false),
             ("edit_task", json!({"id":"t","startRun":false}), false),
             ("edit_task", json!({"id":"t","state":"review"}), false),
-            ("edit_task", json!({"id":"t","appendNote":"done"}), false),
+            ("edit_task", json!({"id":"t","state":"accepted"}), false),
+            ("edit_task", json!({"id":"t","title":"New"}), false),
             ("edit_task", json!(null), false),
             ("open_task", json!({"id":"t","state":"done"}), false),
+            ("return_status", json!({}), false),
             ("send_message", json!({"text":"posted"}), false),
-            (
-                "send_message",
-                json!({"text":"posted","review":null,"questionnaire":null}),
-                false,
-            ),
-            ("send_message", json!({"text":"hello @Pat"}), true),
-            ("send_message", json!({"text":"@123 check"}), true),
-            ("send_message", json!({"text":"hi @Åsa"}), true),
-            ("send_message", json!({"text":"\u{feff}@Pat"}), true),
-            ("send_message", json!({"text":"\u{85}@Pat"}), false),
-            ("send_message", json!({"text":"test@Pat"}), false),
-            ("send_message", json!({"text":"hello @_bot"}), false),
-            ("send_message", json!({"review":{"title":"Check"}}), true),
-            ("send_message", json!({"questionnaire":{}}), true),
             ("edit_task", json!({"id":"t","state":"done"}), true),
             ("edit_task", json!({"id":"t","ownerAgentId":null}), true),
             ("edit_task", json!({"id":"t","startRun":true}), true),
             ("edit_task", json!({"id":"t","ownerAgentId":"b"}), true),
         ] {
-            let gate = Gate::default();
-            gate.observe(name, &args, Some("t"), "a");
-            assert_eq!(gate.satisfied(), accepted, "{name} {args}");
+            assert_eq!(
+                after(task(), name, args.clone()),
+                (returned, false),
+                "{name} {args}"
+            );
         }
     }
 
     #[test]
-    fn conversation_needs_message_and_attempt_budget_is_bounded() {
-        let gate = Gate::default();
-        gate.observe("edit_task", &json!({"id":"t","state":"done"}), None, "a");
-        assert!(!gate.satisfied());
-        let convo_reminder = gate.reminder(None, 1).unwrap();
-        assert!(convo_reminder.contains("mcp__hyperidle__send_message"));
-        assert!(!convo_reminder.contains("mcp__hyperidle__edit_task"));
-        assert!(gate.reminder(Some("abc"), 0).unwrap().contains("abc"));
-        assert!(gate.reminder(Some("abc"), 2).is_none());
-        gate.observe("send_message", &json!({"text":"hello"}), None, "a");
-        assert!(gate.satisfied());
-        assert!(gate.reminder(None, 0).is_none());
+    fn a_conversation_returns_by_posting_and_never_by_a_task() {
+        for gate in [conversation, detached] {
+            assert_eq!(
+                after(gate(), "send_message", json!({"text":"hi @Pat"})),
+                (true, false)
+            );
+            assert_eq!(
+                after(gate(), "edit_task", json!({"id":"t","state":"done"})),
+                (false, false)
+            );
+            assert_eq!(
+                after(gate(), "open_task", json!({"id":"t"})),
+                (false, false)
+            );
+        }
     }
 
     #[test]
-    fn empty_task_id_behaves_as_conversation() {
-        let gate = Gate::default();
-        let reminder = gate.reminder(Some(""), 0).unwrap();
-        assert!(reminder.contains("mcp__hyperidle__send_message"));
-        assert!(!reminder.contains("mcp__hyperidle__edit_task"));
-        gate.observe("edit_task", &json!({"id":"","state":"done"}), Some(""), "a");
-        assert!(!gate.satisfied());
-        gate.observe("send_message", &json!({"text":"hello"}), Some(""), "a");
-        assert!(gate.satisfied());
+    fn an_ask_makes_the_run_wait_and_is_not_a_return() {
+        for args in [
+            json!({"review":{"title":"Check"}}),
+            json!({"questionnaire":{"question":"?"}}),
+            json!({"text":"@Pat","review":{}}),
+        ] {
+            for gate in [task(), conversation()] {
+                assert_eq!(
+                    after(gate.clone(), "send_message", args.clone()),
+                    (false, true),
+                    "{args}"
+                );
+                assert_eq!(gate.push(""), None, "a waiting run is never forced");
+            }
+        }
+        // Null review or questionnaire is not an ask.
+        for args in [
+            json!({"text":"hi","review":null}),
+            json!({"text":"hi","questionnaire":null}),
+        ] {
+            assert_eq!(after(task(), "send_message", args.clone()), (false, false));
+            assert_eq!(
+                after(conversation(), "send_message", args.clone()),
+                (true, false)
+            );
+        }
+        // A review after returning still sets waiting (same as old return-enforcement.ts).
+        let gate = task();
+        gate.observe("edit_task", &json!({"id":"t","state":"done"}));
+        gate.observe("send_message", &json!({"review":{"title":"Check"}}));
+        assert!(gate.returned() && gate.waiting());
     }
 
     #[test]
-    fn merge_usage_handles_empty_none_malformed_and_overflow() {
-        assert_eq!(merge_usage(None, None), None);
-        assert_eq!(merge_usage(Some(json!({})), None), None);
+    fn a_task_run_that_mentions_someone_waits_for_them() {
+        for (text, waits) in [
+            ("hello @Pat", true),
+            ("@123 check", true),
+            ("hi @Åsa", true),
+            ("\u{feff}@Pat", true),
+            ("\u{85}@Pat", false),
+            ("test@Pat", false),
+            ("hello @_bot", false),
+            ("no one", false),
+        ] {
+            assert_eq!(
+                after(task(), "send_message", json!({"text":text})),
+                (false, waits),
+                "{text:?}"
+            );
+        }
+        // Handing over ends the wait, and a mention after it starts none.
+        let gate = task();
+        gate.observe("send_message", &json!({"text":"@Pat look"}));
+        gate.observe("edit_task", &json!({"id":"t","state":"done"}));
+        assert!(gate.returned() && !gate.waiting());
+        gate.observe("send_message", &json!({"text":"@Pat done"}));
+        assert!(!gate.waiting());
+    }
+
+    #[test]
+    fn an_answer_ends_an_ask_and_any_message_ends_a_mention() {
+        let gate = task();
+        gate.observe("send_message", &json!({"questionnaire":{}}));
+        assert_eq!(gate.resumed(false), None, "a message leaves the ask open");
+        assert!(gate.waiting());
+        assert_eq!(gate.resumed(true), Some(Wait::Ask));
+        assert!(!gate.waiting());
+        // Nothing arrived after all.
+        gate.restore(Some(Wait::Ask));
+        assert!(gate.waiting());
+
+        let gate = task();
+        gate.observe("send_message", &json!({"text":"@Pat?"}));
+        assert_eq!(gate.resumed(false), Some(Wait::Mention));
+        assert!(!gate.waiting());
+        assert_eq!(gate.resumed(false), None, "not waiting");
+    }
+
+    #[test]
+    fn two_reminders_and_an_answer_gives_two_more() {
+        let gate = task();
+        assert!(gate.push("").is_some());
+        assert!(gate.push("").is_some());
+        assert_eq!(gate.push(""), None);
+        gate.observe("send_message", &json!({"review":{}}));
+        gate.resumed(true);
+        assert!(gate.push("").is_some());
+        gate.observe("edit_task", &json!({"id":"t","state":"done"}));
+        assert_eq!(gate.push(""), None, "returned");
+    }
+
+    #[test]
+    fn the_reminder_says_the_old_words() {
         assert_eq!(
-            merge_usage(Some(json!({"input": 10, "bad": "str"})), None),
-            Some(json!({"input": 10}))
+            task().push(TOOL_PREFIX).unwrap(),
+            "You have not yet returned your work to HyperIdle. Before this turn can end you must call mcp__hyperidle__edit_task (with id \"t\" — your task — and either state \"done\" when it is finished, or ownerAgentId set to whoever carries it on). Call it now. If you need a person's review or answer first, call `mcp__hyperidle__send_message` with a `review` (or a `questionnaire` for a question) and wait for the reply; a plain message does not wait for an answer."
         );
         assert_eq!(
-            merge_usage(
-                Some(json!({"input": u64::MAX, "cachedInput": 3})),
-                Some(json!({"input": 5, "output": 7, "cacheCreationInput": 2}))
-            ),
-            Some(json!({
-                "input": u64::MAX,
-                "output": 7,
-                "cachedInput": 3,
-                "cacheCreationInput": 2
-            }))
+            conversation().push(TOOL_PREFIX).unwrap(),
+            "You have not yet returned your work to HyperIdle. Before this turn can end you must call mcp__hyperidle__send_message (send your result to a thread). Call it now."
         );
-    }
-
-    #[tokio::test]
-    async fn run_satisfies_on_initial_turn_without_reminding() {
-        let gate = Gate::default();
-        let mut calls = Vec::new();
-        let turn = gate
-            .run_with(
-                Some("task-1"),
-                "initial prompt",
-                Some("prior-sess"),
-                CancellationToken::new(),
-                |prompt, resume, _cancel| {
-                    calls.push((prompt, resume));
-                    let gate = gate.clone();
-                    async move {
-                        gate.observe(
-                            "edit_task",
-                            &json!({"id": "task-1", "state": "done"}),
-                            Some("task-1"),
-                            "bot",
-                        );
-                        Ok(Turn {
-                            id: "sess-1".into(),
-                            text: "Done".into(),
-                            usage: Some(json!({"input": 10, "output": 4})),
-                        })
-                    }
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "initial prompt");
-        assert_eq!(calls[0].1.as_deref(), Some("prior-sess"));
-        assert_eq!(turn.id, "sess-1");
-        assert_eq!(turn.text, "Done");
-        assert_eq!(turn.usage, Some(json!({"input": 10, "output": 4})));
-    }
-
-    #[tokio::test]
-    async fn run_resumes_same_session_up_to_two_reminders_and_accumulates_usage() {
-        let gate = Gate::default();
-        let mut seen = Vec::new();
-        let turn = gate
-            .run_with(
-                Some("task-1"),
-                "work on task-1",
-                None,
-                CancellationToken::new(),
-                |prompt, resume, _cancel| {
-                    let idx = seen.len();
-                    seen.push((prompt, resume));
-                    let gate = gate.clone();
-                    async move {
-                        match idx {
-                            0 => Ok(Turn {
-                                id: "sess-42".into(),
-                                text: "Implemented fix and checked tests.".into(),
-                                usage: Some(json!({"input": 100, "output": 20, "cachedInput": 5})),
-                            }),
-                            1 => Ok(Turn {
-                                id: "sess-42".into(),
-                                text: "".into(),
-                                usage: None,
-                            }),
-                            2 => {
-                                gate.observe(
-                                    "edit_task",
-                                    &json!({"id": "task-1", "ownerAgentId": "reviewer"}),
-                                    Some("task-1"),
-                                    "bot",
-                                );
-                                Ok(Turn {
-                                    id: "sess-42".into(),
-                                    text: "   ".into(),
-                                    usage: Some(json!({
-                                        "input": 30,
-                                        "output": 8,
-                                        "cacheCreationInput": 4
-                                    })),
-                                })
-                            }
-                            _ => unreachable!("must never exceed 2 reminders"),
-                        }
-                    }
-                },
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(seen.len(), 3);
-        assert_eq!(seen[0].1, None);
-        assert_eq!(seen[1].1.as_deref(), Some("sess-42"));
-        assert!(seen[1].0.contains("task-1"));
-        assert!(seen[1].0.contains("mcp__hyperidle__edit_task"));
-        assert_eq!(seen[2].1.as_deref(), Some("sess-42"));
-        assert_eq!(turn.id, "sess-42");
-        assert_eq!(turn.text, "Implemented fix and checked tests.");
         assert_eq!(
-            turn.usage,
-            Some(json!({
-                "input": 130,
-                "output": 28,
-                "cachedInput": 5,
-                "cacheCreationInput": 4
-            }))
+            detached().push(TOOL_PREFIX).unwrap(),
+            "You have not yet returned your work to HyperIdle. Before this turn can end you must call exactly one of: edit_task (hand the task to another agent by setting its owner), or send_message (send your result to a thread). Choose the one that fits and call it now."
         );
     }
 
-    #[tokio::test]
-    async fn run_stops_early_after_first_reminder_when_satisfied() {
-        let gate = Gate::default();
-        let mut count = 0usize;
-        let turn = gate
-            .run_with(
-                None,
-                "say hi",
-                None,
-                CancellationToken::new(),
-                |_prompt, resume, _cancel| {
-                    let idx = count;
-                    count += 1;
-                    let gate = gate.clone();
-                    async move {
-                        if idx == 1 {
-                            assert_eq!(resume.as_deref(), Some("sess-convo"));
-                            gate.observe("send_message", &json!({"text": "hi"}), None, "bot");
-                        }
-                        Ok(Turn {
-                            id: "sess-convo".into(),
-                            text: if idx == 0 { "draft" } else { "sent" }.into(),
-                            usage: Some(json!({"input": 10, "output": 2})),
-                        })
-                    }
-                },
-            )
-            .await
-            .unwrap();
-        assert_eq!(count, 2);
-        assert_eq!(turn.text, "sent");
-        assert_eq!(turn.usage, Some(json!({"input": 20, "output": 4})));
-    }
-
-    #[tokio::test]
-    async fn run_exhausts_two_reminders_and_returns_typed_not_returned() {
-        let gate = Gate::default();
-        let mut resumes = Vec::new();
-        let err = gate
-            .run_with(
-                Some("task-9"),
-                "start",
-                None,
-                CancellationToken::new(),
-                |_prompt, resume, _cancel| {
-                    resumes.push(resume);
-                    async move {
-                        Ok(Turn {
-                            id: "sess-nr".into(),
-                            text: "no tool called".into(),
-                            usage: Some(json!({"input": 5, "output": 1})),
-                        })
-                    }
-                },
-            )
-            .await
-            .unwrap_err();
+    #[test]
+    fn return_status_counts_as_a_reminder_and_names_the_tools_bare() {
+        let gate = task();
+        let first = gate.status();
+        assert_eq!(first["returned"], false);
+        assert_eq!(first["exempt"], false);
+        assert_eq!(first["forceCount"], 0);
+        assert_eq!(first["budgetLeft"], 2);
+        let message = first["forceMessage"].as_str().unwrap();
+        assert!(message.contains("you must call edit_task (with id \"t\""));
+        assert!(!message.contains("mcp__"));
+        let second = gate.status();
         assert_eq!(
-            resumes,
-            vec![None, Some("sess-nr".into()), Some("sess-nr".into())]
+            (&second["forceCount"], &second["budgetLeft"]),
+            (&1.into(), &1.into())
         );
-        assert!(
-            err.get_ref().is_some_and(|cause| cause.is::<NotReturned>()),
-            "expected typed NotReturned error, got: {err}"
-        );
+        let spent = gate.status();
+        assert_eq!(spent["forceMessage"], Value::Null);
+        assert_eq!(spent["budgetLeft"], 0);
+
+        let gate = conversation();
+        gate.observe("send_message", &json!({"text":"done"}));
+        assert_eq!(gate.status()["forceMessage"], Value::Null);
+        assert_eq!(gate.status()["returned"], true);
+
+        let gate = task();
+        gate.observe("send_message", &json!({"questionnaire":{}}));
+        let waiting = gate.status();
+        assert_eq!(waiting["forceMessage"], Value::Null);
+        assert_eq!(waiting["forceCount"], 0);
+        assert_eq!(waiting["budgetLeft"], 2);
+        // Waiting call did not spend budget.
+        gate.resumed(true);
+        assert_eq!(gate.status()["forceCount"], 0);
     }
 
-    #[tokio::test]
-    async fn run_respects_cancellation_and_errors_without_emitting_not_returned() {
-        // 1. Cancelled right after initial turn -> does not start reminder 1, returns Interrupted.
-        let gate = Gate::default();
-        let cancel = CancellationToken::new();
-        let mut calls = 0usize;
-        let err = gate
-            .run_with(
-                Some("task-1"),
-                "start",
-                None,
-                cancel.clone(),
-                |_prompt, _resume, token| {
-                    calls += 1;
-                    async move {
-                        token.cancel();
-                        Ok(Turn {
-                            id: "sess-c1".into(),
-                            text: "stopped".into(),
-                            usage: None,
-                        })
-                    }
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(calls, 1);
-        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
-        assert!(!err.get_ref().is_some_and(|cause| cause.is::<NotReturned>()));
-
-        // 2. Cancelled during final reminder -> returns Interrupted, not NotReturned.
-        let gate = Gate::default();
-        let cancel = CancellationToken::new();
-        let mut calls = 0usize;
-        let err = gate
-            .run_with(
-                Some("task-1"),
-                "start",
-                None,
-                cancel.clone(),
-                |_prompt, _resume, token| {
-                    let idx = calls;
-                    calls += 1;
-                    async move {
-                        if idx == 2 {
-                            token.cancel();
-                        }
-                        Ok(Turn {
-                            id: "sess-c2".into(),
-                            text: "ok".into(),
-                            usage: None,
-                        })
-                    }
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(calls, 3);
-        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
-        assert!(!err.get_ref().is_some_and(|cause| cause.is::<NotReturned>()));
-
-        // 3. Crash error on initial turn propagates immediately without reminding.
-        let gate = Gate::default();
-        let mut calls = 0usize;
-        let err = gate
-            .run_with(
-                Some("task-1"),
-                "start",
-                None,
-                CancellationToken::new(),
-                |_prompt, _resume, _token| {
-                    calls += 1;
-                    async move { Err(io::Error::other("boom")) }
-                },
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(calls, 1);
-        assert_eq!(err.to_string(), "boom");
+    #[test]
+    fn the_hook_files_replace_what_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let space = tempfile::tempdir().unwrap();
+        std::fs::create_dir(space.path().join(".claude")).unwrap();
+        std::fs::write(
+            space.path().join(".claude/settings.json"),
+            format!("{{\"mine\":\"{}\"}}", "x".repeat(2000)),
+        )
+        .unwrap();
+        // Left by an earlier run, even if non-executable.
+        let old = space.path().join(".claude/return-check.sh");
+        std::fs::write(&old, "x".repeat(2000)).unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        install_hook(space.path(), "http://127.0.0.1:1/api/mcp/abc", "abc").unwrap();
+        let settings: Value = serde_json::from_str(
+            &std::fs::read_to_string(space.path().join(".claude/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            settings,
+            json!({
+                "enableAllProjectMcpServers": true,
+                "enabledMcpjsonServers": ["hyperidle"],
+                "hooks": {"Stop": [{"hooks": [{
+                    "type": "command",
+                    "command": ".claude/return-check.sh",
+                    "bridgeUrl": "http://127.0.0.1:1/api/mcp/abc",
+                }]}]},
+            })
+        );
+        let script = space.path().join(".claude/return-check.sh");
+        assert_ne!(
+            std::fs::metadata(&script).unwrap().permissions().mode() & 0o100,
+            0
+        );
+        assert_eq!(
+            std::fs::read_to_string(script).unwrap(),
+            "#!/bin/sh\n# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.\nresponse=$(curl -s -X POST 'http://127.0.0.1:1/api/mcp/abc/return-status' \\\n  -H 'Authorization: Bearer abc' \\\n  -H 'Content-Type: application/json' -d '{}' 2>&1)\nif [ -n \"$response\" ]; then\n  printf \"%s\\n\" \"$response\" >&2\n  exit 2\nfi"
+        );
     }
 }

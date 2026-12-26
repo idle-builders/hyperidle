@@ -103,7 +103,7 @@ impl Actions {
         let catalog = Arc::new(serde_json::from_str(include_str!("actions.json"))?);
         let http = crate::server::http(Duration::from_secs(30));
         Ok(Self {
-            gate: Default::default(),
+            gate: crate::returns::Gate::new(task, thread.is_some_and(|s| !s.is_empty()), agent),
             local,
             addr: addr.into(),
             agent: agent.into(),
@@ -122,6 +122,9 @@ impl Actions {
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
         if self.get_tool(name).is_none() {
             return Err(error("NOT_FOUND", format!("Unknown tool: {name}")));
+        }
+        if name == "return_status" {
+            return Ok(self.gate.status());
         }
         if !self.addr.allowed() {
             return Err(unavailable());
@@ -201,11 +204,10 @@ impl Actions {
                 .await
                 .map_err(|_| unavailable())?;
         }
-        self.gate
-            .observe(name, &args, self.context["taskId"].as_str(), &self.agent);
+        self.gate.observe(name, &args);
         // Recovery must not repeat work the agent already handed in. The action itself
         // succeeded, so a failed save here must not make the agent try it again.
-        if self.gate.satisfied()
+        if self.gate.returned()
             && self
                 .local
                 .execute(
