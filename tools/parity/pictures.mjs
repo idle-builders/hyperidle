@@ -122,7 +122,7 @@ function start(program, args, options) {
 const env = (more) => ({ HOME: TEMP, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, ...more });
 
 /** A folder holding the demo company, or with `empty`, nothing yet. */
-async function profile(name, empty, inbox = "") {
+async function profile(name, empty, inbox = "", rows = "") {
 	const dir = path.join(TEMP, name);
 	fs.mkdirSync(dir, { mode: 0o700 });
 	if (!empty) {
@@ -130,6 +130,7 @@ async function profile(name, empty, inbox = "") {
 			env: env({
 				HYPERIDLE_PG_BIN: process.env.HYPERIDLE_PG_BIN,
 				HYPERIDLE_PARITY_INBOX: inbox,
+				HYPERIDLE_PARITY_ROWS: rows && path.join(import.meta.dirname, rows),
 			}),
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -329,10 +330,11 @@ function groupsOf(list) {
 	for (const screen of list) {
 		const setup = setupOf(screen);
 		const inbox = screen.inbox ?? "";
-		const key = JSON.stringify({ empty: Boolean(screen.empty), setup, inbox });
+		const rows = screen.rows ?? "";
+		const key = JSON.stringify({ empty: Boolean(screen.empty), setup, inbox, rows });
 		let group = groups.get(key);
 		if (!group) {
-			group = { key, empty: Boolean(screen.empty), setup, inbox, screens: [] };
+			group = { key, empty: Boolean(screen.empty), setup, inbox, rows, screens: [] };
 			groups.set(key, group);
 		}
 		group.screens.push(screen);
@@ -345,7 +347,7 @@ async function oldSide(browser) {
 	const dist = await webBuild(vite);
 	let setupN = 0;
 	for (const group of groupsOf(screens)) {
-		const changed = group.setup || group.inbox;
+		const changed = group.setup || group.inbox || group.rows;
 		const tag = group.empty ? "old-empty" : changed ? `old-setup-${setupN++}` : "full";
 		const dir = path.join(TEMP, tag);
 		if (tag !== "full") {
@@ -355,6 +357,13 @@ async function oldSide(browser) {
 			if (group.inbox === "none") delete world.workspace.inbox;
 			if (group.inbox === "read") {
 				for (const row of world.workspace.inbox) row.read_at = row.created_at;
+			}
+			// As HYPERIDLE_PARITY_ROWS does for the native side.
+			if (group.rows) {
+				const extra = JSON.parse(
+					fs.readFileSync(path.join(import.meta.dirname, group.rows), "utf-8"),
+				);
+				for (const [table, more] of Object.entries(extra)) world.workspace[table].push(...more);
 			}
 			fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
 		}
@@ -513,8 +522,8 @@ async function nativeSide() {
 	for (const group of groupsOf(screens.filter(hasNative))) {
 		const dir = group.empty
 			? await profile("new", true)
-			: group.setup || group.inbox
-				? await profile(`native-setup-${setupN++}`, false, group.inbox)
+			: group.setup || group.inbox || group.rows
+				? await profile(`native-setup-${setupN++}`, false, group.inbox, group.rows)
 				: path.join(TEMP, "full");
 		await host(dir);
 		if (group.setup) {

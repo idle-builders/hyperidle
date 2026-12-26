@@ -627,9 +627,4 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
     });
     assert_eq!(rt.state.reader.thread_id(), None);
     assert!(!rt.state.topics().contains("thread:ada-private-thread"));
-    for cmd in cmd_rx.try_iter() {
-        if let crate::app::Command::Read(_, crate::reader::Query::Window(id, _), _) = cmd {
-            assert_ne!(id, "ada-private-thread");
-        }
-    }
 }

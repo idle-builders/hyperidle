@@ -840,7 +840,7 @@ impl State {
                 match result {
                     Ok(Output::Authentication) => self.accept_you(result, true, tx),
                     Ok(Output::Denied((thread, _))) => {
-                        self.refresh_after_send(&thread, false, tx);
+                        self.refresh_after_send(&thread);
                     }
                     _ => {}
                 }
@@ -855,7 +855,7 @@ impl State {
                 match result {
                     Ok(Output::Authentication) => self.accept_you(result, false, tx),
                     Ok(Output::Denied((thread, _))) => {
-                        self.refresh_after_send(&thread, false, tx);
+                        self.refresh_after_send(&thread);
                     }
                     _ => {}
                 }
@@ -997,7 +997,7 @@ impl State {
                 receipt,
                 card,
                 resolution,
-            }) => self.received_pin(receipt, card, resolution, tx),
+            }) => self.received_pin(receipt, card, resolution),
             Ok(Output::List(page, recovery)) => {
                 self.restore_list_focus(&page, tx);
                 self.you.page = Some(page);
@@ -1093,7 +1093,7 @@ impl State {
                         .map(|c| c.thread_id.clone())
                         .or_else(|| self.you.address.as_ref().map(|(t, _)| t.clone()));
                     if let Some(thread) = thread {
-                        self.refresh_after_send(&thread, false, tx);
+                        self.refresh_after_send(&thread);
                     }
                     if self.you.card.is_some() {
                         self.you.generation = self.you.generation.wrapping_add(1);
@@ -1113,7 +1113,7 @@ impl State {
                     self.you.refresh = self.dispatch_you(Request::List(None));
                     tx.clear_text_selection();
                 }
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
             }
             // The workspace could not be confirmed. The worker says what happened to it.
             Ok(Output::Authentication) => {
@@ -1369,11 +1369,7 @@ pub fn view(state: &State, mut base: El) -> El {
                                     s.you.notice = Some("Couldn’t save comment.".into());
                                     return;
                                 }
-                                s.go_to_message(
-                                    c.thread_id.clone(),
-                                    Some(c.message_id.clone()),
-                                    tx,
-                                );
+                                s.go(crate::route::Route::conversation(c.thread_id.clone()), tx);
                             }),
                     );
                 }

@@ -460,6 +460,14 @@ impl CommentPanel {
     pub fn idle(&self) -> bool {
         self.pending.is_none()
     }
+    pub(crate) fn version(&self) -> (bool, Option<(&str, &str)>) {
+        (
+            self.pending.is_some(),
+            self.notice
+                .as_ref()
+                .map(|(id, n)| (id.as_str(), n.as_str())),
+        )
+    }
     #[cfg(test)]
     pub fn notice(&self, id: &str) -> Option<&str> {
         self.notice
@@ -566,9 +574,6 @@ impl State {
         }
         let decision = matches!(action, Action::Decide(..));
         let pending = self.dispatch_act(action);
-        if decision {
-            self.reader.close_proposal();
-        }
         let c = &mut self.reader.comment;
         c.notice = pending.is_none().then_some((
             id.clone(),
@@ -581,7 +586,7 @@ impl State {
         ));
         c.target = pending
             .is_some()
-            .then_some((id, if decision { "detail" } else { "resolve" }));
+            .then_some((id, if decision { "apply-change" } else { "resolve" }));
         c.pending = pending;
         if c.pending.is_some() {
             tx.focus("thread-controls", false);
@@ -601,11 +606,11 @@ impl State {
             Ok(Output::Decided(t, id, apply)) if self.reader.is_thread(&t) => {
                 let done = ["Change dismissed.", "Change applied."][usize::from(apply)];
                 self.reader.comment.notice = Some((id.clone(), done.into()));
-                Some((t, id, "detail"))
+                Some((t, id, "apply-change"))
             }
             Ok(Output::Refused(t, id, words)) if self.reader.is_thread(&t) => {
                 self.reader.comment.notice = Some((id.clone(), words));
-                Some((t, id, "detail"))
+                Some((t, id, "apply-change"))
             }
             Err(e) => target.map(|(id, button)| {
                 self.reader.comment.notice = Some((id.clone(), e.into()));
@@ -699,7 +704,7 @@ mod tests {
     use super::{Action::*, FollowState::*, Output::*, *};
     use crate::app::Command;
     use crate::local::{Connection, json};
-    use crate::reader::{Page, Reader};
+    use crate::reader::Reader;
     use rune::{Env, Key, KeyEvent, Runtime};
     use std::io::{Read, Write};
     use std::{net::TcpListener, sync::mpsc, thread};
@@ -1168,10 +1173,10 @@ mod tests {
         assert_eq!(rt.state.reader.thread_id(), Some("t"));
         assert!(rt.state.reader.document_discussion);
         assert_eq!(foc(&rt), None);
-        let rows = r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"One"}},{"id":"m2","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"Two"}}]}"#;
+        let rows = r#"{"thread":{"id":"thread","computedTitle":"Thread"},"messages":[{"id":"m1","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"One"}},{"id":"m2","threadId":"thread","createdAt":"2026Z","type":"plain","resolvedAt":null,"payload":{"text":"Two"}}]}"#;
         rt.update(|st, _| {
-            st.reader =
-                Reader::test_thread_with(Page::parse(json(rows).unwrap(), "thread").unwrap())
+            st.reader = Reader::test_thread();
+            st.reader.test_show(rows);
         });
         rt.frame(1. / 60.);
         rt.frame(1. / 60.);
@@ -1187,10 +1192,7 @@ mod tests {
         step(&mut rt, None, false);
         assert_eq!(foc(&rt).as_deref(), Some("resolve-m1"));
         assert!(rt.find("resolve-notice-m1").is_some() && rt.find("resolve-notice-m2").is_none());
-        rt.state.navigate(crate::reader::Query::Window(
-            "other".into(),
-            crate::reader::Window::Latest,
-        ));
+        rt.state.read_conversation("other".into());
         assert!(rt.state.reader.comment.notice.is_none());
         assert!(!rt.state.reader.document_discussion);
         srv.join().unwrap();

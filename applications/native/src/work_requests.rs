@@ -567,18 +567,10 @@ mod tests {
             rt.frame(1.);
             click(&mut rt, "work-open-conversation");
             assert_eq!(focused(&rt).as_deref(), Some("thread-back-task"));
-            let Command::Read(_, query, reply) = jobs.try_recv().unwrap() else {
-                panic!()
-            };
-            assert!(matches!(
-                query,
-                crate::reader::Query::Window(id, crate::reader::Window::Latest) if id == "th"
-            ));
-            let page = json(r#"{"thread":{"id":"th","computedTitle":"Thread"},"rows":[]}"#);
-            let page = crate::reader::Page::parse(page.unwrap(), "th").unwrap();
-            reply.send(Ok(crate::reader::Output::Page(page))).unwrap();
+            assert_eq!(rt.state.reader.thread_id(), Some("th"));
             rt.update(|s, tx| {
-                s.poll_reader(tx);
+                let data = r#"{"thread":{"id":"th","computedTitle":"Thread"},"messages":[]}"#;
+                s.arrive(data, tx);
             });
             rt.frame(1.);
             rt.update(|_, tx| tx.focus("message-draft", false));

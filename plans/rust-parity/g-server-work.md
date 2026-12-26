@@ -4,7 +4,7 @@ Parent task auto-completion and the root `"Confirm shipping?"` review card (life
 `adjust_thread` refuses `members` on existing threads and requires `addMembers`/`removeMembers` instead.
 The native server leaves Axum's default 2 MiB HTTP body limit in place, returning `413` on multi-image or full-size data-URL reviews that the schema explicitly allows up to 12 × 2 MB.
 Dependency unblocking and hold-lift resume moved inside the owning SQL transaction in native.
-CORS middleware is absent, and native adds read-optimized paging endpoints (`read_message`, `read_thread_window`, `list_requests`) plus stricter WebSocket key-revocation, lag, and runner-socket rules.
+CORS middleware is absent, and native adds read endpoints (`read_message`, `list_requests`) plus stricter WebSocket key-revocation, lag, and runner-socket rules.
 
 ## Results
 
@@ -141,7 +141,7 @@ CORS middleware is absent, and native adds read-optimized paging endpoints (`rea
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
 | G89 | `POST /api/reads/read_message` single-message fetch by `messageId` or `clientKey` | none | `crates/server/src/lib.rs:253`, `crates/server/src/reads.rs:1-155` | extra | Returns one message with `authorName`, `resolution`, and `documentId`, capped at 8 MiB (`message_too_large`). | low |
-| G90 | `POST /api/reads/read_thread_window` cursor-paged message window (`around`/`before`/`after`, limit 1..80 default 40) | none | `crates/server/src/lib.rs:257`, `crates/server/src/reads.rs:156-310`, `crates/server/src/preview.rs:1-200` | extra | Returns truncated message previews (`<= 2048` UTF-16 code units) with `hasEarlier`/`hasNewer` cursors for fast native conversation paging. | low |
+| G90 | `POST /api/reads/read_thread_window` cursor-paged message window (`around`/`before`/`after`, limit 1..80 default 40) | none | removed (`crates/server/src/reads.rs`) | same | Removed; the native app reads full conversations through `open_thread` like the old app. | low |
 | G91 | `POST /api/reads/list_requests` cursor-paged list of open questionnaires and reviews awaiting the caller across all visible threads (limit 1..50 default 20) | none | `crates/server/src/lib.rs:276`, `crates/server/src/requests.rs:1-160`, `crates/server/src/request_rows.rs:1-140` | extra | Dedicated server-side Requests queue read endpoint. | low |
 | G92 | `adjust_thread` `message.proposal` atomic document edit + proposed-change settlement mode | none | removed (`crates/server/src/adjust.rs`) | same | Removed; proposed changes now apply in two calls (`edit_document` then `adjust_thread` `message.change`) as in the old app. | low |
 | G93 | `send_message` `X-HyperIdle-Huddle` header guard (`422 huddle_ended`) | none | `crates/server/src/actions.rs:1146-1185` | extra | Rejects late speech utterances if the caller left the huddle or joined a different huddle before the message landed. | low |

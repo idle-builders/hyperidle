@@ -280,8 +280,8 @@ pub fn count_tasks(n: usize) -> String {
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
+pub(crate) const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+pub(crate) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec",
 ];
 
@@ -313,7 +313,7 @@ pub fn age(at: &str, clock: Clock) -> String {
 }
 
 /// The month, from 0, and the day of the month of a count of days since 1970.
-fn month_and_day(days: i64) -> (usize, i64) {
+pub(crate) fn month_and_day(days: i64) -> (usize, i64) {
     // Counted from 1 March of year 0, so the leap day ends its year.
     let day = (days + 719_468).rem_euclid(146_097);
     let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;

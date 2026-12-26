@@ -329,7 +329,6 @@ impl State {
         result: Option<Receipt>,
         card: Option<Detail>,
         resolution: Option<Resolution>,
-        tx: &mut Tx,
     ) {
         if matches!(result, Some(Receipt::Sent)) && !self.clear_comment() {
             return;
@@ -342,7 +341,7 @@ impl State {
             Some(Receipt::Sent) => {
                 self.you.annotations = Annotations::default();
                 if let Some((thread, _)) = self.you.address.clone() {
-                    self.refresh_after_send(&thread, false, tx)
+                    self.refresh_after_send(&thread)
                 }
                 "Comment sent.".into()
             }
@@ -355,7 +354,7 @@ impl State {
                 self.clear_comment();
                 self.you.annotations = Annotations::default();
                 if let Some((thread, _)) = self.you.address.clone() {
-                    self.refresh_after_send(&thread, false, tx)
+                    self.refresh_after_send(&thread)
                 }
                 self.you.current = false;
                 "Comment unavailable.".into()

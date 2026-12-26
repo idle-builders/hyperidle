@@ -3,7 +3,7 @@ use crate::{
     app::Session,
     draft::{Record, new_key},
     local::Connection,
-    reader::{Page, Reader},
+    reader::Reader,
 };
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use rune_http::{ClientConfig, ProxyConfig};
@@ -148,14 +148,10 @@ fn test_state(
     commands: Sender<Command>,
     rows_json: &str,
 ) -> State {
-    let page = Page::parse(
-        json(&format!(
-            r#"{{"thread":{{"id":"thread","computedTitle":"Thread"}},"rows":[{rows_json}]}}"#
-        ))
-        .unwrap(),
-        "thread",
-    )
-    .unwrap();
+    let mut reader = Reader::test_thread();
+    reader.test_show(&format!(
+        r#"{{"thread":{{"id":"thread","computedTitle":"Thread"}},"messages":[{rows_json}]}}"#
+    ));
     let mut state = State {
         look: Default::default(),
         lost: false,
@@ -172,7 +168,7 @@ fn test_state(
         wake: None,
         pane: None,
         moment: None,
-        reader: Reader::test_thread_with(page),
+        reader,
         find: Default::default(),
         conversation: Default::default(),
         tasks: Default::default(),

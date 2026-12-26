@@ -1,7 +1,6 @@
 use crate::{
     State,
     app::{Command, Session, Status},
-    reader::{Query, Window},
     route::{History, Page, Route},
 };
 use rune::{El, Tx};
@@ -368,16 +367,9 @@ impl State {
         let before = self.navigation.places.history.current().clone();
         let entered = self.record(route);
         if entered && !self.turned_beside(&before) {
-            self.show(None, tx);
+            self.show(tx);
         }
         entered
-    }
-
-    /// Goes to a conversation and stops at one of its messages.
-    pub(crate) fn go_to_message(&mut self, thread: String, message: Option<String>, tx: &mut Tx) {
-        if self.record(Route::conversation(thread)) {
-            self.show(message, tx);
-        }
     }
 
     /// Goes there unless the address already is that.
@@ -390,7 +382,7 @@ impl State {
             self.navigation.places.history.push(route);
         }
         if !self.turned_beside(&before) {
-            self.show(None, tx);
+            self.show(tx);
         }
     }
 
@@ -408,7 +400,7 @@ impl State {
             history.push(route);
         }
         if !self.turned_beside(&before) {
-            self.show(None, tx);
+            self.show(tx);
         }
     }
 
@@ -522,13 +514,16 @@ impl State {
             self.navigation.reset();
             tx.clear_text_selection();
             self.reader.refresh_now();
+            if let Some(sidebar) = &mut self.sidebar {
+                sidebar.data.reload_users();
+            }
         } else {
-            self.show(None, tx);
+            self.show(tx);
         }
     }
 
     /// Puts the current address on screen.
-    pub(crate) fn show(&mut self, message: Option<String>, tx: &mut Tx) {
+    pub(crate) fn show(&mut self, tx: &mut Tx) {
         let Ok(session) = &self.status else {
             return;
         };
@@ -577,10 +572,9 @@ impl State {
             Page::Conversation {
                 id, review: None, ..
             } => {
-                if !was_plain || message.is_some() || !self.reader.is_thread(&id) {
+                if !was_plain || !self.reader.is_thread(&id) {
                     tx.clear_text_selection();
-                    let window = message.map_or(Window::Latest, Window::Match);
-                    self.navigate(Query::Window(id, window));
+                    self.read_conversation(id);
                     self.reader.focus_controls = true;
                     tx.focus("thread-controls", false);
                 }
@@ -808,6 +802,14 @@ pub(crate) mod refresh_tests {
                     let answer = replies.lock().unwrap().get(&name).cloned();
                     log.lock().unwrap().push(name);
                     match answer {
+                        Some(words) if words.starts_with('!') => write_http(
+                            &mut stream,
+                            "422 Unprocessable Content",
+                            &format!(
+                                r#"{{"ok":false,"problems":[{{"message":"{}"}}]}}"#,
+                                &words[1..]
+                            ),
+                        ),
                         Some(data) => write_http(
                             &mut stream,
                             "200 OK",
@@ -832,6 +834,10 @@ pub(crate) mod refresh_tests {
                 .lock()
                 .unwrap()
                 .insert(action.into(), data.into());
+        }
+        /// The server says no, in these words.
+        pub(crate) fn refuse(&self, action: &str, words: &str) {
+            self.answer(action, &format!("!{words}"));
         }
         pub(crate) fn fail(&self, action: &str) {
             self.answers.lock().unwrap().remove(action);

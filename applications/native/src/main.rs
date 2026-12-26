@@ -40,6 +40,7 @@ mod task;
 mod task_api;
 mod teams;
 mod threads;
+mod timeline;
 mod transport;
 mod watching;
 mod window_state;
@@ -243,6 +244,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_tasks();
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
+    changed |= state.follow_newest(tx);
     changed |= state.poll_pane();
     state.show_live();
     changed
@@ -666,9 +668,6 @@ mod launch_tests {
         assert!(parse_launch(&[]).is_err());
     }
 }
-
-#[cfg(test)]
-mod reader_tests;
 
 #[cfg(test)]
 mod composer_tests;

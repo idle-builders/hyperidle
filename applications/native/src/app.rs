@@ -2,7 +2,7 @@ use crate::{
     api,
     draft::{Record, Scope},
     local::{Connection, connection},
-    reader::{Failure, Query, Reply},
+    reader::Failure,
     send::{Receipt, deliver},
     task,
 };
@@ -53,7 +53,11 @@ pub enum Command {
     ),
     You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
-    Read(Session, Query, Reply),
+    Find(
+        Session,
+        String,
+        std::sync::mpsc::Sender<Result<Vec<crate::find::Hit>, Failure>>,
+    ),
     Conversation(
         Session,
         crate::conversation::Request,
@@ -232,12 +236,12 @@ pub fn run(
                 left = reply.send(result).is_err();
                 wake();
             }
-            Ok(Command::Read(session, query, reply)) => {
+            Ok(Command::Find(session, query, reply)) => {
                 let result = if !session.user.is_empty()
                     && status.as_ref() == Ok(&session)
                     && health(&client, &profile).as_ref() == Ok(&session)
                 {
-                    let result = query.load(&client, &session.link);
+                    let result = crate::find::load(&client, &session.link, &query);
                     if health(&client, &profile).as_ref() == Ok(&session) {
                         result
                     } else {

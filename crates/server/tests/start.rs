@@ -432,24 +432,6 @@ async fn exercise_first_start(url: &str, schema: &str) {
         (outsider_list.0, outsider_list.1["data"].clone()),
         (200, json!([]))
     );
-    let outsider_window = raw_path(
-        a,
-        "POST",
-        "/api/reads/read_thread_window",
-        &[
-            ("Content-Type", "application/json"),
-            ("X-API-Key", "agent-secret"),
-        ],
-        &json!({"id": thread_id}).to_string(),
-    )
-    .await;
-    assert_eq!(
-        (
-            outsider_window.0,
-            outsider_window.1["problems"][0]["code"].as_str()
-        ),
-        (422, Some("not_found"))
-    );
     let outsider_find = raw_path(
         a,
         "GET",

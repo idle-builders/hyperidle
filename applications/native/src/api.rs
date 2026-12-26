@@ -578,124 +578,20 @@ mod tests {
     }
 
     #[test]
-    fn reader_uses_authenticated_discovery_window_and_detail_routes() {
-        use crate::reader::{Failure, Output, Query, Window};
+    fn find_gets_the_hits_with_the_workspace_key() {
+        use crate::reader::Failure;
 
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-        for (query, path, payload, body, status) in [
-            (
-                Query::Window("t".into(), Window::Latest),
-                "reads/read_thread_window",
-                r#""limit":40"#,
-                r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Title"},"rows":[],"older":null,"newer":null,"headMessageId":null}}"#,
-                "200 OK",
-            ),
-            (
-                Query::Detail("t".into(), "m".into()),
-                "reads/read_message",
-                r#""messageId":"m""#,
-                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"text":"Exact <text>"}}}}"#,
-                "200 OK",
-            ),
-            (
-                Query::Detail("t".into(), "m".into()),
-                "reads/read_message",
-                r#""messageId":"m""#,
-                r#"{"ok":false,"problems":[{"code":"not_found","message":"Not found"}]}"#,
-                "422 Unprocessable Content",
-            ),
-        ] {
-            let (port, handle) = serve_once(status, "", body);
-            let result = query.load(&client, &link(port));
-            let raw = handle.join().unwrap();
-            assert!(raw.starts_with(&format!("POST /api/{path} ")));
-            assert!(raw.contains("X-API-Key: k\r\n"));
-            assert!(raw.contains(payload), "{raw}");
-            match query {
-                Query::Find(..) => unreachable!(),
-                Query::Window(..) => assert!(matches!(result, Ok(Output::Page(_)))),
-                Query::Detail(..) if status.starts_with("200") => {
-                    assert_eq!(result, Ok(Output::Detail("Exact <text>".into(), None)))
-                }
-                Query::Detail(..) => assert_eq!(result, Err(Failure::Denied)),
-            }
-        }
-    }
-
-    #[test]
-    fn detail_route_respects_redaction_access_html_and_structured_contracts() {
-        use crate::reader::{Failure, Output, Query};
-
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-        for (status, body, expected) in [
-            (
-                "200 OK",
-                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z","people":[{"id":"u1","joinedAt":"2026-10-20T10:00:00.000Z","leftAt":"2026-10-20T10:12:00.000Z"}]}}}}"#,
-                Ok(Output::Detail("Huddle · 12m".into(), None)),
-            ),
-            (
-                "200 OK",
-                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"review","payload":{"title":"Ship","reasoning":["Names day 10"],"description":"Ignored"}}}}"#,
-                Ok(Output::Detail("Ship\nNames day 10".into(), None)),
-            ),
-            (
-                "200 OK",
-                r#"{"ok":true,"data":{"message":{"id":"m","threadId":"t","type":"plain","payload":{"redacted":true,"text":"Secret"}}}}"#,
-                Err(Failure::Denied),
-            ),
-            (
-                "422 Unprocessable Content",
-                r#"{"ok":false,"problems":[{"code":"message_too_large","message":"Too large"}]}"#,
-                Err(Failure::TooLarge),
-            ),
-            ("403 Forbidden", "", Err(Failure::Other)),
-        ] {
-            let (port, handle) = serve_once(status, "", body);
-            let result = Query::Detail("t".into(), "m".into()).load(&client, &link(port));
-            let raw = handle.join().unwrap();
-            assert!(raw.starts_with("POST /api/reads/read_message "));
-            assert_eq!(result, expected);
-        }
-    }
-
-    #[test]
-    fn find_get_and_anchored_window_use_visible_answer() {
-        use crate::reader::{Failure, Output, Query, Window, display};
-
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-        let search = Query::Find("Day 7 & %".into());
-        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7"},{"id":"s","title":"Day 7","snippet":"Day 7"}],"work":[],"documents":[],"apps":[]}"#;
+        let search = |port| crate::find::load(&client, &link(port), "Day 7 & %");
+        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7"}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
-        let Ok(Output::Found(hits)) = search.load(&client, &link(port)) else {
-            panic!("expected conversation hits");
-        };
-        assert_eq!(hits[0].window(), Query::Window("t".into(), Window::Latest));
-        assert_eq!(hits[1].window(), Query::Window("s".into(), Window::Latest));
+        assert_eq!(search(port).map(|hits| hits.len()), Ok(1));
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25 "));
         assert!(request.contains("X-API-Key: k\r\n"));
 
         let (port, server) = serve_once("403 Forbidden", "", body);
-        assert_eq!(search.load(&client, &link(port)), Err(Failure::Denied));
-        server.join().unwrap();
-
-        let body = r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Trial"},"rows":[{"id":"answer","threadId":"t","createdAt":"now","type":"answer","payload":{"text":"Day 7"}}]}}"#;
-        let anchored = Query::Window("t".into(), Window::Match("answer".into()));
-        let (port, server) = serve_once("200 OK", "", body);
-        let Ok(Output::Page(page)) = anchored.load(&client, &link(port)) else {
-            panic!("expected a window containing the answer");
-        };
-        assert_eq!(display(&page.rows[0]), "Day 7");
-        let request = server.join().unwrap();
-        assert!(request.starts_with("POST /api/reads/read_thread_window "));
-        assert!(request.contains(r#""around":"answer""#));
-
-        let (port, server) = serve_once(
-            "200 OK",
-            "",
-            &body.replace(r#""text":"Day 7""#, r#""redacted":true"#),
-        );
-        assert_eq!(anchored.load(&client, &link(port)), Err(Failure::Anchor));
+        assert_eq!(search(port), Err(Failure::Denied));
         server.join().unwrap();
     }
 

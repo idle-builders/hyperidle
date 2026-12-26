@@ -4,7 +4,7 @@ use crate::{
     app::{Command, Status},
     draft::Record,
     local::{Connection, json},
-    reader::{Query, Window, object, post, string},
+    reader::{object, post, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request as HttpRequest};
@@ -992,7 +992,7 @@ impl State {
                 } else {
                     None
                 };
-                self.navigate(Query::Window(id, Window::Latest));
+                self.read_conversation(id);
                 self.find.ask = pending_ask;
             }
             Err(Failure::Unknown) => {
@@ -1443,22 +1443,10 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(!rt.state.conversation.open);
         assert!(rt.state.reader.is_thread("new-thread"));
-        let Command::Read(_, Query::Window(id, Window::Latest), page_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected initial window")
-        };
-        assert_eq!(id, "new-thread");
-        let page = crate::reader::Page::parse(
-            crate::local::json(r#"{"thread":{"id":"new-thread","computedTitle":"Pat"},"rows":[]}"#)
-                .unwrap(),
-            &id,
-        )
-        .unwrap();
-        page_reply
-            .send(Ok(crate::reader::Output::Page(page)))
-            .unwrap();
-        rt.update(|s, tx| assert!(s.poll_reader(tx)));
+        rt.update(|s, tx| {
+            let data = r#"{"thread":{"id":"new-thread","computedTitle":"Pat"},"messages":[]}"#;
+            s.arrive(data, tx);
+        });
         rt.frame(1. / 60.);
         assert_eq!(focused_key(&rt).as_deref(), Some("message-draft"));
 

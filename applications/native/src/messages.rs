@@ -103,7 +103,7 @@ impl Panel {
             .is_some_and(|active| matches!(active.stage, Stage::Uncertain { .. }))
     }
 
-    fn is_locked(&self) -> bool {
+    pub(crate) fn is_locked(&self) -> bool {
         self.is_saving() || self.is_uncertain()
     }
 
@@ -643,7 +643,7 @@ impl State {
             (PendingKind::Load, Outcome::NotFound) => {
                 active.stage = Stage::Blocked { text: None };
                 active.notice = Some("Message unavailable.");
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }
@@ -664,7 +664,7 @@ impl State {
             }
             (PendingKind::Save, Outcome::Saved) => {
                 self.messages.reset();
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
                 tx.wake_after(Duration::ZERO);
                 self.restore_message_focus(&thread, &id, tx);
             }
@@ -685,7 +685,7 @@ impl State {
                 };
                 active.stage = Stage::Blocked { text: saved };
                 active.notice = Some("Message unavailable.");
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }
@@ -696,7 +696,7 @@ impl State {
                 };
                 active.stage = Stage::Blocked { text: saved };
                 active.notice = Some(CHANGED);
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }
@@ -715,7 +715,7 @@ impl State {
                 };
                 active.stage = Stage::Uncertain { text: saved };
                 active.notice = Some(UNCONFIRMED);
-                self.refresh_after_send(&thread, false, tx);
+                self.refresh_after_send(&thread);
                 tx.wake_after(Duration::ZERO);
                 tx.focus("cancel-message-edit", false);
             }

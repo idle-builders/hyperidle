@@ -2264,13 +2264,10 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
             200,
             r#"{"ok":true,"data":{"message":{"id":"r","threadId":"t","senderId":"author","authorName":"Ada","createdAt":"now","resolvedAt":null,"redactedAt":null,"truncated":false,"type":"review","payload":{"title":"Check","reasoning":[],"parts":[{"kind":"text","id":"p","label":"Copy","title":"Note","body":"Hi there"}],"flags":[{"id":"f1","part":"p","label":"Start","spot":{"kind":"range","start":0,"end":2},"says":"Tone"},{"id":"f2","part":"p","label":"End","says":"Length"}]}}}}"#.into(),
         )),
-        "/api/reads/read_thread_window" => {
-            assert_eq!(json(body).unwrap().get("around").and_then(Value::as_str), Some("r"));
-            Some((
-                200,
-                r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"r","threadId":"t","createdAt":"now","type":"review","payload":{"title":"Check"}}]}}"#.into(),
-            ))
-        }
+        "/api/actions/open_thread" => Some((
+            200,
+            r#"{"ok":true,"data":{"thread":{"id":"t","computedTitle":"Thread"},"messages":[{"id":"r","threadId":"t","createdAt":"now","type":"review","payload":{"title":"Check"}}]}}"#.into(),
+        )),
         "/api/actions/send_message" => {
             recorded.lock().unwrap().push(body.to_owned());
             None
@@ -2295,16 +2292,11 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     );
     // Runs every queued command the way the app worker does, then lets the screen take the replies.
     let work = |rt: &mut Runtime<State>| {
-        let mut reads = Vec::new();
         while let Ok(command) = cmd_rx.try_recv() {
             match command {
                 Command::You(session, request, reply) => {
                     let _ =
                         reply.send(request.run(profile.path(), &session, &test_client(), || true));
-                }
-                Command::Read(session, query, reply) => {
-                    let _ = reply.send(query.load(&test_client(), &session.link));
-                    reads.push(query);
                 }
                 _ => panic!("unexpected command"),
             }
@@ -2314,7 +2306,6 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
             s.poll_reader(tx);
         });
         rt.frame(1. / 60.);
-        reads
     };
     let click = |rt: &mut Runtime<State>, key: &str| {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
@@ -2339,17 +2330,18 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     write(&mut rt, "Needs work");
     assert_eq!(rt.state.you.edit.text, "Needs work");
 
-    // The conversation opens at this review, and its timeline leads back to the unsent note.
+    // The conversation's timeline leads back to the unsent note.
     click(&mut rt, "review-conversation");
     assert!(!rt.state.you.open);
-    let reads = work(&mut rt);
-    assert_eq!(
-        reads,
-        [crate::reader::Query::Window(
-            "t".into(),
-            crate::reader::Window::Match("r".into())
-        )]
-    );
+    let asked = std::time::Instant::now();
+    while rt.find("open-request-r").is_none() {
+        assert!(
+            asked.elapsed().as_secs() < 10,
+            "the conversation never arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        work(&mut rt);
+    }
     assert_eq!(focused(&rt).as_deref(), Some("thread-controls"));
     click(&mut rt, "open-request-r");
     assert!(rt.state.you.open);
@@ -2406,7 +2398,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
         )
     );
     assert_eq!(rt.state.you.edit.text, "Needs work");
-    rt.update(|s, tx| s.received_pin(Some(crate::send::Receipt::Sent), None, None, tx));
+    rt.update(|s, _| s.received_pin(Some(crate::send::Receipt::Sent), None, None));
     rt.update(|s, tx| s.close_you(tx));
     rt.update(|s, tx| s.open_card(("t".into(), "r".into()), tx));
     work(&mut rt);

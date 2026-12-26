@@ -77,6 +77,17 @@ fn main() -> Result {
         }
         _ => {}
     }
+    // Rows one screen needs beyond the demo company, table by table.
+    if let Some(path) = env::var_os("HYPERIDLE_PARITY_ROWS").filter(|p| !p.is_empty()) {
+        let extra: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+        for (table, rows) in extra.as_object().ok_or("Expected tables")? {
+            let rows = rows.as_array().ok_or("Expected rows")?;
+            world["workspace"][table]
+                .as_array_mut()
+                .ok_or("Unknown table")?
+                .extend_from_slice(rows);
+        }
+    }
     write_files(&world, &profile)?;
     let cluster = Cluster::start(&postgres, &profile, Mode::Local)?;
     for (database, store, folder, mut client) in [

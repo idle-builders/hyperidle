@@ -2376,7 +2376,7 @@ fn bare_work_and_task_navigation_keep_drafts_conversation_and_live_updates() {
         .places
         .history
         .replace(Route::task("tk-a"));
-    live.rt.update(|s, tx| s.show(None, tx));
+    live.rt.update(|s, tx| s.show(tx));
     live.poll();
     live.click("work-list");
     live.poll();

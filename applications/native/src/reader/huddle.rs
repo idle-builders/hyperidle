@@ -1,12 +1,16 @@
 mod speech;
 use super::*;
-use crate::design::controls::{Kind, Size, btn};
+use crate::{
+    app,
+    design::controls::{Kind, Size, btn},
+};
 use hyperidle_audio::Call;
 use hyperidle_connect::huddle::Channel;
 use serde_json::Value as Json;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicU64, Ordering},
+    mpsc::{self, Receiver},
 };
 use tokio::sync::{mpsc as async_queue, watch};
 
@@ -171,10 +175,8 @@ pub(super) fn controls(state: &State, mut base: El) -> El {
     let join = live(page).map(str::to_owned);
     let (key, label) = if join.is_some() {
         ("join-huddle", "Join huddle")
-    } else if page.newer.is_none() {
-        ("start-huddle", "Start huddle")
     } else {
-        return base;
+        ("start-huddle", "Start huddle")
     };
     let expected_session = session.clone();
     let expected_thread = id.clone();
@@ -344,7 +346,6 @@ impl State {
             || self.composer.recording()
             || self.reader.huddle.active.is_some()
             || live(page) != join
-            || join.is_none() && page.newer.is_some()
             || !self.huddle_visible()
         {
             return;
@@ -662,7 +663,7 @@ mod tests {
                 endpoint: Endpoint::Local(1),
             },
         };
-        let page=Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
+        let page=Page::parse(&json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[{"id":"old","threadId":"t","type":"huddle","createdAt":"now","payload":{"startedAt":"now","endedAt":"later"}}]}"#).unwrap(),"t").unwrap();
         let state = State {
             look: Default::default(),
             lost: false,
@@ -793,9 +794,8 @@ mod tests {
     #[test]
     fn redacted_live_huddle_is_ignored_and_shows_start_huddle() {
         let session = test_session("studio", "ada", "b1", 1);
-        let page = Page::parse(
-            json(
-                r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[
+        let page = Page::parse(&json(
+                r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[
                     {"id":"r1","threadId":"t","type":"huddle","createdAt":"2026-10-20T10:02:00.000Z","redactedAt":"2026-10-20T10:03:00.000Z","payload":{"startedAt":"2026-10-20T10:02:00.000Z","endedAt":null}},
                     {"id":"r2","threadId":"t","type":"huddle","createdAt":"2026-10-20T10:00:00.000Z","payload":{"redacted":true,"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null}}
                 ]}"#,
@@ -820,7 +820,7 @@ mod tests {
     fn stale_leave_and_start_callbacks_and_session_boot_switch() {
         let s1 = test_session("studio", "ada", "b1", 1);
         let page = Page::parse(
-            json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();
@@ -956,52 +956,6 @@ mod tests {
             out3.try_recv(),
             Err(async_queue::error::TryRecvError::Disconnected)
         ));
-    }
-
-    #[test]
-    fn main_poll_runs_huddle_before_reader_so_refresh_now_dispatches_immediately() {
-        let session = test_session("studio", "ada", "b1", 1);
-        let page = Page::parse(
-            json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[]}"#).unwrap(),
-            "t",
-        )
-        .unwrap();
-        let (cmd_tx, cmd_rx) = mpsc::channel();
-        let (ev_tx, ev_rx) = mpsc::sync_channel(4);
-        let (sig_tx, _sig_rx) = async_queue::channel(4);
-        let mut state = test_state(session.clone(), page);
-        state.commands = Some(cmd_tx);
-        state.reader.current = true;
-        state.reader.huddle.active = Some(Active {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-            session: session.clone(),
-            thread: "t".into(),
-            window: None,
-            open: || None,
-            events: ev_rx,
-            signals: sig_tx,
-            heard: async_queue::unbounded_channel().0,
-            speech: None,
-            speech_failed: false,
-            members: vec![],
-        });
-        ev_tx.try_send(Event::Left).unwrap();
-        let mut rt = Runtime::new(
-            state,
-            |s, _| view(s, col().w_full().h_full()),
-            (720., 720.),
-            Env::new(false, 2.),
-        );
-        let mut changed = false;
-        rt.update(|s, tx| {
-            changed = crate::poll(s, 0., tx);
-        });
-        assert!(changed);
-        assert!(rt.state.reader.huddle.active.is_none());
-        assert!(
-            cmd_rx.try_recv().is_ok(),
-            "poll() must run poll_huddle before poll_reader so refresh_now dispatches immediately"
-        );
     }
 
     // Minimal pure-Rust RFC 6455 + HTTP local test server (no external network, no mic, no Keychain).
@@ -1268,7 +1222,7 @@ mod tests {
     fn active_poll_offer_order_signals_roster_mic_failure_and_left_race() {
         let session = test_session("studio", "ben", "b1", 1);
         let page = Page::parse(
-            json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();
@@ -1475,7 +1429,7 @@ mod tests {
         //    and call transcribe(false), keeping the huddle active and usable.
         let session = test_session("studio", "ada", "b1", 1);
         let page = Page::parse(
-            json(r#"{"thread":{"id":"t","computedTitle":"Call"},"rows":[]}"#).unwrap(),
+            &json(r#"{"thread":{"id":"t","computedTitle":"Call"},"messages":[]}"#).unwrap(),
             "t",
         )
         .unwrap();

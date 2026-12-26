@@ -218,29 +218,12 @@ pub(super) async fn read_message(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
-    read(ws, actor, headers, body, true).await
-}
-pub(super) async fn read_window(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    read(ws, actor, headers, body, false).await
-}
-async fn read(
-    ws: Workspace,
-    actor: String,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-    single: bool,
-) -> Result<Json<Value>, Failure> {
     use crate::reads::ResultBody::*;
     if actor.is_empty() {
         return Err(no_person());
     }
     let input = action_body(headers, body)?;
-    read_input::parse(&input, single)?;
+    read_input::parse(&input)?;
     let mut db = ws.inbox.db.write().await;
     let tx = db
         .build_transaction()
@@ -249,7 +232,7 @@ async fn read(
         .start()
         .await
         .map_err(crate::internal)?;
-    let result = crate::reads::read(&tx, &actor, &input, single).await;
+    let result = crate::reads::read(&tx, &actor, &input).await;
     tx.rollback().await.map_err(crate::internal)?;
     drop(db);
     let fail = |code: &str, message: &str| {
@@ -260,11 +243,10 @@ async fn read(
     };
     let data = match result.map_err(crate::internal)? {
         Missing => return Err(fail("not_found", "Not found")),
-        AnchorMissing => return Err(fail("anchor_missing", "Message anchor not found")),
         Found(data) => data,
     };
     let body = json!({"ok":true,"data":data});
-    if single && body.to_string().len() > 8 * 1024 * 1024 {
+    if body.to_string().len() > 8 * 1024 * 1024 {
         return Err(fail(
             "message_too_large",
             "Message exceeds the read size limit.",

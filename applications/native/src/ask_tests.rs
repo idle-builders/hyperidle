@@ -4,7 +4,6 @@ use crate::{
     conversation::{Failure, Member, Output, Request},
     draft::{Record, new_key},
     local::{Connection, json},
-    reader::{Output as ReaderOutput, Page, Query, Window},
     send::{Receipt, deliver},
 };
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit};
@@ -215,20 +214,13 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     );
 
     // Thread window finishes loading -> submits durable send_message with clientKey.
-    let Command::Read(_, Query::Window(id, Window::Latest), page_reply) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected thread window read");
-    };
-    assert_eq!(id, "ask-thread");
-    let page = Page::parse(
-        json(r#"{"thread":{"id":"ask-thread","computedTitle":"What changed?"},"rows":[]}"#)
-            .unwrap(),
-        &id,
-    )
-    .unwrap();
-    page_reply.send(Ok(ReaderOutput::Page(page))).unwrap();
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    assert!(rt.state.reader.is_thread("ask-thread"));
+    rt.update(|s, tx| {
+        s.arrive(
+            r#"{"thread":{"id":"ask-thread","computedTitle":"What changed?"},"messages":[]}"#,
+            tx,
+        )
+    });
     rt.frame(1. / 60.);
 
     let Command::Deliver(_, scope, record, false, send_reply) = requests.try_recv().unwrap() else {
@@ -256,23 +248,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
         s.poll_reader(tx);
     });
 
-    // Follow-up window refresh after send never duplicates the question.
-    let Command::Read(_, Query::Window(refresh_id, Window::Latest | Window::Follow), refresh_reply) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected refresh window read");
-    };
-    assert_eq!(refresh_id, "ask-thread");
-    let refreshed = Page::parse(
-        json(r#"{"thread":{"id":"ask-thread","computedTitle":"What changed?"},"rows":[]}"#)
-            .unwrap(),
-        &refresh_id,
-    )
-    .unwrap();
-    refresh_reply
-        .send(Ok(ReaderOutput::Page(refreshed)))
-        .unwrap();
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    // The read after the send never duplicates the question.
     assert!(requests.try_recv().is_err());
 
     assert_eq!(ask_scope.load(&profile).unwrap(), None);
@@ -354,19 +330,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     );
 
     // Continue original window: loads page, sends "@claude\n\nSummarize release" with clientKey.
-    let Command::Read(_, Query::Window(id, Window::Latest), page_reply) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected window read");
-    };
-    let page = Page::parse(
-        json(r#"{"thread":{"id":"program-thread","computedTitle":"Summarize release"},"rows":[]}"#)
-            .unwrap(),
-        &id,
-    )
-    .unwrap();
-    page_reply.send(Ok(ReaderOutput::Page(page))).unwrap();
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    rt.update(|s, tx| s.arrive(r#"{"thread":{"id":"program-thread","computedTitle":"Summarize release"},"messages":[]}"#, tx));
     rt.frame(1. / 60.);
 
     let Command::Deliver(_, scope, record, false, send_reply) = requests.try_recv().unwrap() else {
@@ -535,19 +499,12 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
         .send(Ok(Output::Created("colliding-thread".into())))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-    let Command::Read(_, Query::Window(id, Window::Latest), page_reply) =
-        requests.try_recv().unwrap()
-    else {
-        panic!("expected window read");
-    };
-    let page = Page::parse(
-        json(r#"{"thread":{"id":"colliding-thread","computedTitle":"Existing"},"rows":[]}"#)
-            .unwrap(),
-        &id,
-    )
-    .unwrap();
-    page_reply.send(Ok(ReaderOutput::Page(page))).unwrap();
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
+    rt.update(|s, tx| {
+        s.arrive(
+            r#"{"thread":{"id":"colliding-thread","computedTitle":"Existing"},"messages":[]}"#,
+            tx,
+        )
+    });
     assert!(requests.try_recv().is_err());
     assert_eq!(colliding_scope.load(&profile).unwrap(), Some(existing));
 

@@ -109,6 +109,10 @@ impl State {
     pub(crate) fn changed(&mut self, topic: &str) {
         if let Some(sidebar) = &mut self.sidebar {
             sidebar.data.changed(topic);
+            let open = self.reader.thread_id();
+            if open.is_some_and(|id| topic.strip_prefix("thread:") == Some(id)) {
+                sidebar.data.reload_users();
+            }
         }
         if let Some(pane) = &mut self.pane {
             pane.changed(topic);

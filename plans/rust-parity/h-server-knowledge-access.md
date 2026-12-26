@@ -85,7 +85,7 @@
 | H41 | `GET /api/search` visibility and pagination (participant-only conversations, document-hosted thread visibility rechecked before cap, killed root tasks included, team name resolution, untitled conversation fallback to first plain/answer message trimmed to 80 UTF-16 units or `"Untitled conversation"`) | `layers/core-api/src/routes/search.ts:85-248` | `crates/server/src/find.rs:55-257` | same | | high |
 | H42 | Excerpt generation (strips markdown formatting, case-insensitive match, window around first match with `…` ellipsis, returns `null` when no match) | `layers/core-api/src/routes/excerpt.ts:1-95` | `crates/server/src/excerpt.rs:1-130` | same | | low |
 | H43 | HTML app-page title (`<title>`, `<h1>`, HTML entity decoding) and summary extraction (`<meta name="description">`, visible text stripping `<script>`/`<style>`/`<title>`) | `framework/domain-model/src/app-page.ts:1-140` | `crates/server/src/app_page.rs:1-225` | same | | medium |
-| H44 | Message preview projection for thread lists and read windows (redacted filtering, questionnaire/verdict/plain/HTML app formatting, mention detection) | `layers/core-api/thread/src/thread-store.ts`, `framework/domain-model/src/app-page.ts` | `crates/server/src/preview.rs:1-200`, `crates/server/src/app_page.rs:100-175` | same | | low |
+| H44 | Message preview projection for thread lists (redacted filtering, questionnaire/verdict/plain/HTML app formatting, mention detection) | `layers/core-api/thread/src/thread-store.ts`, `framework/domain-model/src/app-page.ts` | `crates/server/src/app_page.rs:100-175` | same | | low |
 
 ### Auth, Sign-in, Join, Start & Tokens
 
@@ -118,7 +118,7 @@
 | H59 | Unhandled / DB error HTTP status & JSON error shape, plus request body size limit | `layers/core-api/src/middleware/error-handler.ts:1-60` | `crates/server/src/lib.rs:344-358,410-445` | same | | medium |
 | H60 | Unknown `/api/*` and non-`/api` 404 responses | `layers/core-api/src/compose-api-application.ts:39-46` | `crates/server/src/lib.rs:344-360,447-458` | same | | low |
 | H61 | Bootstrapped `system:propagation` hidden system user row (`HyperIdle`, `ai`, `system`, `active`) | `layers/core-api/src/bootstrap/factory-state.ts:1-45` | `crates/server/src/main.rs:153` | same | | medium |
-| H62 | Server CLI runtime flags (`--shared-schema`, `--migrate-shared`), strict loopback/no-TLS `DATABASE_URL` check, parent-fd supervision, and extra read endpoints (`/api/reads/read_message`, `/api/reads/read_thread_window`, `/api/reads/list_requests`) | none | `crates/server/src/main.rs:1-220`, `crates/server/src/lib.rs:215-245` | extra | Native adds explicit schema isolation/migration CLI commands, parent-process lifetime supervision, and bounded read endpoints for the native client. | low |
+| H62 | Server CLI runtime flags (`--shared-schema`, `--migrate-shared`), strict loopback/no-TLS `DATABASE_URL` check, parent-fd supervision, and extra read endpoints (`/api/reads/read_message`, `/api/reads/list_requests`) | none | `crates/server/src/main.rs:1-220`, `crates/server/src/lib.rs:215-245` | extra | Native adds explicit schema isolation/migration CLI commands, parent-process lifetime supervision, and extra read endpoints for the native client. | low |
 
 ## Test scenario coverage
 

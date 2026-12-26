@@ -574,7 +574,7 @@ pub fn moment() -> Option<i64> {
 }
 
 impl State {
-    fn clock(&self) -> Clock<'static> {
+    pub(crate) fn clock(&self) -> Clock<'static> {
         let now_ms = self.moment.unwrap_or_else(|| {
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -789,7 +789,7 @@ impl State {
             return false;
         };
         self.navigation.places.history.replace(home);
-        self.show(None, tx);
+        self.show(tx);
         true
     }
 

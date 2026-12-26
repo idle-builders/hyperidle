@@ -1,10 +1,8 @@
 use crate::design::controls::{button, input};
-#[cfg(test)]
-use crate::reader::Window;
 use crate::{
     State, app,
     local::{Connection, json},
-    reader::{Failure, Output, Query},
+    reader::Failure,
     route::{AppRef, Page, Route},
 };
 use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
@@ -37,7 +35,7 @@ impl Category {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
-    Conversation(String, Option<String>),
+    Conversation(String),
     Work(String),
     Document(String),
     /// Beside the conversation or task it was made in.
@@ -56,10 +54,9 @@ impl Hit {
     fn key(&self) -> String {
         let prefix = self.category.meta().0;
         match &self.target {
-            Target::Conversation(id, msg) => {
-                format!("{prefix}-{id}-{}", msg.as_deref().unwrap_or(""))
+            Target::Conversation(id) | Target::Work(id) | Target::Document(id) => {
+                format!("{prefix}-{id}-")
             }
-            Target::Work(id) | Target::Document(id) => format!("{prefix}-{id}-"),
             Target::App(route) => match (&route.app, &route.page) {
                 (Some(AppRef::Message { thread, id }), _) => format!("{prefix}-{thread}-{id}"),
                 (Some(AppRef::Document(id)), _) | (_, Page::Document { id, .. }) => {
@@ -70,24 +67,12 @@ impl Hit {
         }
     }
 
-    #[cfg(test)]
-    pub fn window(&self) -> Query {
-        match &self.target {
-            Target::Conversation(id, msg) => Query::Window(
-                id.clone(),
-                msg.clone().map_or(Window::Latest, Window::Match),
-            ),
-            Target::Work(id) | Target::Document(id) => Query::Window(id.clone(), Window::Latest),
-            Target::App(route) => panic!("{route} is not a conversation"),
-        }
-    }
-
     fn parse(value: &Value) -> Option<Self> {
         let string = |key| value.get(key)?.as_str().map(str::to_owned);
         let id = string("id").filter(|id| !id.is_empty())?;
         Some(Self {
             category: Category::Conversation,
-            target: Target::Conversation(id, None),
+            target: Target::Conversation(id),
             title: string("title")?,
             snippet: string("snippet")?,
         })
@@ -207,7 +192,7 @@ pub struct Find {
     pub(crate) ask: Option<(crate::draft::Scope, String)>,
     edit: TextEdit,
     submitted: Option<String>,
-    pending: Option<(String, Receiver<Result<Output, Failure>>)>,
+    pending: Option<(String, Receiver<Result<Vec<Hit>, Failure>>)>,
     result: Option<Result<Vec<Hit>, Failure>>,
 }
 
@@ -264,11 +249,7 @@ impl State {
         };
         let (reply, response) = mpsc::channel();
         if commands
-            .send(app::Command::Read(
-                session.clone(),
-                Query::Find(query.clone()),
-                reply,
-            ))
+            .send(app::Command::Find(session.clone(), query.clone(), reply))
             .is_ok()
         {
             self.find.result = None;
@@ -291,13 +272,7 @@ impl State {
             return false;
         };
         let (query, _) = self.find.pending.take().unwrap();
-        self.find.finish(
-            query,
-            result.and_then(|output| match output {
-                Output::Found(hits) => Ok(hits),
-                _ => Err(Failure::Other),
-            }),
-        );
+        self.find.finish(query, result);
         true
     }
 
@@ -333,7 +308,9 @@ impl State {
             Target::Document(id) => {
                 self.go(Route::document(id), tx);
             }
-            Target::Conversation(thread_id, message) => self.go_to_message(thread_id, message, tx),
+            Target::Conversation(id) => {
+                self.go(Route::conversation(id), tx);
+            }
             Target::App(route) => {
                 // Find lies over the page: put away, the page is as it was, with the app beside it.
                 self.find = Find::default();
@@ -447,7 +424,7 @@ mod tests {
 
     #[test]
     fn rune_find_back_focus_and_denial_across_categories() {
-        use crate::{app::Command, app::Session, local::Connection, reader::Output};
+        use crate::{app::Command, app::Session, local::Connection};
         use rune::{Env, Key, KeyEvent, Mods, Runtime};
         use std::{io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
 
@@ -493,10 +470,10 @@ mod tests {
                 .and_then(|e| e.key)
         };
         let deliver_find = |rt: &mut Runtime<State>, res: Result<Vec<Hit>, Failure>| {
-            let Command::Read(_, Query::Find(_), reply) = jobs.try_recv().unwrap() else {
+            let Command::Find(_, _, reply) = jobs.try_recv().unwrap() else {
                 panic!()
             };
-            reply.send(res.map(Output::Found)).unwrap();
+            reply.send(res).unwrap();
             rt.update(|s, tx| assert!(s.poll_reader(tx)));
             rt.frame(1. / 60.);
         };
@@ -590,7 +567,7 @@ mod tests {
         assert!(Hit::parse(&json(r#"{"id":"s","title":"T"}"#).unwrap()).is_none());
         let hit =
             Hit::parse(&json(r#"{"id":"s","title":"Day 7","snippet":"Day 7"}"#).unwrap()).unwrap();
-        assert_eq!(hit.window(), Query::Window("s".into(), Window::Latest));
+        assert_eq!(hit.target, Target::Conversation("s".into()));
 
         let mut find = Find {
             active: true,

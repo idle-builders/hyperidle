@@ -35,7 +35,6 @@ mod plugins;
 pub use plugins::BundledPlugins;
 mod join;
 mod notices;
-mod preview;
 mod profile;
 mod program_run;
 mod reads;
@@ -251,10 +250,6 @@ fn router_with_log(
         .route(
             "/reads/read_message",
             axum::routing::post(actions::read_message),
-        )
-        .route(
-            "/reads/read_thread_window",
-            axum::routing::post(actions::read_window),
         )
         .route(
             "/actions/open_thread",

@@ -3,27 +3,30 @@ mod huddle;
 use crate::design::{
     content,
     controls::{Css, button},
-    theme,
+    marks, theme,
 };
 use crate::{
-    State, app,
+    State,
+    load::Load,
     local::{Connection, json},
-    route::AppRef,
+    route::{AppRef, Route},
+    sidebar_lists::short_name,
+    timeline::{self, Entry},
 };
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
-    sync::mpsc::{self, Receiver, Sender},
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
-const LIMIT: usize = 40;
-const RUN_MS: i64 = 5 * 60_000;
 pub const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const INVALID: &str = "Unexpected workspace response.";
+/// domain-model `SYSTEM_ACTOR_ID` and `SYSTEM_ACTOR_NAME`.
+const SYSTEM: (&str, &str) = ("system:propagation", "HyperIdle");
 
 pub(crate) fn string<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     value.get(field)?.as_str()
@@ -49,78 +52,7 @@ fn request_label(row: &Value) -> Option<&'static str> {
     }
 }
 
-/// A message's text: formatted when it is a plain message's own words, as they are otherwise.
-fn body(state: &State, row: &Value, id: &str) -> El {
-    let raw = details(row);
-    let t = theme();
-    let ink = Color::srgb(INK);
-    let key = format!("body-{id}");
-    let payload = row.get("payload").filter(|p| {
-        string(row, "type") == Some("plain")
-            && !redacted(row)
-            && matches!(string(p, "format"), None | Some("markdown"))
-            && string(p, "text") == Some(raw.as_str())
-    });
-    let plain = |key: String| {
-        text(raw.clone())
-            .key(key)
-            .font(t.t_lead)
-            .color(ink)
-            .w_full()
-            .wrap()
-            .select_text()
-    };
-    let Some(payload) = payload else {
-        return plain(key);
-    };
-    let names: Vec<&str> = payload
-        .get("refs")
-        .and_then(Value::as_array)
-        .unwrap_or_default()
-        .iter()
-        .filter(|r| string(r, "kind") == Some("mention"))
-        .filter_map(|r| string(r, "sourceText"))
-        .filter(|n| n.starts_with('@'))
-        .collect();
-    let (Ok(session), Some(thread)) = (&state.status, string(row, "threadId")) else {
-        return plain(key);
-    };
-    // The accent stands for light or dark.
-    let version = (t.accent.r.to_bits(), &raw, &names, thread, session);
-    rune::memo(key.clone(), version, || {
-        let (session, thread, message) = (session.clone(), thread.to_owned(), id.to_owned());
-        let shown = raw.clone();
-        let follow = move |s: &mut State, href: &str, tx: &mut Tx| {
-            if session.user.is_empty()
-                || s.status.as_ref().ok() != Some(&session)
-                || !s.navigation.is_home()
-                || s.find.active
-                || s.you.open
-                || s.reader.controls.open
-                || s.tasks.is_open()
-                || s.conversation.open
-                || s.messages.is_open()
-                || !s.reader.message_row(&thread, &message).is_some_and(|r| {
-                    !redacted(r) && string(r, "deletedAt").is_none() && details(r) == shown
-                })
-            {
-                return;
-            }
-            // The text's own parser makes links of in-app paths and web addresses only.
-            if href.starts_with('/') && !href.starts_with("//") {
-                s.follow(href, tx);
-            } else if href.starts_with("https://") || href.starts_with("http://") {
-                let _ = tx.open_url(href);
-            }
-        };
-        content::prose(content::rich_text(
-            &key, &raw, &names, t.t_lead, ink, follow,
-        ))
-        .key(key.clone())
-    })
-}
-
-fn redacted(row: &Value) -> bool {
+pub(crate) fn redacted(row: &Value) -> bool {
     string(row, "redactedAt").is_some()
         || row
             .get("payload")
@@ -159,35 +91,6 @@ fn element_link(row: &Value) -> Option<(&str, &str, &str, &str)> {
         string(anchor, "label").filter(|s| field(s, 128))?,
         string(spot, "selector").filter(|s| field(s, 512))?,
     ))
-}
-pub fn display(row: &Value) -> &str {
-    if redacted(row) {
-        return "Message removed";
-    }
-    let Some(payload) = row.get("payload") else {
-        return "Message unavailable";
-    };
-    let visible = match string(row, "type") {
-        Some("plain") => None,
-        Some("answer") => Some("option"),
-        Some("questionnaire") => Some("question"),
-        Some("review") => Some("title"),
-        Some("verdict") => Some("note"),
-        Some("huddle") => return "Huddle",
-        _ => return "Unsupported message",
-    };
-    if let Some(field) = visible {
-        let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
-        return non_empty(field)
-            .or_else(|| non_empty("text"))
-            .or_else(|| (field == "question").then(|| non_empty("title")).flatten())
-            .unwrap_or("Structured message");
-    }
-    match string(payload, "format") {
-        Some("html") => "HTML message",
-        None | Some("markdown") => string(payload, "text").unwrap_or("Message unavailable"),
-        Some(_) => "Unsupported message",
-    }
 }
 
 fn parse_digits(bytes: &[u8]) -> Option<i64> {
@@ -314,430 +217,8 @@ fn huddle_label(payload: &Value) -> String {
     }
 }
 
-pub(crate) fn details(row: &Value) -> String {
-    if redacted(row) {
-        return "Message removed".into();
-    }
-    let Some(payload) = row.get("payload") else {
-        return "Message unavailable".into();
-    };
-    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
-    match string(row, "type") {
-        Some("plain") => {
-            let message = display(row);
-            let Some(change) = payload.get("change") else {
-                return message.into();
-            };
-            if !matches!(string(payload, "format"), None | Some("markdown")) {
-                return message.into();
-            }
-            let (Some(from), Some(to)) = (string(change, "from"), string(change, "to")) else {
-                return message.into();
-            };
-            let status = match change.get("settled") {
-                None | Some(Value::Null) => "Proposed change",
-                Some(value) => match string(value, "state") {
-                    Some("applied") => "Applied",
-                    Some("dismissed") => "Dismissed",
-                    _ => "Decision unavailable",
-                },
-            };
-            let original = if from.is_empty() {
-                "Insert new text".into()
-            } else {
-                format!("Original\n{from}")
-            };
-            let replacement = if to.is_empty() {
-                "Delete this text".into()
-            } else {
-                format!("Replacement\n{to}")
-            };
-            format!("{message}\n\n{status}\n\n{original}\n\n{replacement}")
-        }
-        Some("huddle") => huddle_label(payload),
-        Some("questionnaire") => {
-            let mut text = match (non_empty("title"), non_empty("question")) {
-                (Some(title), Some(question)) if title != question => {
-                    format!("{title} — {question}")
-                }
-                (Some(title), _) => title.into(),
-                (None, Some(question)) => question.into(),
-                (None, None) => non_empty("text").unwrap_or("Structured message").into(),
-            };
-            if let Some(options) = payload.get("options").and_then(Value::as_array) {
-                let items: Vec<&str> = options
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                if !items.is_empty() {
-                    text.push_str("\nOptions: ");
-                    text.push_str(&items.join(", "));
-                }
-            }
-            text
-        }
-        Some("review") => {
-            let mut lines = vec![
-                non_empty("title")
-                    .or_else(|| non_empty("text"))
-                    .unwrap_or("Structured message")
-                    .to_owned(),
-            ];
-            if let Some(reasoning) = payload.get("reasoning").and_then(Value::as_array) {
-                for line in reasoning
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                {
-                    if !lines.iter().any(|existing| existing == line) {
-                        lines.push(line.into());
-                    }
-                }
-            }
-            lines.join("\n")
-        }
-        Some("verdict") => {
-            let note = non_empty("note")
-                .or_else(|| non_empty("text").filter(|s| *s != "Structured message"));
-            match (string(payload, "decision"), note) {
-                (Some("approve"), Some(note)) => format!("Approved: {note}"),
-                (Some("approve"), None) => "Approved".into(),
-                (Some("reject"), Some(note)) => format!("Rejected: {note}"),
-                (Some("reject"), None) => "Rejected".into(),
-                (Some(_), _) => "Unsupported message".into(),
-                (None, Some(note)) => note.into(),
-                (None, None) => "Structured message".into(),
-            }
-        }
-        Some("answer") => non_empty("option")
-            .or_else(|| non_empty("text"))
-            .unwrap_or("Structured message")
-            .into(),
-        _ => "Unsupported message".into(),
-    }
-}
-
-fn author_label<'a>(row: &'a Value, current_user: Option<&str>) -> &'a str {
-    if current_user.is_some_and(|me| !me.is_empty() && string(row, "senderId") == Some(me)) {
-        "You"
-    } else {
-        string(row, "authorName")
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("Unknown author")
-    }
-}
-
-fn collect_review_titles(rows: &[Value]) -> HashMap<&str, &str> {
-    let mut titles = HashMap::new();
-    for row in rows {
-        if redacted(row) || string(row, "type") != Some("review") {
-            continue;
-        }
-        let Some(id) = string(row, "id") else {
-            continue;
-        };
-        let Some(payload) = row.get("payload") else {
-            continue;
-        };
-        let title = string(payload, "title")
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                string(payload, "text").filter(|s| !s.is_empty() && *s != "Structured message")
-            });
-        if let Some(title) = title {
-            titles.insert(id, title);
-        }
-    }
-    titles
-}
-
-pub(crate) fn event_text(
-    row: &Value,
-    current_user: Option<&str>,
-    review_titles: &HashMap<&str, &str>,
-) -> Option<String> {
-    if redacted(row) {
-        return None;
-    }
-    let payload = row.get("payload")?;
-    let by = author_label(row, current_user);
-    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
-    match string(row, "type") {
-        Some("answer") => {
-            if let Some(option) = non_empty("option") {
-                Some(format!("{by} went with {option}"))
-            } else if let Some(text) = non_empty("text") {
-                if text == "Structured message"
-                    && payload.get("option").is_none()
-                    && payload.get("resolvesMessageId").is_none()
-                {
-                    Some(format!("{by} answered"))
-                } else {
-                    Some(format!("{by} answered: {text}"))
-                }
-            } else {
-                Some(format!("{by} answered"))
-            }
-        }
-        Some("verdict") => {
-            let title = non_empty("resolvesMessageId")
-                .and_then(|id| review_titles.get(id).copied())
-                .unwrap_or("the review");
-            match string(payload, "decision") {
-                Some(decision @ ("approve" | "reject")) => {
-                    let verb = if decision == "approve" {
-                        "approved"
-                    } else {
-                        "rejected"
-                    };
-                    let mut line = format!("{by} {verb} {title}");
-                    if let Some(note) = non_empty("note")
-                        .or_else(|| non_empty("text").filter(|s| *s != "Structured message"))
-                        .filter(|note| !note.trim().is_empty())
-                    {
-                        line.push_str(" — ");
-                        line.push_str(note);
-                    }
-                    Some(line)
-                }
-                Some(_) => None,
-                None => {
-                    let note = non_empty("note")
-                        .or_else(|| non_empty("text").filter(|s| *s != "Structured message"));
-                    Some(match note {
-                        Some(note) => format!("{by} left a verdict: {note}"),
-                        None => format!("{by} left a verdict"),
-                    })
-                }
-            }
-        }
-        _ => None,
-    }
-}
-
-fn same_run(prev: &Value, cur: &Value) -> bool {
-    if redacted(prev) || redacted(cur) {
-        return false;
-    }
-    let Some(prev_sender) = string(prev, "senderId").filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    if string(cur, "senderId") != Some(prev_sender) {
-        return false;
-    }
-    let (Some(prev_at), Some(cur_at)) = (
-        string(prev, "createdAt").and_then(parse_iso_ms),
-        string(cur, "createdAt").and_then(parse_iso_ms),
-    ) else {
-        return false;
-    };
-    (0..=RUN_MS).contains(&(cur_at - prev_at))
-}
-
-pub(crate) enum TimelineEntry<'a> {
-    Message {
-        row: &'a Value,
-        grouped: bool,
-    },
-    Event {
-        row: &'a Value,
-        text: String,
-    },
-    Huddle {
-        row: &'a Value,
-        transcript: Vec<&'a Value>,
-    },
-}
-
-pub(crate) fn build_timeline<'a>(
-    rows: &'a [Value],
-    current_user: Option<&str>,
-) -> Vec<TimelineEntry<'a>> {
-    let review_titles = collect_review_titles(rows);
-    let mut entries = Vec::with_capacity(rows.len());
-    let mut huddle_index = HashMap::new();
-    let mut last_said: Option<&Value> = None;
-    for row in rows.iter().rev() {
-        if redacted(row) {
-            entries.push(TimelineEntry::Message {
-                row,
-                grouped: false,
-            });
-            last_said = None;
-            continue;
-        }
-        if string(row, "type") == Some("huddle") {
-            if let Some(id) = string(row, "id") {
-                huddle_index.insert(id, entries.len());
-            }
-            entries.push(TimelineEntry::Huddle {
-                row,
-                transcript: Vec::new(),
-            });
-            last_said = None;
-            continue;
-        }
-        if string(row, "type") == Some("plain")
-            && let Some(parent) = row
-                .get("payload")
-                .and_then(|p| string(p, "huddle"))
-                .filter(|h| !h.is_empty())
-            && let Some(&idx) = huddle_index.get(parent)
-        {
-            if let TimelineEntry::Huddle { transcript, .. } = &mut entries[idx] {
-                transcript.push(row);
-            }
-            continue;
-        }
-        if let Some(text) = event_text(row, current_user, &review_titles) {
-            entries.push(TimelineEntry::Event { row, text });
-            last_said = None;
-            continue;
-        }
-        let grouped = last_said.is_some_and(|prev| same_run(prev, row));
-        entries.push(TimelineEntry::Message { row, grouped });
-        last_said = Some(row);
-    }
-    entries
-}
-
-fn folded_parent_in_page<'a>(rows: &'a [Value], target_id: &str) -> Option<&'a str> {
-    let mut huddles = HashSet::new();
-    for row in rows.iter().rev() {
-        if redacted(row) {
-            continue;
-        }
-        let Some(id) = string(row, "id") else {
-            continue;
-        };
-        if string(row, "type") == Some("huddle") {
-            huddles.insert(id);
-            continue;
-        }
-        if id == target_id && string(row, "type") == Some("plain") {
-            let parent = row
-                .get("payload")
-                .and_then(|p| string(p, "huddle"))
-                .filter(|h| !h.is_empty())?;
-            return huddles.contains(parent).then_some(parent);
-        }
-    }
-    None
-}
-
-fn app_message(row: &Value) -> bool {
-    !redacted(row)
-        && string(row, "deletedAt").is_none()
-        && string(row, "type") == Some("plain")
-        && row.get("payload").and_then(|p| string(p, "format")) == Some("html")
-}
-
-fn proposal(row: &Value) -> bool {
-    string(row, "type") == Some("plain") && row.get("hasChange") == Some(&Value::Bool(true))
-}
-
-fn expandable(row: &Value) -> bool {
-    !redacted(row)
-        && string(row, "deletedAt").is_none()
-        && (proposal(row)
-            || app_message(row)
-            || row.get("truncated").and_then(Value::as_bool) == Some(true))
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cursor {
-    at: String,
-    id: String,
-}
-
-impl Cursor {
-    pub fn parse(row: &Value) -> Option<Self> {
-        Some(Self {
-            at: string(row, "createdAt")?.into(),
-            id: string(row, "id")?.into(),
-        })
-    }
-
-    fn json(&self) -> Value {
-        object([
-            ("createdAt", self.at.as_str().into()),
-            ("id", self.id.as_str().into()),
-        ])
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Page {
-    title: String,
-    pub(crate) rows: Vec<Value>,
-    older: Option<Cursor>,
-    pub(crate) newer: Option<Cursor>,
-    head: Option<String>,
-}
-
-impl Page {
-    pub fn parse(data: Value, id: &str) -> Option<Self> {
-        let thread = data.get("thread")?;
-        let rows = data.get("rows")?.as_array()?;
-        if string(thread, "id") != Some(id) || rows.len() > LIMIT {
-            return None;
-        }
-        let mut ids = HashSet::new();
-        for row in rows {
-            if string(row, "threadId") != Some(id)
-                || Cursor::parse(row).is_none()
-                || !ids.insert(string(row, "id")?)
-            {
-                return None;
-            }
-        }
-        Some(Self {
-            title: string(thread, "computedTitle")?.into(),
-            rows: rows.to_vec(),
-            older: data.get("older").and_then(Cursor::parse),
-            newer: data.get("newer").and_then(Cursor::parse),
-            head: string(&data, "headMessageId").map(str::to_owned),
-        })
-    }
-
-    pub(crate) fn retain_through(&mut self, ceiling: &Cursor) {
-        self.rows.retain(|row| {
-            Cursor::parse(row)
-                .is_some_and(|cursor| (&cursor.at, &cursor.id) <= (&ceiling.at, &ceiling.id))
-        });
-        self.newer = self
-            .rows
-            .first()
-            .and_then(Cursor::parse)
-            .filter(|first| self.head.as_deref() != Some(first.id.as_str()));
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Window {
-    Follow,
-    Match(String),
-    Latest,
-    Before(Cursor),
-    After(Cursor),
-    Refresh {
-        anchor: String,
-        neighbor: Option<String>,
-        ceiling: Cursor,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Query {
-    Find(String),
-    Window(String, Window),
-    Detail(String, String),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Failure {
-    Anchor,
     Denied,
     TooLarge,
     Other,
@@ -788,7 +269,6 @@ pub(crate) fn post_with_header(
         .and_then(Value::as_array)
         .and_then(|p| p.first());
     Err(match problem.and_then(|p| string(p, "code")) {
-        Some("anchor_missing") => Failure::Anchor,
         Some("not_found") if status == 422 => Failure::Denied,
         Some("message_too_large") => Failure::TooLarge,
         _ => Failure::Other,
@@ -821,79 +301,111 @@ pub(crate) fn resolve_user_names(
     rows.iter().filter_map(name).collect()
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Output {
-    Found(Vec<crate::find::Hit>),
-    Page(Page),
-    Detail(String, Option<crate::discussion::Proposal>),
-}
-
-impl Query {
-    pub fn load(&self, client: &Client, link: &Connection) -> Result<Output, Failure> {
-        match self {
-            Self::Find(query) => crate::find::load(client, link, query).map(Output::Found),
-            Self::Window(id, window) => {
-                let mut fields = vec![
-                    ("id".into(), id.as_str().into()),
-                    ("limit".into(), (LIMIT as u64).into()),
-                ];
-                let selector = match window {
-                    Window::Latest | Window::Follow => None,
-                    Window::Before(cursor) => Some(("before", cursor.json())),
-                    Window::After(cursor) => Some(("after", cursor.json())),
-                    Window::Match(anchor) | Window::Refresh { anchor, .. } => {
-                        Some(("around", anchor.as_str().into()))
-                    }
-                };
-                fields.extend(selector.map(|(key, value)| (key.into(), value)));
-                let data = post(
-                    client,
-                    link,
-                    "/api/reads/read_thread_window",
-                    Value::Object(fields),
-                )?;
-                let mut page = Page::parse(data, id).ok_or(Failure::Other)?;
-                if let Window::Refresh { ceiling, .. } = window {
-                    page.retain_through(ceiling);
-                }
-                if let Window::Match(anchor) = window
-                    && !page
-                        .rows
-                        .iter()
-                        .any(|row| string(row, "id") == Some(anchor) && !redacted(row))
-                {
-                    return Err(Failure::Anchor);
-                }
-                Ok(Output::Page(page))
-            }
-            Self::Detail(thread, id) => {
-                let data = post(
-                    client,
-                    link,
-                    "/api/reads/read_message",
-                    object([
-                        ("threadId", thread.as_str().into()),
-                        ("messageId", id.as_str().into()),
-                    ]),
-                )?;
-                let message = data.get("message").ok_or(Failure::Other)?;
-                if string(message, "threadId") != Some(thread) || string(message, "id") != Some(id)
-                {
-                    return Err(Failure::Other);
-                }
-                if redacted(message) || string(message, "deletedAt").is_some() {
-                    return Err(Failure::Denied);
-                }
-                Ok(Output::Detail(
-                    details(message),
-                    crate::discussion::Proposal::read(&data),
-                ))
-            }
+/// The words of a question or a review until package 6.3 draws their cards.
+fn card_words(row: &Value) -> String {
+    let Some(payload) = row.get("payload") else {
+        return "Message unavailable".into();
+    };
+    let non_empty = |key| string(payload, key).filter(|value| !value.is_empty());
+    let strings = |key| {
+        payload
+            .get(key)
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    if string(row, "type") == Some("questionnaire") {
+        let mut words = match (non_empty("title"), non_empty("question")) {
+            (Some(title), Some(question)) if title != question => format!("{title} — {question}"),
+            (Some(title), _) => title.into(),
+            (None, Some(question)) => question.into(),
+            (None, None) => non_empty("text").unwrap_or("Structured message").into(),
+        };
+        let options: Vec<&str> = strings("options").collect();
+        if !options.is_empty() {
+            words.push_str("\nOptions: ");
+            words.push_str(&options.join(", "));
+        }
+        return words;
+    }
+    let mut lines = vec![
+        non_empty("title")
+            .or_else(|| non_empty("text"))
+            .unwrap_or("Structured message"),
+    ];
+    for line in strings("reasoning") {
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
+    lines.join("\n")
 }
 
-pub type Reply = Sender<Result<Output, Failure>>;
+/// A message that proposes a change to a document, with the change spelled out.
+fn change_words(payload: &Value) -> Option<String> {
+    let change = payload.get("change")?;
+    let (from, to) = (string(change, "from")?, string(change, "to")?);
+    let status = match change.get("settled") {
+        None | Some(Value::Null) => "Proposed change",
+        Some(value) => match string(value, "state") {
+            Some("applied") => "Applied",
+            Some("dismissed") => "Dismissed",
+            _ => "Decision unavailable",
+        },
+    };
+    let original = if from.is_empty() {
+        "Insert new text".into()
+    } else {
+        format!("Original\n{from}")
+    };
+    let replacement = if to.is_empty() {
+        "Delete this text".into()
+    } else {
+        format!("Replacement\n{to}")
+    };
+    let message = string(payload, "text").unwrap_or_default();
+    Some(format!(
+        "{message}\n\n{status}\n\n{original}\n\n{replacement}"
+    ))
+}
+
+/// What `open_thread` says of one conversation.
+#[derive(Debug, PartialEq)]
+pub struct Page {
+    title: String,
+    /// The document this conversation is about.
+    document: Option<String>,
+    /// Oldest first, without deleted messages.
+    pub(crate) rows: Vec<Value>,
+    /// How many entries the rows make.
+    entries: usize,
+    /// No two answers have the same number: the list is drawn again only for a new one.
+    number: u64,
+}
+
+static ANSWERS: AtomicU64 = AtomicU64::new(0);
+
+impl Page {
+    pub fn parse(data: &Value, id: &str) -> Option<Self> {
+        let thread = data.get("thread")?;
+        if string(thread, "id") != Some(id) {
+            return None;
+        }
+        let rows = timeline::messages(data.get("messages")?.as_array()?);
+        let entries = timeline::timeline(&rows, |_| String::new()).len();
+        Some(Self {
+            title: string(thread, "computedTitle")?.into(),
+            document: string(thread, "hostId")
+                .filter(|_| string(thread, "hostKind") == Some("document"))
+                .map(str::to_owned),
+            rows,
+            entries,
+            number: ANSWERS.fetch_add(1, Ordering::Relaxed),
+        })
+    }
+}
 
 #[derive(Default)]
 pub struct Reader {
@@ -904,36 +416,17 @@ pub struct Reader {
     pub(crate) document_discussion: bool,
     pub(crate) controls: crate::threads::Panel,
     pub(crate) comment: crate::discussion::CommentPanel,
-    scrolled_up: bool,
-    folds: HashSet<String>,
-    matched: Option<String>,
+    folds: BTreeSet<String>,
     pub(crate) thread: Option<String>,
+    load: Option<Load>,
     page: Option<Page>,
-    detail: Option<(String, String, Option<crate::discussion::Proposal>)>,
-    detail_session: Option<app::Session>,
-    pending: Option<(Query, Receiver<Result<Output, Failure>>)>,
-    queued: Option<Query>,
-    /// What is shown has been asked for, and nothing has changed since.
-    current: bool,
+    /// How many entries and people are on screen: the list goes to the newest when it changes.
+    filled: usize,
     pub(crate) focus_controls: bool,
     notice: Option<&'static str>,
 }
 
 impl Reader {
-    pub(crate) fn close_proposal(&mut self) {
-        self.detail = None;
-        if matches!(self.pending, Some((Query::Detail(..), _))) {
-            self.pending = None
-        }
-        if matches!(self.queued, Some(Query::Detail(..))) {
-            self.queued = None
-        }
-    }
-    fn begin_detail(&mut self, session: &app::Session) {
-        self.detail_session = Some(session.clone());
-        self.close_proposal();
-    }
-
     pub fn thread_id(&self) -> Option<&str> {
         self.thread.as_deref()
     }
@@ -942,37 +435,26 @@ impl Reader {
             page.title = title;
         }
     }
+
     #[cfg(test)]
     pub fn test_thread() -> Self {
-        Self::test_thread_with(
-            Page::parse(
-                json(r#"{"thread":{"id":"thread","computedTitle":"Thread"},"rows":[]}"#).unwrap(),
-                "thread",
-            )
-            .unwrap(),
-        )
-    }
-
-    #[cfg(test)]
-    pub fn test_thread_with(page: Page) -> Self {
-        Self {
+        let mut reader = Self {
             thread: Some("thread".into()),
-            page: Some(page),
             ..Self::default()
-        }
+        };
+        reader.test_show(r#"{"thread":{"id":"thread","computedTitle":"Thread"},"messages":[]}"#);
+        reader
     }
 
-    fn following(&self, tx: &Tx) -> bool {
-        !self.controls.open
-            && self.matched.is_none()
-            && !self.scrolled_up
-            && self.detail.is_none()
-            && tx.text_selection().is_none()
-            && self.page.as_ref().is_some_and(|page| page.newer.is_none())
+    /// Shows what `open_thread` would answer, as if it had arrived.
+    #[cfg(test)]
+    pub fn test_show(&mut self, data: &str) {
+        let id = self.thread.clone().expect("a conversation is open");
+        self.page = Some(Page::parse(&json(data).unwrap(), &id).expect("a conversation"));
     }
 
     pub fn can_compose(&self) -> bool {
-        self.page.is_some() && self.detail.is_none()
+        self.page.is_some()
     }
 
     pub fn is_thread(&self, thread: &str) -> bool {
@@ -990,8 +472,19 @@ impl Reader {
             .find(|row| string(row, "id") == Some(id))
     }
 
+    /// Reads the open conversation again, keeping what is shown until the answer is here.
     pub fn refresh_now(&mut self) {
-        self.current = false;
+        if let Some(load) = &mut self.load {
+            load.reload();
+        }
+    }
+
+    fn closed(&mut self) -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            wake: self.wake.take(),
+            ..Self::default()
+        }
     }
 }
 
@@ -999,11 +492,7 @@ impl State {
     pub fn suspend_reader(&mut self) {
         self.tasks = Default::default();
         self.find = Default::default();
-        self.reader = Reader {
-            #[cfg(target_os = "macos")]
-            wake: self.reader.wake.take(),
-            ..Reader::default()
-        };
+        self.reader = self.reader.closed();
     }
 
     pub fn thread_denied(&mut self, cleared: bool) {
@@ -1023,49 +512,17 @@ impl State {
         let cleared = cleared && attempt_removed;
         self.tasks = Default::default();
         self.messages.reset();
-        self.reader = Reader {
-            #[cfg(target_os = "macos")]
-            wake: self.reader.wake.take(),
-            notice: Some(if cleared {
-                "Conversation unavailable."
-            } else {
-                "Conversation unavailable. Could not clear its local draft."
-            }),
-            ..Reader::default()
-        };
+        self.reader = self.reader.closed();
+        self.reader.notice = Some(if cleared {
+            "Conversation unavailable."
+        } else {
+            "Conversation unavailable. Could not clear its local draft."
+        });
     }
 
-    pub fn refresh_after_send(&mut self, thread: &str, foreground: bool, tx: &Tx) {
+    pub fn refresh_after_send(&mut self, thread: &str) {
         if self.reader.is_thread(thread) {
-            if foreground
-                && !self.reader.controls.open
-                && !self.tasks.is_open()
-                && tx.text_selection().is_none()
-                && self.reader.can_compose()
-                && self.reader.queued.is_none()
-            {
-                self.read(Query::Window(thread.to_owned(), Window::Latest));
-            } else {
-                self.reader.current = false;
-            }
-        }
-    }
-
-    fn read(&mut self, query: Query) {
-        if self.reader.pending.is_some() {
-            self.reader.queued = Some(query);
-            return;
-        }
-        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
-            return;
-        };
-        let (reply, response) = mpsc::channel();
-        if commands
-            .send(app::Command::Read(session.clone(), query.clone(), reply))
-            .is_ok()
-        {
-            self.reader.current |= matches!(query, Query::Window(..));
-            self.reader.pending = Some((query, response));
+            self.reader.refresh_now();
         }
     }
 
@@ -1074,245 +531,145 @@ impl State {
         self.save_edit();
         self.find.ask = None;
         self.tasks = Default::default();
-        self.reader = Reader {
-            #[cfg(target_os = "macos")]
-            wake: self.reader.wake.take(),
-            ..Reader::default()
-        };
+        self.reader = self.reader.closed();
         self.composer = Default::default();
         self.messages.reset();
     }
 
-    pub fn navigate(&mut self, query: Query) {
+    /// Opens a conversation and reads it.
+    pub fn read_conversation(&mut self, id: String) {
         self.clear_reader();
-        if let Query::Window(id, _) = &query {
-            self.reader.thread = Some(id.clone());
+        if let Ok(session) = &self.status {
+            let input = object([("id", id.as_str().into())]).to_string();
+            let thread = format!("thread:{id}");
+            let wake = self
+                .wake
+                .clone()
+                .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+            self.reader.load = Some(Load::new(
+                &session.link,
+                "open_thread",
+                input,
+                &[&thread, "tasks", "users"],
+                wake,
+            ));
         }
-        self.read(query);
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.data.reload_users();
+        }
+        self.reader.thread = Some(id);
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
-        if self
-            .reader
-            .detail_session
-            .as_ref()
-            .is_some_and(|s| !s.is_person_of(&self.status))
-        {
-            self.reader = Reader {
-                #[cfg(target_os = "macos")]
-                wake: self.reader.wake.take(),
-                ..Reader::default()
-            };
-            tx.clear_text_selection();
-            return true;
-        }
         let changed = self.poll_find() | self.poll_comment_resolution(tx);
-        let result =
-            self.reader
-                .pending
-                .as_ref()
-                .and_then(|(_, response)| match response.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(Failure::Other)),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                });
-        if let Some(result) = result {
-            let (query, _) = self.reader.pending.take().unwrap();
-            if matches!(result, Err(Failure::Denied | Failure::Anchor)) {
-                tx.clear_text_selection();
-            }
-            let reader = &mut self.reader;
-            if result.is_ok() && reader.notice == Some(INVALID) {
-                reader.notice = None;
-            }
-            match (query, result) {
-                (Query::Find(_), _) => {}
-                (Query::Window(_, mode), Ok(Output::Page(page))) => {
-                    if matches!(mode, Window::Follow) && !reader.following(tx) {
-                        reader.current = false;
-                        if let Some(query) = reader.queued.take() {
-                            self.read(query);
-                        }
-                        return true;
-                    }
-                    reader.folds.retain(|huddle_id| {
-                        page.rows.iter().any(|row| {
-                            string(row, "id") == Some(huddle_id.as_str())
-                                && string(row, "type") == Some("huddle")
-                                && !redacted(row)
-                        })
-                    });
-                    match &mode {
-                        Window::Match(id) => {
-                            reader.matched = Some(id.clone());
-                            if let Some(parent) = folded_parent_in_page(&page.rows, id) {
-                                reader.folds.insert(parent.to_owned());
-                            }
-                            tx.release_stick_bottom("messages");
-                            tx.scroll_center_in_instant("messages", format!("message-{id}"));
-                        }
-                        Window::Refresh { .. } => {
-                            if reader.matched.as_ref().is_some_and(|id| {
-                                !page
-                                    .rows
-                                    .iter()
-                                    .any(|row| string(row, "id") == Some(id) && !redacted(row))
-                            }) {
-                                reader.matched = None;
-                                reader.notice = Some("The matching message is unavailable.");
-                            }
-                        }
-                        _ => {
-                            reader.matched = None;
-                            tx.scroll_to_bottom("messages");
-                        }
-                    }
-                    let thread = reader.thread.clone().unwrap();
-                    reader.page = Some(page);
-                    if let Some((id, _, _)) = &reader.detail {
-                        let still_visible = reader
-                            .page
-                            .as_ref()
-                            .unwrap()
-                            .rows
-                            .iter()
-                            .any(|row| string(row, "id") == Some(id) && expandable(row));
-                        if still_visible {
-                            reader.queued.get_or_insert_with(|| {
-                                Query::Detail(reader.thread.clone().unwrap(), id.clone())
-                            });
-                        } else {
-                            reader.detail = None;
-                        }
-                    }
-                    let focus = std::mem::take(&mut reader.focus_controls);
-                    self.open_composer(&thread);
-                    self.finish_ask(&thread);
-                    if focus && !self.find.active && !self.you.open && self.navigation.is_home() {
-                        tx.focus("thread-controls", false);
-                    }
-                }
-                (Query::Detail(_, id), Ok(Output::Detail(body, decision))) => {
-                    let opening = reader.detail.is_none();
-                    reader.detail = Some((id, body, decision));
-                    if opening {
-                        tx.focus("close-detail", false);
-                    }
-                }
-                (
-                    Query::Window(
-                        id,
-                        Window::Refresh {
-                            neighbor, ceiling, ..
-                        },
-                    ),
-                    Err(Failure::Anchor),
-                ) => {
-                    reader.page = None;
-                    reader.detail = None;
-                    reader.matched = None;
-                    reader.notice =
-                        Some("A message was removed. Your reading position may have changed.");
-                    let fallback = match neighbor {
-                        Some(anchor) => Window::Refresh {
-                            anchor,
-                            neighbor: None,
-                            ceiling,
-                        },
-                        None => Window::Latest,
-                    };
-                    reader.queued.get_or_insert(Query::Window(id, fallback));
-                }
-                (Query::Window(id, Window::Match(_)), Err(Failure::Anchor)) => {
-                    reader.notice =
-                        Some("The matching message is unavailable. Showing latest messages.");
-                    reader.queued = Some(Query::Window(id, Window::Latest));
-                }
-                (Query::Detail(thread, _), Err(Failure::Denied)) => {
-                    // A disappearing message says nothing about access to the thread.
-                    reader.page = None;
-                    reader.detail = None;
-                    reader.notice = Some("Message unavailable.");
-                    reader.queued = Some(Query::Window(thread, Window::Latest));
-                }
-                (_, Err(Failure::Denied)) => {
-                    let cleared = self
-                        .status
-                        .as_ref()
-                        .ok()
-                        .zip(self.reader.thread.as_deref())
-                        .is_none_or(|(session, thread)| {
-                            session.scope(thread).clear(&self.profile).is_ok()
-                        });
-                    self.composer = Default::default();
-                    self.thread_denied(cleared);
-                    return true;
-                }
-                (Query::Detail(_, _), Err(Failure::TooLarge)) => {
-                    reader.detail = None;
-                    reader.notice = Some("This message is too large to open.");
-                }
-                (Query::Detail(..), _) => {
-                    reader.detail = None;
-                    reader.notice = Some(INVALID);
-                }
-                // A re-read that fails leaves what is shown; the reconnect reads it again.
-                (
-                    Query::Window(_, Window::Follow | Window::Refresh { .. }),
-                    Err(Failure::Other),
-                ) if reader.page.is_some() => {}
-                (_, _) => reader.notice = Some(INVALID),
-            }
-            if let Some(query) = self.reader.queued.take() {
-                self.read(query);
-            }
+        let (Ok(session), Some(load), Some(thread)) = (
+            &self.status,
+            &mut self.reader.load,
+            self.reader.thread.clone(),
+        ) else {
+            return changed;
+        };
+        load.reconnect(&session.link);
+        if !load.poll() {
+            return changed;
+        }
+        if load.problem() == Some(format!("Thread {thread} not found").as_str()) {
+            tx.clear_text_selection();
+            let cleared = session.scope(&thread).clear(&self.profile).is_ok();
+            self.composer = Default::default();
+            self.thread_denied(cleared);
             return true;
         }
-        if self.navigation.is_home()
+        let page = load
+            .data()
+            .filter(|_| load.problem().is_none())
+            .and_then(|data| Page::parse(data, &thread));
+        let Some(page) = page else {
+            // A refresh that fails leaves what is shown.
+            if self.reader.page.is_none() {
+                self.reader.notice = Some(INVALID);
+            }
+            return true;
+        };
+        self.show_conversation(&thread, page, tx);
+        true
+    }
+
+    /// Takes in what `open_thread` answered.
+    fn show_conversation(&mut self, thread: &str, page: Page, tx: &mut Tx) {
+        let reader = &mut self.reader;
+        if reader.notice == Some(INVALID) {
+            reader.notice = None;
+        }
+        reader.folds.retain(|huddle| {
+            page.rows.iter().any(|row| {
+                string(row, "id") == Some(huddle) && string(row, "type") == Some("huddle")
+            })
+        });
+        reader.page = Some(page);
+        let focus = std::mem::take(&mut reader.focus_controls);
+        self.open_composer(thread);
+        self.finish_ask(thread);
+        if focus && !self.find.active && !self.you.open && self.navigation.is_home() {
+            tx.focus("thread-controls", false);
+        }
+    }
+
+    /// The open conversation's answer, as if it had just arrived.
+    #[cfg(test)]
+    pub fn arrive(&mut self, data: &str, tx: &mut Tx) {
+        let thread = self.reader.thread.clone().expect("a conversation is open");
+        let page = Page::parse(&json(data).unwrap(), &thread).expect("a conversation");
+        self.show_conversation(&thread, page, tx);
+    }
+
+    /// Thread.tsx: goes to the newest message when entries or people arrive.
+    pub(crate) fn follow_newest(&mut self, tx: &mut Tx) -> bool {
+        let listed = self.navigation.is_home()
             && !self.you.open
-            && !self.find.active
-            && !self.conversation.open
+            && !(self.conversation.open && !self.conversation.asking())
             && !self.reader.controls.open
-            && let Some(id) = self.reader.thread.clone()
-            && self.reader.pending.is_none()
-            && !self.reader.current
-        {
-            let query = match &self.reader.page {
-                _ if self.reader.following(tx) => Query::Window(id, Window::Follow),
-                page => {
-                    let mode = page
-                        .as_ref()
-                        .and_then(|p| {
-                            let ceiling = Cursor::parse(p.rows.first()?)?;
-                            let index = self
-                                .reader
-                                .matched
-                                .as_ref()
-                                .and_then(|id| {
-                                    p.rows.iter().position(|row| string(row, "id") == Some(id))
-                                })
-                                .unwrap_or_else(|| (LIMIT / 2 - 1).min(p.rows.len() - 1));
-                            let anchor = string(&p.rows[index], "id")?.into();
-                            let neighbor = p
-                                .rows
-                                .get(index + 1)
-                                .or_else(|| index.checked_sub(1).and_then(|i| p.rows.get(i)))
-                                .and_then(|r| string(r, "id"))
-                                .map(str::to_owned);
-                            Some(Window::Refresh {
-                                anchor,
-                                neighbor,
-                                ceiling,
-                            })
-                        })
-                        .unwrap_or(Window::Latest);
-                    Query::Window(id, mode)
-                }
-            };
-            self.read(query);
+            && !self.tasks.is_open();
+        let filled = match &self.reader.page {
+            Some(page) if listed => {
+                // The system is one of the people.
+                let users = self.sidebar.iter().flat_map(|s| s.data.users());
+                page.entries + 1 + users.count()
+            }
+            _ => 0,
+        };
+        let changed = filled != self.reader.filled;
+        self.reader.filled = filled;
+        if filled == 0 {
+            return false;
+        }
+        if changed {
+            tx.scroll_to_bottom_instant("messages");
         }
         changed
     }
+}
+
+/// Everyone who can be in a conversation, by id (thread-page.ts `peopleOf`).
+fn people(state: &State) -> HashMap<&str, marks::Sender<'_>> {
+    let system = marks::Sender {
+        name: SYSTEM.1,
+        ..Default::default()
+    };
+    let users = state.sidebar.iter().flat_map(|s| s.data.users());
+    std::iter::once((SYSTEM.0, system))
+        .chain(users.filter_map(|u| {
+            let person = marks::Sender {
+                name: string(u, "name")?,
+                human: string(u, "kind") == Some("human"),
+                run: u.get("run").and_then(Value::as_bool) == Some(true),
+                status: string(u, "status"),
+                program: string(u, "program"),
+                discipline: string(u, "discipline"),
+            };
+            Some((string(u, "id")?, person))
+        }))
+        .collect()
 }
 
 /// Plain words on the page. Without a colour Rune draws them white.
@@ -1347,7 +704,7 @@ pub fn view(state: &State, base: El) -> El {
         base = base.child(huddle::controls(state, row().gap(8.)));
     }
     let Some(page) = &reader.page else {
-        return base.child(text("Loading conversation…").color(Color::srgb(MUTED)));
+        return base;
     };
     base = base.child(
         text(page.title.clone())
@@ -1363,7 +720,7 @@ pub fn view(state: &State, base: El) -> El {
         return crate::task::view(state, base);
     }
     let task_thread = id.clone();
-    let mut controls = row()
+    let controls = row()
         .gap(8.)
         .child(
             button("thread-controls", "Conversation details").on_press(State::open_thread_controls),
@@ -1373,1542 +730,326 @@ pub fn view(state: &State, base: El) -> El {
                 s.open_tasks(task_thread.clone(), tx);
             },
         ));
-    if let Some(cursor) = page.older.clone() {
-        let id = id.clone();
-        controls = controls.child(button("earlier", "Earlier").on_press(move |s: &mut State| {
-            s.reader.notice = None;
-            s.read(Query::Window(id.clone(), Window::Before(cursor.clone())));
-        }));
-    }
-    if let Some(cursor) = page.newer.clone() {
-        let id = id.clone();
-        controls = controls.child(button("newer", "Newer").on_press(move |s: &mut State| {
-            s.reader.notice = None;
-            s.read(Query::Window(id.clone(), Window::After(cursor.clone())));
-        }));
-    }
-    let latest = if page.newer.is_some() {
-        "Jump to latest •"
+    base = base.child(controls).child(log(state, page));
+    if let Some(edit) = crate::messages::view(state) {
+        base.child(edit)
     } else {
-        "Jump to latest"
-    };
-    let thread = id.clone();
-    controls = controls.child(button("latest", latest).on_press(move |s: &mut State| {
-        s.reader.notice = None;
-        s.read(Query::Window(thread.clone(), Window::Latest));
-    }));
-    let mut list = col()
-        .w_full()
-        .gap(12.)
-        .selection_group(true)
-        .caret_browsing(true)
-        .padding(12.)
-        .fill(Color::srgb(0xffffff));
-    if page.rows.is_empty() {
-        list = list.child(text("No messages yet").color(Color::srgb(MUTED)));
+        base.child(crate::composer::view(state))
     }
-    let current_user = state
-        .status
-        .as_ref()
-        .ok()
-        .map(|session| session.user.as_str())
-        .filter(|user| !user.is_empty());
-    let render_message = |message: &Value, show_author: bool| {
-        let id = string(message, "id").unwrap();
-        let mut item = col().key(format!("message-{id}")).w_full().gap(4.);
-        if show_author {
-            item = item.child(
-                text(author_label(message, current_user).to_owned())
-                    .font(TextStyle::new(13., 650.))
-                    .color(Color::srgb(MUTED))
-                    .wrap(),
-            );
-        }
-        item = item.child(body(state, message, id));
-        if reader.matched.as_deref() == Some(id) {
-            item = item.fill(Color::srgb(0xffedb4));
-        }
-        if let Some(label) = request_label(message)
-            && let Ok(session) = &state.status
-            && !session.user.is_empty()
-            && let Some(thread) = string(message, "threadId")
-        {
-            let session = session.clone();
-            let address = (thread.to_owned(), id.to_owned());
-            item = item.child(button(format!("open-request-{id}"), label).on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    if s.navigation.is_home()
-                        && !s.you.open
-                        && !s.conversation.open
-                        && !s.find.active
-                        && !s.reader.controls.open
-                        && !s.tasks.is_open()
-                        && s.status.as_ref().ok() == Some(&session)
-                        && s.reader
-                            .message_row(&address.0, &address.1)
-                            .and_then(request_label)
-                            == Some(label)
-                    {
-                        s.open_card(address.clone(), tx);
-                    }
-                },
-            ));
-        }
-        #[cfg(target_os = "macos")]
-        if let Some((review, part, label, selector)) = element_link(message)
-            && let Ok(session) = &state.status
-            && !session.user.is_empty()
-            && let Some(thread) = string(message, "threadId")
-        {
-            let fields = (
-                review.to_owned(),
-                part.to_owned(),
-                label.to_owned(),
-                selector.to_owned(),
-            );
-            let (thread, id) = (thread.to_owned(), id.to_owned());
-            let user = session.user.clone();
-            let workspace = session.link.workspace.clone();
-            item = item.child(
-                button(
-                    format!("jump-pin-{id}"),
-                    &format!("Show {label} in preview"),
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if s.navigation.is_home()
-                        && !s.you.open
-                        && !s.conversation.open
-                        && !s.find.active
-                        && !s.reader.controls.open
-                        && !s.tasks.is_open()
-                        && s.status.as_ref().is_ok_and(|now| {
-                            !now.user.is_empty()
-                                && now.user == user
-                                && now.link.workspace == workspace
-                        })
-                        && s.reader.message_row(&thread, &id).and_then(element_link)
-                            == Some((&fields.0, &fields.1, &fields.2, &fields.3))
-                    {
-                        s.follow_element(
-                            (thread.clone(), fields.0.clone()),
-                            fields.1.clone(),
-                            fields.3.clone(),
-                            tx,
-                        );
-                    }
-                }),
-            );
-        }
-        if app_message(message)
-            && let Ok(session) = &state.status
-            && !session.user.is_empty()
-        {
-            let session = session.clone();
-            let app = AppRef::Message {
-                thread: string(message, "threadId").unwrap().to_owned(),
-                id: id.to_owned(),
-            };
-            return item.child(button(format!("detail-{id}"), "Open app").on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    if s.status.as_ref().ok() == Some(&session) {
-                        s.open_app(app.clone(), tx);
-                    }
-                },
-            ));
-        }
-        if expandable(message)
-            && !app_message(message)
-            && let Ok(session) = &state.status
-            && !session.user.is_empty()
-        {
-            let query = Query::Detail(string(message, "threadId").unwrap().into(), id.into());
-            let label = if proposal(message) {
-                "Read proposed change"
+}
+
+/// Thread.tsx `.thread-scroll`: the messages, oldest first.
+fn log(state: &State, page: &Page) -> El {
+    let t = theme();
+    let clock = state.clock();
+    let local_day =
+        (clock.now_ms + (clock.utc_offset_secs)(clock.now_ms) * 1000).div_euclid(86_400_000);
+    let session = state.status.as_ref().ok();
+    let version = (
+        // The accent stands for light or dark.
+        t.accent.r.to_bits(),
+        session,
+        state.reader.document_discussion,
+        state.reader.comment.version(),
+        state.messages.is_open(),
+        state.messages.is_locked(),
+        page.number,
+        &state.reader.folds,
+        state.sidebar.as_ref().map(|s| s.data.revision()),
+        local_day,
+    );
+    let list = rune::memo("messages-list", version, || {
+        let people = people(state);
+        let you = session.map_or("", |s| s.user.as_str());
+        let first_name = |id: &str| {
+            if id == you {
+                "You".into()
             } else {
-                "Read full message"
-            };
-            let session = session.clone();
-            item = item.child(button(format!("detail-{id}"), label).on_press(
-                move |s: &mut State| {
-                    if s.status.as_ref().ok() == Some(&session)
-                        && let Query::Detail(thread, id) = &query
-                        && s.reader.message_row(thread, id).is_some_and(expandable)
-                    {
-                        s.reader.begin_detail(&session);
-                        s.read(query.clone())
+                people.get(id).map_or_else(
+                    || "Someone".into(),
+                    |p| short_name(p.name, p.run).to_owned(),
+                )
+            }
+        };
+        let senders: Vec<&str> = page
+            .rows
+            .iter()
+            .filter_map(|m| string(m, "senderId"))
+            .collect();
+        let look = marks::sender_looks(&senders, &people, you);
+        // One sender's block: the name once, then what they said.
+        let said = |sender: &str, at: &str, rows: &[&Value]| {
+            let look = look(sender);
+            let spot = rows
+                .first()
+                .and_then(|m| string(m.get("payload")?.get("anchor")?, "label"))
+                .filter(|label| !label.is_empty());
+            let mut at = timeline::clock(at, clock.now_ms, clock.utc_offset_secs);
+            if let Some(spot) = spot {
+                at = format!("{at} · on {spot}");
+            }
+            let open =
+                (sender != SYSTEM.0 && people.get(sender).is_some_and(|p| !p.human)).then(|| {
+                    let person = Route::person(sender);
+                    move |s: &mut State, tx: &mut Tx| {
+                        s.go(person.clone(), tx);
                     }
+                });
+            let first = rows.first().and_then(|m| string(m, "id")).unwrap_or("");
+            content::msg(
+                &format!("said-{first}"),
+                content::Msg {
+                    face: look.face,
+                    who: &look.who,
+                    name: &look.name,
+                    about: &look.about,
+                    at: &at,
                 },
-            ));
-        }
-        crate::discussion::comment(
-            state,
-            message,
-            crate::messages::controls(state, message, item),
-        )
-    };
-    for entry in build_timeline(&page.rows, current_user) {
-        match entry {
-            TimelineEntry::Message { row, grouped } => {
-                list = list.child(render_message(row, !grouped));
-            }
-            TimelineEntry::Event { row, text: wording } => {
-                let id = string(row, "id").unwrap();
-                let mut item = col().key(format!("message-{id}")).w_full().gap(4.).child(
-                    text(wording)
-                        .key(format!("body-{id}"))
-                        .select_text()
+                open,
+                [content::prose(rows.iter().map(|m| message(state, page, m)))],
+            )
+        };
+        let block = |row: &Value| {
+            let field = |key| string(row, key).unwrap_or_default();
+            said(field("senderId"), field("createdAt"), &[row])
+        };
+        let mut list = col()
+            .w_full()
+            .gap(t.sp_6)
+            .padding(t.sp_6)
+            .selection_group(true)
+            .caret_browsing(true)
+            .role("log")
+            .label("Messages");
+        for entry in timeline::timeline(&page.rows, first_name) {
+            let row = match entry {
+                Entry::Said { sender, at, rows } => said(sender, at, &rows),
+                Entry::Event { id, words } => content::event(&words).key(format!("message-{id}")),
+                Entry::Huddle { row, rows } => {
+                    let id = string(row, "id").unwrap_or_default();
+                    let mut item = col()
+                        .key(format!("huddle-{id}"))
                         .w_full()
-                        .wrap()
-                        .color(Color::srgb(MUTED)),
-                );
-                if reader.matched.as_deref() == Some(id) {
-                    item = item.fill(Color::srgb(0xffedb4));
-                }
-                if expandable(row) {
-                    let query = Query::Detail(string(row, "threadId").unwrap().into(), id.into());
-                    item = item.child(
-                        button(format!("detail-{id}"), "Read full message")
-                            .on_press(move |s: &mut State| s.read(query.clone())),
-                    );
-                }
-                list = list.child(item);
-            }
-            TimelineEntry::Huddle { row, transcript } => {
-                let id = string(row, "id").unwrap();
-                let mut item = render_message(row, true);
-                if !transcript.is_empty() {
-                    let fold = id.to_owned();
-                    let expanded = reader.folds.contains(id);
-                    let label = if expanded {
-                        "Hide transcript".to_owned()
-                    } else {
-                        format!("Show transcript in this window ({})", transcript.len())
-                    };
-                    item = item.child(button(format!("fold-{id}"), &label).on_press(
-                        move |s: &mut State| {
-                            if !s.reader.folds.remove(&fold) {
-                                s.reader.folds.insert(fold.clone());
-                            }
-                        },
-                    ));
-                    if expanded {
-                        let mut nested = col()
-                            .key(format!("transcript-{id}"))
-                            .w_full()
-                            .gap(8.)
-                            .px(12.);
-                        for message in transcript {
-                            nested = nested.child(render_message(message, true));
+                        .gap(t.sp_3)
+                        .child(block(row));
+                    if !rows.is_empty() {
+                        let fold = id.to_owned();
+                        let expanded = state.reader.folds.contains(id);
+                        let label = if expanded {
+                            "Hide transcript".to_owned()
+                        } else {
+                            format!("Show transcript in this window ({})", rows.len())
+                        };
+                        item = item.child(button(format!("fold-{id}"), &label).on_press(
+                            move |s: &mut State| {
+                                if !s.reader.folds.remove(&fold) {
+                                    s.reader.folds.insert(fold.clone());
+                                }
+                            },
+                        ));
+                        if expanded {
+                            item = item.child(
+                                col()
+                                    .key(format!("transcript-{id}"))
+                                    .w_full()
+                                    .gap(t.sp_3)
+                                    .px(t.sp_3)
+                                    .children(rows.iter().map(|m| block(m))),
+                            );
                         }
-                        item = item.child(nested);
                     }
+                    item
                 }
-                list = list.child(item);
-            }
+            };
+            list = list.child(row);
         }
-    }
-    let timeline = col()
+        list
+    });
+    col()
         .key("messages")
         .grow(1.)
         .shrink()
         .w_full()
-        .scroll(ScrollSpec::stick_bottom())
+        .scroll(ScrollSpec::default())
         .scroll_anchor()
-        .on_scroll_offset_state(|s: &mut State, pos, tx| {
-            s.reader.scrolled_up = pos.max[1] - pos.offset[1] > 1.5;
-            tx.live_only();
-        })
-        .child(list);
-    base = base.child(controls).child(timeline);
-    if let Some((id, body, decision)) = &reader.detail {
-        let focus = format!("detail-{id}");
-        base = base
-            .child(button("close-detail", "Close full message").on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    s.reader.close_proposal();
-                    tx.focus(focus.clone(), false);
-                },
-            ))
-            .child(
-                col()
-                    .key(format!("full-{id}"))
-                    .h(145.)
-                    .shrink()
-                    .w_full()
-                    .scroll(ScrollSpec::default())
-                    .child(
-                        text(body.clone())
-                            .select_text()
-                            .wrap()
-                            .color(Color::srgb(INK)),
-                    ),
-            );
-        if let (Some(change), Some(thread), Some(session)) =
-            (decision, reader.thread_id(), reader.detail_session.as_ref())
-            && !session.user.is_empty()
-            && state.status.as_ref().ok() == Some(session)
-        {
-            for (key, label, apply) in [
-                ("apply-change", "Apply change", true),
-                ("dismiss-change", "Dismiss change", false),
-            ] {
-                let (t, m, expected, owner) = (
-                    thread.to_owned(),
-                    id.clone(),
-                    change.clone(),
-                    session.clone(),
-                );
-                let enabled = reader.comment.idle();
-                base = base.child(
-                    button(key, label)
-                        .off(!enabled)
-                        .focusable(enabled)
-                        .on_press(move |s: &mut State, tx: &mut Tx| {
-                            if s.status.as_ref().ok() == Some(&owner)
-                                && s.reader.detail_session.as_ref() == Some(&owner)
-                                && s.reader.detail.as_ref().is_some_and(|(id, _, d)| {
-                                    id == &m && d.as_ref() == Some(&expected)
-                                })
-                                && s.reader
-                                    .message_row(&t, &m)
-                                    .is_some_and(|r| proposal(r) && expandable(r))
-                            {
-                                s.request_comment(
-                                    crate::discussion::Action::Decide(
-                                        t.clone(),
-                                        m.clone(),
-                                        expected.clone(),
-                                        apply,
-                                    ),
-                                    t.clone(),
-                                    m.clone(),
-                                    tx,
-                                );
+        .child(list)
+}
+
+/// One message inside its sender's block.
+fn message(state: &State, page: &Page, row: &Value) -> El {
+    let t = theme();
+    let id = string(row, "id").unwrap_or_default();
+    let mut item = col().key(format!("message-{id}")).w_full().gap(t.sp_2);
+    let words = |words: String| {
+        text(words)
+            .key(format!("body-{id}"))
+            .font(t.t_lead)
+            .color(t.ink_2)
+            .w_full()
+            .wrap()
+            .select_text()
+    };
+    let session = state.status.as_ref().ok().filter(|s| !s.user.is_empty());
+    let thread = string(row, "threadId").unwrap_or_default();
+    if redacted(row) {
+        item = item.child(content::msg_gone());
+    } else if let Some(payload) = row.get("payload") {
+        match string(row, "type") {
+            Some("huddle") => item = item.child(words(huddle_label(payload))),
+            Some("questionnaire" | "review") => item = item.child(words(card_words(row))),
+            _ if string(payload, "format") == Some("html") => {
+                item = item.child(words("HTML message".into()));
+                if let Some(session) = session.cloned() {
+                    let app = AppRef::Message {
+                        thread: thread.to_owned(),
+                        id: id.to_owned(),
+                    };
+                    item = item.child(button(format!("detail-{id}"), "Open app").on_press(
+                        move |s: &mut State, tx: &mut Tx| {
+                            if s.status.as_ref().ok() == Some(&session) {
+                                s.open_app(app.clone(), tx);
                             }
-                        }),
-                );
-            }
-        }
-    }
-    if reader.can_compose() {
-        if let Some(edit) = crate::messages::view(state) {
-            base.child(edit)
-        } else {
-            base.child(crate::composer::view(state))
-        }
-    } else {
-        base
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn select_during_refresh() {
-    use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
-    let page = Page::parse(json(r#"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Read this sentence with care."}}]}"#).unwrap(),"t").unwrap();
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        tasks: Default::default(),
-        you: Default::default(),
-        profile: Default::default(),
-        status: Err(""),
-        notice: None,
-        pending: false,
-        name: TextEdit::default(),
-        company: TextEdit::default(),
-        commands: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        composer: Default::default(),
-        messages: Default::default(),
-        delivery: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader {
-            thread: Some("t".into()),
-            page: Some(page),
-            ..Default::default()
-        },
-    };
-    let mut rt = Runtime::new(
-        state,
-        |s, _| view(s, col().w_full().h_full()),
-        (720., 580.),
-        Env::new(false, 2.),
-    );
-    for _ in 0..10 {
-        rt.frame(1. / 60.);
-    }
-    let (_, y) = rt.find("body-m").unwrap();
-    rt.pointer_down(33., y);
-    rt.pointer_up(33., y);
-    rt.key(KeyEvent {
-        key: Key::Right,
-        mods: Mods {
-            shift: true,
-            ..Default::default()
-        },
-    });
-    rt.frame(1. / 60.);
-    let before = rt.selected_text().expect("keyboard selection");
-    assert!(!before.is_empty());
-    rt.state.reader.page.as_mut().unwrap().head = Some("new".into());
-    rt.frame(1. / 60.);
-    rt.key(KeyEvent {
-        key: Key::Command('c'),
-        mods: Mods {
-            cmd: true,
-            ..Default::default()
-        },
-    });
-    rt.frame(0.);
-    assert_eq!(rt.take_copy_request().as_deref(), Some(before.as_str()));
-}
-
-#[cfg(test)]
-#[test]
-fn a_missing_detail_does_not_delete_the_conversation_draft() {
-    use crate::{
-        app::Session,
-        draft::{Record, new_key},
-        local::Connection,
-    };
-    let profile = std::env::temp_dir().join(new_key().unwrap());
-    std::fs::create_dir(&profile).unwrap();
-    let session = Session {
-        link: Connection {
-            workspace: "w".into(),
-            boot: "b".into(),
-            endpoint: crate::local::Endpoint::Local(1),
-            key: "k".into(),
-        },
-        user: "u".into(),
-    };
-    let scope = session.scope("thread");
-    let record = Record {
-        text: "Independent draft".into(),
-        key: None,
-    };
-    scope.save(&profile, &record).unwrap();
-    let (commands, _) = mpsc::channel();
-    let mut state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        tasks: Default::default(),
-        you: Default::default(),
-        profile: profile.clone(),
-        status: Ok(session),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: Some(commands),
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader::test_thread(),
-        composer: Default::default(),
-        messages: Default::default(),
-        delivery: None,
-    };
-    state.open_composer("thread");
-    let (reply, rx) = mpsc::channel();
-    state.reader.pending = Some((Query::Detail("thread".into(), "m".into()), rx));
-    reply.send(Err(Failure::Denied)).unwrap();
-    let mut rt = rune::Runtime::new(state, crate::view, (720., 580.), rune::Env::new(false, 2.));
-    rt.update(|s, tx| {
-        s.poll_reader(tx);
-    });
-    assert!(rt.state.reader.page.is_none());
-    let remaining = scope.load(&profile).unwrap();
-    std::fs::remove_dir_all(profile).unwrap();
-    assert_eq!(remaining, Some(record));
-}
-
-#[cfg(test)]
-#[test]
-fn anchored_answer_scrolls_into_the_headless_viewport() {
-    let rows = (0..40)
-        .map(|index| {
-            format!(
-                r#"{{"id":"m{index}","threadId":"t","createdAt":"now","type":"answer","payload":{{"text":"Day {index}"}}}}"#
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let page = Page::parse(
-        json(&format!(
-            r#"{{"thread":{{"id":"t","computedTitle":"Trial"}},"rows":[{rows}]}}"#
-        ))
-        .unwrap(),
-        "t",
-    )
-    .unwrap();
-    let (reply, response) = mpsc::channel();
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        profile: Default::default(),
-        status: Err(""),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        tasks: Default::default(),
-        you: Default::default(),
-        composer: Default::default(),
-        messages: Default::default(),
-        delivery: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader {
-            thread: Some("t".into()),
-            pending: Some((
-                Query::Window("t".into(), Window::Match("m17".into())),
-                response,
-            )),
-            ..Default::default()
-        },
-    };
-    reply.send(Ok(Output::Page(page))).unwrap();
-    let height = 580.;
-    let mut rt = rune::Runtime::new(
-        state,
-        |s, _| view(s, col().w_full().h_full()),
-        (720., height),
-        rune::Env::new(false, 2.),
-    );
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
-    for _ in 0..60 {
-        rt.frame(1. / 60.);
-    }
-    let elements = rt.elements();
-    let rect = |key| {
-        elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap()
-            .rect
-    };
-    let (vp, card) = (rect("messages"), rect("message-m17"));
-    assert!(
-        card[1] >= vp[1] && card[1] + card[3] <= vp[1] + vp[3],
-        "{card:?} outside {vp:?}"
-    );
-    assert_eq!(rt.state.reader.matched.as_deref(), Some("m17"));
-}
-
-#[cfg(test)]
-#[test]
-fn transcript_fold_toggles_grouped_messages_and_renders_events_in_headless_rune() {
-    use crate::{app::Session, local::Connection};
-    use rune::{Env, Runtime};
-
-    // Page.rows are newest-first, matching read_thread_window.
-    let rows = [
-        r#"{"id":"v3","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:14:00.000Z","type":"verdict","payload":{"decision":"reject","resolvesMessageId":"r1","text":"Needs billing day"}}"#,
-        r#"{"id":"v2","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:13:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r-red"}}"#,
-        r#"{"id":"v1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:12:00.000Z","type":"verdict","payload":{"decision":"approve","resolvesMessageId":"r1"}}"#,
-        r#"{"id":"r-red","threadId":"t","senderId":"builder","authorName":"Builder","createdAt":"2026-10-20T10:11:00.000Z","type":"review","payload":{"redacted":true,"title":"Secret title"}}"#,
-        r#"{"id":"r1","threadId":"t","senderId":"builder","authorName":"Builder","createdAt":"2026-10-20T10:10:00.000Z","type":"review","payload":{"text":"Trial-end explainer"}}"#,
-        r#"{"id":"a1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:09:00.000Z","type":"answer","payload":{"resolvesMessageId":"q1","option":"Day 7","huddle":"h1"}}"#,
-        r#"{"id":"p-red","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:08:00.000Z","type":"plain","redactedAt":"2026-10-20T10:09:00.000Z","payload":{"text":"Hidden","huddle":"h1"}}"#,
-        r#"{"id":"p2","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:07:00.000Z","type":"plain","payload":{"text":"Second huddle line","huddle":"h1"}}"#,
-        r#"{"id":"outside","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:06:00.000Z","type":"plain","payload":{"text":"Outside the huddle"}}"#,
-        r#"{"id":"p1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:05:00.000Z","type":"plain","payload":{"text":"First huddle line","huddle":"h1"}}"#,
-        r#"{"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z","people":[]}}"#,
-        r#"{"id":"h-red","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T09:55:00.000Z","type":"huddle","payload":{"redacted":true,"startedAt":"2026-10-20T09:55:00.000Z","endedAt":null,"people":[]}}"#,
-        r#"{"id":"h-preview","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T09:50:00.000Z","type":"huddle","payload":{"text":"Structured message"}}"#,
-    ]
-    .join(",");
-    let page = Page::parse(
-        json(&format!(
-            r#"{{"thread":{{"id":"t","computedTitle":"Timeline"}},"rows":[{rows}]}}"#
-        ))
-        .unwrap(),
-        "t",
-    )
-    .unwrap();
-    let session = Session {
-        link: Connection {
-            workspace: "w".into(),
-            boot: "b".into(),
-            endpoint: crate::local::Endpoint::Local(1),
-            key: "k".into(),
-        },
-        user: "me".into(),
-    };
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        messages: Default::default(),
-        tasks: Default::default(),
-        you: Default::default(),
-        profile: Default::default(),
-        status: Ok(session),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        composer: Default::default(),
-        delivery: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader {
-            thread: Some("t".into()),
-            page: Some(page),
-            ..Default::default()
-        },
-    };
-    let mut rt = Runtime::new(
-        state,
-        |s, _| view(s, col().w_full().h_full()),
-        (720., 1200.),
-        Env::new(false, 2.),
-    );
-    for _ in 0..10 {
-        rt.frame(1. / 60.);
-    }
-    let text_of = |rt: &Runtime<State>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
-            .and_then(|el| el.text)
-    };
-    let label_of = |rt: &Runtime<State>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
-            .and_then(|el| el.label)
-    };
-    let rect_of = |rt: &Runtime<State>, key: &str| {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.key.as_deref() == Some(key) && !el.exiting)
-            .map(|el| el.rect)
-    };
-
-    // Initial state: h1 is folded; h-preview and h-red have no fold buttons; events use timeline wording.
-    assert_eq!(text_of(&rt, "body-h-preview").as_deref(), Some("Huddle"));
-    assert!(rect_of(&rt, "fold-h-preview").is_none());
-    assert_eq!(
-        text_of(&rt, "body-h-red").as_deref(),
-        Some("Message removed")
-    );
-    assert!(rect_of(&rt, "fold-h-red").is_none());
-    assert_eq!(text_of(&rt, "body-h1").as_deref(), Some("Huddle · 12m"));
-    assert_eq!(
-        label_of(&rt, "fold-h1").as_deref(),
-        Some("Show transcript in this window (2)")
-    );
-    assert!(rect_of(&rt, "message-p1").is_none());
-    assert!(rect_of(&rt, "message-p2").is_none());
-    assert!(rect_of(&rt, "message-outside").is_some());
-    assert_eq!(
-        text_of(&rt, "body-p-red").as_deref(),
-        Some("Message removed")
-    );
-    assert_eq!(
-        text_of(&rt, "body-a1").as_deref(),
-        Some("You went with Day 7")
-    );
-    assert_eq!(
-        text_of(&rt, "body-v1").as_deref(),
-        Some("Maya approved Trial-end explainer")
-    );
-    assert_eq!(
-        text_of(&rt, "body-v2").as_deref(),
-        Some("You approved the review")
-    );
-    assert_eq!(
-        text_of(&rt, "body-v3").as_deref(),
-        Some("Maya rejected Trial-end explainer — Needs billing day")
-    );
-
-    // Click fold-h1 to expand transcript.
-    let (x, y) = rt.find("fold-h1").expect("fold button laid out");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    for _ in 0..60 {
-        rt.frame(1. / 60.);
-    }
-    assert_eq!(label_of(&rt, "fold-h1").as_deref(), Some("Hide transcript"));
-    assert_eq!(
-        text_of(&rt, "body-p1-0").as_deref(),
-        Some("First huddle line")
-    );
-    assert_eq!(
-        text_of(&rt, "body-p2-0").as_deref(),
-        Some("Second huddle line")
-    );
-    let p1_rect = rect_of(&rt, "message-p1").unwrap();
-    let p2_rect = rect_of(&rt, "message-p2").unwrap();
-    let outside_rect = rect_of(&rt, "message-outside").unwrap();
-    assert!(
-        p1_rect[1] + p1_rect[3] <= p2_rect[1] && p2_rect[1] + p2_rect[3] <= outside_rect[1],
-        "transcript must stay grouped inside huddle before outside message: p1={p1_rect:?} p2={p2_rect:?} outside={outside_rect:?}"
-    );
-
-    // Click fold-h1 again to collapse transcript.
-    let (x, y) = rt.find("fold-h1").expect("fold button still laid out");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    for _ in 0..60 {
-        rt.frame(1. / 60.);
-    }
-    assert_eq!(
-        label_of(&rt, "fold-h1").as_deref(),
-        Some("Show transcript in this window (2)")
-    );
-    assert!(rect_of(&rt, "message-p1").is_none());
-    assert!(rect_of(&rt, "message-p2").is_none());
-    assert!(rect_of(&rt, "message-outside").is_some());
-}
-
-#[cfg(test)]
-#[test]
-fn matched_transcript_message_auto_expands_and_refresh_prunes_folds() {
-    let page = Page::parse(
-        json(
-            r#"{"thread":{"id":"t","computedTitle":"Timeline"},"rows":[
-                {"id":"p1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:01:00.000Z","type":"plain","payload":{"text":"Found inside huddle","huddle":"h1"}},
-                {"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null,"people":[]}}
-            ]}"#,
-        )
-        .unwrap(),
-        "t",
-    )
-    .unwrap();
-    let (reply, response) = mpsc::channel();
-    let mut folds = HashSet::new();
-    folds.insert("stale-huddle".to_owned());
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        messages: Default::default(),
-        profile: Default::default(),
-        status: Err(""),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-        tasks: Default::default(),
-        you: Default::default(),
-        composer: Default::default(),
-        delivery: None,
-        find: Default::default(),
-        conversation: Default::default(),
-        reader: Reader {
-            thread: Some("t".into()),
-            folds,
-            pending: Some((
-                Query::Window("t".into(), Window::Match("p1".into())),
-                response,
-            )),
-            ..Default::default()
-        },
-    };
-    reply.send(Ok(Output::Page(page))).unwrap();
-    let mut rt = rune::Runtime::new(
-        state,
-        |s, _| view(s, col().w_full().h_full()),
-        (720., 580.),
-        rune::Env::new(false, 2.),
-    );
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
-    for _ in 0..10 {
-        rt.frame(1. / 60.);
-    }
-    assert!(!rt.state.reader.folds.contains("stale-huddle"));
-    assert!(rt.state.reader.folds.contains("h1"));
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("message-p1") && !el.exiting)
-    );
-
-    // Refresh where h1 is redacted prunes h1 from folds and keeps p1 visible outside any fold.
-    let ceiling = Cursor::parse(&rt.state.reader.page.as_ref().unwrap().rows[0]).unwrap();
-    let refreshed = Page::parse(
-        json(
-            r#"{"thread":{"id":"t","computedTitle":"Timeline"},"rows":[
-                {"id":"p1","threadId":"t","senderId":"maya","authorName":"Maya","createdAt":"2026-10-20T10:01:00.000Z","type":"plain","payload":{"text":"Found inside huddle","huddle":"h1"}},
-                {"id":"h1","threadId":"t","senderId":"me","authorName":"Ada","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"redacted":true}}
-            ]}"#,
-        )
-        .unwrap(),
-        "t",
-    )
-    .unwrap();
-    let (reply, response) = mpsc::channel();
-    rt.state.reader.pending = Some((
-        Query::Window(
-            "t".into(),
-            Window::Refresh {
-                anchor: "p1".into(),
-                neighbor: None,
-                ceiling,
-            },
-        ),
-        response,
-    ));
-    reply.send(Ok(Output::Page(refreshed))).unwrap();
-    rt.update(|s, tx| assert!(s.poll_reader(tx)));
-    for _ in 0..4 {
-        rt.frame(1. / 60.);
-    }
-    assert!(rt.state.reader.folds.is_empty());
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("message-p1") && !el.exiting)
-    );
-    assert!(
-        !rt.elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("fold-h1") && !el.exiting)
-    );
-}
-
-#[test]
-fn element_link_requires_visible_review_comment() {
-    let row = r##"{"type":"plain","payload":{"anchor":{"review":"r","part":"p","label":"Save","spot":{"kind":"element","selector":"#save"}}}}"##;
-    assert_eq!(
-        element_link(&json(row).unwrap()),
-        Some(("r", "p", "Save", "#save"))
-    );
-    let md = row.replace(r#""anchor""#, r#""format":"markdown","anchor""#);
-    assert_eq!(
-        element_link(&json(&md).unwrap()),
-        Some(("r", "p", "Save", "#save"))
-    );
-    for wrong in [
-        row.replace("\"anchor\"", "\"redacted\":true,\"anchor\""),
-        row.replace("\"anchor\"", "\"format\":\"html\",\"anchor\""),
-        row.replace(
-            "\"type\"",
-            "\"deletedAt\":\"2026-01-01T00:00:00Z\",\"type\"",
-        ),
-        row.replace("plain", "review"),
-        row.replace("#save", &"😀".repeat(257)),
-        row.replace("element", "line"),
-    ] {
-        assert!(
-            element_link(&json(&wrong).unwrap()).is_none(),
-            "expected reject for {wrong}"
-        )
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
-    use crate::app::{Command, Session};
-    use crate::local::{Connection, Endpoint};
-    use rune::{Env, Runtime};
-
-    let (cmd_tx, cmd_rx) = mpsc::channel();
-    let session = |ws: &str, user: &str| Session {
-        link: Connection {
-            workspace: ws.into(),
-            boot: "boot".into(),
-            endpoint: Endpoint::Local(1),
-            key: "k".into(),
-        },
-        user: user.into(),
-    };
-    let page = Page::parse(
-        json(r##"{"thread":{"id":"t","computedTitle":"Thread"},"rows":[{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"Fix it","anchor":{"id":"a1","review":"r1","part":"p2","label":"Save","spot":{"kind":"element","selector":"#save"}}}}]}"##).unwrap(),
-        "t",
-    )
-    .unwrap();
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        tasks: Default::default(),
-        you: Default::default(),
-        profile: Default::default(),
-        status: Ok(session("ws", "")),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: Some(cmd_tx),
-        reader: Reader {
-            thread: Some("t".into()),
-            page: Some(page),
-            ..Reader::default()
-        },
-        find: Default::default(),
-        conversation: Default::default(),
-        composer: Default::default(),
-        messages: Default::default(),
-        delivery: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-    };
-    let mut rt = Runtime::new(
-        state,
-        |s, _| view(s, col().w_full().h_full()),
-        (720., 600.),
-        Env::new(false, 2.),
-    );
-    rt.frame(1. / 60.);
-    // Unbound session must not render jump-pin button.
-    assert!(rt.find("jump-pin-m1").is_none());
-
-    // Bound session renders button in visible thread.
-    rt.update(|s, _| s.status = Ok(session("ws", "person")));
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-
-    // Stale click after navigating away from Home must be ignored.
-    rt.state.navigation.destination = crate::navigation::Destination::Work;
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(!rt.state.you.open);
-    assert!(cmd_rx.try_recv().is_err());
-
-    // Restore visible thread and re-render button; stale click while Find is active must be ignored.
-    rt.update(|s, _| s.navigation.destination = crate::navigation::Destination::Home);
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-    rt.state.find.active = true;
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(!rt.state.you.open);
-    assert!(cmd_rx.try_recv().is_err());
-
-    // Restore visible thread; real click opens the exact review card ("t", "r1").
-    rt.update(|s, _| s.find.active = false);
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(rt.state.you.open);
-    let Command::You(_, crate::you::Request::Card(addr, crate::you::Action::Open), _) =
-        cmd_rx.try_recv().unwrap()
-    else {
-        panic!("expected card open");
-    };
-    assert_eq!(addr, ("t".into(), "r1".into()));
-}
-
-#[test]
-fn app_cards_need_a_visible_html_message() {
-    let app = json(
-        r#"{"type":"plain","payload":{"text":"HTML message","format":"html"},"truncated":false}"#,
-    )
-    .unwrap();
-    assert!(expandable(&app));
-    for data in [
-        r#"{"type":"plain","payload":{"text":"HTML message"}}"#,
-        r#"{"type":"plain","redactedAt":"now","payload":{"format":"html"}}"#,
-        r#"{"type":"plain","deletedAt":"now","payload":{"format":"html"}}"#,
-        r#"{"type":"review","payload":{"format":"html"}}"#,
-    ] {
-        assert!(!expandable(&json(data).unwrap()));
-    }
-}
-
-#[cfg(test)]
-fn detail_fixture(
-    row: &str,
-) -> (
-    rune::Runtime<State>,
-    Receiver<app::Command>,
-    impl Fn(&str, &str) -> app::Session,
-) {
-    use crate::app::Session;
-    use crate::local::{Connection, Endpoint};
-    use rune::{Env, Runtime};
-
-    let (cmd_tx, cmd_rx) = mpsc::channel();
-    let session = |ws: &str, user: &str| Session {
-        link: Connection {
-            workspace: ws.into(),
-            boot: "boot".into(),
-            endpoint: Endpoint::Local(1),
-            key: "k".into(),
-        },
-        user: user.into(),
-    };
-    let page = Page::parse(
-        json(&format!(
-            r#"{{"thread":{{"id":"t","computedTitle":"Thread"}},"rows":[{row}]}}"#
-        ))
-        .unwrap(),
-        "t",
-    )
-    .unwrap();
-    let state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        tasks: Default::default(),
-        you: Default::default(),
-        profile: Default::default(),
-        status: Ok(session("ws", "")),
-        notice: None,
-        pending: false,
-        name: Default::default(),
-        company: Default::default(),
-        commands: Some(cmd_tx),
-        reader: Reader {
-            thread: Some("t".into()),
-            page: Some(page),
-            ..Reader::default()
-        },
-        find: Default::default(),
-        conversation: Default::default(),
-        composer: Default::default(),
-        messages: Default::default(),
-        delivery: None,
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        pane: None,
-        moment: None,
-    };
-    let mut rt = Runtime::new(
-        state,
-        |s, env| {
-            if s.navigation.is_home() {
-                view(s, col().w_full().h_full())
-            } else {
-                crate::view(s, env)
-            }
-        },
-        (720., 600.),
-        Env::new(false, 2.),
-    );
-    rt.frame(1. / 60.);
-    (rt, cmd_rx, session)
-}
-
-#[test]
-fn proposal_click_requires_fresh_visible_read() {
-    use crate::app::Command;
-    let (mut rt, cmd_rx, session) = detail_fixture(
-        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
-    );
-    assert!(rt.find("detail-m1").is_none());
-    rt.update(|s, _| s.status = Ok(session("ws", "person")));
-    rt.frame(1. / 60.);
-    let click = |rt: &mut rune::Runtime<State>| {
-        let (x, y) = rt.find("detail-m1").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-        let Command::Read(_, Query::Detail(t, id), reply) = cmd_rx.try_recv().unwrap() else {
-            panic!()
-        };
-        assert_eq!((t, id), ("t".into(), "m1".into()));
-        reply
-    };
-    let stale = click(&mut rt);
-    let current = click(&mut rt);
-    assert!(stale.send(Ok(Output::Detail("old".into(), None))).is_err());
-    current
-        .send(Ok(Output::Detail("new".into(), None)))
-        .unwrap();
-    rt.update(|s, tx| {
-        s.poll_reader(tx);
-    });
-    rt.frame(1. / 60.);
-    assert_eq!(rt.state.reader.detail.as_ref().unwrap().1, "new");
-    let delayed = click(&mut rt);
-    delayed
-        .send(Ok(Output::Detail("secret".into(), None)))
-        .unwrap();
-    rt.update(|s, tx| {
-        #[cfg(target_os = "macos")]
-        {
-            s.reader.wake = Some(std::sync::Arc::new(|| {}));
-        }
-        s.status = Ok(session("other", "person"));
-        s.poll_reader(tx);
-        #[cfg(target_os = "macos")]
-        assert!(s.reader.wake.is_some());
-    });
-    assert!(rt.state.reader.detail.is_none());
-}
-
-#[test]
-fn an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for() {
-    let (mut rt, commands, session) = detail_fixture(
-        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"HTML message","format":"html"}}"#,
-    );
-    assert!(rt.find("detail-m1").is_none());
-    rt.update(|s, _| {
-        s.status = Ok(session("ws", "person"));
-        s.adopt_history();
-    });
-    rt.frame(1. / 60.);
-    let (x, y) = rt.find("detail-m1").unwrap();
-    rt.pointer_down(x, y);
-    rt.state.status = Ok(session("other", "person"));
-    rt.pointer_up(x, y);
-    rt.frame(1. / 60.);
-    assert!(rt.state.navigation.places.history.current().app.is_none());
-    rt.update(|s, _| s.status = Ok(session("ws", "person")));
-    rt.frame(1. / 60.);
-    let (x, y) = rt.find("detail-m1").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(1. / 60.);
-    assert_eq!(
-        rt.state.navigation.places.history.current().app,
-        Some(AppRef::Message {
-            thread: "t".into(),
-            id: "m1".into()
-        })
-    );
-    // The pane reads for itself; the thread's reader asks for nothing.
-    assert!(commands.try_recv().is_err());
-}
-
-#[test]
-fn proposal_reads_preserve_text_and_decisions() {
-    let card = json(r#"{"type":"plain","hasChange":true,"payload":{"text":"Shorter"}} "#).unwrap();
-    assert!(expandable(&card));
-    let full=json(r#"{"type":"plain","payload":{"text":"Shorter","change":{"from":"Old 😀\ntext","to":"New"}}}"#).unwrap();
-    assert_eq!(
-        details(&full),
-        "Shorter\n\nProposed change\n\nOriginal\nOld 😀\ntext\n\nReplacement\nNew"
-    );
-    for (state, label) in [("applied", "Applied"), ("dismissed", "Dismissed")] {
-        let row=json(&format!(r#"{{"type":"plain","payload":{{"text":"Remove","change":{{"from":"Old","to":"","settled":{{"state":"{state}","by":"a","at":"now"}}}}}}}}"#)).unwrap();
-        assert_eq!(
-            details(&row),
-            format!("Remove\n\n{label}\n\nOriginal\nOld\n\nDelete this text")
-        );
-    }
-    let hidden=json(r#"{"type":"plain","hasChange":true,"redactedAt":"now","payload":{"text":"hidden","change":{"from":"x","to":"y"}}}"#).unwrap();
-    assert!(!expandable(&hidden));
-    assert_eq!(details(&hidden), "Message removed");
-}
-
-#[test]
-fn timeline_question_opens_exact_card_only_for_current_session() {
-    for kind in ["questionnaire", "review"] {
-        let row = format!(
-            r#"{{"id":"m1","threadId":"t","createdAt":"now","type":"{kind}","payload":{{"text":"Ready?"}}}}"#
-        );
-        let (mut rt, rx, session) = detail_fixture(&row);
-        assert!(rt.find("open-request-m1").is_none());
-        rt.update(|s, _| s.status = Ok(session("ws", "me")));
-        rt.frame(1.);
-        let (x, y) = rt.find("open-request-m1").unwrap();
-        rt.pointer_down(x, y);
-        rt.state.status = Ok(session("other", "me"));
-        rt.pointer_up(x, y);
-        rt.frame(1.);
-        assert!(rx.try_recv().is_err());
-        rt.update(|s, _| s.status = Ok(session("ws", "me")));
-        rt.frame(1.);
-        let (x, y) = rt.find("open-request-m1").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.);
-        let app::Command::You(_, crate::you::Request::Card(address, crate::you::Action::Open), _) =
-            rx.try_recv().unwrap()
-        else {
-            panic!()
-        };
-        assert_eq!(address, ("t".into(), "m1".into()));
-        for hidden in [
-            row.replace(r#""text":"Ready?""#, r#""redacted":true"#),
-            row.replace(r#""createdAt""#, r#""deletedAt":"now","createdAt""#),
-        ] {
-            let (mut rt, _, session) = detail_fixture(&hidden);
-            rt.update(|s, _| s.status = Ok(session("ws", "me")));
-            rt.frame(1.);
-            assert!(rt.find("open-request-m1").is_none());
-
-            // The row was hidden after the button was drawn.
-            let (mut rt, rx, session) = detail_fixture(&row);
-            rt.update(|s, _| s.status = Ok(session("ws", "me")));
-            rt.frame(1.);
-            let (x, y) = rt.find("open-request-m1").unwrap();
-            rt.pointer_down(x, y);
-            rt.state.reader.page.as_mut().unwrap().rows = vec![json(&hidden).unwrap()];
-            rt.pointer_up(x, y);
-            rt.frame(1.);
-            assert!(rx.try_recv().is_err());
-            assert!(!rt.state.you.open);
-        }
-        let stale: [(&str, fn(&mut State)); 9] = [
-            ("row gone", |s| s.reader.page.as_mut().unwrap().rows.clear()),
-            ("other thread", |s| s.reader.thread = Some("t2".into())),
-            ("other user", |s| {
-                s.status.as_mut().unwrap().user = "you".into()
-            }),
-            ("signed out", |s| s.status = Err(crate::api::SIGNED_OUT)),
-            ("other screen", |s| {
-                s.navigation.destination = crate::navigation::Destination::Work
-            }),
-            ("requests", |s| s.you.open = true),
-            ("new conversation", |s| s.conversation.open = true),
-            ("find", |s| s.find.active = true),
-            ("details", |s| s.reader.controls.open = true),
-        ];
-        for (name, change) in stale {
-            let (mut rt, rx, session) = detail_fixture(&row);
-            rt.update(|s, _| s.status = Ok(session("ws", "me")));
-            rt.frame(1.);
-            let (x, y) = rt.find("open-request-m1").unwrap();
-            rt.pointer_down(x, y);
-            change(&mut rt.state);
-            rt.pointer_up(x, y);
-            rt.frame(1.);
-            assert!(rx.try_recv().is_err(), "{name}");
-        }
-    }
-}
-
-#[test]
-fn proposal_actions_require_current_full_read() {
-    let (mut rt, rx, session) = detail_fixture(
-        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
-    );
-    rt.update(|s, _| {
-        s.status = Ok(session("ws", "me"));
-        s.reader.document_discussion = true;
-    });
-    rt.frame(0.02);
-    assert!(rt.find("apply-change").is_none());
-    let (x, y) = rt.find("detail-m1").unwrap();
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(0.02);
-    let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
-        panic!()
-    };
-    send.send(Ok(Output::Detail("Proposed change".into(),crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap())))).unwrap();
-    rt.update(|s, tx| {
-        s.poll_reader(tx);
-    });
-    rt.frame(0.02);
-    assert!(rt.find("apply-change").is_some());
-    assert!(rt.find("dismiss-change").is_some());
-}
-
-/// Serves one reply per request and returns each request's action and input.
-#[cfg(test)]
-fn answer_decision(
-    replies: Vec<(&'static str, &'static str)>,
-) -> (u16, std::thread::JoinHandle<Vec<(String, String)>>) {
-    use crate::knowledge::tests::{read_http_request, write_http};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let served = std::thread::spawn(move || {
-        replies
-            .into_iter()
-            .map(|(status, body)| {
-                let mut stream = listener.accept().unwrap().0;
-                let request = read_http_request(&mut stream);
-                write_http(&mut stream, status, body);
-                let (head, input) = request.split_once("\r\n\r\n").unwrap();
-                let action = head.split([' ', '/']).nth(4).unwrap();
-                (action.into(), input.into())
-            })
-            .collect()
-    });
-    (port, served)
-}
-
-#[test]
-fn proposal_click_decides_once_and_late_sessions_see_nothing() {
-    use rune_http::{Client, ClientConfig, ProxyConfig};
-    const DOC: &str = r#"{"ok":true,"data":{"document":{"id":"d","title":"Doc","body":"😀 old","format":"markdown","version":7,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
-    const DONE: &str = r#"{"ok":true,"data":{"thread":{"id":"t","deletedAt":null}}}"#;
-    const REFUSED: &str = r#"{"ok":false,"problems":[{"code":"stale","message":"old"}]}"#;
-    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-    let click = |rt: &mut rune::Runtime<State>, key: &str| {
-        let (x, y) = rt.find(key).unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-    };
-    const OPEN: (&str, &str) = ("open_document", r#"{"id":"d"}"#);
-    const EDIT: (&str, &str) = ("edit_document", r#"{"id":"d","version":7,"body":"😀 new"}"#);
-    const APPLIED: (&str, &str) = (
-        "adjust_thread",
-        r#"{"id":"t","message":{"id":"m1","change":"applied"}}"#,
-    );
-    const DISMISSED: (&str, &str) = (
-        "adjust_thread",
-        r#"{"id":"t","message":{"id":"m1","change":"dismissed"}}"#,
-    );
-    for (key, asked, replies, notice) in [
-        (
-            "apply-change",
-            vec![OPEN, EDIT, APPLIED],
-            vec![("200 OK", DOC), ("200 OK", DONE), ("200 OK", DONE)],
-            "Change applied.",
-        ),
-        (
-            "dismiss-change",
-            vec![DISMISSED],
-            vec![("200 OK", DONE)],
-            "Change dismissed.",
-        ),
-        (
-            "apply-change",
-            vec![OPEN, EDIT],
-            vec![("200 OK", DOC), ("422 Refused", REFUSED)],
-            "Someone else saved this document while you were writing. Your text is still here: copy it, then reload to see theirs.",
-        ),
-    ] {
-        for late in [false, true] {
-            let (mut rt, rx, session) = detail_fixture(
-                r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
-            );
-            rt.update(|s, _| s.status = Ok(session("ws", "me")));
-            rt.frame(0.02);
-            click(&mut rt, "detail-m1");
-            rt.frame(0.02);
-            let app::Command::Read(_, Query::Detail(..), send) = rx.try_recv().unwrap() else {
-                panic!()
-            };
-            let change = crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
-            send.send(Ok(Output::Detail("Proposed change".into(), change)))
-                .unwrap();
-            rt.update(|s, tx| {
-                s.poll_reader(tx);
-            });
-            rt.frame(0.02);
-            // The second click lands before the next frame, on the same painted button.
-            click(&mut rt, key);
-            click(&mut rt, key);
-            rt.frame(0.02);
-            assert!(rt.find(key).is_none());
-            let app::Command::Screen(_, job) = rx.try_recv().unwrap() else {
-                panic!()
-            };
-            assert!(rx.try_recv().is_err());
-            let (port, served) = answer_decision(replies.clone());
-            let mut link = session("ws", "me");
-            link.link.endpoint = crate::local::Endpoint::Local(port);
-            job(&client, &link, &|| true);
-            let served = served.join().unwrap();
-            assert_eq!(served.len(), asked.len());
-            for ((action, input), (want, body)) in served.iter().zip(&asked) {
-                assert_eq!((action.as_str(), json(input)), (*want, json(body)));
-            }
-            rt.update(|s, tx| {
-                if late {
-                    s.status = Ok(session("other", "me"));
+                        },
+                    ));
                 }
-                s.poll_reader(tx);
-            });
-            rt.frame(0.02);
-            let shown = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some("resolve-notice-m1"));
-            if late {
-                assert!(shown.is_none() && rt.state.reader.page.is_none());
-            } else {
-                assert_eq!(rt.state.reader.comment.notice("m1"), Some(notice));
-                assert!(shown.is_some());
-                let focused = rt.elements().into_iter().find(|e| e.focused);
-                assert_eq!(focused.and_then(|e| e.key).as_deref(), Some("detail-m1"));
-                assert!(
-                    rx.try_iter()
-                        .all(|command| !matches!(command, app::Command::Screen(..)))
-                );
             }
+            _ => match change_words(payload) {
+                Some(change) => item = item.child(words(change)),
+                None => item = item.child(rich(payload, id)),
+            },
         }
     }
-
-    // A button painted for one session does nothing once the session changes.
-    let (mut rt, rx, session) = detail_fixture(
-        r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","hasChange":true,"payload":{"text":"Shorter"}}"#,
-    );
-    rt.update(|s, _| {
-        let me = session("ws", "me");
-        s.status = Ok(me.clone());
-        s.reader.begin_detail(&me);
-        let change = crate::discussion::Proposal::read(&json(r#"{"documentId":"d","message":{"type":"plain","payload":{"change":{"from":"old","to":"new"},"anchor":{"part":"d","label":"old","spot":{"kind":"range","start":3,"end":6}}}}}"#).unwrap());
-        s.reader.detail = Some(("m1".into(), "Proposed change".into(), change));
-    });
-    rt.frame(0.02);
-    rt.state.status = Ok(session("other", "me"));
-    click(&mut rt, "apply-change");
-    assert!(rx.try_recv().is_err());
-}
-
-#[test]
-fn rich_message_opens_task_and_preserves_reading_position() {
-    for exit in 0..3 {
-        let (mut rt, rx, session) = detail_fixture(
-            r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","payload":{"text":"[Ship](/work/task-1) **today**"}}"#,
+    if let Some(label) = request_label(row)
+        && let Some(session) = session.cloned()
+    {
+        let address = (thread.to_owned(), id.to_owned());
+        item = item.child(button(format!("open-request-{id}"), label).on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                if s.status.as_ref().ok() == Some(&session)
+                    && s.reader
+                        .message_row(&address.0, &address.1)
+                        .and_then(request_label)
+                        == Some(label)
+                {
+                    s.open_card(address.clone(), tx);
+                }
+            },
+        ));
+    }
+    // A proposed change to the document this conversation is about is decided here.
+    if let Some(document) = &page.document
+        && let Some(session) = session
+        && row
+            .get("payload")
+            .is_some_and(|p| p.get("change").is_some())
+        && let Some(change) = crate::discussion::Proposal::read(&object([
+            ("documentId", document.as_str().into()),
+            ("message", row.clone()),
+        ]))
+    {
+        for (key, label, apply) in [
+            ("apply-change", "Apply change", true),
+            ("dismiss-change", "Dismiss change", false),
+        ] {
+            let (thread, id) = (thread.to_owned(), id.to_owned());
+            let (change, owner) = (change.clone(), session.clone());
+            let enabled = state.reader.comment.idle() && !state.messages.is_open();
+            item = item.child(
+                button(format!("{key}-{id}"), label)
+                    .off(!enabled)
+                    .focusable(enabled)
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if s.status.as_ref().ok() == Some(&owner) {
+                            s.request_comment(
+                                crate::discussion::Action::Decide(
+                                    thread.clone(),
+                                    id.clone(),
+                                    change.clone(),
+                                    apply,
+                                ),
+                                thread.clone(),
+                                id.clone(),
+                                tx,
+                            );
+                        }
+                    }),
+            );
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Some((review, part, label, selector)) = element_link(row)
+        && let Some(session) = session
+    {
+        let fields = (
+            review.to_owned(),
+            part.to_owned(),
+            label.to_owned(),
+            selector.to_owned(),
         );
-        rt.update(|s, _| {
-            s.status = Ok(session("ws", "me"));
-            s.record(crate::route::Route::conversation("t"));
-        });
-        for _ in 0..3 {
-            rt.frame(0.02);
-        }
-        let body = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("body-m1-0"))
-            .unwrap();
-        assert_eq!(body.text.as_deref(), Some("Ship today"));
-        let (x, y) = rt.find("body-m1-0").unwrap();
-        let x = x - body.rect[2] / 2. + 10.;
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(0.02);
-        assert_eq!(
-            rt.state.navigation.destination,
-            crate::navigation::Destination::Work
-        );
-        assert!(matches!(rx.try_recv(), Ok(app::Command::Screen(..))));
-        match exit {
-            0 => rt.update(|s, tx| s.close_screen(tx)),
-            1 => {
-                rt.key(rune::KeyEvent {
-                    key: rune::Key::Escape,
-                    mods: Default::default(),
-                });
-            }
-            _ => {
-                let (x, y) = rt.find("work-list").unwrap();
-                rt.pointer_down(x, y);
-                rt.pointer_up(x, y);
-            }
-        }
-        rt.frame(0.02);
-        assert!(rt.state.navigation.is_home(), "exit {exit}");
-        assert_eq!(rt.state.reader.thread_id(), Some("t"));
-        assert!(rt.state.reader.message_row("t", "m1").is_some());
-    }
-}
-
-#[test]
-fn rich_message_links_follow_only_the_message_and_session_they_were_drawn_for() {
-    use crate::navigation::Destination;
-    type Change = fn(&mut State);
-    let row = |text: &str, extra: &str| {
-        format!(
-            r#"{{"id":"m1","threadId":"t","createdAt":"now","type":"plain"{extra},"payload":{{"text":"{text}"}}}}"#
-        )
-    };
-    let click = |href: &str, change: Change| {
-        let message = row(&format!("[Open]({href})"), "");
-        let (mut rt, _rx, session) = detail_fixture(&message);
-        rt.update(|s, _| s.status = Ok(session("ws", "me")));
-        for _ in 0..3 {
-            rt.frame(0.02);
-        }
-        let body = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("body-m1"))
-            .unwrap();
-        let (x, y) = rt.find("body-m1").unwrap();
-        let x = x - body.rect[2] / 2. + 10.;
-        // The change lands after the last drawn frame, as a poll between frames does.
-        rt.pointer_down(x, y);
-        change(&mut rt.state);
-        rt.pointer_up(x, y);
-        rt.frame(0.02);
-        let urls = rt.take_url_requests();
-        (rt.state.navigation.destination, urls)
-    };
-    let same: Change = |_| {};
-    assert_eq!(
-        click("https://x.co/p", same),
-        (Destination::Home, vec!["https://x.co/p".to_owned()])
-    );
-    assert_eq!(click("/people/me", same), (Destination::Home, vec![]));
-    assert_eq!(click("/work/t1", same), (Destination::Work, vec![]));
-    assert_eq!(click("/settings", same), (Destination::Home, vec![]));
-    for bad in [
-        "javascript:alert(1)",
-        "file:///etc/passwd",
-        "data:text/html,hi",
-        "//evil.com/x",
-    ] {
-        assert_eq!(click(bad, same), (Destination::Home, vec![]), "{bad}");
-    }
-    let changes: [Change; 4] = [
-        |s| s.status.as_mut().unwrap().user = "other".into(),
-        |s| s.status.as_mut().unwrap().link.workspace = "other".into(),
-        |s| s.reader.page.as_mut().unwrap().rows.clear(),
-        |s| {
-            s.reader.page.as_mut().unwrap().rows[0] = json(
-                r#"{"id":"m1","threadId":"t","createdAt":"now","type":"plain","redactedAt":"now","payload":{"text":"[Open](/work/a)"}}"#,
+        let (thread, id) = (thread.to_owned(), id.to_owned());
+        let user = session.user.clone();
+        let workspace = session.link.workspace.clone();
+        item = item.child(
+            button(
+                format!("jump-pin-{id}"),
+                &format!("Show {label} in preview"),
             )
-            .unwrap()
-        },
-    ];
-    for change in changes {
-        for href in ["/work/a", "/people/me", "https://x.co/p"] {
-            assert_eq!(click(href, change), (Destination::Home, vec![]), "{href}");
-        }
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.navigation.is_home()
+                    && !s.you.open
+                    && !s.conversation.open
+                    && !s.find.active
+                    && !s.reader.controls.open
+                    && !s.tasks.is_open()
+                    && s.status
+                        .as_ref()
+                        .is_ok_and(|now| now.user == user && now.link.workspace == workspace)
+                    && s.reader.message_row(&thread, &id).and_then(element_link)
+                        == Some((&fields.0, &fields.1, &fields.2, &fields.3))
+                {
+                    s.follow_element(
+                        (thread.clone(), fields.0.clone()),
+                        fields.1.clone(),
+                        fields.3.clone(),
+                        tx,
+                    );
+                }
+            }),
+        );
     }
-    let removed = row("**secret** [Open](/work/a)", r#","redactedAt":"now""#);
-    let (mut rt, _rx, session) = detail_fixture(&removed);
-    rt.update(|s, _| s.status = Ok(session("ws", "me")));
-    rt.frame(0.02);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.text.as_deref() == Some("Message removed"))
-    );
-    assert!(rt.elements().iter().all(|e| {
-        e.text
-            .as_deref()
-            .is_none_or(|t| !t.contains("secret") && !t.contains("Open"))
-    }));
+    crate::discussion::comment(state, row, crate::messages::controls(state, row, item))
 }
+
+/// A plain message's own words, formatted (RichText.tsx).
+fn rich(payload: &Value, id: &str) -> El {
+    let t = theme();
+    let key = format!("body-{id}");
+    let words = string(payload, "text").unwrap_or_default();
+    let mentions: Vec<&str> = payload
+        .get("refs")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| string(r, "kind") == Some("mention"))
+        .filter_map(|r| string(r, "sourceText"))
+        .collect();
+    // The accent stands for light or dark.
+    let version = (t.accent.r.to_bits(), words, &mentions);
+    rune::memo(key.clone(), version, || {
+        // The text's own parser makes links of in-app paths and web addresses only.
+        let follow = |s: &mut State, href: &str, tx: &mut Tx| {
+            if href.starts_with('/') {
+                s.follow(href, tx);
+            } else {
+                let _ = tx.open_url(href);
+            }
+        };
+        content::prose(content::rich_text(
+            &key, words, &mentions, t.t_lead, t.ink_2, follow,
+        ))
+        .key(key.clone())
+    })
+}
+
+#[cfg(test)]
+mod tests;

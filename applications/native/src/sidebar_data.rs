@@ -234,6 +234,15 @@ impl SidebarData {
             .unwrap_or("")
     }
 
+    pub fn users(&self) -> impl Iterator<Item = &Value> {
+        rows(self.users.data())
+    }
+
+    /// An open conversation reads its people again when it changes (Thread.tsx).
+    pub fn reload_users(&mut self) {
+        self.users.reload();
+    }
+
     pub fn names(&self) -> Names {
         names_of(
             rows(self.users.data())

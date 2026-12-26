@@ -471,7 +471,7 @@ impl State {
         let mut settled = false;
         let notice = if delivered {
             settled = scope.clear(&self.profile).is_ok();
-            self.refresh_after_send(&scope.thread, !lookup && visible, tx);
+            self.refresh_after_send(&scope.thread);
             (!settled).then_some(CLEAR_FAILED)
         } else if let Receipt::Refused(message) = receipt {
             let text = if visible {

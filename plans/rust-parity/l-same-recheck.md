@@ -126,7 +126,7 @@ Independent code-level verification of all 148 rows marked `same` across `a-desi
 | H41 | partly | Native `GET /api/search` omits `parentTaskId: null` when querying tasks, returning child subtasks in `work` instead of root tasks only (old passes `parentTaskId: null`), and adds `"matchedMessageId"` to each conversation hit (absent in old). | `layers/core-api/src/routes/search.ts:126-132,183-187` | `crates/server/src/find.rs:64-65,189` | medium |
 | H42 | yes | | `layers/core-api/src/routes/excerpt.ts:1-28` | `crates/server/src/excerpt.rs:1-75` | low |
 | H43 | yes | | `framework/domain-model/src/app-page.ts:1-32` | `crates/server/src/app_page.rs:1-106` | low |
-| H44 | yes | | `framework/domain-model/src/app-page.ts:1-32`, `layers/core-api/thread/src/thread-actions.ts` | `crates/server/src/app_page.rs:108-180`, `crates/server/src/preview.rs:1-190` | low |
+| H44 | yes | | `framework/domain-model/src/app-page.ts:1-32`, `layers/core-api/thread/src/thread-actions.ts` | `crates/server/src/app_page.rs:108-180` | low |
 | H51 | yes | | `layers/core-api/src/routes/auth.ts:1-20` | `crates/server/src/live.rs:135-148`, `crates/server/src/tokens.rs:1-75` | low |
 | H52 | yes | | `layers/core-api/src/app.ts:154-161`, `layers/core-api/src/routes/health.ts:17-25` | `crates/server/src/lib.rs:267,348,371-373,447-451` | low |
 | H55 | yes | | `layers/core-api/src/ws-subscribe-authorizer.ts:1-100`, `layers/core-api/src/ws-connection-hub.ts:95-120` | `crates/server/src/live.rs:305-375`, `crates/server/src/visibility.rs:1-105` | low |
