@@ -93,6 +93,10 @@ impl Live {
             self.sockets.insert(topic, (key.to_owned(), task));
         }
     }
+    #[cfg(test)]
+    pub fn has(&self, topic: &str) -> bool {
+        self.sockets.contains_key(topic)
+    }
     pub fn stop(&mut self, rt: &Runtime) {
         let tasks: Vec<_> = self.sockets.drain().map(|(_, (_, task))| task).collect();
         for task in &tasks {

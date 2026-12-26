@@ -179,7 +179,7 @@ fn task_pickup() {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     });
-    assert!(pickup(&mut db, addr, "bot", now).is_err());
+    assert!(pickup(&mut db, addr, "bot", now, &mut Default::default()).is_err());
     let row = db
         .query_one(
             "SELECT payload_json FROM agent_session_requests WHERE idempotency_key='inbox:i'",
@@ -192,8 +192,14 @@ fn task_pickup() {
     assert_eq!(payload["callingThreadId"], "th");
     ws.batch_execute("ALTER TABLE inbox DROP CONSTRAINT no_ack")
         .unwrap();
-    assert_eq!(pickup(&mut db, addr, "bot", now).unwrap(), 1);
-    assert_eq!(pickup(&mut db, addr, "bot", now).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut db, addr, "bot", now, &mut Default::default()).unwrap(),
+        1
+    );
+    assert_eq!(
+        pickup(&mut db, addr, "bot", now, &mut Default::default()).unwrap(),
+        0
+    );
     assert_eq!(
         db.query("SELECT id FROM agent_session_requests", &[])
             .unwrap()
@@ -201,7 +207,10 @@ fn task_pickup() {
         1
     );
     ws.batch_execute("UPDATE tasks SET paused='hold';INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('ii','bot','task_run','second','a','2026'),('stop','bot','task_stop','stop','a','2026')").unwrap();
-    assert_eq!(pickup(&mut db, addr, "bot", now).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut db, addr, "bot", now, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(
         db.query_one("SELECT status FROM agent_session_requests", &[])
             .unwrap()
@@ -209,7 +218,10 @@ fn task_pickup() {
         "cancelled"
     );
     ws.batch_execute("UPDATE tasks SET paused=NULL").unwrap();
-    assert_eq!(pickup(&mut db, addr, "bot", now).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut db, addr, "bot", now, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(
         db.query(
             "SELECT id FROM agent_session_requests WHERE status='pending'",
@@ -290,7 +302,10 @@ fn missing_tasks_empty_objects_and_non_task_reasons() {
     );
 
     // All 7 task/stop rows are marked read; unrelated notice stays unread.
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 7);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        7
+    );
     let unread: Vec<String> =
         h.ws.query(
             "SELECT id FROM inbox WHERE read_at IS NULL ORDER BY id",
@@ -423,7 +438,10 @@ fn busy_streams_backoff_and_own_claimed_dedup() {
 
     // 3 rows handled: r-claimed (dedup ack), r-other-backoff (queued), r-other-stream (queued).
     // 2 rows held back: r-running, r-other-live.
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 3);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        3
+    );
     let unread: Vec<String> =
         h.ws.query(
             "SELECT id FROM inbox WHERE read_at IS NULL ORDER BY id",
@@ -456,7 +474,10 @@ fn busy_streams_backoff_and_own_claimed_dedup() {
         &[],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let unread_after: Vec<String> =
         h.ws.query(
             "SELECT id FROM inbox WHERE read_at IS NULL ORDER BY id",
@@ -535,11 +556,14 @@ fn stop_retry_cancellation_reports_and_handoff_scoping() {
     // Fault ack on the `stop` row itself to prove durable report + idempotent replay (no duplicate report!).
     h.ws.batch_execute("ALTER TABLE inbox ADD CONSTRAINT no_ack CHECK(read_at IS NULL)")
         .unwrap();
-    assert!(pickup(&mut h.db, h.addr, "bot", NOW).is_err());
+    assert!(pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).is_err());
     assert_eq!(load_pending_reports(&mut h.db).unwrap().len(), 1);
     h.ws.batch_execute("ALTER TABLE inbox DROP CONSTRAINT no_ack")
         .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(load_pending_reports(&mut h.db).unwrap().len(), 1);
 
     // Now seed remaining stop + task_stop scenarios.
@@ -706,7 +730,10 @@ fn stop_retry_cancellation_reports_and_handoff_scoping() {
         None,
     );
 
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 6);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        6
+    );
 
     // Exactly TWO pending_session_reports: srv-only-retry and srv-bad-thread (none for task_stop or running sessions).
     let reports = load_pending_reports(&mut h.db).unwrap();
@@ -847,7 +874,7 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     // 1. System agent is refused.
     persist_agent_runner_key(&mut h.db, "sys", "sys-secret", NOW).unwrap();
     assert!(matches!(
-        pickup(&mut h.db, h.addr, "sys", NOW),
+        pickup(&mut h.db, h.addr, "sys", NOW, &mut Default::default()),
         Err(Error::Refused)
     ));
 
@@ -866,7 +893,10 @@ fn context_permissions_private_thread_and_handover_unavailable() {
         None,
         None,
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "ret", NOW).unwrap(), 2);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "ret", NOW, &mut Default::default()).unwrap(),
+        2
+    );
     assert_eq!(
         h.db.query_one(
             "SELECT status FROM agent_session_requests WHERE id='ret-p'",
@@ -888,7 +918,10 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     // 3. When search_sessions (handoverNotes) is unavailable (503), member-team tasks stay unread
     // (NotYet), while non-member team task (no search_sessions needed) STILL queues!
     fail_sessions.store(true, Ordering::SeqCst);
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let team_payload: Value = serde_json::from_str(
         h.db.query_one(
             "SELECT payload_json FROM agent_session_requests WHERE idempotency_key='inbox:i-team'",
@@ -904,7 +937,10 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     // 4. Restore search_sessions -> private thread (422 not_found -> Missing) still queues without
     // transcript, its HTML description as written; public thread includes handoverNotes + docs.
     fail_sessions.store(false, Ordering::SeqCst);
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 2);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        2
+    );
 
     let priv_payload: Value = serde_json::from_str(
         h.db.query_one(
@@ -948,7 +984,7 @@ fn context_permissions_private_thread_and_handover_unavailable() {
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqueue() {
-    // Part A: HTTP 401 during open_thread or search_sessions MUST fail with Error::Refused,
+    // Part A: HTTP 401 during open_thread or search_sessions MUST fail with Error::Revoked,
     // never silently drop transcript or treat stale key as NotYet.
     let fail_path = Arc::new(std::sync::Mutex::new("/api/actions/open_thread"));
     let fail_path_hook = fail_path.clone();
@@ -970,13 +1006,13 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
     )
     .unwrap();
     assert!(matches!(
-        pickup(&mut h.db, h.addr, "bot", NOW),
-        Err(Error::Refused)
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()),
+        Err(Error::Revoked)
     ));
     *fail_path.lock().unwrap() = "/api/actions/search_sessions";
     assert!(matches!(
-        pickup(&mut h.db, h.addr, "bot", NOW),
-        Err(Error::Refused)
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()),
+        Err(Error::Revoked)
     ));
     assert!(
         h.db.query("SELECT id FROM agent_session_requests", &[])
@@ -1031,7 +1067,7 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
         None,
     );
     assert!(matches!(
-        pickup(&mut h2.db, h2.addr, "bot", NOW),
+        pickup(&mut h2.db, h2.addr, "bot", NOW, &mut Default::default()),
         Err(Error::Refused)
     ));
     // Request was NOT cancelled because key moved away before commit!
@@ -1087,7 +1123,7 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
         None,
     );
     assert!(matches!(
-        pickup(&mut h3.db, h3.addr, "bot", NOW),
+        pickup(&mut h3.db, h3.addr, "bot", NOW, &mut Default::default()),
         Err(Error::Refused)
     ));
     assert_eq!(

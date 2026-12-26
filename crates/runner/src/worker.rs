@@ -3,7 +3,7 @@ use crate::Server;
 use crate::{
     Agent, Bridge, Run, Turn,
     actions::Actions,
-    delivery, inbox,
+    delivery, inbox, notices,
     ownership::{self, Owner},
     pauses::Pauses,
     pool::{Pool, Refusal},
@@ -14,6 +14,7 @@ use crate::{
 use hyperidle_storage::keys::{AgentRunnerKeyRow, load_held_agent_runner_keys};
 use postgres::{Client, NoTls};
 use std::{
+    collections::HashSet,
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -147,6 +148,13 @@ fn failure_outcome(error: &io::Error) -> Outcome {
     }
 }
 
+struct Wake(Arc<tokio::sync::Notify>);
+impl Drop for Wake {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
 struct Active {
     lease: Lease,
     session: String,
@@ -163,7 +171,7 @@ pub struct Worker {
     live: live::Live,
     person: String,
     owner: Owner,
-    runtime: Runtime,
+    runtime: Option<Runtime>,
     local: Arc<tokio_postgres::Client>,
     addr: Server,
     root: PathBuf,
@@ -171,6 +179,14 @@ pub struct Worker {
     pool: Pool,
     pauses: Pauses,
     db: Client,
+    inbox: inbox::Memory,
+    /// Retired runs whose key goes back once the cleanup under way ends.
+    releasing: Vec<AgentRunnerKeyRow>,
+    /// Chat notices on their way, so that a slow server holds up no tick.
+    notices: Vec<JoinHandle<()>>,
+    desktop: Arc<dyn Fn(&str)>,
+    /// Agents whose person heard that no program is signed in; a run that goes well forgets it.
+    unsigned: HashSet<String>,
     executor: Executor,
     cleanup: Option<JoinHandle<()>>,
     cleanup_cancel: CancellationToken,
@@ -183,15 +199,23 @@ pub struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.live.stop(&self.runtime);
+        if let Some(rt) = self.runtime.as_ref() {
+            self.live.stop(rt);
+        }
         for a in &self.active {
             a.cancel.cancel();
         }
-        for a in self.active.drain(..) {
-            let _ = self.runtime.block_on(a.turn);
+        if let Some(rt) = self.runtime.as_ref() {
+            for a in self.active.drain(..) {
+                let _ = rt.block_on(a.turn);
+            }
         }
         self.cleanup_cancel.cancel();
         self.finish_cleanup();
+        // Drop runs on sudden loss (dead server/DB); never hang waiting on notice HTTP timeouts.
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
     }
 }
 
@@ -260,12 +284,17 @@ impl Worker {
             owner,
             person: person.to_owned(),
             live: live::Live::default(),
-            runtime,
+            runtime: Some(runtime),
             local: Arc::new(local),
             addr,
             root: root.into(),
             active: vec![],
             db,
+            inbox: inbox::Memory::default(),
+            releasing: vec![],
+            notices: vec![],
+            desktop: Arc::new(notices::desktop),
+            unsigned: HashSet::new(),
             executor,
             cleanup: None,
             cleanup_cancel: CancellationToken::new(),
@@ -274,6 +303,9 @@ impl Worker {
             #[cfg(target_os = "macos")]
             awake: None,
         })
+    }
+    fn rt(&self) -> &Runtime {
+        self.runtime.as_ref().expect("worker runtime active")
     }
     fn cancel_claimed(&mut self, lease: &Lease) -> Result<()> {
         let at = timestamp(&mut self.db, 0)?;
@@ -364,10 +396,7 @@ impl Worker {
         let config = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
             Ok(config) => config,
             Err(crate::spaces::Error::Storage(e)) => return Err(e.into()),
-            Err(err) => {
-                let reason = format!("Cannot prepare agent space: {err:?}");
-                return self.refuse(&lease, "Error", &reason);
-            }
+            Err(err) => return self.refuse(&lease, "Error", &err.to_string()),
         };
         let provider = config.model_provider.unwrap_or_default();
         let slot = match self.pool.select(
@@ -418,7 +447,7 @@ impl Worker {
         let (prompt, tracked) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
-                let reason = format!("Cannot prepare context: {e}");
+                let reason = e.to_string();
                 let done = timestamp(&mut self.db, 0)?;
                 if !sessions::settle(
                     &mut self.db,
@@ -434,6 +463,7 @@ impl Worker {
                 )? {
                     return Err(Error::Database);
                 }
+                self.could_not_start(&lease, &reason)?;
                 return Ok(false);
             }
         };
@@ -461,13 +491,7 @@ impl Worker {
         let owner_folder = self.owner_folder(&payload)?;
         let root = self.root.clone();
         let ready = self.live.ready.clone();
-        let turn = self.runtime.spawn(async move {
-            struct Wake(Arc<tokio::sync::Notify>);
-            impl Drop for Wake {
-                fn drop(&mut self) {
-                    self.0.notify_one();
-                }
-            }
+        let turn = self.rt().spawn(async move {
             let _wake = Wake(ready);
             let (agent_space, folder) = (settings.space.clone(), turn_space.clone());
             tokio::task::spawn_blocking(move || {
@@ -540,10 +564,83 @@ impl Worker {
         Ok(true)
     }
     fn refuse(&mut self, lease: &Lease, name: &str, reason: &str) -> Result<bool> {
-        // The next version's "could not start" note goes out from here.
         let at = timestamp(&mut self.db, 0)?;
         sessions::refuse(&mut self.db, lease, name, reason, &at)?;
+        if name == "NoEligibleHarnessError" && self.unsigned.insert(lease.agent.clone()) {
+            self.paused("No agent program is signed in. Install Claude Code and sign in to it.");
+        }
+        let reason = match name {
+            "TargetAgentNotRunnableError" => "It is switched off right now.",
+            _ => reason,
+        };
+        self.could_not_start(lease, reason)?;
         Ok(false)
+    }
+    fn paused(&self, reason: &str) {
+        (self.desktop)(&format!("An agent is paused — {reason}"));
+    }
+    /// Sends a notice with the agent's key, off the tick's thread.
+    fn tell(
+        &mut self,
+        agent: &str,
+        send: impl FnOnce(&Server, &str) + Send + 'static,
+    ) -> Result<()> {
+        let held = self.db.query_opt(
+            "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
+            &[&agent],
+        )?;
+        if let Some(row) = held {
+            let (addr, key): (_, String) = (self.addr.clone(), row.try_get(0)?);
+            self.post_notice(move || send(&addr, &key));
+        }
+        Ok(())
+    }
+    fn post_notice(&mut self, send: impl FnOnce() + Send + 'static) {
+        self.notices.retain(|job| !job.is_finished());
+        self.notices.push(self.rt().spawn_blocking(send));
+    }
+    fn finish_notices(&mut self) {
+        let jobs: Vec<_> = self.notices.drain(..).collect();
+        for job in jobs {
+            let _ = self.rt().block_on(job);
+        }
+    }
+    /// For a run that never began. A task shows it by itself.
+    fn could_not_start(&mut self, lease: &Lease, reason: &str) -> Result<()> {
+        let thread = lease.payload["callingThreadId"]
+            .as_str()
+            .filter(|_| lease.source_kind == "assistant");
+        let Some(thread) = thread.map(str::to_owned) else {
+            eprintln!("Run of {} could not start: {reason}", lease.agent);
+            return Ok(());
+        };
+        let (agent, source, reason) = (
+            lease.agent.clone(),
+            lease.source_id.clone(),
+            reason.to_owned(),
+        );
+        self.tell(&lease.agent, move |addr, key| {
+            notices::could_not_start(addr, key, &agent, &thread, &source, &reason)
+        })
+    }
+    /// For a run that is over for good.
+    fn could_not_finish(&mut self, lease: &Lease, reason: &str) -> Result<()> {
+        let thread = lease
+            .stream
+            .strip_prefix("thread:")
+            .filter(|_| lease.source_kind == "assistant");
+        let Some(thread) = thread.map(str::to_owned) else {
+            eprintln!("Run of {} failed for good: {reason}", lease.agent);
+            return Ok(());
+        };
+        let (agent, source, reason) = (
+            lease.agent.clone(),
+            lease.source_id.clone(),
+            reason.to_owned(),
+        );
+        self.tell(&lease.agent, move |addr, key| {
+            notices::could_not_finish(addr, key, &agent, &thread, &source, &reason)
+        })
     }
     /// Where the task owner last worked, for a helper that shares the owner's repository copies.
     fn owner_folder(&mut self, payload: &serde_json::Value) -> Result<Option<PathBuf>> {
@@ -560,19 +657,49 @@ impl Worker {
         let folder: Option<String> = row.map(|r| r.try_get(0)).transpose()?.flatten();
         Ok(folder.filter(|f| !f.is_empty()).map(PathBuf::from))
     }
+    /// Whether a retired run still has live work or unsent reports that need its key.
+    fn retired_busy(&mut self, agent: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .query_one(
+                "SELECT EXISTS(SELECT FROM sessions WHERE agent_id=$1 AND state='active')
+                     OR EXISTS(SELECT FROM agent_session_requests
+                               WHERE agent_id=$1 AND status='running')
+                     OR EXISTS(SELECT FROM pending_session_reports WHERE agent_id=$1)",
+                &[&agent],
+            )?
+            .try_get(0)?)
+    }
     /// After each look at the inboxes, as the old runner did: at once when something happened,
     /// else every half minute. Git works off the tick's thread.
-    fn start_cleanup(&mut self, keys: Vec<AgentRunnerKeyRow>) {
+    fn start_cleanup(&mut self, keys: Vec<AgentRunnerKeyRow>) -> Result<()> {
         if let Some(job) = &self.cleanup {
             if !job.is_finished() {
-                return;
+                return Ok(());
             }
             self.cleanup = None;
             self.cleaned = Instant::now();
         }
-        if !(self.cleanup_due || self.cleaned.elapsed() >= Duration::from_secs(30)) {
-            return;
+        self.inbox
+            .retired
+            .retain(|id| keys.iter().any(|k| k.agent_id == *id));
+        let mut ready = vec![];
+        for key in &keys {
+            if self.inbox.retired.contains(&key.agent_id) && !self.retired_busy(&key.agent_id)? {
+                ready.push(key.clone());
+            }
         }
+        if !(self.cleanup_due
+            || !ready.is_empty()
+            || self.cleaned.elapsed() >= Duration::from_secs(30))
+        {
+            return Ok(());
+        }
+        // A retired run's finished folders go while its key still opens the task.
+        for key in &ready {
+            self.inbox.retired.remove(&key.agent_id);
+        }
+        self.releasing = ready;
         self.cleanup_due = false;
         self.cleaned = Instant::now();
         let (db, addr, cancel) = (
@@ -580,14 +707,39 @@ impl Worker {
             self.addr.clone(),
             self.cleanup_cancel.clone(),
         );
-        self.cleanup = Some(
-            self.runtime
-                .spawn_blocking(move || cleanup::run(&db, &addr, &keys, &cancel)),
-        );
+        let wake = (!self.releasing.is_empty()).then(|| self.live.ready.clone());
+        self.cleanup = Some(self.rt().spawn_blocking(move || {
+            let _wake = wake.map(Wake);
+            cleanup::run(&db, &addr, &keys, &cancel);
+        }));
+        Ok(())
+    }
+    /// Gives back the keys of retired runs that have nothing running any more.
+    fn release_retired(&mut self) -> Result<bool> {
+        if self.cleanup.as_ref().is_some_and(|job| !job.is_finished()) {
+            return Ok(false);
+        }
+        let mut released = false;
+        for held in std::mem::take(&mut self.releasing) {
+            if !self.retired_busy(&held.agent_id)?
+                && self
+                    .owner
+                    .release(&held.agent_id, &held.agent_key)
+                    .map_err(map_owner_error)?
+            {
+                self.inbox.retired.remove(&held.agent_id);
+                released = true;
+            } else {
+                self.inbox.retired.insert(held.agent_id);
+            }
+        }
+        Ok(released)
     }
     fn finish_cleanup(&mut self) {
-        if let Some(job) = self.cleanup.take() {
-            let _ = self.runtime.block_on(job);
+        if let Some(job) = self.cleanup.take()
+            && let Some(rt) = self.runtime.as_ref()
+        {
+            let _ = rt.block_on(job);
         }
     }
     fn collect(&mut self, shutdown: bool, now: Instant) -> Result<()> {
@@ -616,7 +768,7 @@ impl Worker {
             let a = self.active.swap_remove(index);
             self.cleanup_due = true;
             let result = self
-                .runtime
+                .rt()
                 .block_on(a.turn)
                 .unwrap_or_else(|_| Err(io::Error::other("Program task stopped")));
             let at = match timestamp(&mut self.db, 0) {
@@ -628,6 +780,7 @@ impl Worker {
             };
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
             let (message, after, reason);
+            let (mut gave_up, mut never_began) = (None, None);
             let tokens = match &result {
                 Ok(turn) => usage_tokens(turn.usage.as_ref()),
                 Err(err) => usage_tokens(crate::error_usage(err)),
@@ -660,6 +813,7 @@ impl Worker {
                 Err(e) => {
                     message = e.to_string();
                     if e.get_ref().is_some_and(|c| c.is::<SetupFailed>()) {
+                        never_began = Some(message.clone());
                         ResultOfTurn::Failed {
                             reason: &message,
                             error: Some(&message),
@@ -677,6 +831,7 @@ impl Worker {
                             attempt_count: i64::from(a.lease.attempt),
                             previous_error: a.lease.previous_error.as_deref(),
                         });
+                        let mut pause_notice = None;
                         let again = match decision {
                             RetryDecision::GiveUp { failure_reason } => Err(failure_reason),
                             RetryDecision::Requeue {
@@ -684,9 +839,10 @@ impl Worker {
                                 previous_error,
                             } => Ok((backoff_ms, previous_error.is_some())),
                             RetryDecision::Pause {
-                                scope, backoff_ms, ..
+                                scope,
+                                backoff_ms,
+                                notice,
                             } => {
-                                // The next version's notice goes out from here.
                                 let scope = match scope {
                                     PauseScope::Account(harness) => {
                                         format!("account:{}", harness.unwrap_or("unknown"))
@@ -699,14 +855,20 @@ impl Worker {
                                 };
                                 self.pauses
                                     .pause(&scope, Duration::from_millis(backoff_ms), now);
+                                pause_notice = notice.filter(|_| self.pauses.tell(&scope));
                                 Ok((backoff_ms, false))
                             }
                         };
+                        match pause_notice {
+                            Some(Notice::Account) => self.paused(&shown_reason(&message)),
+                            Some(Notice::Agent) => gave_up = Some(shown_reason(&message)),
+                            None => {}
+                        }
                         match again {
                             Err(given) => {
-                                // The next version's "gave up" note goes out from here.
                                 reason =
                                     given.map_or_else(|| shown_reason(&message), str::to_owned);
+                                gave_up = Some(reason.clone());
                                 ResultOfTurn::Failed {
                                     reason: &reason,
                                     error: (given.is_none() && !message.is_empty())
@@ -738,6 +900,7 @@ impl Worker {
                 outcome,
                 ResultOfTurn::Completed { .. } | ResultOfTurn::Stopped { .. }
             ) {
+                self.unsigned.remove(&a.lease.agent);
                 self.pauses.delete(&format!("agent:{}", a.lease.agent));
                 self.pauses.probe_succeeded(&a.lease.id, a.harness);
             }
@@ -751,7 +914,14 @@ impl Worker {
                 notes.as_deref(),
                 &at,
             ) {
-                Ok(true) => {}
+                Ok(true) => {
+                    let told = never_began
+                        .map(|why| self.could_not_start(&a.lease, &why))
+                        .or_else(|| gave_up.map(|why| self.could_not_finish(&a.lease, &why)));
+                    if let Some(Err(err)) = told {
+                        eprintln!("Could not send a notice: {err:?}");
+                    }
+                }
                 Ok(false) => {
                     first_err.get_or_insert(Error::Database);
                 }
@@ -824,12 +994,14 @@ impl Worker {
             SELECT greatest(1,least(30,ceil(extract(epoch FROM min(at)-now()))))::bigint FROM due",
             &[],
         )?;
-        Ok(row.try_get::<_, i64>(0)? as u64)
+        let wait = row.try_get::<_, i64>(0)? as u64;
+        let notice = self.pauses.next_network_notice(Instant::now());
+        Ok(notice.map_or(wait, |left| wait.min(left.as_secs() + 1)))
     }
     fn sync_live(&mut self) -> Result<Vec<AgentRunnerKeyRow>> {
         let keys = load_held_agent_runner_keys(&mut self.db)?;
-        self.live
-            .sync(&self.runtime, self.addr.clone(), &self.person, &keys);
+        let rt = self.runtime.as_ref().expect("worker runtime active");
+        self.live.sync(rt, self.addr.clone(), &self.person, &keys);
         Ok(keys)
     }
     pub fn control(&mut self, request: serde_json::Value) -> serde_json::Value {
@@ -909,6 +1081,14 @@ impl Worker {
     }
 
     fn tick_at(&mut self, now: Instant) -> Result<()> {
+        // Before anything that fails while the server is away.
+        for scope in self.pauses.network_due(now) {
+            self.paused(if scope.starts_with("network:provider:") {
+                "The AI provider is unreachable. Agent runs are paused and will resume when the provider is restored."
+            } else {
+                "The server is unreachable. Agent runs are paused and will resume when the connection is restored."
+            });
+        }
         if let Err(err) = self.owner.check() {
             let _ = self.sync_live();
             let _ = self.collect(false, now);
@@ -931,7 +1111,18 @@ impl Worker {
         let keys = self.sync_live()?;
         for key in &keys {
             let at = timestamp(&mut self.db, 0)?;
-            match inbox::pickup(&mut self.db, self.addr.clone(), &key.agent_id, &at) {
+            let picked = inbox::pickup(
+                &mut self.db,
+                self.addr.clone(),
+                &key.agent_id,
+                &at,
+                &mut self.inbox,
+            );
+            for (key, row) in std::mem::take(&mut self.inbox.gave_up) {
+                let addr = self.addr.clone();
+                self.post_notice(move || notices::gave_up(&addr, &key, &row));
+            }
+            match picked {
                 Ok(acted) => self.cleanup_due |= acted > 0,
                 Err(ownership::Error::Storage(err)) => {
                     let _ = self.collect(false, now);
@@ -943,15 +1134,24 @@ impl Worker {
                     }
                     let _ = self.sync_live();
                 }
-                Err(ownership::Error::Missing | ownership::Error::Unavailable) => {
+                Err(
+                    ownership::Error::Missing
+                    | ownership::Error::Unavailable
+                    | ownership::Error::Invalid,
+                ) => {
                     pickup_err.get_or_insert(Error::Unavailable);
                 }
             }
         }
         self.collect(false, now)?;
-        self.start_cleanup(keys);
         self.drain(now)?;
         self.flush()?;
+        let keys = if self.release_retired()? {
+            self.sync_live()?
+        } else {
+            keys
+        };
+        self.start_cleanup(keys)?;
         match pickup_err {
             Some(err) => Err(err),
             None => Ok(()),
@@ -983,7 +1183,9 @@ impl Worker {
     }
 
     pub fn shutdown(mut self) -> Result<()> {
-        self.live.stop(&self.runtime);
+        if let Some(rt) = self.runtime.as_ref() {
+            self.live.stop(rt);
+        }
         let mut first_err: Option<Error> = None;
         // A turn that already ended keeps its own result.
         let now = Instant::now();
@@ -1017,6 +1219,7 @@ impl Worker {
         }
         self.cleanup_cancel.cancel();
         self.finish_cleanup();
+        self.finish_notices();
         if let Err(err) = if self.revoked {
             self.retire()
         } else {

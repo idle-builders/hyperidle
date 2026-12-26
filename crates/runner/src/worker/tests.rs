@@ -43,6 +43,8 @@ struct Harness {
     remote: String,
     local: String,
     spaces: tempfile::TempDir,
+    /// Paths the server answers with 503.
+    broken: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Harness {
@@ -58,6 +60,8 @@ impl Harness {
         let server_stop = CancellationToken::new();
         let stop_clone = server_stop.clone();
         let remote_clone = remote.clone();
+        let broken: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let gate = broken.clone();
         let addr = rt.block_on(async move {
             let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
             tokio::spawn(driver);
@@ -66,7 +70,20 @@ impl Harness {
                 "deployment",
                 "1",
             )
-            .unwrap();
+            .unwrap()
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let down = gate.lock().unwrap().contains(&req.uri().path());
+                    async move {
+                        if down {
+                            return axum::response::IntoResponse::into_response(
+                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            );
+                        }
+                        next.run(req).await
+                    }
+                },
+            ));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             tokio::spawn(async move {
@@ -85,6 +102,7 @@ impl Harness {
             remote,
             local,
             spaces: tempfile::tempdir().unwrap(),
+            broken,
         }
     }
 
@@ -119,6 +137,8 @@ impl Harness {
         persist_agent_runner_key(&mut db, "bot2", "bot2-key", now).unwrap();
     }
 }
+
+mod notices;
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
     let start = Instant::now();
@@ -5585,7 +5605,7 @@ fn all_pre_start_refusals_match_old_app() {
             "TargetAgentNotRunnableError",
             "not a runnable AI agent",
         ),
-        (&bad_space, "Error", "Cannot prepare agent space"),
+        (&bad_space, "Error", "os error"),
         (
             &no_avail,
             "NoAvailableHarnessError",

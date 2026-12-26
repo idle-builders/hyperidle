@@ -61,7 +61,11 @@ pub(super) fn run(
             ) {
                 Ok(view) => view,
                 Err(ownership::Error::Unavailable) => return,
-                Err(ownership::Error::Refused | ownership::Error::Revoked) => break,
+                Err(
+                    ownership::Error::Refused
+                    | ownership::Error::Revoked
+                    | ownership::Error::Invalid,
+                ) => break,
                 Err(ownership::Error::Missing | ownership::Error::Storage(_)) => continue,
             };
             seen.insert(folder.clone());

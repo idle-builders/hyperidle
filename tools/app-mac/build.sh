@@ -38,6 +38,8 @@ done
 for item in "$bin"/* "$resources"/postgres/bin/* "$resources"/postgres/lib/*.dylib; do
     codesign --force --sign - "$item"
 done
+# macOS lets the runner post notifications only when it is signed as the app.
+codesign --force --sign - --identifier com.hyperidle.native.development "$bin/hyperidle-runner"
 codesign --force --sign - "$temp/HyperIdle Development.app"
 codesign --verify --deep --strict "$temp/HyperIdle Development.app"
 mv "$temp/HyperIdle Development.app" "$app"

@@ -1014,6 +1014,7 @@ mod bake;
 mod context;
 mod context_text;
 pub mod inbox;
+mod notices;
 mod pauses;
 mod pool;
 mod relay_input;

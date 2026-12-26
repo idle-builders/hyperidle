@@ -46,6 +46,8 @@ sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")
 for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS/*; do
     case "${item##*/}" in
         hyperidle-native|speech-helper) "${sign[@]}" --entitlements tools/app-mac/audio.plist "$item" ;;
+        # macOS lets the runner post notifications only when it is signed as the app.
+        hyperidle-runner) "${sign[@]}" --identifier com.hyperidle.native "$item" ;;
         *) "${sign[@]}" "$item" ;;
     esac
 done

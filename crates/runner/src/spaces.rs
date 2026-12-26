@@ -4,16 +4,26 @@ use postgres::Client;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Component, Path, PathBuf},
 };
 
 #[derive(Debug)]
 pub enum Error {
-    Invalid,
+    Invalid(String),
     Storage(postgres::Error),
     Io(io::Error),
 }
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(msg) => f.write_str(msg),
+            Self::Storage(e) => e.fmt(f),
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for Error {}
 impl From<postgres::Error> for Error {
     fn from(e: postgres::Error) -> Self {
         Self::Storage(e)
@@ -38,27 +48,45 @@ pub struct Space {
     pub model_options: Option<String>,
 }
 
-fn component(id: &str) -> Result<&str> {
-    if matches!(id, "" | "." | "..") || id.contains(['/', '\\', '\0']) {
-        return Err(Error::Invalid);
+fn component<'a>(id: &'a str, label: &str) -> Result<&'a str> {
+    if id.is_empty() {
+        return Err(Error::Invalid(format!(
+            "deriveWorkingFolder: {label} must not be empty"
+        )));
+    }
+    if matches!(id, "." | "..") {
+        return Err(Error::Invalid(format!(
+            "deriveWorkingFolder: {label} must not be '.' or '..'"
+        )));
+    }
+    if id.contains(['/', '\\']) {
+        return Err(Error::Invalid(format!(
+            "deriveWorkingFolder: {label} must not contain path separators"
+        )));
+    }
+    if id.contains('\0') {
+        return Err(Error::Invalid(format!(
+            "deriveWorkingFolder: {label} must not contain null bytes"
+        )));
     }
     Ok(id)
 }
 
 fn resume_path(payload: &Value) -> Result<Option<&str>> {
+    let bad = || Error::Invalid("Invalid resume sandboxPath".into());
     let resume = match payload.get("resume") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::Object(map)) => map,
-        Some(_) => return Err(Error::Invalid),
+        Some(_) => return Err(bad()),
     };
     let path = match resume.get("sandboxPath") {
         None | Some(Value::Null) => return Ok(None),
         Some(Value::String(s)) if s.is_empty() => return Ok(None),
         Some(Value::String(s)) => s.as_str(),
-        Some(_) => return Err(Error::Invalid),
+        Some(_) => return Err(bad()),
     };
     if path.contains('\0') {
-        return Err(Error::Invalid);
+        return Err(bad());
     }
     let parsed = Path::new(path);
     if !parsed.is_absolute()
@@ -66,7 +94,7 @@ fn resume_path(payload: &Value) -> Result<Option<&str>> {
             .components()
             .any(|part| matches!(part, Component::ParentDir))
     {
-        return Err(Error::Invalid);
+        return Err(bad());
     }
     Ok(Some(path))
 }
@@ -119,15 +147,22 @@ fn reserve(root: &Path, name: &str, id: &str) -> Result<PathBuf> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             let suffix = format!("{:x}", Sha1::digest(id.as_bytes()));
             let path = root.join(format!("{name}-{}", &suffix[..6]));
-            fs::create_dir(&path)?;
-            Ok(path)
+            match fs::create_dir(&path) {
+                Ok(()) => Ok(path),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("No free directory for '{name}' under '{}'", root.display()),
+                )
+                .into()),
+                Err(e) => Err(e.into()),
+            }
         }
         Err(e) => Err(e.into()),
     }
 }
 
 pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
-    let id = component(&lease.agent)?;
+    let id = component(&lease.agent, "conversationRunId")?;
     let cfg = &lease.payload["agentConfig"];
     let run = cfg["run"] == true;
 
@@ -136,14 +171,16 @@ pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
     if resume.is_none() {
         if let Some(task) = &lease.task {
             relative.push("tasks");
-            relative.push(component(task)?)
+            relative.push(component(task, "taskId")?)
         } else {
+            let thread = lease.payload["callingThreadId"].as_str().ok_or_else(|| {
+                Error::Invalid(
+                    "deriveWorkingFolder: session has no taskId, callingThreadId, or resumeSandboxPath"
+                        .into(),
+                )
+            })?;
             relative.push("conversations");
-            relative.push(component(
-                lease.payload["callingThreadId"]
-                    .as_str()
-                    .ok_or(Error::Invalid)?,
-            )?);
+            relative.push(component(thread, "callingThreadId")?);
             if run || lease.payload["contextBundle"]["kind"] == "thread" {
                 relative.push(id)
             }
@@ -153,9 +190,14 @@ pub fn resolve(db: &mut Client, root: &Path, lease: &Lease) -> Result<Space> {
 }
 
 fn validate_agent<'a>(agent: &'a Value) -> Result<&'a str> {
-    let id = component(agent["id"].as_str().ok_or(Error::Invalid)?)?;
+    let id = component(
+        agent["id"]
+            .as_str()
+            .ok_or_else(|| Error::Invalid("Missing agent id".into()))?,
+        "agentId",
+    )?;
     if agent["kind"] != "ai" || agent["run"] == true {
-        return Err(Error::Invalid);
+        return Err(Error::Invalid("Not a standalone AI agent".into()));
     }
     Ok(id)
 }
@@ -172,7 +214,7 @@ pub(crate) fn existing_agent_root(db: &mut Client, agent: &Value) -> Result<Opti
     let raw_space: Option<String> = row.try_get(0)?;
     match raw_space.as_deref().filter(|p| !p.is_empty()) {
         None => Ok(None),
-        Some(path) if path.contains('\0') => Err(Error::Invalid),
+        Some(path) if path.contains('\0') => Err(Error::Invalid("Invalid agent space path".into())),
         Some(path) => Ok(Some(PathBuf::from(path))),
     }
 }
@@ -194,7 +236,7 @@ fn prepare(
         .to_str()
         .is_none_or(|s| s.is_empty() || s.contains('\0'))
     {
-        return Err(Error::Invalid);
+        return Err(Error::Invalid("Invalid spaces root".into()));
     }
     let run = cfg["run"] == true;
     let name = cfg["name"].as_str().unwrap_or("agent");
@@ -226,7 +268,7 @@ fn prepare(
     let (base, reserved) = match stored_space {
         Some(path) => {
             if path.contains('\0') {
-                return Err(Error::Invalid);
+                return Err(Error::Invalid("Invalid agent space path".into()));
             }
             (PathBuf::from(path), None)
         }
@@ -240,7 +282,9 @@ fn prepare(
         .map(PathBuf::from)
         .unwrap_or_else(|| base.join(relative));
     let finish = (|| -> Result<()> {
-        let base_str = base.to_str().ok_or(Error::Invalid)?;
+        let base_str = base
+            .to_str()
+            .ok_or_else(|| Error::Invalid("Invalid agent space path".into()))?;
         fs::create_dir_all(&base)?;
         if path != base {
             fs::create_dir_all(&path)?;

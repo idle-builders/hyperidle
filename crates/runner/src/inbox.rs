@@ -8,12 +8,25 @@ use crate::{
 };
 use postgres::{Client, GenericClient, Transaction, error::SqlState};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 
 type Result<T> = std::result::Result<T, Error>;
 
 const QUEUE_LOCK_NAMESPACE: i32 = 106_515;
 
 const INBOX_PAGE: usize = 50;
+/// Tries a failing row gets before the runner gives up on it.
+const ROW_FAILURE_LIMIT: u32 = 3;
+
+/// What one pass leaves for the next and for the worker. A restarted runner starts empty.
+#[derive(Default)]
+pub struct Memory {
+    failed: HashMap<String, u32>,
+    /// Rows given up on, each with its agent's key, for the people in its thread to hear of.
+    pub gave_up: Vec<(String, Value)>,
+    /// Retired program runs with nothing left in their inbox: their keys can go back.
+    pub(crate) retired: HashSet<String>,
+}
 
 fn normalize_timestamp(db: &mut impl GenericClient, ts: &str) -> Result<String> {
     if ts.is_empty() {
@@ -99,7 +112,7 @@ impl Door<'_> {
         let thread = match task["threadId"].as_str().filter(|id| !id.is_empty()) {
             Some(id) => match self.call("open_thread", json!({"id": id})) {
                 Ok(v) if v["thread"]["id"] == id && v["thread"]["deletedAt"].is_null() => Some(v),
-                Err(Error::Missing) | Ok(_) => None,
+                Err(Error::Missing | Error::Refused) | Ok(_) => None,
                 Err(e) => return Err(e),
             },
             None => None,
@@ -142,8 +155,9 @@ impl Door<'_> {
                 json!({"taskId": task["id"], "state": "ended", "withHandoverNotes": true, "limit": 1}),
             ) {
                 Ok(v) if v.is_array() => v,
-                Err(Error::Refused) => return Err(Error::Refused),
-                Err(Error::Unavailable | Error::Missing) | Ok(_) => return Ok(None),
+                Err(Error::Revoked) => return Err(Error::Revoked),
+                Err(Error::Unavailable | Error::Missing | Error::Refused | Error::Invalid)
+                | Ok(_) => return Ok(None),
                 Err(e) => return Err(e),
             };
         }
@@ -152,7 +166,7 @@ impl Door<'_> {
             json!({"parent": {"kind": "agent", "id": me["id"]}, "slot": "agent_file", "status": "active"}),
         ) {
             Ok(v) => Some(v),
-            Err(Error::Missing) => None,
+            Err(Error::Missing | Error::Refused) => None,
             Err(e) => return Err(e),
         };
         let persona = match identity.as_ref() {
@@ -344,7 +358,77 @@ fn schedule(
     Ok(true)
 }
 
-pub fn pickup(db: &mut Client, addr: impl Into<Server>, agent: &str, now: &str) -> Result<usize> {
+/// Acts on one row. True when it is done with; false while it can't be acted on yet.
+fn act(
+    db: &mut Client,
+    door: &Door,
+    me: &Value,
+    row: &Value,
+    row_id: &str,
+    now: &str,
+) -> Result<bool> {
+    let agent = me["id"].as_str().ok_or(Error::Unavailable)?;
+    let key = door.key;
+    let object_id = row["objectId"].as_str().filter(|s| !s.is_empty());
+    let reason = row["reason"].as_str();
+    // A retired program run only ends what it was doing.
+    if me["run"] == true && me["status"] == "retired" && reason != Some("task_stop") {
+        verify_key(db, agent, key)?;
+        return Ok(true);
+    }
+    match reason {
+        Some("message" | "review_answered") => {
+            if !relay::handle(db, door, me, row, now)? {
+                return Ok(false);
+            }
+            verify_key(db, agent, key)?;
+        }
+        Some("stop") => match object_id {
+            Some(id) => stop_session(db, agent, key, id, now)?,
+            None => verify_key(db, agent, key)?,
+        },
+        Some("task_stop") => match object_id {
+            Some(id) => {
+                let handoff = match door.call("open_task", json!({"id": id})) {
+                    Ok(view) => {
+                        if view["task"]["id"] != id {
+                            return Err(Error::Unavailable);
+                        }
+                        let t = &view["task"];
+                        t["ownerAgentId"].as_str() != Some(agent) || t["state"] == "done"
+                    }
+                    Err(Error::Missing | Error::Refused) => false,
+                    Err(e) => return Err(e),
+                };
+                stop_task(db, agent, key, id, handoff, now)?;
+            }
+            None => verify_key(db, agent, key)?,
+        },
+        Some("task_run") => match object_id {
+            Some(id) => match door.call("open_task", json!({"id": id})) {
+                Ok(view) => {
+                    if view["task"]["id"] != id {
+                        return Err(Error::Unavailable);
+                    }
+                    return schedule(db, door, me, &view, &format!("inbox:{row_id}"), now);
+                }
+                Err(Error::Missing) => verify_key(db, agent, key)?,
+                Err(e) => return Err(e),
+            },
+            None => verify_key(db, agent, key)?,
+        },
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+pub fn pickup(
+    db: &mut Client,
+    addr: impl Into<Server>,
+    agent: &str,
+    now: &str,
+    memory: &mut Memory,
+) -> Result<usize> {
     let addr = addr.into();
     if !addr.allowed() || agent.is_empty() || agent == "system:propagation" {
         return Err(Error::Refused);
@@ -380,64 +464,27 @@ pub fn pickup(db: &mut Client, addr: impl Into<Server>, agent: &str, now: &str) 
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or(Error::Unavailable)?;
-            let object_id = row["objectId"].as_str().filter(|s| !s.is_empty());
-            match row["reason"].as_str() {
-                Some("message" | "review_answered") => {
-                    if !retired_run && !relay::handle(db, &door, me, row, &now)? {
+            match act(db, &door, me, row, row_id, &now) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                // The key was replaced elsewhere: the pass ends here.
+                Err(Error::Revoked) => return Err(Error::Revoked),
+                // The server said no: there is nothing to do with the row, unless the
+                // refusal is that the key is no longer this runner's.
+                Err(Error::Refused) => verify_key(db, agent, &key)?,
+                Err(Error::Missing) => {}
+                Err(Error::Storage(e)) if db.is_closed() => return Err(Error::Storage(e)),
+                Err(e) => {
+                    let tries = memory.failed.entry(row_id.into()).or_default();
+                    *tries += 1;
+                    eprintln!("Inbox row {row_id} of {agent} failed, try {tries}: {e:?}");
+                    if *tries < ROW_FAILURE_LIMIT {
                         continue;
                     }
-                    verify_key(db, agent, &key)?;
+                    memory.gave_up.push((key.clone(), row.clone()));
                 }
-                Some("stop") => match object_id {
-                    Some(id) => stop_session(db, agent, &key, id, &now)?,
-                    None => verify_key(db, agent, &key)?,
-                },
-                Some("task_stop") => match object_id {
-                    Some(id) => {
-                        let handoff = match door.call("open_task", json!({"id": id})) {
-                            Ok(view) => {
-                                if view["task"]["id"] != id {
-                                    return Err(Error::Unavailable);
-                                }
-                                let t = &view["task"];
-                                t["ownerAgentId"].as_str() != Some(agent) || t["state"] == "done"
-                            }
-                            Err(Error::Missing) => false,
-                            Err(e) => return Err(e),
-                        };
-                        stop_task(db, agent, &key, id, handoff, &now)?;
-                    }
-                    None => verify_key(db, agent, &key)?,
-                },
-                Some("task_run") => {
-                    if retired_run {
-                        verify_key(db, agent, &key)?;
-                    } else if let Some(id) = object_id {
-                        match door.call("open_task", json!({"id": id})) {
-                            Ok(view) => {
-                                if view["task"]["id"] != id {
-                                    return Err(Error::Unavailable);
-                                }
-                                if !schedule(
-                                    db,
-                                    &door,
-                                    me,
-                                    &view,
-                                    &format!("inbox:{row_id}"),
-                                    &now,
-                                )? {
-                                    continue;
-                                }
-                            }
-                            Err(Error::Missing) => verify_key(db, agent, &key)?,
-                            Err(e) => return Err(e),
-                        }
-                    } else {
-                        verify_key(db, agent, &key)?;
-                    }
-                }
-                _ => continue,
             }
+            memory.failed.remove(row_id);
             door.call(
                 "edit_user",
                 json!({"id": agent, "inbox": {"read": [row_id]}}),
@@ -446,6 +493,9 @@ pub fn pickup(db: &mut Client, addr: impl Into<Server>, agent: &str, now: &str) 
             total_acted += 1;
         }
         if rows.len() < INBOX_PAGE || page_acted == 0 {
+            if retired_run && page_acted == rows.len() {
+                memory.retired.insert(agent.into());
+            }
             break;
         }
     }

@@ -199,7 +199,7 @@ pub(super) fn transcript(thread: &Value) -> Vec<Value> {
 fn open_task_opt(door: &Door, id: &str) -> Result<Option<Value>> {
     match door.call("open_task", json!({"id": id})) {
         Ok(view) if view["task"]["id"].as_str() == Some(id) => Ok(Some(view)),
-        Ok(_) | Err(Error::Missing) => Ok(None),
+        Ok(_) | Err(Error::Missing | Error::Refused) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -322,7 +322,7 @@ pub(super) fn handle(
         json!({"parent":{"kind":"agent","id":agent},"slot":"agent_file","status":"active"}),
     ) {
         Ok(v) => Some(v),
-        Err(Error::Missing) => None,
+        Err(Error::Missing | Error::Refused) => None,
         Err(e) => return Err(e),
     };
     let persona = match identity.as_ref() {
@@ -390,7 +390,7 @@ pub(super) fn handle(
     if request["sourceKind"] == "assistant" {
         let tasks = match door.call("search_tasks", json!({"threadId": thread_id})) {
             Ok(v) => v,
-            Err(Error::Missing) => json!([]),
+            Err(Error::Missing | Error::Refused) => json!([]),
             Err(e) => return Err(e),
         };
         if let Some(task_id) = tasks[0]["id"].as_str().filter(|id| !id.is_empty())

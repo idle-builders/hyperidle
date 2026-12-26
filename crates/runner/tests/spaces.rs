@@ -336,7 +336,7 @@ fn working_folder_routing_resume_and_cleanup() {
         assert!(
             matches!(
                 spaces::resolve(&mut db, root.path(), bad),
-                Err(spaces::Error::Invalid)
+                Err(spaces::Error::Invalid(_))
             ),
             "expected Invalid for agent {}",
             bad.agent
@@ -351,6 +351,29 @@ fn working_folder_routing_resume_and_cleanup() {
         assert_eq!(count, 0, "invalid lease wrote config for {}", bad.agent);
     }
 
+    // Fixed deriveWorkingFolder wording matches the old app.
+    assert_eq!(
+        spaces::resolve(&mut db, root.path(), &bad_cases[5])
+            .err()
+            .unwrap()
+            .to_string(),
+        "deriveWorkingFolder: taskId must not be empty"
+    );
+    assert_eq!(
+        spaces::resolve(&mut db, root.path(), &bad_cases[6])
+            .err()
+            .unwrap()
+            .to_string(),
+        "deriveWorkingFolder: session has no taskId, callingThreadId, or resumeSandboxPath"
+    );
+    assert_eq!(
+        spaces::resolve(&mut db, root.path(), &bad_cases[7])
+            .err()
+            .unwrap()
+            .to_string(),
+        "deriveWorkingFolder: callingThreadId must not contain path separators"
+    );
+
     // Empty root fails with Invalid.
     assert!(matches!(
         spaces::resolve(
@@ -362,7 +385,7 @@ fn working_folder_routing_resume_and_cleanup() {
                 json!({"agentConfig":{"name":"Ok"}})
             )
         ),
-        Err(spaces::Error::Invalid)
+        Err(spaces::Error::Invalid(_))
     ));
 
     // Empty string resume.sandboxPath falls back to taskId (matching TS falsy check).
@@ -412,10 +435,17 @@ fn working_folder_routing_resume_and_cleanup() {
     spaces::resolve(&mut db, root.path(), &first).unwrap();
     let second = lease("two", Some("t1"), json!({"agentConfig":{"name":"Dup"}}));
     fs::create_dir(root.path().join("Dup-ad782e")).unwrap();
-    assert!(matches!(
-        spaces::resolve(&mut db, root.path(), &second),
-        Err(spaces::Error::Io(_))
-    ));
+    let err = spaces::resolve(&mut db, root.path(), &second)
+        .err()
+        .unwrap();
+    assert!(matches!(err, spaces::Error::Io(_)));
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "No free directory for 'Dup' under '{}'",
+            root.path().display()
+        )
+    );
     let count: i64 = db
         .query_one(
             "SELECT count(*) FROM agent_run_config WHERE agent_user_id='two'",

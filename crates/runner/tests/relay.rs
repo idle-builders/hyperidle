@@ -105,7 +105,10 @@ impl Harness {
 fn conversation_receipts() {
     let mut h = Harness::new();
     let message = h.send("person-key", "th", json!({"text":"first turn"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row = h
         .db
         .query_one(
@@ -137,7 +140,10 @@ fn conversation_receipts() {
         "th",
         json!({"answer":{"resolvesMessageId":q,"option":"Yes"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        0
+    );
     settle(
         &mut h.db,
         &lease.id,
@@ -150,7 +156,10 @@ fn conversation_receipts() {
         NOW,
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let body: String = h
         .db
         .query_one(
@@ -162,7 +171,10 @@ fn conversation_receipts() {
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["resume"]["harnessSessionId"], "provider");
     assert_eq!(v["resume"]["answer"]["option"], "Yes");
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        0
+    );
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
     let hidden = h.send(
@@ -175,7 +187,10 @@ fn conversation_receipts() {
         &[&hidden],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.request_count("bot"), 3);
     let body: String =
         h.db.query_one(
@@ -212,7 +227,10 @@ fn message_edits_redaction_and_withdrawn_review() {
         "th",
         json!({"messageId": m1, "text": "edited wording"}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let body: String =
         h.db.query_one(
             "SELECT payload_json FROM agent_session_requests WHERE source_id=$1",
@@ -238,7 +256,10 @@ fn message_edits_redaction_and_withdrawn_review() {
         "th",
         json!({"text":"<p>app-html</p>", "format": "html"}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let body: String =
         h.db.query_one(
             "SELECT payload_json FROM agent_session_requests WHERE source_id=$1",
@@ -273,7 +294,10 @@ fn message_edits_redaction_and_withdrawn_review() {
         &[&r],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.request_count("bot"), 3);
     assert_eq!(h.unread_count("bot"), 0);
     let _ = v_id;
@@ -298,7 +322,10 @@ fn resume_linkage_and_task_handoff_fallback() {
     )
     .unwrap();
     let m1 = h.send("person-key", "th", json!({"text":"check empty sandbox"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row = h
         .db
         .query_one(
@@ -320,7 +347,10 @@ fn resume_linkage_and_task_handoff_fallback() {
     )
     .unwrap();
     let m2 = h.send("person-key", "th", json!({"text":"keep going"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row = h
         .db
         .query_one(
@@ -363,7 +393,10 @@ fn resume_linkage_and_task_handoff_fallback() {
         "th",
         json!({"answer":{"resolvesMessageId":q,"option":"A"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row =
         h.db.query_one(
             "SELECT source_kind,payload_json FROM agent_session_requests WHERE status='pending'",
@@ -399,7 +432,10 @@ fn resume_linkage_and_task_handoff_fallback() {
         "th",
         json!({"answer":{"resolvesMessageId":q_foreign,"option":"Yes"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row =
         h.db.query_one(
             "SELECT team_id,payload_json FROM agent_session_requests WHERE status='pending'",
@@ -423,7 +459,10 @@ fn resume_linkage_and_task_handoff_fallback() {
     )
     .unwrap();
     let m3 = h.send("person-key", "th", json!({"text":"after handoff"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let row = h
         .db
         .query_one(
@@ -450,7 +489,10 @@ fn resume_linkage_and_task_handoff_fallback() {
         "th",
         json!({"verdict":{"resolvesMessageId":r_handoff,"decision":"approve"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let state: String =
         h.ws.query_one("SELECT state FROM tasks WHERE id='T-1'", &[])
             .unwrap()
@@ -501,7 +543,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
         "th",
         json!({"answer":{"resolvesMessageId":q,"option":"Yes"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        0
+    );
     assert_eq!(h.request_count("bot"), 0);
 
     // Once settled with harness_session_id, pickup resumes it cleanly.
@@ -510,7 +555,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
         &[],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let body: String =
         h.db.query_one(
             "SELECT payload_json FROM agent_session_requests WHERE source_kind='review_resume'",
@@ -540,7 +588,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
         "th",
         json!({"verdict":{"resolvesMessageId":r,"decision":"approve"}}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        0
+    );
     let state: String =
         h.ws.query_one("SELECT state FROM tasks WHERE id='T-close'", &[])
             .unwrap()
@@ -552,7 +603,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
 
     // 3. Another thread (th2) is NOT blocked while th is busy.
     h.send("person-key", "th2", json!({"text":"parallel thread"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
 
     // 4. Putting req-pending into future retry backoff unblocks thread:th!
     h.db.execute(
@@ -560,7 +614,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
         &[&LATER],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let state: String =
         h.ws.query_one("SELECT state FROM tasks WHERE id='T-close'", &[])
             .unwrap()
@@ -582,7 +639,10 @@ fn busy_holds_defer_active_backoff_and_collisions() {
         "th",
         json!({"text":"other agent on thread does not block bot"}),
     );
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     h.db.execute(
         "UPDATE agent_session_requests SET status='completed' WHERE agent_id='bot'",
         &[],
@@ -608,21 +668,30 @@ fn busy_holds_defer_active_backoff_and_collisions() {
     )
     .unwrap();
     h.send("person-key", "th", json!({"text":"resume during handoff"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 0);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        0
+    );
     // Complete other's task run -> bot can now enqueue its task resume.
     h.db.execute(
         "UPDATE agent_session_requests SET status='completed' WHERE id='req-other-task'",
         &[],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
 
     // 6. Two unread messages in the same thread in one pickup admit only the first.
     h.send("person-key", "th2", json!({"text":"msg-a"}));
     h.send("person-key", "th2", json!({"text":"msg-b"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.unread_count("bot"), 1);
 }
 
@@ -640,7 +709,10 @@ fn ack_replay_and_retry_idempotency() {
         )
         .unwrap()
         .get(0);
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let lease = queue::claim(&mut h.db, "worker", NOW, 15000, &[], &[])
         .unwrap()
         .unwrap();
@@ -650,7 +722,10 @@ fn ack_replay_and_retry_idempotency() {
     // Simulate failed edit_user ack by resetting read_at = NULL.
     h.ws.execute("UPDATE inbox SET read_at=NULL WHERE id=$1", &[&inbox_id])
         .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.unread_count("bot"), 0);
     assert_eq!(h.request_count("bot"), 1);
 
@@ -672,11 +747,17 @@ fn ack_replay_and_retry_idempotency() {
     .unwrap();
     h.ws.execute("UPDATE inbox SET read_at=NULL WHERE id=$1", &[&inbox_id])
         .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.request_count("bot"), 2); // original failed + retry pending
 
     h.send("person-key", "th", json!({"text":"after retry backoff"}));
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.request_count("bot"), 3);
     h.db.execute("UPDATE agent_session_requests SET status='completed'", &[])
         .unwrap();
@@ -711,7 +792,10 @@ fn ack_replay_and_retry_idempotency() {
         )
         .unwrap()
         .get(0);
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     let lease2 = queue::claim(&mut h.db, "worker", NOW, 15000, &[], &[])
         .unwrap()
         .unwrap();
@@ -726,7 +810,10 @@ fn ack_replay_and_retry_idempotency() {
         &[&rev_inbox_id],
     )
     .unwrap();
-    assert_eq!(pickup(&mut h.db, h.addr, "bot", NOW).unwrap(), 1);
+    assert_eq!(
+        pickup(&mut h.db, h.addr, "bot", NOW, &mut Default::default()).unwrap(),
+        1
+    );
     assert_eq!(h.unread_count("bot"), 0);
     assert_eq!(h.request_count("bot"), 4);
 }

@@ -14,6 +14,7 @@ pub enum Error {
     Unavailable,
     Refused,
     Revoked,
+    Invalid,
     Missing,
 }
 impl From<postgres::Error> for Error {
@@ -87,14 +88,18 @@ impl Owner {
         self.active.get(id).map(CancellationToken::child_token)
     }
     fn post(&self, path: &str, body: Value) -> Result<Value> {
-        post_with(
-            &self.http,
-            &self.addr,
-            &self.person,
-            path,
-            body,
-            Error::Revoked,
-        )
+        post(&self.http, &self.addr, &self.person, path, body).map_err(|e| match e {
+            Error::Invalid => Error::Refused,
+            other => other,
+        })
+    }
+    /// Gives a retired run's key back. False while its last reports still need it.
+    pub fn release(&mut self, id: &str, key: &str) -> Result<bool> {
+        let released = release_agent_runner_key(&mut self.db, id, key)?;
+        if released {
+            self.active.remove(id);
+        }
+        Ok(released)
     }
     fn install(&mut self, id: &str, key: &str) -> Result<()> {
         if id.is_empty() || key.is_empty() {
@@ -225,16 +230,6 @@ pub(crate) fn post(
     path: &str,
     body: Value,
 ) -> Result<Value> {
-    post_with(http, addr, key, path, body, Error::Refused)
-}
-fn post_with(
-    http: &ureq::Agent,
-    addr: &Server,
-    key: &str,
-    path: &str,
-    body: Value,
-    unauthorized: Error,
-) -> Result<Value> {
     if !addr.allowed() {
         return Err(Error::Unavailable);
     }
@@ -247,8 +242,9 @@ fn post_with(
     let status = res.status().as_u16();
     match status {
         200 | 422 => {}
-        401 => return Err(unauthorized),
-        400 | 403 => return Err(Error::Refused),
+        401 => return Err(Error::Revoked),
+        400 => return Err(Error::Invalid),
+        403 => return Err(Error::Refused),
         _ => return Err(Error::Unavailable),
     }
     let bytes = res

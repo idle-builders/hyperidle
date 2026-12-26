@@ -271,7 +271,7 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
             *server.lock().unwrap() = (case["agent"].clone(), step.clone());
             let at = format!("2026-01-01T00:{number:02}:00.000Z");
             if step["retry"] != true {
-                crate::inbox::pickup(&mut db, addr, agent, &at).unwrap();
+                crate::inbox::pickup(&mut db, addr, agent, &at, &mut Default::default()).unwrap();
             }
             let Some(lease) = crate::queue::claim(&mut db, "test", &at, 60_000, &[], &[]).unwrap()
             else {

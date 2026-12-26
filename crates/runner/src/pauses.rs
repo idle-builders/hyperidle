@@ -9,7 +9,14 @@ struct Pause {
     retry_at: Instant,
     /// The request trying the scope again, while it runs.
     probe: Option<String>,
+    /// When the trouble began; a new wait for the same scope keeps it.
+    since: Instant,
+    /// People were told of this pause.
+    told: bool,
 }
+
+/// A network that is only briefly away is not worth telling anyone about.
+const NETWORK_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Default)]
 pub(crate) struct Pauses(HashMap<String, Pause>);
@@ -17,9 +24,12 @@ pub(crate) struct Pauses(HashMap<String, Pause>);
 impl Pauses {
     /// Starts a new wait, with no probe out.
     pub fn pause(&mut self, scope: &str, wait: Duration, now: Instant) {
+        let old = self.0.get(scope);
         let pause = Pause {
             retry_at: now + wait,
             probe: None,
+            since: old.map_or(now, |p| p.since),
+            told: old.is_some_and(|p| p.told),
         };
         self.0.insert(scope.to_owned(), pause);
     }
@@ -59,6 +69,35 @@ impl Pauses {
     pub fn delete(&mut self, scope: &str) {
         self.0.remove(scope);
     }
+    /// True once for each pause: the caller is the one to tell people.
+    pub fn tell(&mut self, scope: &str) -> bool {
+        self.0
+            .get_mut(scope)
+            .is_some_and(|p| !std::mem::replace(&mut p.told, true))
+    }
+    /// The network scopes that have been paused long enough to tell of, each once.
+    pub fn network_due(&mut self, now: Instant) -> Vec<String> {
+        self.0
+            .iter_mut()
+            .filter(|(scope, p)| {
+                scope.starts_with("network:")
+                    && !p.told
+                    && now.saturating_duration_since(p.since) >= NETWORK_NOTICE_AFTER
+            })
+            .map(|(scope, p)| {
+                p.told = true;
+                scope.clone()
+            })
+            .collect()
+    }
+    /// How long until one of them is due.
+    pub fn next_network_notice(&self, now: Instant) -> Option<Duration> {
+        self.0
+            .iter()
+            .filter(|(scope, p)| scope.starts_with("network:") && !p.told)
+            .map(|(_, p)| (p.since + NETWORK_NOTICE_AFTER).saturating_duration_since(now))
+            .min()
+    }
 }
 
 #[cfg(test)]
@@ -77,6 +116,38 @@ mod tests {
             pauses.pause(scope, Duration::ZERO, start);
         }
         (pauses, start + Duration::from_millis(1))
+    }
+
+    #[test]
+    fn a_pause_is_told_of_once_until_it_is_lifted() {
+        let (mut pauses, now) = lapsed(&["account:ht"]);
+        assert!(pauses.tell("account:ht"));
+        assert!(!pauses.tell("account:ht"));
+        pauses.pause("account:ht", Duration::from_secs(30), now);
+        assert!(!pauses.tell("account:ht"), "a new wait is the same pause");
+        pauses.delete("account:ht");
+        pauses.pause("account:ht", Duration::from_secs(30), now);
+        assert!(pauses.tell("account:ht"));
+        assert!(!pauses.tell("account:none"));
+    }
+
+    #[test]
+    fn a_network_pause_is_due_after_two_minutes_from_its_start() {
+        let start = Instant::now();
+        let after = |secs| start + Duration::from_secs(secs);
+        let mut pauses = Pauses::default();
+        pauses.pause("account:ht", Duration::from_secs(30), start);
+        assert_eq!(pauses.next_network_notice(start), None);
+        pauses.pause("network:runner", Duration::from_secs(30), start);
+        pauses.pause("network:runner", Duration::from_secs(60), after(90));
+        assert_eq!(
+            pauses.next_network_notice(after(90)),
+            Some(Duration::from_secs(30))
+        );
+        assert!(pauses.network_due(after(119)).is_empty());
+        assert_eq!(pauses.network_due(after(120)), ["network:runner"]);
+        assert!(pauses.network_due(after(600)).is_empty());
+        assert_eq!(pauses.next_network_notice(after(600)), None);
     }
 
     #[test]
