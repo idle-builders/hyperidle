@@ -357,14 +357,13 @@ pub(super) fn verify() {
     // preconnect, link/popup/detached clicks, forms, meta-refresh, subresources, and WebRTC probes.
     let html = r##"<!doctype html><html><head>
     <base href="http://A_META/">
-    <meta http-equiv="refresh" content="0;url=http://A_META/meta">
     <link rel="preconnect" href="http://A_PRECONNECT/">
     <link rel="preconnect" href="http://A_PRECONNECT_LH/">
     <link rel="stylesheet" href="http://A_CSS/css">
     </head><body>
     <p id="esc">&quot;"&amp;</iframe></p>
     <button id="add" onclick="this.textContent='2 seats'">Add seat</button>
-    <a id="hash" href="#ok" onclick="window.__hashOk=true">in-page</a>
+    <a id="hash" href="#ok" onclick="window.__hashOk=true;event.preventDefault()">in-page</a>
     <a id="lnk" href="http://A_LINK/link">link</a>
     <a id="lnk2" href="http://A_BLANK/blank" target="_blank">blank</a>
     <a id="lnk3" href="http://A_TOP/top" target="_top">top</a>
@@ -398,7 +397,6 @@ pub(super) fn verify() {
     async function check(){
       try{new WebSocket('ws://A_WS/ws')}catch{}
       try{navigator.sendBeacon('http://A_BEACON/beacon','x')}catch{}
-      try{document.getElementById('lnk').click()}catch{}
       try{document.getElementById('lnk2').click()}catch{}
       try{document.getElementById('lnk3').click()}catch{}
       try{
@@ -418,7 +416,12 @@ pub(super) fn verify() {
         if(document.querySelector('button').textContent==='2 seats'){
           const tell=()=>{
             parent.parent.postMessage({width:innerWidth},'*');
-            if(innerWidth===420)location.href='http://A_NAV/navigate';
+            // Each way of leaving, last: the page is gone after it, as in the old app.
+            if(innerWidth===420)setTimeout(()=>{
+              document.head.insertAdjacentHTML('beforeend','<meta http-equiv="refresh" content="0;url=http://A_META/meta">');
+              location.href='http://A_NAV/navigate';
+              document.getElementById('lnk').click();
+            },100);
           };
           addEventListener('resize',tell); tell();
         }

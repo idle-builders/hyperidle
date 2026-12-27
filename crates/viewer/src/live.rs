@@ -14,8 +14,9 @@ pub(crate) const SEALED: &str = "allow-scripts allow-forms";
 pub(crate) const SCRIPTS: &str = "allow-scripts";
 
 /// Takes away, in every frame, what would make the Mac ask the person for a permission: the old
-/// app's frames had none of these. Its frames also did nothing for a download link, which WebKit
-/// would open in the frame.
+/// app's frames had none of these. They also saved nothing: a download link to the page's own site
+/// (or `data:`, `blob:`) did nothing, and one to another site was just a link, where WebKit would
+/// make both downloads, which are refused here.
 pub(crate) const RULES: &str = r##"(()=>{
 for(const name of ["mediaDevices","getUserMedia","webkitGetUserMedia","geolocation"]){
  try{delete Navigator.prototype[name];}catch{}
@@ -24,8 +25,32 @@ for(const name of ["mediaDevices","getUserMedia","webkitGetUserMedia","geolocati
 for(const name of ["SpeechRecognition","webkitSpeechRecognition"]){
  try{Object.defineProperty(window,name,{value:undefined,configurable:false,writable:false});}catch{}
 }
-addEventListener("click",e=>{if(e.target?.closest?.("a[download],area[download]"))e.preventDefault();},true);
+const delay=window.setTimeout;
+addEventListener("click",e=>{
+ if(e.defaultPrevented)return;
+ const a=e.composedPath().find(el=>el instanceof Element&&el.matches("a[download],area[download]"));
+ if(!a)return;
+ const raw=typeof a.href==="string"?a.href:a.href?.baseVal??"";
+ if(!raw)return;
+ let url;
+ try{url=new URL(raw,document.baseURI);}catch{return;}
+ if(url.protocol==="data:"||url.protocol==="blob:"||(self.origin!=="null"&&url.origin===self.origin)){
+  e.preventDefault();
+  return;
+ }
+ const name=a.getAttribute("download");
+ a.removeAttribute("download");
+ delay(()=>{if(!a.hasAttribute("download"))a.setAttribute("download",name);});
+},false);
 })();"##;
+
+/// A middle, Command, Shift or Option click asked the old app for a new tab or download, which its
+/// sandboxes refused. WebKit would follow the link in the frame instead.
+pub(crate) const NEW_TAB: &str = r##"for(const kind of ["click","auxclick"])addEventListener(kind,e=>{
+ if(!(e.button===1||e.metaKey||e.shiftKey||e.altKey))return;
+ const hit=e.composedPath().some(el=>el instanceof Element&&(el.matches("a[href],a[*|href],area[href]")||(el.form&&el.matches("button,input[type=submit],input[type=image]"))));
+ if(hit)e.preventDefault();
+},true);"##;
 
 /// Loads `url` in the shell. `rights` is `OWN_SITE` for a preview, which turns to `SEALED` when
 /// the browser finds `url` to be ours.

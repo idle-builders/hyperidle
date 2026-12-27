@@ -13,7 +13,7 @@
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>HyperIdle uses the microphone when you dictate a message or join a huddle.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>HyperIdle transcribes dictation and your huddle speech on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>HyperIdle uses the microphone only while you record a message or are in a huddle.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>HyperIdle writes down what you say on this Mac, so you can send it as a message.</string>
 </dict>
 </plist>

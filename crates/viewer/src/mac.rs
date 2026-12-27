@@ -9,8 +9,8 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask as Style,
+    NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSMenu, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask as Style,
 };
 use objc2_foundation::{
     NSArray, NSDate, NSError, NSHTTPURLResponse, NSNotification, NSObject, NSObjectProtocol,
@@ -66,31 +66,41 @@ for(const name of ["mediaDevices","getUserMedia","webkitGetUserMedia"]){
 }
 try{Object.defineProperty(window,"open",{value:function(){return null;},configurable:false,writable:false});}catch{}
 })();"##;
-/// A link goes nowhere in a sealed page. Not for a picking window, which stops every click itself:
-/// WebKit keeps no order between its script and this one, so this could swallow the pick.
-const LINKS_JS: &str = r##"(function(){
-const blockedHref=el=>{
- const h=(el && el.getAttribute && (el.getAttribute("href") || el.getAttribute("xlink:href")) || "").trim();
- return !!h && !h.startsWith("#");
+/// A link to another window or frame went nowhere in the old sandbox. WebKit's sandbox refuses it
+/// too, but only after it has connected to the address, so it is stopped before that — including
+/// inside shadow roots, detached links (`click`), and non-cancelable `dispatchEvent`. Only a closed
+/// shadow root written in the HTML is out of reach: there WebKit still connects, sending nothing, to
+/// an address on this Mac (the proxy stops every other host).
+const LINKS_JS: &str = r##"(()=>{
+const elsewhere=a=>{
+ const t=(a.getAttribute("target")||document.querySelector("base[target]")?.getAttribute("target")||"").toLowerCase();
+ return t!==""&&t!=="_self";
 };
-addEventListener("click",e=>{
- const a=e.target && e.target.closest && e.target.closest("a[href],area[href],a[*|href]");
- if(blockedHref(a)){e.preventDefault();e.stopImmediatePropagation();}
-},true);
-for(const proto of [HTMLAnchorElement.prototype,HTMLAreaElement.prototype]){
- try{
-  const orig=proto.click;
-  Object.defineProperty(proto,"click",{value:function(){if(blockedHref(this))return;return orig.call(this);},configurable:false,writable:false});
- }catch{}
-}
-try{
- const origDispatch=EventTarget.prototype.dispatchEvent;
- Object.defineProperty(EventTarget.prototype,"dispatchEvent",{value:function(ev){
-  if(ev && ev.type==="click" && (this instanceof HTMLAnchorElement || this instanceof HTMLAreaElement || (typeof SVGAElement==="function" && this instanceof SVGAElement)) && blockedHref(this))return false;
-  return origDispatch.call(this,ev);
- },configurable:false,writable:false});
-}catch{}
+const link=el=>el instanceof HTMLAnchorElement||el instanceof HTMLAreaElement||el instanceof SVGAElement;
+const stop=e=>{
+ for(const el of e.composedPath())
+  if(link(el)){if(elsewhere(el))e.preventDefault();return;}
+};
+addEventListener("click",stop,true);
+const attach=Element.prototype.attachShadow;
+Object.defineProperty(Element.prototype,"attachShadow",{value:function(init){
+ const root=attach.call(this,init);
+ root.addEventListener("click",stop,true);
+ return root;
+}});
+const click=HTMLElement.prototype.click,dispatch=EventTarget.prototype.dispatchEvent;
+Object.defineProperty(HTMLElement.prototype,"click",{value:function(){
+ if(link(this)&&elsewhere(this))return;
+ click.call(this);
+}});
+Object.defineProperty(EventTarget.prototype,"dispatchEvent",{value:function(event){
+ if(event?.type==="click"&&link(this)&&elsewhere(this))return false;
+ return dispatch.call(this,event);
+}});
 })();"##;
+/// The old app showed nothing where a sealed page had tried to leave: its shell's `frame-src`
+/// refused the address. WebKit keeps the page instead, so the shell takes it away.
+const GONE: &str = "<script>addEventListener('securitypolicyviolation',e=>{if(e.effectiveDirective==='frame-src')document.body.textContent=''})</script>";
 const BODY_STYLE: &str = "<style>html{color-scheme:light;background:Canvas}</style><body>";
 
 fn frame(page: &str) -> String {
@@ -108,7 +118,7 @@ fn page(html: &str, picking: bool) -> String {
         ""
     };
     let inner = frame(&format!("{HEAD}{BODY_STYLE}{style}{html}"));
-    let outer = frame(&format!("{shell}{inner}"));
+    let outer = frame(&format!("{shell}{GONE}{inner}"));
     let page = format!("{shell}{outer}");
     #[cfg(test)]
     let page = format!(
@@ -231,7 +241,8 @@ fn is_allowed_navigation(
 ) -> bool {
     // SAFETY: called on the main thread from WKNavigationDelegate with a valid action.
     unsafe {
-        if action.navigationType() != WKNavigationType::Other || action.shouldPerformDownload() {
+        let kind = action.navigationType();
+        if action.shouldPerformDownload() {
             return false;
         }
         let Some(url) = action.request().URL().and_then(|url| url.absoluteString()) else {
@@ -241,6 +252,26 @@ fn is_allowed_navigation(
         let is_main = action
             .targetFrame()
             .is_some_and(|frame| frame.isMainFrame());
+        // A page may load itself again, as it could in the old app.
+        if kind == WKNavigationType::Reload {
+            return !is_main && raw == "about:srcdoc";
+        }
+        // In the old app, `#part` and `about:blank` left the sealed page to a blank frame. Allowing
+        // `about:blank` (and its fragment/query forms) in subframes blanks the frame directly.
+        if !is_main
+            && matches!(
+                kind,
+                WKNavigationType::LinkActivated | WKNavigationType::Other
+            )
+            && raw.strip_prefix("about:blank").is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(['#', '?']) || rest.starts_with("%23")
+            })
+        {
+            return true;
+        }
+        if kind != WKNavigationType::Other {
+            return false;
+        }
         if raw == "about:blank" && is_main && main_loads.get() == 0 {
             main_loads.set(1);
             true
@@ -582,6 +613,12 @@ define_class!(
             // SAFETY: WKWebView's own answer.
             !self.ivars().get() && unsafe { msg_send![super(self), becomeFirstResponder] }
         }
+
+        /// The old app had no context menu in any preview.
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &NSMenu, _event: &NSEvent) {
+            menu.removeAllItems();
+        }
     }
 );
 
@@ -696,6 +733,7 @@ pub(super) fn live(
             .preferences()
             .setJavaScriptCanOpenWindowsAutomatically(false);
         add_script(mtm, &config, crate::live::RULES, false);
+        add_script(mtm, &config, crate::live::NEW_TAB, false);
         let delegate = Delegate::new(mtm, true);
         let web = Web::make(mtm, rect, &config, &delegate);
         let rights = if preview {
@@ -740,9 +778,8 @@ pub(super) fn sealed(
             add_script(mtm, &config, &script, true);
         }
         add_script(mtm, &config, GUARD_JS, false);
-        if !picking {
-            add_script(mtm, &config, LINKS_JS, false);
-        }
+        add_script(mtm, &config, LINKS_JS, false);
+        add_script(mtm, &config, crate::live::NEW_TAB, false);
         let rules = block_all_rule_list(mtm)?;
         ucc.addContentRuleList(&rules);
 

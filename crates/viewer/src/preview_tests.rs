@@ -1,6 +1,9 @@
 //! Review preview checks against local servers.
 
 use super::wait;
+
+#[path = "links_tests.rs"]
+mod links;
 use crate::{Event, Page, Pointed, Pointing, Preview, Rect, Window, still_address};
 use core::cell::Cell;
 use core::ffi::c_void;
@@ -300,10 +303,14 @@ shell:[...parent.document.body.children].map(e=>e.tagName).join(',')+':'+parent.
         ] {
             assert_eq!(p[k], v, "{k}");
         }
-        wait("form submit", || !srv.asked("/submitted").is_empty());
+        // A download link to the page's own site does nothing, so the form is sent after it. A page
+        // of ours has no origin: to it the link is another site's, and the frame follows it.
+        let left = if own { "/submitted" } else { "/attachment" };
+        wait("no way on", || !srv.asked(left).is_empty());
         spin(0.15);
         assert!(srv.asked("/popup").is_empty() && srv.asked("/top").is_empty());
-        assert!(own || srv.asked("/attachment").is_empty());
+        assert!(own || srv.asked("/submitted").is_empty());
+        assert!(!own || srv.asked("/attachment").is_empty());
         drop(view);
     }
 
@@ -1043,7 +1050,7 @@ fn make_window(mtm: MainThreadMarker, w: f64, h: f64) -> (Retained<NSWindow>, Re
 /// together, leaves `Still` unzoomed (Rune scales its bitmap), and keeps `Preview::point`,
 /// `watch`, and `Event::Height` coordinates in view points across 50%, 100%, 200%, and 500%.
 fn zooming(mtm: MainThreadMarker, host: &HostView) {
-    let page = r#"<style>body{margin:0;padding:0}#btn{position:absolute;left:50px;top:40px;width:100px;height:30px;background:#c15121}</style><button id="btn">Hit</button><div style="height:500px"></div>"#;
+    let page = r#"<style>body{margin:0;padding:0}#btn{position:absolute;left:50px;top:40px;width:100px;height:30px;background:#c15121}</style><div id="btn"></div><div style="height:500px"></div>"#;
     crate::set_page_zoom(1.0);
     let embedded = crate::Embedded::open(handle(host), page).unwrap();
     let preview = Preview::open(handle(host), Page::Html(page)).unwrap();
@@ -1140,6 +1147,7 @@ pub(super) fn verify(mtm: MainThreadMarker) {
     hostile(&host);
     modes(&window, &host);
     live_pages(&host);
+    links::verify(mtm);
     pictures();
     zooming(mtm, &host);
     drops(mtm, &host);
