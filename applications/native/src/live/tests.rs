@@ -473,10 +473,7 @@ fn only_a_difference_is_ordered() {
 
 #[test]
 fn topics_per_screen_match_what_each_screen_shows() {
-    use crate::{
-        asks::{Content, Detail, Review, ReviewMaterial, TaskContext, TaskRound},
-        navigation::Destination,
-    };
+    use crate::navigation::Destination;
     let mut state = crate::initial(std::env::temp_dir());
     let session = crate::app::Session {
         link: server().link,
@@ -505,40 +502,10 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["users", "conversations", "tasks", "user:ada"])
     );
 
-    // 5. Open review linked to a task
-    state.you.set_test_card(
-        ("t1".into(), "m1".into()),
-        Detail {
-            thread_id: "t1".into(),
-            message_id: "m1".into(),
-            sender_id: "bot".into(),
-            author_name: "Bot".into(),
-            created_at: "2030-01-01T00:00:00Z".into(),
-            resolved_at: None,
-            resolution: None,
-            content: Content::Review(Review {
-                evidence: "e".into(),
-                title: "Check".into(),
-                stage: None,
-                reasoning: vec![],
-                changed: vec![],
-                flags: vec![],
-                previous_review_id: None,
-                reviewer: None,
-                task_id: Some("k9".into()),
-                task_round: TaskRound::Standalone,
-                context: TaskContext::None,
-                material: ReviewMaterial::Unsupported,
-            }),
-        },
-    );
-    assert_eq!(state.topics(), topics(&["users", "thread:t1", "task:k9"]));
-    state.you.open = false;
-
-    // 6. A task opened from Work
+    // 5. A task opened from Work
     state.navigation.destination = Destination::Work;
 
-    // 7. Work task detail and task part (with root ancestor)
+    // 6. Work task detail and task part (with root ancestor)
     state.open_work_task(
         "root-1".into(),
         Some("part-2".into()),
@@ -549,11 +516,11 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["task:part-2", "task:root-1", "users", "sessions:running"])
     );
 
-    // 8. Follows
+    // 7. Follows
     state.navigation.destination = Destination::Follows;
     assert_eq!(state.topics(), topics(&["user:ada"]));
 
-    // 9. People list vs person detail (no extra tasks on list; no sessions/conversations/user on detail)
+    // 8. People list vs person detail (no extra tasks on list; no sessions/conversations/user on detail)
     state.navigation.destination = Destination::People;
     assert_eq!(state.topics(), topics(&["users"]));
     state.navigation.people.set_test_selected("ben");

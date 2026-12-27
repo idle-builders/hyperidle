@@ -477,3 +477,20 @@ pub fn node(key: impl Into<String>, n: Node) -> El {
             .help(format!("{count} subtasks"))
     }))
 }
+
+/// Lines that belong together.
+pub fn tight_col() -> El {
+    col().gap(2.) // app.css .prev-round, .mail-meta
+}
+
+/// The browser's own list bullet, beside a line of body text.
+pub fn list_bullet() -> El {
+    let t = theme();
+    row().w(t.sp_5).a11y_hidden().child(
+        el().size(5., 5.) // base.css ul
+            .radius(2.5) // base.css ul
+            .fill(t.ink_2)
+            .ml(2.) // base.css ul
+            .mt(t.t_body.line_height / 2. - 2.5), // base.css ul
+    )
+}

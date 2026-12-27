@@ -57,7 +57,7 @@ fn dim(control: El, off: bool) -> El {
 }
 
 /// The pointer and keyboard frame every pressable control shares.
-pub(super) fn pressable(key: impl Into<String>, label: &str) -> El {
+pub(crate) fn pressable(key: impl Into<String>, label: &str) -> El {
     row()
         .key(key.into())
         .role("button")

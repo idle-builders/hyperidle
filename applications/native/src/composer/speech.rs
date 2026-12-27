@@ -204,7 +204,11 @@ mod imp {
             let scope = self.composer.scope()?;
             let thread = match self.box_page()? {
                 BoxPage::New if self.composer.starts() => "",
-                BoxPage::Conversation(t) | BoxPage::Task(t) if !self.composer.starts() => t,
+                BoxPage::Conversation(t) | BoxPage::Task(t) | BoxPage::Review(t)
+                    if !self.composer.starts() =>
+                {
+                    t
+                }
                 _ => return None,
             };
             (session.scope(thread) == *scope).then_some(scope)

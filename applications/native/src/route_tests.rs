@@ -91,8 +91,8 @@ fn every_address_is_written_as_the_old_app_writes_it() {
 
 #[test]
 fn history_pushes_replaces_and_drops_what_was_ahead() {
-    let mut history = History::<()>::default();
-    let at = |h: &History<()>| h.current().to_string();
+    let mut history = History::default();
+    let at = |h: &History| h.current().to_string();
     assert_eq!(at(&history), "/conversations");
     assert!(!history.back() && !history.forward());
     history.push(Route::task("a"));

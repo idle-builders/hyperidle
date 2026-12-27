@@ -8,7 +8,7 @@ use std::{
 };
 
 #[test]
-fn lost_ack_recovers_exact_historical_verdict_without_resending() {
+fn lost_ack_recovers_the_exact_answer_without_resending() {
     let profile = std::env::temp_dir().join(new_key().unwrap());
     DirBuilder::new().mode(0o700).create(&profile).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -22,11 +22,10 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
         user: "u".into(),
     };
     let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-    let decision = Decision::Reject("Name billing day 🦀".into());
     let target = Target::new(&profile, &session, "t", "../round");
     let other = Target::new(&profile, &session, "t", "../other");
-    target.save_draft(&decision).unwrap();
-    other.save_draft(&Decision::Approve).unwrap();
+    target.save_draft("Name billing day 🦀").unwrap();
+    other.save_draft("Day 9").unwrap();
 
     thread::scope(|scope| {
         let server = scope.spawn(|| {
@@ -35,9 +34,9 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
             let key = pending.key.unwrap();
             assert_eq!(sent, pending.text);
             assert_eq!(json(&sent).unwrap().get("clientKey"), Some(&Value::from(key.as_str())));
-            let payload = json(&sent).unwrap().get("verdict").unwrap().as_object().unwrap().to_vec();
+            let payload = json(&sent).unwrap().get("answer").unwrap().as_object().unwrap().to_vec();
             let response = format!(
-                r#"{{"ok":true,"data":{{"message":{{"id":"m","threadId":"t","senderId":"u","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{}}}}}}}"#,
+                r#"{{"ok":true,"data":{{"message":{{"id":"m","threadId":"t","senderId":"u","clientKey":"{key}","type":"answer","redactedAt":null,"truncated":false,"payload":{}}}}}}}"#,
                 Value::Object(payload)
             );
             let wrong = response.replace("../round", "../other");
@@ -52,7 +51,7 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
             assert_eq!(retried, sent);
         });
         assert_eq!(target.send(&client).unwrap(), Outcome::Unknown);
-        assert!(target.save_draft(&Decision::Approve).is_err());
+        assert!(target.save_draft("Day 9").is_err());
         assert_eq!(target.reconcile(&client).unwrap(), Outcome::Authentication);
         assert_eq!(target.reconcile(&client).unwrap(), Outcome::Unknown);
         assert_eq!(
@@ -67,15 +66,13 @@ fn lost_ack_recovers_exact_historical_verdict_without_resending() {
     });
     assert!(target.load().unwrap().is_none());
     assert!(other.load().unwrap().is_none());
-    other
-        .save_draft(&Decision::Text("🦀".repeat(1025)))
-        .unwrap();
+    other.save_draft("").unwrap();
     assert_eq!(
         other.send(&client).unwrap_err().kind(),
         ErrorKind::InvalidData
     );
     assert!(other.load().unwrap().unwrap().key.is_none());
-    other.save_draft(&Decision::Option("Day 7".into())).unwrap();
+    other.save_draft("Day 7").unwrap();
     assert!(
         other
             .load()
@@ -105,7 +102,7 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
         user: "u".into(),
     };
     let offline_target = Target::new(&profile, &offline, "t", "r1");
-    offline_target.save_draft(&Decision::Approve).unwrap();
+    offline_target.save_draft("Day 7").unwrap();
     assert_eq!(offline_target.send(&client).unwrap(), Outcome::Unknown);
     let pending_key = offline_target.load().unwrap().unwrap().key.unwrap();
 
@@ -120,8 +117,8 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
     let target = Target::new(&profile, &session, "t", "r1");
     let missing_target = Target::new(&profile, &session, "t", "r2");
     let denied_target = Target::new(&profile, &session, "t", "r3");
-    missing_target.save_draft(&Decision::Approve).unwrap();
-    denied_target.save_draft(&Decision::Approve).unwrap();
+    missing_target.save_draft("Day 7").unwrap();
+    denied_target.save_draft("Day 7").unwrap();
 
     thread::scope(|scope| {
         let server = scope.spawn(|| {
@@ -140,9 +137,9 @@ fn dropped_verdict_recovers_via_replay_and_distinguishes_offline_from_denial() {
             );
             exchange(&listener, "/api/reads/read_message", Some((200, &wrong_type)));
 
-            // 2. Retry replays exact verdict against send_message envelope.
+            // 2. Retry replays the exact answer against send_message envelope.
             let replay_body = format!(
-                r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"u","clientKey":"{pending_key}","type":"verdict","deletedAt":null,"redactedAt":null,"payload":{{"decision":"approve","resolvesMessageId":"r1"}}}},"thread":{{"id":"t","deletedAt":null}}}}}}"#
+                r#"{{"ok":true,"data":{{"message":{{"id":"v1","threadId":"t","senderId":"u","clientKey":"{pending_key}","type":"answer","deletedAt":null,"redactedAt":null,"payload":{{"option":"Day 7","resolvesMessageId":"r1"}}}},"thread":{{"id":"t","deletedAt":null}}}}}}"#
             );
             let retried = exchange(
                 &listener,
@@ -223,12 +220,10 @@ fn key_scope_isolation_and_stale_completion_protection() {
     let a_bc = Target::new(&profile, &s1, "a", "bc");
     let other_user = Target::new(&profile, &s2, "ab", "c");
     let other_ws = Target::new(&profile, &s3, "ab", "c");
-    ab_c.save_draft(&Decision::Option("One".into())).unwrap();
-    a_bc.save_draft(&Decision::Option("Two".into())).unwrap();
-    other_user.save_draft(&Decision::Approve).unwrap();
-    other_ws
-        .save_draft(&Decision::Reject("Other ws".into()))
-        .unwrap();
+    ab_c.save_draft("One").unwrap();
+    a_bc.save_draft("Two").unwrap();
+    other_user.save_draft("Other user").unwrap();
+    other_ws.save_draft("Other ws").unwrap();
     assert!(ab_c.load().unwrap().unwrap().text.contains(r#""One""#));
     assert!(a_bc.load().unwrap().unwrap().text.contains(r#""Two""#));
     assert!(
@@ -237,7 +232,7 @@ fn key_scope_isolation_and_stale_completion_protection() {
             .unwrap()
             .unwrap()
             .text
-            .contains(r#""approve""#)
+            .contains(r#""Other user""#)
     );
     assert!(
         other_ws
@@ -261,7 +256,7 @@ fn key_scope_isolation_and_stale_completion_protection() {
 
     // A late completion for an old key must never clobber a newer draft saved after discard.
     let target = Target::new(&profile, &s1, "t", "r");
-    target.save_draft(&Decision::Approve).unwrap();
+    target.save_draft("Day 7").unwrap();
     thread::scope(|scope| {
         let server = scope.spawn(|| {
             let sent = exchange(&listener, "/api/actions/send_message", None);
@@ -296,10 +291,10 @@ fn key_scope_isolation_and_stale_completion_protection() {
             reader.read_exact(&mut req).unwrap();
             target.discard().unwrap();
             target
-                .save_draft(&Decision::Reject("Newer draft".into()))
+                .save_draft("Newer draft")
                 .unwrap();
             let body = format!(
-                r#"{{"ok":true,"data":{{"message":{{"id":"v","threadId":"t","senderId":"u1","clientKey":"{key}","type":"verdict","redactedAt":null,"truncated":false,"payload":{{"decision":"approve","resolvesMessageId":"r"}}}}}}}}"#
+                r#"{{"ok":true,"data":{{"message":{{"id":"v","threadId":"t","senderId":"u1","clientKey":"{key}","type":"answer","redactedAt":null,"truncated":false,"payload":{{"option":"Day 7","resolvesMessageId":"r"}}}}}}}}"#
             );
             write!(
                 stream,

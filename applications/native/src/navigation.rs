@@ -128,16 +128,9 @@ pub enum Destination {
     Knowledge,
 }
 
-/// What a history entry's screen needs to look the same on return.
-#[derive(Default)]
-pub(crate) struct Kept {
-    /// The newer versions a review was reached through.
-    rounds: Vec<(String, String)>,
-}
-
 #[derive(Default)]
 pub(crate) struct Places {
-    pub(crate) history: History<Kept>,
+    pub(crate) history: History,
     owner: Option<(String, String)>,
     /// A new conversation being made. It finishes even after its page is left.
     pub(crate) starting: Option<Pending<crate::conversation::new::Started>>,
@@ -188,6 +181,7 @@ pub struct Navigation {
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
     pub(crate) knowledge: crate::knowledge::Panel,
+    pub(crate) review: Option<Box<crate::review::Open>>,
 }
 
 impl Navigation {
@@ -265,25 +259,6 @@ impl State {
         true
     }
 
-    /// What this history entry needs to look the same on return.
-    pub(crate) fn keep_place(&mut self) {
-        if !self.adopt_history() {
-            return;
-        }
-        if self.navigation.is_home()
-            && let Some(rounds) = self.rounds()
-            && matches!(
-                self.navigation.places.history.current().page,
-                Page::Conversation {
-                    review: Some(_),
-                    ..
-                }
-            )
-        {
-            self.navigation.places.history.kept().rounds = rounds;
-        }
-    }
-
     /// Readies the history for a move away from what is on screen.
     fn leaving(&mut self, target: Option<&Route>) -> bool {
         // A screen read for another person is dropped, not left.
@@ -303,15 +278,10 @@ impl State {
                 (page, open) => page == open && t.app != current.app,
             })
         {
-            self.keep_place();
             return true;
         }
         // A conversation being made keeps you here.
-        if self.conversation.creating {
-            return false;
-        }
-        self.keep_place();
-        true
+        !self.conversation.creating
     }
 
     /// A new history entry without changing the screen: its own code does that.
@@ -551,6 +521,18 @@ impl State {
         if !matches!(page, Page::Conversation { review: None, .. }) {
             self.reader.thumbs.clear();
         }
+        if !matches!(
+            page,
+            Page::Conversation {
+                review: Some(_),
+                ..
+            }
+        ) {
+            self.navigation.review = None;
+            if self.composer.is_any_review() {
+                self.suspend_composer();
+            }
+        }
         match page {
             Page::Conversations | Page::Work | Page::Start => {
                 if self.reader.thread.is_some() {
@@ -575,8 +557,10 @@ impl State {
                 review: Some(review),
                 ..
             } => {
-                let rounds = self.navigation.places.history.kept().rounds.clone();
-                self.show_card((id, review), rounds, tx);
+                if self.reader.thread.is_some() {
+                    self.clear_reader();
+                }
+                self.show_review(id, review, tx);
             }
             Page::Person { id, .. } if screen == Destination::Home && (id == "me" || id == me) => {
                 self.show_you(tx)
@@ -670,11 +654,10 @@ impl State {
     }
 }
 
-/// Your own page, and the requests opened from it or a conversation: the You panel.
+/// Your own page and what is opened on it: the You panel.
 fn you_page(page: &Page, me: &str) -> bool {
     match page {
         Page::Person { id, open } => (id == "me" || id == me) && open.as_deref() != Some("start"),
-        Page::Conversation { review, .. } => review.is_some(),
         _ => false,
     }
 }

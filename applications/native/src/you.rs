@@ -1,19 +1,14 @@
-#[cfg(target_os = "macos")]
-mod pins;
-use crate::design::controls::{Css, accent, button};
+use crate::design::controls::{Css, button};
 use crate::route::Route;
 use crate::{
     State,
     app::{Command, Session, Status},
-    asks::{
-        self, Content, Cursor, Detail, Failure, Page, Resolution, ReviewMaterial, TaskContext,
-        TaskRound,
-    },
-    decision::{Decision, Outcome, Target},
+    asks::{self, Content, Cursor, Detail, Failure, Kind, Page, Resolution},
+    decision::{Outcome, Target},
     draft::Record,
     local::json,
 };
-use rune::{El, ScrollSpec, TextEdit, Tx, col};
+use rune::{El, ScrollSpec, Tx, col};
 use rune_http::Client;
 use rune_json::Value;
 use std::{
@@ -31,8 +26,6 @@ type Address = (String, String);
 type Result<T> = std::result::Result<T, Problem>;
 
 const READ_ERROR: &str = "Could not load request. Reload to try again.";
-#[cfg(target_os = "macos")]
-const PREVIEW_ERROR: &str = "Couldn’t open preview.";
 
 #[derive(Debug, PartialEq)]
 pub enum Problem {
@@ -51,11 +44,8 @@ impl From<io::Error> for Problem {
 pub enum Action {
     Open,
     Refresh,
-    Save(Decision),
-    #[cfg(target_os = "macos")]
-    Comment(Arc<Detail>, crate::send::Pin, bool, bool),
-    Send(Arc<Detail>, Decision, bool),
-    Retry(Arc<Detail>, bool),
+    Send(Arc<Detail>, String),
+    Retry(Arc<Detail>),
     Discard,
 }
 
@@ -72,56 +62,18 @@ pub enum Output {
         resolution: Option<Resolution>,
         outcome: Option<Outcome>,
     },
-    #[cfg(target_os = "macos")]
-    Comment {
-        receipt: Option<crate::send::Receipt>,
-        card: Option<Detail>,
-        resolution: Option<Resolution>,
-    },
-    Saved,
     Denied(Address),
     Authentication,
 }
 
 pub type Reply = Sender<Result<Output>>;
 
-fn valid_text(value: &str) -> bool {
-    !value.trim().is_empty() && value.encode_utf16().count() <= 2048
-}
-
-#[cfg(test)]
-fn eligible(card: &Detail, user: &str, choice: &Decision) -> bool {
-    eligible_for(card, user, choice, false)
-}
-
-fn eligible_for(card: &Detail, user: &str, choice: &Decision, historical: bool) -> bool {
-    if user.is_empty() || card.sender_id == user || card.resolved_at.is_some() {
-        return false;
-    }
-    match (&card.content, choice) {
-        (Content::Questionnaire { options, .. }, Decision::Option(value)) => {
-            options.contains(value)
-        }
-        (Content::Questionnaire { .. }, Decision::Text(value)) => valid_text(value),
-        (Content::Review(review), Decision::Approve) => {
-            !historical
-                && review
-                    .reviewer
-                    .as_deref()
-                    .is_none_or(|reviewer| reviewer == user)
-                && card.has_current_review_material()
-        }
-        (Content::Review(review), Decision::Reject(note)) => {
-            !historical
-                && review
-                    .reviewer
-                    .as_deref()
-                    .is_none_or(|reviewer| reviewer == user)
-                && card.has_current_review_material()
-                && valid_text(note)
-        }
-        _ => false,
-    }
+fn eligible(card: &Detail, user: &str, option: &str) -> bool {
+    !user.is_empty()
+        && card.sender_id != user
+        && card.resolved_at.is_none()
+        && matches!(&card.content, Content::Questionnaire { options, .. }
+            if options.iter().any(|o| o == option))
 }
 
 fn ensure_decisions_dir(profile: &Path) -> io::Result<()> {
@@ -217,20 +169,6 @@ impl Request {
         };
         let (thread, message) = &address;
         let target = Target::new(profile, session, thread, message);
-        if let Action::Save(choice) = &action {
-            let empty = matches!(choice, Decision::Text(t) | Decision::Reject(t) if t.is_empty());
-            if empty {
-                if let Some(existing) = target.load()? {
-                    if existing.key.is_some() {
-                        return Err(Problem::Storage);
-                    }
-                    target.discard()?;
-                }
-            } else {
-                target.save_draft(choice)?;
-            }
-            return Ok(Output::Saved);
-        }
         let read = || asks::read_message(&session.link, thread, message).map_err(read_problem);
         let deny = || -> Result<Output> {
             if !verified() {
@@ -249,41 +187,6 @@ impl Request {
             return Ok(Output::Authentication);
         }
         let outcome = match action {
-            #[cfg(target_os = "macos")]
-            Action::Comment(shown, pin, retry, historical) => {
-                let current = card.as_ref().unwrap();
-                if historical
-                    || current != shown.as_ref()
-                    || pin.review != *message
-                    || !pins::allowed_point(current, &pin.part, Some(&pin.point))
-                    || !valid_text(&pin.text)
-                {
-                    let resolution = current.resolution.clone();
-                    if retry && pin.review == *message {
-                        let checked = pin.lookup(client, session, thread);
-                        if matches!(
-                            checked,
-                            crate::send::Receipt::Sent | crate::send::Receipt::Denied
-                        ) {
-                            return Ok(Output::Comment {
-                                receipt: Some(checked),
-                                card,
-                                resolution,
-                            });
-                        }
-                    }
-                    return Ok(Output::Comment {
-                        receipt: None,
-                        card,
-                        resolution,
-                    });
-                }
-                return Ok(Output::Comment {
-                    receipt: Some(pin.post(client, session, thread)),
-                    card: None,
-                    resolution: None,
-                });
-            }
             Action::Refresh => None,
             Action::Open => {
                 if target.load()?.is_some_and(|record| record.key.is_some()) {
@@ -292,12 +195,9 @@ impl Request {
                     None
                 }
             }
-            Action::Save(_) => unreachable!(),
-            Action::Send(shown, choice, historical) => {
+            Action::Send(shown, choice) => {
                 let current = card.as_ref().unwrap();
-                if current != shown.as_ref()
-                    || !eligible_for(current, &session.user, &choice, historical)
-                {
+                if current != shown.as_ref() || !eligible(current, &session.user, &choice) {
                     Some(Outcome::Stale)
                 } else {
                     target.save_draft(&choice)?;
@@ -305,16 +205,14 @@ impl Request {
                     Some(target.send(client)?)
                 }
             }
-            Action::Retry(shown, historical) => {
+            Action::Retry(shown) => {
                 let pending = target
                     .load()?
                     .filter(|record| record.key.is_some())
                     .ok_or(Problem::Storage)?;
-                let choice = record_decision(&pending).ok_or(Problem::Storage)?;
+                let choice = saved_choice(&pending).ok_or(Problem::Storage)?;
                 let current = card.as_ref().unwrap();
-                if current != shown.as_ref()
-                    || !eligible_for(current, &session.user, &choice, historical)
-                {
+                if current != shown.as_ref() || !eligible(current, &session.user, &choice) {
                     let checked = target.reconcile(client)?;
                     if matches!(
                         checked,
@@ -376,14 +274,9 @@ fn read_problem(failure: Failure) -> Problem {
     }
 }
 
-fn editor_allowed(card: &Detail, user: &str, historical: bool) -> bool {
-    eligible_for(card, user, &Decision::Text("draft".into()), historical)
-        || eligible_for(card, user, &Decision::Approve, historical)
-}
-
 struct Pending {
     label: String,
-    decision: Option<Decision>,
+    choice: Option<String>,
 }
 
 fn same_identity(status: &Status, workspace: &str, user: &str) -> bool {
@@ -397,7 +290,6 @@ pub struct Panel {
     pub open: bool,
     generation: u64,
     address: Option<Address>,
-    newer_rounds: Vec<Address>,
     before: Option<Cursor>,
     last_item: Option<String>,
     list_order: Vec<String>,
@@ -405,18 +297,10 @@ pub struct Panel {
     recovery: Vec<Address>,
     card: Option<Arc<Detail>>,
     card_owner: Option<(String, String)>,
-    #[cfg(target_os = "macos")]
-    preview: Option<hyperidle_viewer::Window>,
-    #[cfg(target_os = "macos")]
-    annotations: pins::Annotations,
-    #[cfg(target_os = "macos")]
-    follow_element: Option<pins::FollowTarget>,
     resolution: Option<Resolution>,
-    edit: TextEdit,
     pending: Option<Pending>,
     sending: bool,
     reply: Option<(u64, Receiver<Result<Output>>)>,
-    save: Option<(u64, Receiver<Result<Output>>)>,
     refresh: Option<(u64, Receiver<Result<Output>>)>,
     /// What is shown has been asked for, and nothing has changed since.
     current: bool,
@@ -438,42 +322,17 @@ impl Panel {
 
     fn replace_card(&mut self, card: Option<Detail>, owner: Option<(String, String)>) {
         if self.card.as_deref() != card.as_ref() || self.card_owner != owner {
-            #[cfg(target_os = "macos")]
-            {
-                self.preview = None;
-                self.annotations = Default::default();
-            }
             self.card = card.map(Arc::new);
             self.card_owner = self.card.as_ref().and(owner);
         }
     }
+
     pub(crate) fn card_thread(&self) -> Option<&str> {
         self.address.as_ref().map(|(thread, _)| thread.as_str())
     }
 
-    pub(crate) fn card_task(&self) -> Option<&str> {
-        match self.card.as_deref().map(|card| &card.content) {
-            Some(Content::Review(review)) => review.task_id.as_deref(),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_card(&mut self, address: Address, card: Detail) {
-        self.address = Some(address);
-        self.card = Some(Arc::new(card));
-    }
-
     pub fn refresh_now(&mut self) {
         self.current = false;
-    }
-
-    fn can_open_conversation(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self.annotations.composing() {
-            return false;
-        }
-        self.reply.is_none() && !self.blocked
     }
 }
 
@@ -486,18 +345,10 @@ impl State {
                 .filter(|s| !s.user.is_empty())
                 .map(|s| (s.link.workspace.clone(), s.user.clone()))
         });
-        #[cfg(target_os = "macos")]
-        let changed = self.you.card.as_deref() != card.as_ref() || self.you.card_owner != owner;
         self.you.replace_card(card, owner);
-        #[cfg(target_os = "macos")]
-        if changed {
-            self.restore_comment();
-        }
     }
 
     pub fn suspend_you(&mut self) {
-        #[cfg(target_os = "macos")]
-        let _ = self.save_comment();
         self.you = Panel {
             open: self.you.open,
             generation: self.you.generation.wrapping_add(1),
@@ -516,7 +367,6 @@ impl State {
     }
 
     fn return_to_list(&mut self, tx: &mut Tx) {
-        self.flush_you_draft();
         tx.clear_text_selection();
         let generation = self.you.generation.wrapping_add(1);
         let last_item = self.you.last_item.clone();
@@ -532,7 +382,6 @@ impl State {
     }
 
     pub(crate) fn close_you(&mut self, tx: &mut Tx) {
-        self.flush_you_draft();
         tx.clear_text_selection();
         let generation = self.you.generation.wrapping_add(1);
         self.you = Panel {
@@ -547,17 +396,8 @@ impl State {
         self.you.refresh = None;
         self.you.sending = matches!(
             request,
-            Request::Card(_, Action::Send(_, _, _) | Action::Retry(_, _))
-        ) || {
-            #[cfg(target_os = "macos")]
-            {
-                matches!(request, Request::Card(_, Action::Comment(..)))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                false
-            }
-        };
+            Request::Card(_, Action::Send(..) | Action::Retry(_))
+        );
         self.you.reply = self.dispatch_you(request);
         self.you.current = true;
         if self.you.reply.is_none() {
@@ -579,30 +419,6 @@ impl State {
         Some((self.you.generation, receive))
     }
 
-    fn flush_you_draft(&mut self) {
-        #[cfg(target_os = "macos")]
-        let _ = self.save_comment();
-        if self.you.card.is_some()
-            && self.you.pending.is_none()
-            && self.you.edit.preedit().is_none()
-            && !self.you.edit.text.is_empty()
-            && let Some(address) = self.you.address.clone()
-        {
-            let _ = self.dispatch_you(Request::Card(address, Action::Save(self.input_decision())));
-        }
-    }
-
-    fn is_historical(&self) -> bool {
-        !self.you.newer_rounds.is_empty()
-    }
-
-    pub(crate) fn open_card(&mut self, address: Address, tx: &mut Tx) {
-        if address.0.trim().is_empty() || address.1.trim().is_empty() {
-            return;
-        }
-        self.go(Route::review(address.0, address.1), tx);
-    }
-
     /// The request list on your own page.
     pub(crate) fn show_you(&mut self, tx: &mut Tx) {
         if !self.you.open {
@@ -613,94 +429,31 @@ impl State {
         }
     }
 
-    /// One request, with the newer versions it was reached through.
-    pub(crate) fn show_card(&mut self, address: Address, rounds: Vec<Address>, tx: &mut Tx) {
-        if !self.you.open {
-            let generation = self.you.generation.wrapping_add(1);
-            self.you = Panel {
-                open: true,
-                generation,
-                ..Panel::default()
-            };
-            tx.focus("you-back", false);
-        }
-        // Already being read, as after a wake: asking again would drop that request.
-        if self.you.address.as_ref() != Some(&address) || self.you.reply.is_none() {
-            self.you.newer_rounds = rounds;
-            self.open_card_preserving_history(address, tx);
-        }
-    }
-
-    pub(crate) fn rounds(&self) -> Option<Vec<Address>> {
-        self.you.open.then(|| self.you.newer_rounds.clone())
-    }
-
-    fn open_previous_card(&mut self, address: Address, tx: &mut Tx) {
-        let Some(current) = self.you.address.clone() else {
-            return;
-        };
-        if current == address || !self.record(Route::review(&address.0, &address.1)) {
-            return;
-        }
-        if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
-            self.you.newer_rounds.truncate(pos);
-        } else {
-            self.you.newer_rounds.push(current);
-        }
-        self.open_card_preserving_history(address, tx);
-    }
-
-    fn open_next_card(&mut self, tx: &mut Tx) {
-        if let Some(address) = self.you.newer_rounds.last().cloned()
-            && self.record(Route::review(&address.0, &address.1))
+    /// A question, opened from the list. Back leads to the list again.
+    fn open_question(&mut self, address: Address, tx: &mut Tx) {
+        if address.0.trim().is_empty()
+            || address.1.trim().is_empty()
+            || !self.record(Route::person("me"))
         {
-            self.you.newer_rounds.pop();
-            self.open_card_preserving_history(address, tx);
-        }
-    }
-
-    fn open_current_card(&mut self, address: Address, tx: &mut Tx) {
-        if !self.record(Route::review(&address.0, &address.1)) {
             return;
         }
-        if let Some(pos) = self.you.newer_rounds.iter().position(|a| a == &address) {
-            self.you.newer_rounds.truncate(pos);
-        } else {
-            self.you.newer_rounds.clear();
-        }
-        self.open_card_preserving_history(address, tx);
-    }
-
-    fn open_card_preserving_history(&mut self, address: Address, tx: &mut Tx) {
-        self.flush_you_draft();
-        if self.you.address.is_none() {
-            self.you.last_item = Some(address.1.clone());
-            self.you.list_order = self
-                .you
-                .page
-                .as_ref()
-                .map(|page| {
-                    page.items
-                        .iter()
-                        .map(|item| item.cursor.message_id.clone())
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            self.you.follow_element = None;
-        }
+        self.you.last_item = Some(address.1.clone());
+        self.you.list_order = self
+            .you
+            .page
+            .iter()
+            .flat_map(|page| &page.items)
+            .map(|item| item.cursor.message_id.clone())
+            .collect();
         self.you.address = Some(address.clone());
         self.set_you_card(None);
         self.you.resolution = None;
         self.you.pending = None;
-        self.you.edit = TextEdit::default();
-        self.you.save = None;
         self.you.notice = None;
         self.you.blocked = false;
         self.you.current = false;
         tx.clear_text_selection();
+        tx.focus("you-back", false);
         self.request_you(Request::Card(address, Action::Open));
     }
 
@@ -718,119 +471,33 @@ impl State {
         }
     }
 
-    fn send_you(&mut self, choice: Decision) {
-        let historical = self.is_historical();
+    fn send_you(&mut self, choice: String) {
         if !self.you.blocked
             && self.you.pending.is_none()
-            && self.you.edit.preedit().is_none()
             && self.you.card_matches_session(&self.status)
             && let (Some(card), Ok(session)) = (&self.you.card, &self.status)
-            && eligible_for(card, &session.user, &choice, historical)
+            && eligible(card, &session.user, &choice)
         {
-            self.act_you(Action::Send(Arc::clone(card), choice, historical));
+            self.act_you(Action::Send(Arc::clone(card), choice));
         }
     }
 
     fn retry_you(&mut self) {
-        let historical = self.is_historical();
         if !self.you.blocked
             && self.you.card_matches_session(&self.status)
             && let (Some(card), Some(pending), Ok(session)) =
                 (&self.you.card, &self.you.pending, &self.status)
-            && let Some(choice) = &pending.decision
-            && eligible_for(card, &session.user, choice, historical)
+            && let Some(choice) = &pending.choice
+            && eligible(card, &session.user, choice)
         {
-            self.act_you(Action::Retry(Arc::clone(card), historical));
-        }
-    }
-
-    fn input_decision(&self) -> Decision {
-        let input = self.you.edit.text.clone();
-        if self
-            .you
-            .card
-            .as_ref()
-            .is_some_and(|card| matches!(card.content, Content::Review(_)))
-        {
-            Decision::Reject(input)
-        } else {
-            Decision::Text(input)
-        }
-    }
-
-    fn save_you(&mut self) {
-        if self.you.reply.is_none()
-            && self.you.pending.is_none()
-            && self.you.edit.preedit().is_none()
-            && let Some(address) = self.you.address.clone()
-        {
-            self.you.save =
-                self.dispatch_you(Request::Card(address, Action::Save(self.input_decision())));
+            self.act_you(Action::Retry(Arc::clone(card)));
         }
     }
 
     pub fn poll_you(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
-        #[cfg(target_os = "macos")]
-        if self.you.preview.is_some() {
-            if !self.you.open
-                || !self.navigation.is_home()
-                || self.you.card.is_none()
-                || !self.status.as_ref().is_ok_and(|s| !s.user.is_empty())
-                || self
-                    .you
-                    .card_owner
-                    .as_ref()
-                    .is_some_and(|(ws, user)| !same_identity(&self.status, ws, user))
-            {
-                self.you.preview = None;
-                self.you.annotations = Default::default();
-                changed = true;
-            } else {
-                changed |= self.collect_point();
-            }
-        }
         if !self.you.open {
             return changed;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            const FAILED: &str = "Couldn’t save comment";
-            let shown = self
-                .you
-                .notice
-                .as_deref()
-                .is_some_and(|n| n.starts_with(FAILED));
-            let failed = self.save_comment().is_err();
-            if failed != shown {
-                self.you.notice = if failed {
-                    Some(format!("{FAILED}."))
-                } else {
-                    (self.you.annotations.has_pending() && self.you.reply.is_none())
-                        .then(|| pins::UNCERTAIN_NOTICE.into())
-                };
-                changed = true;
-            }
-        }
-        if let Some((generation, result)) = received(&mut self.you.save) {
-            changed = true;
-            if matches!(result, Ok(Output::Authentication)) {
-                self.accept_you(result, false, tx);
-                return true;
-            }
-            if generation == self.you.generation {
-                match result {
-                    Ok(Output::Saved) => {
-                        if self.you.notice.as_deref()
-                            == Some("Could not update saved reply. Reload before sending.")
-                        {
-                            self.you.notice = None;
-                            self.you.blocked = false;
-                        }
-                    }
-                    other => self.accept_you(other, false, tx),
-                }
-            }
         }
         if let Some((generation, result)) = received(&mut self.you.refresh) {
             changed = true;
@@ -875,69 +542,6 @@ impl State {
             self.you.current = true;
         }
         changed
-    }
-
-    #[cfg(target_os = "macos")]
-    fn preview_html(
-        &self,
-        source: &std::sync::Weak<Detail>,
-        workspace: &str,
-        user: &str,
-        id: &str,
-    ) -> Option<&str> {
-        let card = source.upgrade()?;
-        if !self.you.open
-            || !self.navigation.is_home()
-            || !same_identity(&self.status, workspace, user)
-            || self
-                .you
-                .card_owner
-                .as_ref()
-                .is_some_and(|(ws, u)| !same_identity(&self.status, ws, u))
-        {
-            return None;
-        }
-        let current = self
-            .you
-            .card
-            .as_ref()
-            .filter(|current| Arc::ptr_eq(current, &card))?;
-        let Content::Review(review) = &current.content else {
-            return None;
-        };
-        let ReviewMaterial::Parts(parts) = &review.material else {
-            return None;
-        };
-        parts
-            .iter()
-            .find(|p| p.id == id)
-            .and_then(|p| p.page.as_deref())
-    }
-
-    #[cfg(target_os = "macos")]
-    fn open_preview(
-        &mut self,
-        source: &std::sync::Weak<Detail>,
-        workspace: &str,
-        user: &str,
-        id: &str,
-    ) {
-        let Some(html) = self
-            .preview_html(source, workspace, user, id)
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        self.you.annotations.picking = None;
-        self.you.preview = None;
-        self.you.preview = hyperidle_viewer::Window::open(&html);
-        if self.you.preview.is_some() {
-            if self.you.notice.as_deref() == Some(PREVIEW_ERROR) {
-                self.you.notice = None;
-            }
-        } else {
-            self.you.notice = Some(PREVIEW_ERROR.into());
-        }
     }
 
     pub fn resume_you(&mut self) {
@@ -992,12 +596,6 @@ impl State {
 
     fn accept_you(&mut self, result: Result<Output>, background: bool, tx: &mut Tx) {
         match result {
-            #[cfg(target_os = "macos")]
-            Ok(Output::Comment {
-                receipt,
-                card,
-                resolution,
-            }) => self.received_pin(receipt, card, resolution),
             Ok(Output::List(page, recovery)) => {
                 self.restore_list_focus(&page, tx);
                 self.you.page = Some(page);
@@ -1015,20 +613,6 @@ impl State {
                 resolution,
                 outcome,
             }) => {
-                let saved = record.as_ref().and_then(saved_choice);
-                let was_empty = self.you.card.is_none();
-                if !background || was_empty {
-                    if let Some((false, value)) = saved.as_ref() {
-                        if self.you.edit.text != *value {
-                            self.you.edit = TextEdit::new(value);
-                        }
-                    } else if record.is_none()
-                        && (self.you.pending.is_some()
-                            || matches!(outcome, Some(Outcome::Sent { .. })))
-                    {
-                        self.you.edit = TextEdit::default();
-                    }
-                }
                 self.you.pending = record
                     .as_ref()
                     .filter(|r| r.key.is_some())
@@ -1053,33 +637,9 @@ impl State {
                     self.you.notice = None;
                 }
                 self.you.resolution = resolution;
-                if matches!(
-                    card.as_ref().map(|c| &c.content),
-                    Some(Content::Questionnaire { .. })
-                ) {
-                    self.you.newer_rounds.clear();
-                }
-                // Restoring a comment sets its own notice, which must not keep a readable card blocked.
+                // Without a notice of a failure, a readable card must not stay blocked.
                 let readable = self.you.notice.is_none();
-                #[cfg(target_os = "macos")]
-                let had_pending_pin = self.you.annotations.has_pending();
                 self.set_you_card(card);
-                #[cfg(target_os = "macos")]
-                {
-                    if had_pending_pin && outcome.is_none() {
-                        if self.you.annotations.has_pending() {
-                            if self.you.notice.is_none() {
-                                self.you.notice = Some(pins::UNCERTAIN_NOTICE.into());
-                            }
-                        } else {
-                            self.you.notice = Some(
-                                "This request changed. Your earlier comment may already have arrived."
-                                    .into(),
-                            );
-                        }
-                    }
-                    self.reveal_element();
-                }
                 if !background {
                     self.you.blocked = false;
                 } else if self.you.card.is_some() && readable {
@@ -1106,8 +666,6 @@ impl State {
             Ok(Output::Denied(address)) => {
                 let (thread, _) = address.clone();
                 if self.you.address.as_ref() == Some(&address) || !background {
-                    #[cfg(target_os = "macos")]
-                    self.forget_denied_comment(&address);
                     self.suspend_you();
                     self.you.notice = Some("Request unavailable".into());
                     self.you.refresh = self.dispatch_you(Request::List(None));
@@ -1129,10 +687,6 @@ impl State {
                 {
                     return;
                 }
-                #[cfg(target_os = "macos")]
-                {
-                    self.you.follow_element = None;
-                }
                 self.you.blocked = true;
                 self.you.notice = Some(
                     match problem {
@@ -1153,7 +707,6 @@ impl State {
                     tx.clear_text_selection();
                 }
             }
-            Ok(Output::Saved) => {}
         }
     }
 }
@@ -1170,80 +723,18 @@ fn received(reply: &mut Option<(u64, Receiver<Result<Output>>)>) -> Option<(u64,
     Some((generation, result))
 }
 
-fn saved_choice(record: &Record) -> Option<(bool, String)> {
+/// The option a saved reply holds.
+fn saved_choice(record: &Record) -> Option<String> {
     let body = json(&record.text)?;
-    let answer = body.get("answer");
-    if let Some(option) = answer
-        .and_then(|value| value.get("option"))
-        .and_then(Value::as_str)
-    {
-        return Some((true, option.to_owned()));
-    }
-    answer
-        .and_then(|value| value.get("text"))
-        .or_else(|| body.get("verdict")?.get("note"))
-        .and_then(Value::as_str)
-        .map(|value| (false, value.to_owned()))
-}
-
-fn record_decision(record: &Record) -> Option<Decision> {
-    let body = json(&record.text)?;
-    let fields = body.as_object()?;
-    let (kind, payload) = fields.get(1)?;
-    let payload_fields = payload.as_object()?;
-    match (kind.as_str(), payload_fields.len()) {
-        ("answer", 2) => {
-            if let Some(option) = payload
-                .get("option")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                Some(Decision::Option(option.to_owned()))
-            } else {
-                payload
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .filter(|s| valid_text(s))
-                    .map(|s| Decision::Text(s.to_owned()))
-            }
-        }
-        ("verdict", 2) if payload.get("decision").and_then(Value::as_str) == Some("approve") => {
-            Some(Decision::Approve)
-        }
-        ("verdict", 3) if payload.get("decision").and_then(Value::as_str) == Some("reject") => {
-            payload
-                .get("note")
-                .and_then(Value::as_str)
-                .filter(|s| valid_text(s))
-                .map(|s| Decision::Reject(s.to_owned()))
-        }
-        _ => None,
-    }
+    let option = body.get("answer")?.get("option")?.as_str()?;
+    Some(option.to_owned())
 }
 
 fn pending_from_record(record: &Record) -> Pending {
+    let choice = saved_choice(record);
     Pending {
-        label: pending_label(record),
-        decision: record_decision(record),
-    }
-}
-
-fn pending_label(record: &Record) -> String {
-    if let Some((_, value)) = saved_choice(record) {
-        return value;
-    }
-    if json(&record.text)
-        .and_then(|body| {
-            body.get("verdict")?
-                .get("decision")?
-                .as_str()
-                .map(|s| s == "approve")
-        })
-        .unwrap_or(false)
-    {
-        "Approve".into()
-    } else {
-        "Pending reply".into()
+        label: choice.clone().unwrap_or_else(|| "Pending reply".into()),
+        choice,
     }
 }
 
@@ -1253,9 +744,10 @@ fn text(value: impl Into<String>) -> El {
         .wrap()
 }
 
-pub(crate) fn route_button(key: impl Into<String>, label: &str, thread: &str, message: &str) -> El {
+fn question_button(key: impl Into<String>, label: &str, thread: &str, message: &str) -> El {
     let address = (thread.to_owned(), message.to_owned());
-    button(key, label).on_press(move |s: &mut State, tx: &mut Tx| s.open_card(address.clone(), tx))
+    button(key, label)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.open_question(address.clone(), tx))
 }
 
 pub fn view(state: &State, mut base: El) -> El {
@@ -1307,7 +799,6 @@ pub fn view(state: &State, mut base: El) -> El {
         }));
     }
     if let (Some(card), Ok(session)) = (&panel.card, &state.status) {
-        let historical = !panel.newer_rounds.is_empty();
         let matches_session = panel.card_matches_session(&state.status);
         content = content.child(text(card.author_name.clone()).wrap());
         match &card.content {
@@ -1331,182 +822,8 @@ pub fn view(state: &State, mut base: El) -> El {
                             button(format!("option-{index}"), option)
                                 .focusable(enabled)
                                 .off(!enabled)
-                                .on_press(move |s: &mut State| {
-                                    s.send_you(Decision::Option(choice.clone()))
-                                }),
+                                .on_press(move |s: &mut State| s.send_you(choice.clone())),
                         );
-                    }
-                }
-            }
-            Content::Review(review) => {
-                content =
-                    content.child(text(review.title.clone()).font(rune::TextStyle::new(19., 600.)));
-                if matches_session && !session.user.is_empty() {
-                    let source = Arc::downgrade(card);
-                    let (ws, user) = (session.link.workspace.clone(), session.user.clone());
-                    let enabled = panel.can_open_conversation();
-                    content = content.child(
-                        button("review-conversation", "Open conversation")
-                            .off(!enabled)
-                            .focusable(enabled)
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                let Some(c) = source.upgrade() else { return };
-                                if !s.navigation.is_home()
-                                    || !s.you.open
-                                    || !s.you.can_open_conversation()
-                                    || !same_identity(&s.status, &ws, &user)
-                                    || !s.you.card_matches_session(&s.status)
-                                    || !s
-                                        .you
-                                        .card
-                                        .as_ref()
-                                        .is_some_and(|current| Arc::ptr_eq(current, &c))
-                                {
-                                    return;
-                                }
-                                #[cfg(target_os = "macos")]
-                                if s.save_comment().is_err() {
-                                    s.you.notice = Some("Couldn’t save comment.".into());
-                                    return;
-                                }
-                                s.go(crate::route::Route::conversation(c.thread_id.clone()), tx);
-                            }),
-                    );
-                }
-                if let Some(stage) = &review.stage {
-                    content = content.child(text(stage.clone()).wrap());
-                }
-                let routing = match review.reviewer.as_deref() {
-                    Some(reviewer) if reviewer == session.user => "Addressed to you".into(),
-                    Some(reviewer) => format!("Addressed to {reviewer}"),
-                    None => "Open to any reviewer".into(),
-                };
-                content = content.child(text(routing).wrap());
-                match &review.context {
-                    TaskContext::None => {}
-                    TaskContext::Loaded(lines) => {
-                        for line in lines {
-                            content = content.child(text(line.clone()));
-                        }
-                    }
-                    TaskContext::Unavailable => {
-                        content = content.child(text("Task criteria and reasons unavailable"));
-                    }
-                }
-                for line in &review.reasoning {
-                    content = content.child(text(line.clone()).wrap());
-                }
-                if !review.changed.is_empty() {
-                    content = content.child(text("What changed"));
-                    for line in &review.changed {
-                        content = content.child(text(line.clone()).wrap());
-                    }
-                }
-                if !review.flags.is_empty() {
-                    content = content.child(text("Flagged by author"));
-                    for flag in &review.flags {
-                        content = content.child(
-                            text(format!("Flagged on {}: {}", flag.label, flag.says)).wrap(),
-                        );
-                        #[cfg(target_os = "macos")]
-                        if matches_session {
-                            content = pins::flag_view(panel, session, card, flag, content);
-                        }
-                    }
-                }
-                if let ReviewMaterial::Parts(parts) = &review.material {
-                    for part in parts {
-                        content = content
-                            .child(text(part.label.clone()).wrap())
-                            .child(text(part.title.clone()).wrap());
-                        for line in [&part.to, &part.subject]
-                            .into_iter()
-                            .flatten()
-                            .filter(|s| !s.is_empty())
-                        {
-                            content = content.child(text(line.clone()).wrap());
-                        }
-                        #[cfg(target_os = "macos")]
-                        if part.page.is_some() && !session.user.is_empty() && matches_session {
-                            let source = Arc::downgrade(card);
-                            let workspace = session.link.workspace.clone();
-                            let user = session.user.clone();
-                            let id = part.id.clone();
-                            content = content.child(
-                                button(format!("review-preview-{id}"), "Open preview").on_press(
-                                    move |s: &mut State, _: &mut Tx| {
-                                        s.open_preview(&source, &workspace, &user, &id);
-                                    },
-                                ),
-                            );
-                        }
-                        #[cfg(target_os = "macos")]
-                        {
-                            content = pins::view(panel, session, card, part, content);
-                        }
-                        if part.body.is_empty() {
-                            continue;
-                        }
-                        content = content.child(
-                            text(part.body.clone())
-                                .select_text()
-                                .font(rune::TextStyle::new(16., 400.)),
-                        );
-                    }
-                } else {
-                    content = content.child(text(
-                        "This review has material that can’t be shown. Ask the author for an embedded copy.",
-                    ));
-                }
-                if let Some(previous) = &review.previous_review_id {
-                    let address = (card.thread_id.clone(), previous.clone());
-                    content =
-                        content.child(button("previous-review", "Previous version").on_press(
-                            move |s: &mut State, tx: &mut Tx| {
-                                s.open_previous_card(address.clone(), tx)
-                            },
-                        ));
-                }
-                let current_round = match &review.task_round {
-                    TaskRound::Linked {
-                        review_message_id: Some(current),
-                    } if current != &card.message_id => Some(current.as_str()),
-                    _ => None,
-                };
-                if historical || current_round.is_some() {
-                    content = content.child(
-                        text("Earlier version — verdicts apply only to the current round.").wrap(),
-                    );
-                }
-                if let Some(next) = panel.newer_rounds.last()
-                    && (next.0 != card.thread_id || current_round != Some(next.1.as_str()))
-                {
-                    content = content.child(
-                        button("next-review", "Next version")
-                            .on_press(|s: &mut State, tx: &mut Tx| s.open_next_card(tx)),
-                    );
-                }
-                if let Some(current) = current_round {
-                    let address = (card.thread_id.clone(), current.to_owned());
-                    content =
-                        content.child(button("current-review", "Open current version").on_press(
-                            move |s: &mut State, tx: &mut Tx| {
-                                s.open_current_card(address.clone(), tx)
-                            },
-                        ));
-                } else if !historical {
-                    match &review.task_round {
-                        TaskRound::Linked {
-                            review_message_id: None,
-                        } if card.resolved_at.is_none() => {
-                            content = content.child(
-                                text("This review is no longer the current task round.").wrap(),
-                            );
-                        }
-                        TaskRound::Unavailable => {
-                            content = content.child(text("Current review round unavailable"));
-                        }
-                        _ => {}
                     }
                 }
             }
@@ -1525,9 +842,9 @@ pub fn view(state: &State, mut base: El) -> El {
             let enabled = !busy && !panel.blocked;
             let retry_allowed = matches_session
                 && pending
-                    .decision
+                    .choice
                     .as_ref()
-                    .is_some_and(|choice| eligible_for(card, &session.user, choice, historical));
+                    .is_some_and(|choice| eligible(card, &session.user, choice));
             content = content
                 .child(text("Delivery unknown"))
                 .child(text(pending.label.clone()).wrap());
@@ -1559,67 +876,11 @@ pub fn view(state: &State, mut base: El) -> El {
                         .on_press(|s: &mut State| s.act_you(Action::Discard)),
                 )
                 .child(text("A discarded reply may already have arrived.").wrap());
-        } else if matches_session && editor_allowed(card, &session.user, historical) {
-            let review = matches!(card.content, Content::Review(_));
-            let label = if review { "Explain why" } else { "Your answer" };
-            let enabled = !busy && !panel.blocked && panel.edit.preedit().is_none();
-            let can_submit = enabled && valid_text(&panel.edit.text);
-            if review {
-                content = content
-                    .child(text("Your verdict is final for this version.").wrap())
-                    .child(
-                        accent("approve", "Approve this version")
-                            .focusable(enabled)
-                            .off(!enabled)
-                            .on_press(|s: &mut State| s.send_you(Decision::Approve)),
-                    );
-            }
-            content = content
-                .child(
-                    rune::auto_grow(
-                        rune::text_input(&panel.edit, rune::TextStyle::new(15., 400.))
-                            .highlight()
-                            .indent_with_tab(false)
-                            .color(rune::Color::srgb(0x282622))
-                            .key("request-input")
-                            .label(label)
-                            .placeholder(label, rune::Color::srgb(0x655e53))
-                            .return_inserts_newline(true)
-                            .w_full()
-                            .on_edit_opt(|s: &mut State| {
-                                (s.you.reply.is_none() && s.you.pending.is_none())
-                                    .then_some(&mut s.you.edit)
-                            })
-                            .on_input_change(|s: &mut State, _| s.save_you())
-                            .on_submit(|s: &mut State, _| s.send_you(s.input_decision())),
-                        2,
-                        5,
-                    )
-                    .key("request-scroll")
-                    .fill(rune::Color::srgb(0xffffff))
-                    .padding(8.),
-                )
-                .child(
-                    button(
-                        "send-decision",
-                        if review {
-                            "Reject this version"
-                        } else {
-                            "Send answer"
-                        },
-                    )
-                    .focusable(can_submit)
-                    .off(!can_submit)
-                    .on_press(|s: &mut State| s.send_you(s.input_decision())),
-                );
-            if panel.edit.text.encode_utf16().count() > 2048 {
-                content = content.child(text("Reply is too long."));
-            }
         }
     } else if panel.address.is_none() {
         content = content.child(text("Requests for you"));
         for (index, (thread, message)) in panel.recovery.iter().enumerate() {
-            content = content.child(route_button(
+            content = content.child(question_button(
                 format!("pending-{index}"),
                 "Check pending reply",
                 thread,
@@ -1639,12 +900,17 @@ pub fn view(state: &State, mut base: El) -> El {
                 content = content.child(text("No open requests"));
             }
             for item in &page.items {
-                content = content.child(route_button(
-                    format!("request-{}", item.cursor.message_id),
-                    &item.title,
-                    &item.thread_id,
-                    &item.cursor.message_id,
-                ));
+                let key = format!("request-{}", item.cursor.message_id);
+                let (thread, message) = (&item.thread_id, &item.cursor.message_id);
+                content = content.child(match item.kind {
+                    Kind::Questionnaire => question_button(key, &item.title, thread, message),
+                    Kind::Review => {
+                        let route = Route::review(thread.clone(), message.clone());
+                        button(key, &item.title).on_press(move |s: &mut State, tx: &mut Tx| {
+                            s.go(route.clone(), tx);
+                        })
+                    }
+                });
             }
             if let Some(next) = page.next.clone() {
                 content = content.child(

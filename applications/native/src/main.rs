@@ -30,6 +30,7 @@ mod pane;
 mod people;
 mod plugins;
 mod reader;
+mod review;
 mod route;
 mod routines;
 mod send;
@@ -267,6 +268,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed |= state.poll_you(tx);
             changed |= state.poll_conversation(tx);
             changed |= state.poll_reader(tx);
+            changed |= state.poll_review();
         } else {
             if state.find.active && state.conversation.open {
                 changed |= state.poll_conversation(tx);
@@ -349,22 +351,26 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             you::view(state, make_base(false))
         }
         Ok(session) if !session.user.is_empty() => {
-            // A conversation's page, sent or not, is its own from edge to edge.
-            let edge = state.reader.thread.is_some() || state.on_new_page();
-            reader::view(
-                state,
-                make_base(edge).on_key_preview(|s: &mut State, event, tx| {
-                    if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
-                        if s.find.active {
-                            tx.focus("find-query", false);
-                        } else {
-                            s.show_find(tx);
-                        }
-                        return true;
+            // A conversation's page, sent or not, is its own from edge to edge, and so is a
+            // review's.
+            let review = state.navigation.review.is_some();
+            let edge = review || state.reader.thread.is_some() || state.on_new_page();
+            let page = make_base(edge).on_key_preview(|s: &mut State, event, tx| {
+                if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
+                    if s.find.active {
+                        tx.focus("find-query", false);
+                    } else {
+                        s.show_find(tx);
                     }
-                    false
-                }),
-            )
+                    return true;
+                }
+                false
+            });
+            if review {
+                review::view(state, page)
+            } else {
+                reader::view(state, page)
+            }
         }
         Ok(_) => {
             let enabled = state.ready();

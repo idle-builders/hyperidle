@@ -14,14 +14,6 @@ use std::{
 };
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Decision {
-    Option(String),
-    Text(String),
-    Approve,
-    Reject(String),
-}
-
-#[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Sent { message_id: String },
     Unknown,
@@ -71,32 +63,22 @@ impl<'a> Target<'a> {
         self.scope.save(&directory, record)
     }
 
-    pub fn save_draft(&self, decision: &Decision) -> io::Result<()> {
+    /// Keeps the chosen answer before it is sent.
+    pub fn save_draft(&self, option: &str) -> io::Result<()> {
         if self.load()?.is_some_and(|record| record.key.is_some()) {
             return Err(io::Error::new(
                 ErrorKind::AlreadyExists,
                 "Decision is pending",
             ));
         }
-        let (kind, fields) = match decision {
-            Decision::Option(option) => ("answer", vec![("option", option.as_str())]),
-            Decision::Text(text) => ("answer", vec![("text", text.as_str())]),
-            Decision::Approve => ("verdict", vec![("decision", "approve")]),
-            Decision::Reject(note) => (
-                "verdict",
-                vec![("decision", "reject"), ("note", note.as_str())],
-            ),
-        };
-        let mut payload = vec![("resolvesMessageId".into(), self.target.into())];
-        payload.extend(
-            fields
-                .into_iter()
-                .map(|(name, value)| (name.into(), value.into())),
-        );
+        let payload = Value::Object(vec![
+            ("resolvesMessageId".into(), self.target.into()),
+            ("option".into(), option.into()),
+        ]);
         self.store(&Record {
             text: Value::Object(vec![
                 ("threadId".into(), self.thread.into()),
-                (kind.into(), Value::Object(payload)),
+                ("answer".into(), payload),
             ])
             .to_string(),
             key: None,
@@ -161,21 +143,9 @@ impl<'a> Target<'a> {
                 {
                     return false;
                 }
-                let Some(payload_fields) = payload.as_object() else {
-                    return false;
-                };
-                match (kind.as_str(), payload_fields.len()) {
-                    ("answer", 2) => {
-                        string(payload, "option").is_some_and(|s| !s.is_empty())
-                            || string(payload, "text").is_some_and(valid_text)
-                    }
-                    ("verdict", 2) => string(payload, "decision") == Some("approve"),
-                    ("verdict", 3) => {
-                        string(payload, "decision") == Some("reject")
-                            && string(payload, "note").is_some_and(valid_text)
-                    }
-                    _ => false,
-                }
+                kind == "answer"
+                    && payload.as_object().is_some_and(|fields| fields.len() == 2)
+                    && string(payload, "option").is_some_and(|s| !s.is_empty())
             })
             .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "Invalid saved decision"))
     }
@@ -309,10 +279,6 @@ impl<'a> Target<'a> {
     }
 }
 
-fn valid_text(text: &str) -> bool {
-    !text.trim().is_empty() && text.encode_utf16().count() <= 2048
-}
-
 fn string<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
@@ -366,12 +332,7 @@ fn post(client: &Client, session: &Session, path: &str, body: &str) -> Result<Va
             } else if codes.iter().any(|code| {
                 matches!(
                     *code,
-                    "verdict_race"
-                        | "idempotency_conflict"
-                        | "verdict_foreign_review"
-                        | "verdict_not_review"
-                        | "answer_not_questionnaire"
-                        | "answer_unknown_option"
+                    "idempotency_conflict" | "answer_not_questionnaire" | "answer_unknown_option"
                 )
             }) {
                 Outcome::Stale

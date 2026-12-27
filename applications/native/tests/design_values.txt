@@ -12,5 +12,4 @@ src/plugins.rs 9
 src/reader.rs 1
 src/routines.rs 6
 src/settings.rs 1
-src/you.rs 10
-src/you/pins.rs 1
+src/you.rs 3

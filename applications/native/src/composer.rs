@@ -59,6 +59,9 @@ enum Target {
         /// The box holds what a first start put there, which is not the person's draft.
         greeted: bool,
     },
+    /// Judge.tsx's overall comment: writes to `scope.thread`, keeps no draft on disk, and stays
+    /// separate from the conversation's own box and from other rounds.
+    Review { scope: Scope, review: String },
     New {
         scope: Scope,
         visit: u64,
@@ -72,8 +75,15 @@ impl Target {
     fn scope(&self) -> Option<&Scope> {
         match self {
             Self::None => None,
-            Self::Thread { scope, .. } | Self::New { scope, .. } => Some(scope),
+            Self::Thread { scope, .. } | Self::Review { scope, .. } | Self::New { scope, .. } => {
+                Some(scope)
+            }
         }
+    }
+
+    /// Whether what is typed is kept on disk.
+    fn persisted(&self) -> bool {
+        matches!(self, Self::Thread { .. })
     }
 }
 
@@ -128,6 +138,17 @@ impl Composer {
 
     pub(crate) fn starts(&self) -> bool {
         matches!(self.target, Target::New { .. })
+    }
+
+    pub(crate) fn is_any_review(&self) -> bool {
+        matches!(self.target, Target::Review { .. })
+    }
+
+    pub(crate) fn is_review(&self, thread: &str, review: &str) -> bool {
+        matches!(
+            &self.target,
+            Target::Review { scope, review: open } if scope.thread == thread && open == review
+        )
     }
 
     pub(crate) fn new_visit(&self) -> Option<u64> {
@@ -306,6 +327,8 @@ pub struct Delivery {
     scope: Scope,
     record: Record,
     lookup: bool,
+    /// Its draft is kept on disk.
+    persisted: bool,
     response: Receiver<Receipt>,
 }
 
@@ -318,6 +341,7 @@ pub(crate) enum BoxPage<'a> {
     Conversation(&'a str),
     New,
     Task(&'a str),
+    Review(&'a str),
 }
 
 // The window owns every local record change. The HTTP worker only returns receipts.
@@ -330,6 +354,8 @@ impl State {
             crate::navigation::Destination::Home => {
                 if self.you.open {
                     None
+                } else if let Some(review) = &self.navigation.review {
+                    review.has_box().then(|| BoxPage::Review(&review.thread))
                 } else if self.on_new_page() {
                     Some(BoxPage::New)
                 } else {
@@ -353,7 +379,7 @@ impl State {
     pub(crate) fn open_composer_in(&mut self, thread: &str, place: Place) {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
-        if self.composer.scope() != Some(&scope) || self.composer.starts() {
+        if !matches!(&self.composer.target, Target::Thread { scope: open, .. } if open == &scope) {
             if !self.composer.starts() {
                 self.save_edit();
             }
@@ -388,6 +414,34 @@ impl State {
             };
         }
         self.reconcile_composer();
+    }
+
+    /// Opens the overall-comment box on a review: starts empty, writes no draft to disk, and
+    /// never shares text with the conversation's own reply box or another round.
+    pub(crate) fn open_review_composer(&mut self, thread: &str, review: &str, place: Place) {
+        let Ok(session) = &self.status else { return };
+        let scope = session.scope(thread);
+        if matches!(
+            &self.composer.target,
+            Target::Review {
+                scope: open_scope,
+                review: open_review,
+            } if open_scope == &scope && open_review == review
+        ) {
+            return;
+        }
+        if !self.composer.starts() {
+            self.save_edit();
+        }
+        self.composer = Composer {
+            place,
+            opening: place.start_picking,
+            target: Target::Review {
+                scope,
+                review: review.to_owned(),
+            },
+            ..Composer::default()
+        };
     }
 
     /// Opens the box for a conversation not yet created (no disk draft).
@@ -426,7 +480,8 @@ impl State {
     fn stands(&self, thread: &str) -> bool {
         matches!(
             self.box_page(),
-            Some(BoxPage::Conversation(open) | BoxPage::Task(open)) if open == thread
+            Some(BoxPage::Conversation(open) | BoxPage::Task(open) | BoxPage::Review(open))
+                if open == thread
         )
     }
 
@@ -440,10 +495,10 @@ impl State {
     pub fn reconcile_composer(&mut self) {
         if self.box_stands()
             && !self.composer.checked
-            && let (Target::Thread { scope, .. }, Some(record)) =
-                (&self.composer.target, &self.composer.pending)
+            && let Some(scope) = self.composer.target.scope().cloned()
+            && let Some(record) = self.composer.pending.clone()
         {
-            self.start_delivery(scope.clone(), record.clone(), true);
+            self.start_delivery(scope, record, true);
         }
     }
 
@@ -506,6 +561,7 @@ impl State {
         if self.composer.starts() {
             return self.start_conversation();
         }
+        let persisted = self.composer.target.persisted();
         let composer = &mut self.composer;
         let scope = composer.scope().cloned().unwrap();
         let Ok(key) = new_key() else {
@@ -516,7 +572,7 @@ impl State {
             text: composer.edit.text.trim_matches(js_space).to_owned(),
             key: Some(key),
         };
-        if scope.save(&self.profile, &record).is_err() {
+        if persisted && scope.save(&self.profile, &record).is_err() {
             composer.notice = Some(SAVE_FAILED);
             return;
         }
@@ -547,6 +603,7 @@ impl State {
                 scope,
                 record,
                 lookup,
+                persisted: self.composer.target.persisted(),
                 response,
             });
         } else {
@@ -558,11 +615,11 @@ impl State {
     fn retry_message(&mut self) {
         if self.box_stands()
             && self.composer.checked
-            && let (Target::Thread { scope, .. }, Some(record)) =
-                (&self.composer.target, &self.composer.pending)
+            && let Some(scope) = self.composer.target.scope().cloned()
+            && let Some(record) = self.composer.pending.clone()
         {
             self.composer.confirm_discard = false;
-            self.start_delivery(scope.clone(), record.clone(), self.composer.delivered);
+            self.start_delivery(scope, record, self.composer.delivered);
         }
     }
 
@@ -571,24 +628,37 @@ impl State {
             return;
         }
         let composer = &mut self.composer;
-        let Target::Thread { scope, .. } = &composer.target else {
-            return;
-        };
         if !composer.confirm_discard {
             composer.confirm_discard = true;
             return;
         }
-        if scope.clear(&self.profile).is_ok() {
-            self.composer = Composer {
-                target: Target::Thread {
-                    scope: scope.clone(),
-                    greeted: false,
-                },
-                place: composer.place,
-                ..Composer::default()
-            };
-        } else {
-            composer.notice = Some(SAVE_FAILED);
+        let place = composer.place;
+        match &composer.target {
+            Target::Thread { scope, .. } => {
+                if scope.clear(&self.profile).is_ok() {
+                    self.composer = Composer {
+                        target: Target::Thread {
+                            scope: scope.clone(),
+                            greeted: false,
+                        },
+                        place,
+                        ..Composer::default()
+                    };
+                } else {
+                    composer.notice = Some(SAVE_FAILED);
+                }
+            }
+            Target::Review { scope, review } => {
+                self.composer = Composer {
+                    target: Target::Review {
+                        scope: scope.clone(),
+                        review: review.clone(),
+                    },
+                    place,
+                    ..Composer::default()
+                };
+            }
+            _ => {}
         }
     }
 
@@ -597,6 +667,11 @@ impl State {
         match self.box_page() {
             Some(BoxPage::Task(open)) if open == thread => self.navigation.work.say_reply(problem),
             Some(BoxPage::Conversation(open)) if open == thread => self.reader.problem = problem,
+            Some(BoxPage::Review(open)) if open == thread => {
+                if let Some(review) = &mut self.navigation.review {
+                    review.problem = problem;
+                }
+            }
             _ => {}
         }
     }
@@ -623,6 +698,7 @@ impl State {
             scope,
             record,
             lookup,
+            persisted,
             ..
         } = delivery;
         if !self
@@ -634,11 +710,14 @@ impl State {
         }
         let visible = self.composer.scope() == Some(&scope)
             && !self.composer.starts()
+            && self.composer.target.persisted() == persisted
             && self.composer.pending.as_ref() == Some(&record);
         let had_saved_copy = visible && (lookup || self.composer.checked);
         if receipt == Receipt::Denied {
-            let cleared = scope.clear(&self.profile).is_ok();
-            if self.composer.scope() == Some(&scope) {
+            let cleared = !persisted || scope.clear(&self.profile).is_ok();
+            if self.composer.scope() == Some(&scope)
+                && self.composer.target.persisted() == persisted
+            {
                 self.composer = Composer {
                     target: std::mem::take(&mut self.composer.target),
                     place: self.composer.place,
@@ -650,7 +729,7 @@ impl State {
             }
             return;
         }
-        if scope.load(&self.profile).ok().flatten().as_ref() != Some(&record) {
+        if persisted && scope.load(&self.profile).ok().flatten().as_ref() != Some(&record) {
             if visible {
                 self.composer.notice = Some(SAVE_FAILED);
                 self.composer.checked = true;
@@ -663,7 +742,7 @@ impl State {
         let delivered = visible && self.composer.delivered || receipt == Receipt::Sent;
         let mut settled = false;
         let notice = if delivered {
-            settled = scope.clear(&self.profile).is_ok();
+            settled = !persisted || scope.clear(&self.profile).is_ok();
             if visible {
                 self.say_reply(&scope.thread, None);
             }
@@ -675,9 +754,10 @@ impl State {
             } else {
                 record.text
             };
-            settled = scope
-                .save(&self.profile, &Record { text, key: None })
-                .is_ok();
+            settled = !persisted
+                || scope
+                    .save(&self.profile, &Record { text, key: None })
+                    .is_ok();
             if visible {
                 self.say_reply(&scope.thread, Some(reason));
             }

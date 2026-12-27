@@ -16,6 +16,7 @@ enum Part {
     Plugins,
     Workflows,
     Document,
+    Review,
 }
 
 impl State {
@@ -35,9 +36,6 @@ impl State {
                 match self.you.card_thread() {
                     Some(thread) => {
                         topics.push(format!("thread:{thread}"));
-                        if let Some(task) = self.you.card_task() {
-                            topics.push(format!("task:{task}"));
-                        }
                     }
                     None => {
                         topics.extend(named(&["conversations", "tasks"]));
@@ -45,6 +43,9 @@ impl State {
                     }
                 }
                 vec![(Part::You, topics)]
+            }
+            Destination::Home if let Some(review) = &self.navigation.review => {
+                vec![(Part::Review, review.topics())]
             }
             Destination::Home => {
                 let mut topics = named(&["tasks", "users"]);
@@ -91,6 +92,11 @@ impl State {
             Part::Plugins => self.navigation.plugins.reread(),
             Part::Workflows => self.navigation.routines.reread(),
             Part::Document => self.navigation.knowledge.reread(),
+            Part::Review => {
+                if let Some(review) = &mut self.navigation.review {
+                    review.reread_all();
+                }
+            }
         }
     }
 
@@ -115,6 +121,11 @@ impl State {
                     Part::Reader => self.reader.changed(topic),
                     Part::Work => self.navigation.work.changed(topic),
                     Part::Document => self.navigation.knowledge.changed(topic),
+                    Part::Review => {
+                        if let Some(review) = &mut self.navigation.review {
+                            review.changed(topic);
+                        }
+                    }
                     _ => self.reread_part(part),
                 }
             }

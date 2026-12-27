@@ -903,16 +903,14 @@ fn a_review_is_looked_at_only_for_the_session_it_was_drawn_for() {
         rt.state.status = Ok(session("other", "me"));
         rt.pointer_up(x, y);
         rt.frame(1.);
+        let at = rt.state.navigation.places.history.current().to_string();
+        assert!(!at.contains("review="), "{at}");
         assert!(jobs.try_recv().is_err());
         rt.update(|s, _| s.status = Ok(session("ws", "me")));
         rt.frame(1.);
         tap(&mut rt, "open-request-m1");
-        let Command::You(_, crate::you::Request::Card(address, crate::you::Action::Open), _) =
-            jobs.try_recv().unwrap()
-        else {
-            panic!("expected the card");
-        };
-        assert_eq!(address, ("t".into(), "m1".into()));
+        let history = &rt.state.navigation.places.history;
+        assert_eq!(history.current().to_string(), "/conversations/t?review=m1");
     }
 }
 
@@ -993,89 +991,6 @@ fn selected_words_stay_selected_while_the_conversation_is_read_again() {
     rt.update(|s, _| s.arrive(&data));
     rt.frame(0.1);
     assert_eq!(rt.selected_text(), Some(before));
-}
-
-#[test]
-fn element_link_requires_visible_review_comment() {
-    let row = r##"{"type":"plain","payload":{"anchor":{"review":"r","part":"p","label":"Save","spot":{"kind":"element","selector":"#save"}}}}"##;
-    assert_eq!(
-        element_link(&json(row).unwrap()),
-        Some(("r", "p", "Save", "#save"))
-    );
-    let md = row.replace(r#""anchor""#, r#""format":"markdown","anchor""#);
-    assert_eq!(
-        element_link(&json(&md).unwrap()),
-        Some(("r", "p", "Save", "#save"))
-    );
-    for wrong in [
-        row.replace("\"anchor\"", "\"redacted\":true,\"anchor\""),
-        row.replace("\"anchor\"", "\"format\":\"html\",\"anchor\""),
-        row.replace(
-            "\"type\"",
-            "\"deletedAt\":\"2026-01-01T00:00:00Z\",\"type\"",
-        ),
-        row.replace("plain", "review"),
-        row.replace("#save", &"😀".repeat(257)),
-        row.replace("element", "line"),
-    ] {
-        assert!(
-            element_link(&json(&wrong).unwrap()).is_none(),
-            "expected reject for {wrong}"
-        )
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn jump_pin_requires_visible_thread_and_blocks_stale_callbacks() {
-    let data = one(
-        "plain",
-        r##"{"text":"Fix it","anchor":{"id":"a1","review":"r1","part":"p2","label":"Save","spot":{"kind":"element","selector":"#save"}}}"##,
-    );
-    let (mut rt, jobs) = shows(&data);
-    rt.update(|s, _| s.status = Ok(session("ws", "")));
-    rt.frame(1. / 60.);
-    // Unbound session must not render jump-pin button.
-    assert!(rt.find("jump-pin-m1").is_none());
-
-    // Bound session renders button in visible thread.
-    rt.update(|s, _| s.status = Ok(session("ws", "me")));
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-
-    // Stale click after navigating away from Home must be ignored.
-    rt.state.navigation.destination = crate::navigation::Destination::Work;
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(!rt.state.you.open);
-    assert!(jobs.try_recv().is_err());
-
-    // Restore visible thread and re-render button; stale click while Find is active must be ignored.
-    rt.update(|s, _| s.navigation.destination = crate::navigation::Destination::Home);
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-    rt.state.find.active = true;
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(!rt.state.you.open);
-    assert!(jobs.try_recv().is_err());
-
-    // Restore visible thread; real click opens the exact review card ("t", "r1").
-    rt.update(|s, _| s.find.active = false);
-    rt.frame(1. / 60.);
-    let (px, py) = rt.find("jump-pin-m1").expect("jump pin button");
-    rt.pointer_down(px, py);
-    rt.pointer_up(px, py);
-    rt.frame(1. / 60.);
-    assert!(rt.state.you.open);
-    let Command::You(_, crate::you::Request::Card(addr, crate::you::Action::Open), _) =
-        jobs.try_recv().unwrap()
-    else {
-        panic!("expected card open");
-    };
-    assert_eq!(addr, ("t".into(), "r1".into()));
 }
 
 #[test]

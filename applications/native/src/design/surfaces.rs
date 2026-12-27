@@ -306,7 +306,12 @@ pub fn reject<S: 'static>(
                 .child(controls::button("reject-cancel", "Cancel").on_press(cancel))
                 .child(
                     controls::accent("reject-send", "Reject and send")
-                        .off(reason.text.trim().is_empty())
+                        .off(
+                            reason
+                                .text
+                                .trim_matches(super::content::js_space)
+                                .is_empty(),
+                        )
                         .on_press(send),
                 ),
         )

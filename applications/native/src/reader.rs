@@ -56,38 +56,6 @@ pub(crate) fn redacted(row: &Value) -> bool {
             == Some(true)
 }
 
-#[cfg(any(test, target_os = "macos"))]
-fn element_link(row: &Value) -> Option<(&str, &str, &str, &str)> {
-    if redacted(row)
-        || string(row, "type")? != "plain"
-        || row
-            .get("deletedAt")
-            .is_some_and(|v| !matches!(v, Value::Null))
-    {
-        return None;
-    }
-    let payload = row.get("payload")?;
-    if !matches!(payload.get("format"), None | Some(Value::Null))
-        && string(payload, "format") != Some("markdown")
-    {
-        return None;
-    }
-    let anchor = payload.get("anchor")?;
-    let spot = anchor.get("spot")?;
-    if string(spot, "kind")? != "element" {
-        return None;
-    }
-    let field = |s: &str, max: usize| {
-        !s.trim().is_empty() && s.encode_utf16().count() <= max && !s.chars().any(char::is_control)
-    };
-    Some((
-        string(anchor, "review").filter(|s| field(s, 512))?,
-        string(anchor, "part").filter(|s| field(s, 512))?,
-        string(anchor, "label").filter(|s| field(s, 128))?,
-        string(spot, "selector").filter(|s| field(s, 512))?,
-    ))
-}
-
 fn parse_digits(bytes: &[u8]) -> Option<i64> {
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
         return None;
@@ -280,6 +248,15 @@ pub(crate) struct Write {
 }
 
 impl Write {
+    /// `send_message` with a body of the caller's own.
+    pub(crate) fn message(body: Value, refused: &'static str) -> Self {
+        Self {
+            action: "send_message",
+            body,
+            refused,
+        }
+    }
+
     fn answer(thread: &str, question: &str, option: &str) -> Self {
         let answer = object([
             ("resolvesMessageId", question.into()),
@@ -309,6 +286,9 @@ impl navigation::Request for Write {
             &format!("actions/{}", self.action),
             &self.body,
         )?;
+        if answered.is_ok() {
+            crate::transport::settled();
+        }
         Ok(answered
             .err()
             .map(|words| words.unwrap_or_else(|| self.refused.into())))
@@ -612,6 +592,11 @@ impl State {
             self.reader.refresh_now();
         }
         self.navigation.work.reread_thread(thread);
+        if let Some(review) = &mut self.navigation.review
+            && review.thread == thread
+        {
+            review.reread();
+        }
     }
 
     /// Closes the conversation that is open.

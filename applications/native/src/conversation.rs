@@ -456,7 +456,7 @@ impl State {
             }
             Ok(Output::Created(id)) => {
                 let ask_text = self.conversation.ask_message();
-                self.keep_place();
+                self.adopt_history();
                 if self.you.open {
                     self.close_you(tx);
                 }

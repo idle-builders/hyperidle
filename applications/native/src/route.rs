@@ -354,14 +354,14 @@ impl Search {
     }
 }
 
-/// The browser's history: each entry keeps what its screen needs to look the same on return.
+/// The browser's history.
 #[derive(Debug)]
-pub struct History<K> {
-    entries: Vec<(Route, K)>,
+pub struct History {
+    entries: Vec<Route>,
     at: usize,
 }
 
-impl<K: Default> Default for History<K> {
+impl Default for History {
     fn default() -> Self {
         Self {
             entries: vec![Default::default()],
@@ -370,35 +370,31 @@ impl<K: Default> Default for History<K> {
     }
 }
 
-impl<K: Default> History<K> {
+impl History {
     pub fn current(&self) -> &Route {
-        &self.entries[self.at].0
+        &self.entries[self.at]
     }
 
     /// Where Back would go.
     pub fn previous(&self) -> Option<&Route> {
-        Some(&self.entries[self.at.checked_sub(1)?].0)
+        self.entries.get(self.at.checked_sub(1)?)
     }
 
     /// Where Forward would go.
     pub fn next(&self) -> Option<&Route> {
-        Some(&self.entries.get(self.at + 1)?.0)
-    }
-
-    pub fn kept(&mut self) -> &mut K {
-        &mut self.entries[self.at].1
+        self.entries.get(self.at + 1)
     }
 
     /// `navigate(to)`: a new entry even for where you are, and nothing ahead of it survives.
     pub fn push(&mut self, route: Route) {
         self.entries.truncate(self.at + 1);
-        self.entries.push((route, K::default()));
+        self.entries.push(route);
         self.at += 1;
     }
 
     /// `navigate(to, { replace: true })`.
     pub fn replace(&mut self, route: Route) {
-        self.entries[self.at].0 = route;
+        self.entries[self.at] = route;
     }
 
     pub fn back(&mut self) -> bool {

@@ -1,7 +1,7 @@
 //! What a conversation holds beside plain words (Thread.tsx `Body`, `Question`, `Review`,
 //! `WorkItem`; Apps.tsx `AppCard`, `MadeCard`).
 
-use super::{change_words, element_link, object, redacted, rich, string};
+use super::{change_words, object, redacted, rich, string};
 use crate::{
     State,
     app::Session,
@@ -211,45 +211,6 @@ impl<'a> Cards<'a> {
                     );
                 }
             }
-            #[cfg(target_os = "macos")]
-            if let Some((review, part, label, selector)) = element_link(row)
-                && let Some(session) = session
-            {
-                let fields = (
-                    review.to_owned(),
-                    part.to_owned(),
-                    label.to_owned(),
-                    selector.to_owned(),
-                );
-                let (thread, id) = (thread.to_owned(), id.to_owned());
-                let user = session.user.clone();
-                let workspace = session.link.workspace.clone();
-                item = item.child(
-                    button(
-                        format!("jump-pin-{id}"),
-                        &format!("Show {label} in preview"),
-                    )
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        if s.navigation.is_home()
-                            && !s.you.open
-                            && !s.conversation.open
-                            && !s.find.active
-                            && s.status.as_ref().is_ok_and(|now| {
-                                now.user == user && now.link.workspace == workspace
-                            })
-                            && s.reader.message_row(&thread, &id).and_then(element_link)
-                                == Some((&fields.0, &fields.1, &fields.2, &fields.3))
-                        {
-                            s.follow_element(
-                                (thread.clone(), fields.0.clone()),
-                                fields.1.clone(),
-                                fields.3.clone(),
-                                tx,
-                            );
-                        }
-                    }),
-                );
-            }
             item = crate::discussion::comment(state, row, item);
         }
         (item, lead)
@@ -443,7 +404,7 @@ impl<'a> Cards<'a> {
                 if s.status.as_ref().ok() == Some(&session)
                     && still.is_some_and(|r| !redacted(r) && string(r, "type") == Some("review"))
                 {
-                    s.open_card(address.clone(), tx);
+                    s.go(Route::review(address.0.clone(), address.1.clone()), tx);
                 }
             });
         }
