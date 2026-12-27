@@ -232,6 +232,15 @@ async function oldStep(page, step) {
 		const [x, y, dy] = value;
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, -dy);
+	} else if (verb === "pick") {
+		await page.locator(value).first().click({ clickCount: 3 });
+	} else if (verb === "pull") {
+		const [from, dx, dy] = value;
+		const { x, y, width, height } = await page.locator(from).first().boundingBox();
+		await page.mouse.move(x + width / 2, y + height / 2);
+		await page.mouse.down();
+		await page.mouse.move(x + width / 2 + dx, y + height / 2 + dy, { steps: 5 });
+		await page.mouse.up();
 	} else if (verb === "drag") {
 		const [from, to] = value;
 		await page.locator(from).first().dispatchEvent("dragstart");
@@ -466,6 +475,11 @@ function script(steps, dt = 0.1) {
 		if (verb === "tap") {
 			const [x, y] = value;
 			return [{ t: at, type: "click", x, y }];
+		}
+		if (verb === "pick") return [{ ...keyed, type: "triple-click" }];
+		if (verb === "pull") {
+			const [from, dx, dy] = value;
+			return [{ ...keyed, key: from, type: "drag", dx, dy }];
 		}
 		if (verb === "drag") {
 			const [from, to] = value;

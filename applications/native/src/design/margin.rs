@@ -166,20 +166,95 @@ pub fn task(key: String, title: &str, who: &str) -> El {
         .child(words(who, t.t_meta, t.ink_3).wrap())
 }
 
-/// app.css `.fld`: the box, and its hint and buttons once it is in use.
-pub fn field(input: El, acts: Option<El>) -> El {
-    col().w_full().gap(theme().sp_2).child(input).children(acts)
+/// app.css `.fld`: the box, then what stands under it (the picker, the note, the buttons).
+pub fn field(input: El, under: impl IntoIterator<Item = Option<El>>) -> El {
+    col()
+        .w_full()
+        .gap(theme().sp_2)
+        .child(input)
+        .children(under.into_iter().flatten())
+}
+
+/// app.css `.fld-note`.
+pub fn note(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_meta, t.ink_3).wrap().w_full()
 }
 
 /// app.css `.fld-acts`.
-pub fn field_acts(post: El) -> El {
+pub fn field_acts(buttons: impl IntoIterator<Item = El>) -> El {
     let t = theme();
     row()
         .items_center()
         .gap(t.sp_2)
         .child(words("⌘↵ to send", t.t_meta, t.ink_3).grow(1.))
-        .child(post)
+        .children(buttons)
 }
+
+/// app.css `.blk-add.cm-add`: the button beside a block, or beside picked words. `words` is what
+/// stands next to the speech bubble.
+pub fn add(key: &str, said: &str, label: Option<&str>) -> El {
+    let t = theme();
+    let ink = t.ink_3;
+    pressable(key, said)
+        .gap(t.sp_1)
+        .min_h(26.) // app.css .blk-add
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .hover_fill(t.sunk)
+        .hover_motion(controls::tap(t), controls::tap(t))
+        .hover_group()
+        .child(
+            super::icons::bubble()
+                .color(ink)
+                .group_color(t.ink)
+                .a11y_hidden(),
+        )
+        .children(label.map(|label| words(label, t.t_label, ink).group_color(t.ink)))
+}
+
+/// app.css `.anc-h`: one end of an open comment's highlight, a slim edge with a knob, `height`
+/// tall with its edge at the middle.
+pub fn grip(key: &str, end: bool, height: f32) -> El {
+    let t = theme();
+    let said = if end {
+        "Drag to change where the comment ends"
+    } else {
+        "Drag to change where the comment starts"
+    };
+    let dot = el()
+        .size(KNOB, KNOB)
+        .radius(t.r_sm)
+        .fill(t.mark_line)
+        .group_fill(t.ink_2)
+        .group_scale(1.35)
+        .hover_motion(controls::tap(t), controls::tap(t));
+    let dot = if end {
+        dot.pin(Some(2.), None, None, Some(-5.))
+    } else {
+        dot.pin(Some(2.), Some(-5.), None, None)
+    };
+    pressable(key, said)
+        .help("Drag to change what this comment covers")
+        .size(GRIP, height)
+        .cursor(rune::Cursor::ResizeEw)
+        .keeps_text_selection()
+        .preserve_focus_on_press(true)
+        .hover_group()
+        .child(
+            el().pin(Some(4.), Some(0.), None, Some(0.))
+                .w(2.)
+                .radius(t.r_sm)
+                .fill(t.mark_line)
+                .group_fill(t.ink_2),
+        )
+        .child(dot)
+}
+
+/// How wide a [`grip`] is; its edge is at its middle.
+pub const GRIP: f32 = 10.;
+/// app.css `.anc-h`: its knob, a circle: a radius over half the size is cut to half.
+const KNOB: f32 = 6.;
 
 /// app.css `.cm-receipt` as `.mg-receipt`: beside the top of the text once a comment is resolved.
 pub fn receipt(top: f32, undo: El) -> El {

@@ -47,7 +47,9 @@ fn open_document(messages: &[String], tasks: &str, document: &str) -> Live {
     live.answer("search_tasks", tasks);
     go(&mut live, "/knowledge/d1");
     until(&mut live, |live| {
-        live.shows("Hide comments") || has(live, "document-comments")
+        live.shows("Hide comments")
+            || has(live, "document-comments")
+            || messages.is_empty() && live.shows("🤔 Pricing")
     });
     loaded(&mut live);
     settle(&mut live);
@@ -490,5 +492,486 @@ fn a_wrapped_title_moves_the_cards_when_editing_ends() {
         (top - line(&live, FIRST)[1] + 3.).abs() < 4.,
         "{top} {:?}",
         line(&live, FIRST)
+    );
+}
+
+// Starting a comment and moving its ends (document.spec.ts 53 and 136).
+
+fn move_to(live: &mut Live, x: f32, y: f32) {
+    live.rt.pointer_move(x, y);
+    settle(live);
+}
+
+/// Puts the pointer on a line and so shows its block's button.
+fn hover(live: &mut Live, words: &str) {
+    let at = line(live, words);
+    move_to(live, at[0] + 20., at[1] + at[3] / 2.);
+}
+
+fn enter(live: &mut Live, cmd: bool) {
+    live.rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods {
+            cmd,
+            ..Default::default()
+        },
+    });
+    settle(live);
+}
+
+fn pressed(live: &mut Live, key: rune::Key, shift: bool) {
+    live.rt.key(rune::KeyEvent {
+        key,
+        mods: rune::Mods {
+            shift,
+            ..Default::default()
+        },
+    });
+    settle(live);
+}
+
+/// Holds the pointer from one point to another.
+fn drag(live: &mut Live, from: [f32; 2], to: [f32; 2]) {
+    live.rt.pointer_down(from[0], from[1]);
+    settle(live);
+    for step in 1..=5 {
+        let t = step as f32 / 5.;
+        move_to(
+            live,
+            from[0] + (to[0] - from[0]) * t,
+            from[1] + (to[1] - from[1]) * t,
+        );
+    }
+    live.rt.pointer_up(to[0], to[1]);
+    settle(live);
+}
+
+/// Selects a whole line of the text read, as a drag across it does.
+fn pick_line(live: &mut Live, words: &str) {
+    let [x, y, w, h] = line(live, words);
+    drag(live, [x + 1., y + h / 2.], [x + w - 1., y + h / 2.]);
+}
+
+fn middle(rect: [f32; 4]) -> [f32; 2] {
+    [rect[0] + rect[2] / 2., rect[1] + rect[3] / 2.]
+}
+
+fn anchor_of(live: &Live) -> (Value, String) {
+    let all = live.sent();
+    let written = body(sent(&all, "send_message")[0]);
+    let anchor = written.get("anchor").unwrap().clone();
+    let text = written.get("text").unwrap().as_str().unwrap().to_owned();
+    (anchor, text)
+}
+
+fn spot(anchor: &Value) -> (u64, u64) {
+    let spot = anchor.get("spot").unwrap();
+    let at = |key| spot.get(key).and_then(Value::as_u64).unwrap();
+    (at("start"), at("end"))
+}
+
+/// The workspace's people, which the app's side list reads.
+fn with_people(live: &mut Live) {
+    let session = live.rt.state.status.clone().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    live.rt.state.sidebar = Some(crate::sidebar::Sidebar::new(
+        &session,
+        dir.path(),
+        std::sync::Arc::new(|| {}),
+    ));
+    until(live, |live| !live.rt.state.mentionables().is_empty());
+    settle(live);
+}
+
+fn send_new(live: &mut Live, words: &str) {
+    live.focus("comment-draft");
+    live.write(words);
+    settle(live);
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    // A text the editor spells otherwise is saved first.
+    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    click(live, "comment-send");
+    until(live, |live| !sent(&live.sent(), "send_message").is_empty());
+    settle(live);
+}
+
+#[test]
+fn the_button_stands_level_with_the_block_under_the_pointer_and_stays_there() {
+    let mut live = open_with(&two());
+    assert!(!has(&live, "comment-add"));
+    hover(&mut live, SECOND);
+    let button = rect(&live, "comment-add");
+    let block = line(&live, SECOND);
+    assert!(
+        (button[1] - (block[1] - 2.)).abs() < 1.5,
+        "{button:?} {block:?}"
+    );
+    // Just right of the text.
+    assert!(button[0] > block[0] + block[2], "{button:?} {block:?}");
+    // Away from the text, it stays at the last block.
+    move_to(&mut live, 3., 3.);
+    assert_eq!(rect(&live, "comment-add"), button);
+    hover(&mut live, FIRST);
+    assert!(rect(&live, "comment-add")[1] < button[1] - 10.);
+}
+
+#[test]
+fn the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_up() {
+    let mut live = open_with(&two());
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    for words in [
+        "Drag the ends of the highlight to change what this covers.",
+        "⌘↵ to send",
+        "Cancel",
+        "Comment",
+    ] {
+        assert!(live.shows(words), "{words}: {:?}", live.shown());
+    }
+    assert!(has(&live, "comment-grip-start") && has(&live, "comment-grip-end"));
+    assert_eq!(live.focused().as_deref(), Some("comment-add"));
+    let title = line(&live, "🤔 Pricing");
+    press(&mut live, title[0] + 4., title[1] + 4.);
+    assert!(has(&live, "comment-cancel"), "a press on the page keeps it");
+    live.focus("comment-draft");
+    pressed(&mut live, rune::Key::Escape, false);
+    assert!(!has(&live, "comment-cancel"));
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    click(&mut live, "comment-cancel");
+    assert!(!has(&live, "comment-cancel") && !has(&live, "comment-grip-end"));
+}
+
+#[test]
+fn an_at_name_offers_people_and_what_is_sent_covers_the_block() {
+    let mut live = open_with(&two());
+    with_people(&mut live);
+    hover(&mut live, SECOND);
+    click(&mut live, "comment-add");
+    click(&mut live, "comment-draft");
+    assert_eq!(live.focused().as_deref(), Some("comment-draft"));
+    live.write("@Buil");
+    settle(&mut live);
+    assert!(
+        live.shows("agents and people, same list") && live.shows("Builder"),
+        "{:?}",
+        live.shown()
+    );
+    // ↵ picks, ⌘ held or not; nothing is sent.
+    enter(&mut live, true);
+    assert!(!live.shows("agents and people, same list"));
+    assert!(sent(&live.sent(), "send_message").is_empty());
+    live.write("meter seats per team");
+    settle(&mut live);
+    let messages = two();
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    live.rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    });
+    // The thread answers with the message only once it is sent, under its new id.
+    live.poll();
+    live.work();
+    let (anchor, text) = anchor_of(&live);
+    assert_eq!(text, "@Builder meter seats per team");
+    assert_eq!(anchor.get("label").unwrap().as_str(), Some(SECOND));
+    let start = BODY.find(SECOND).unwrap() as u64;
+    assert_eq!(spot(&anchor), (start, start + SECOND.len() as u64));
+    let id = anchor.get("id").unwrap().as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 36, "{id}");
+    // Its card is open with what was sent, once the thread reads again.
+    let mut said = messages;
+    said.push(message("9", &id, SECOND, &text, ""));
+    live.answer("open_thread", &thread(&said));
+    until(&mut live, |live| {
+        live.shows(&text) && live.shows("✓ Resolve")
+    });
+    assert!(!live.shows("Cancel"));
+}
+
+#[test]
+fn the_picker_follows_arrows_and_a_press_and_shows_in_a_reply_too() {
+    let mut live = open_with(&two());
+    with_people(&mut live);
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("@");
+    settle(&mut live);
+    assert!(has(&live, "comment-mention-builder"));
+    live.click("comment-mention-builder");
+    settle(&mut live);
+    assert!(live.shows("@Builder "), "{:?}", live.shown());
+    assert_eq!(live.focused().as_deref(), Some("comment-reply"));
+    // Escape does nothing in a reply, picker or not.
+    live.write("@B");
+    settle(&mut live);
+    pressed(&mut live, rune::Key::Escape, false);
+    assert!(live.shows("✓ Resolve") && has(&live, "comment-mention-builder"));
+}
+
+#[test]
+fn picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered() {
+    let mut live = open_with(&[]);
+    assert!(!has(&live, "comment-add"));
+    pick_line(&mut live, SECOND);
+    assert!(live.shows("Comment"), "{:?}", live.shown());
+    let button = rect(&live, "comment-add");
+    let words = line(&live, SECOND);
+    assert!(
+        (button[1] - words[1]).abs() < words[3],
+        "{button:?} {words:?}"
+    );
+    click(&mut live, "comment-add");
+    assert!(has(&live, "comment-cancel"));
+    // The end goes to the middle of the words.
+    let end = middle(rect(&live, "comment-grip-end"));
+    let words = line(&live, SECOND);
+    let at = [words[0] + words[2] * 0.3, words[1] + words[3] / 2.];
+    drag(&mut live, end, at);
+    send_new(&mut live, "Is this still true?");
+    let (anchor, _) = anchor_of(&live);
+    let (start, end) = spot(&anchor);
+    let from = BODY.find(SECOND).unwrap() as u64;
+    assert_eq!(start, from);
+    assert!(end > from && end < from + SECOND.len() as u64 - 10, "{end}");
+    let label = anchor.get("label").unwrap().as_str().unwrap();
+    assert!(SECOND.starts_with(label) && label.len() < 30, "{label}");
+}
+
+#[test]
+fn a_dragged_end_never_passes_the_other_and_counts_from_the_next_reply() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c2");
+    let start = middle(rect(&live, "comment-grip-start"));
+    let words = line(&live, FIRST);
+    let at = [words[0] + 2., words[1] + words[3] / 2.];
+    // Across lines, up into the first block.
+    drag(&mut live, start, at);
+    // The end dragged past the start stops one character after it.
+    let end = middle(rect(&live, "comment-grip-end"));
+    drag(&mut live, end, [at[0] - 2., at[1]]);
+    live.focus("comment-reply");
+    live.write("Narrow");
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    settle(&mut live);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| {
+        !sent(&live.sent(), "send_message").is_empty()
+    });
+    let (anchor, _) = anchor_of(&live);
+    assert_eq!(anchor.get("id").unwrap().as_str(), Some("c2"));
+    let (from, to) = spot(&anchor);
+    assert_eq!((from, to), (0, 1));
+}
+
+#[test]
+fn closing_a_comment_forgets_a_dragged_end() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c2");
+    let words = line(&live, FIRST);
+    let start = middle(rect(&live, "comment-grip-start"));
+    drag(&mut live, start, [words[0] + 2., words[1] + words[3] / 2.]);
+    click(&mut live, "comment-close");
+    click(&mut live, "open-comment-c2");
+    let grip = rect(&live, "comment-grip-start");
+    let block = line(&live, SECOND);
+    assert!((grip[0] + 5. - block[0]).abs() < 4., "{grip:?} {block:?}");
+}
+
+#[test]
+fn while_writing_words_picked_with_the_keyboard_get_the_button() {
+    let mut live = open_with(&[]);
+    live.click("document-edit");
+    loaded(&mut live);
+    settle(&mut live);
+    let words = line(&live, SECOND);
+    press(
+        &mut live,
+        words[0] + words[2] - 1.,
+        words[1] + words[3] / 2.,
+    );
+    assert!(!live.shows("Comment"));
+    for _ in 0..4 {
+        pressed(&mut live, rune::Key::Left, true);
+    }
+    assert!(live.shows("Comment"), "{:?}", live.shown());
+    click(&mut live, "comment-add");
+    assert!(has(&live, "comment-cancel"));
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+    live.write(" 14.");
+    settle(&mut live);
+    send_new(&mut live, "Which day?");
+    let (anchor, _) = anchor_of(&live);
+    assert_eq!(anchor.get("label").unwrap().as_str(), Some(" 14."));
+}
+
+#[test]
+fn a_block_with_no_words_takes_no_comment() {
+    let document = with(&[("body", "One\n\n---\n\nTwo")]);
+    let mut live = open_document(&[], "[]", &document);
+    // The rule stands between the two lines.
+    let [x, y, _, h] = line(&live, "One");
+    move_to(&mut live, x + 4., y + h + 14.);
+    assert!(has(&live, "comment-add"), "{:?}", live.shown());
+    click(&mut live, "comment-add");
+    assert!(!has(&live, "comment-cancel"));
+}
+
+#[test]
+fn words_that_did_not_go_stay_in_a_new_box() {
+    let mut live = open_with(&[]);
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    live.focus("comment-draft");
+    live.write("Why");
+    settle(&mut live);
+    live.refuse("send_message", "Not now.");
+    click(&mut live, "comment-send");
+    until(&mut live, |live| live.shows("Not now."));
+    assert!(live.shows("Why") && has(&live, "comment-cancel"));
+}
+
+/// Hovers `words`, presses the block's button, sends, and gives back what the message covers.
+fn covered(body_text: &str, words: &str) -> (String, String) {
+    let document = with(&[("body", body_text)]);
+    let mut live = open_document(&[], "[]", &document);
+    hover(&mut live, words);
+    click(&mut live, "comment-add");
+    send_new(&mut live, "Hm");
+    let (anchor, _) = anchor_of(&live);
+    let (start, end) = spot(&anchor);
+    // The places count in the text as it was saved for them.
+    let all = live.sent();
+    let saved = sent(&all, "edit_document")
+        .first()
+        .map(|call| body(call).get("body").unwrap().as_str().unwrap().to_owned());
+    let units: Vec<u16> = saved
+        .as_deref()
+        .unwrap_or(body_text)
+        .encode_utf16()
+        .collect();
+    (
+        String::from_utf16(&units[start as usize..end as usize]).unwrap(),
+        anchor.get("label").unwrap().as_str().unwrap().to_owned(),
+    )
+}
+
+#[test]
+fn the_block_button_covers_a_checklist_a_table_cell_code_and_emoji() {
+    let (md, _) = covered("Top\n\n- [ ] buy milk\n- [x] pay rent", "pay rent");
+    assert!(md.contains("buy milk") && md.contains("pay rent"), "{md:?}");
+    let (md, _) = covered(
+        "Top\n\n| Plan | Price |\n| --- | --- |\n| Team | 8 |",
+        "Team",
+    );
+    assert!(md.contains("Plan") && md.contains('8'), "{md:?}");
+    let (md, label) = covered("Top\n\n```\nlet days = 14;\n```", "let days = 14;");
+    assert_eq!(md, "let days = 14;");
+    assert_eq!(label, md);
+    let (md, _) = covered("Top 🎉\n\nShip it 🚀 now", "Ship it 🚀 now");
+    assert_eq!(md, "Ship it 🚀 now");
+}
+
+#[test]
+fn a_press_on_a_card_takes_the_picked_words_button_away_while_writing() {
+    let mut live = open_with(&two());
+    live.click("document-edit");
+    loaded(&mut live);
+    settle(&mut live);
+    let words = line(&live, SECOND);
+    press(
+        &mut live,
+        words[0] + words[2] - 1.,
+        words[1] + words[3] / 2.,
+    );
+    for _ in 0..4 {
+        pressed(&mut live, rune::Key::Left, true);
+    }
+    assert!(live.shows("Comment"), "{:?}", live.shown());
+    click(&mut live, "open-comment-c1");
+    assert!(!live.shows("Comment"), "{:?}", live.shown());
+}
+
+#[test]
+fn a_held_end_still_follows_after_the_page_scrolled_under_it() {
+    let more: Vec<String> = (0..60).map(|i| format!("Line {i} of the plan.")).collect();
+    let text = format!("{BODY}\n\n{}", more.join("\n\n"));
+    let document = with(&[("body", &text)]);
+    let mut live = open_document(&two(), "[]", &document);
+    click(&mut live, "open-comment-c2");
+    let end = middle(rect(&live, "comment-grip-end"));
+    live.rt.pointer_down(end[0], end[1]);
+    settle(&mut live);
+    let x = line(&live, FIRST)[0] + 30.;
+    move_to(&mut live, x, end[1]);
+    live.rt.wheel(x, end[1], -300.);
+    settle(&mut live);
+    // The same place on the screen now holds a line far below.
+    move_to(&mut live, x + 1., end[1]);
+    live.rt.pointer_up(x + 1., end[1]);
+    settle(&mut live);
+    live.focus("comment-reply");
+    live.write("Longer");
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    settle(&mut live);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| {
+        !sent(&live.sent(), "send_message").is_empty()
+    });
+    let (anchor, _) = anchor_of(&live);
+    let (_, to) = spot(&anchor);
+    assert!(to > BODY.len() as u64 + 40, "{to}");
+}
+
+#[test]
+fn with_comments_hidden_the_new_comments_card_still_shows() {
+    let mut live = open_with(&two());
+    click(&mut live, "document-comments");
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    assert!(has(&live, "comment-cancel") && has(&live, "comment-grip-end"));
+    assert!(!has(&live, "comment-c2"));
+}
+
+#[test]
+fn shortening_the_text_keeps_the_original_spot_but_sends_the_remaining_words() {
+    let mut live = open_with(&[]);
+    live.click("document-edit");
+    loaded(&mut live);
+    settle(&mut live);
+    hover(&mut live, SECOND);
+    click(&mut live, "comment-add");
+    let [x, y, w, h] = line(&live, SECOND);
+    press(&mut live, x + w - 1., y + h / 2.);
+    pressed(&mut live, rune::Key::Backspace, false);
+    settle(&mut live);
+    send_new(&mut live, "Which day?");
+    let (anchor, _) = anchor_of(&live);
+    assert_eq!(
+        anchor.get("label").unwrap().as_str(),
+        Some(SECOND.trim_end_matches('.'))
+    );
+    assert_eq!(spot(&anchor), ((FIRST.len() + 2) as u64, BODY.len() as u64));
+}
+
+#[test]
+fn selecting_only_the_break_between_paragraphs_still_offers_comment() {
+    let mut live = open_with(&[]);
+    live.click("document-edit");
+    loaded(&mut live);
+    settle(&mut live);
+    let [x, y, _, h] = line(&live, SECOND);
+    press(&mut live, x + 1., y + h / 2.);
+    pressed(&mut live, rune::Key::Left, true);
+    assert!(live.shows("Comment"));
+    click(&mut live, "comment-add");
+    send_new(&mut live, "Keep the break?");
+    assert_eq!(
+        anchor_of(&live).0.get("label").unwrap().as_str(),
+        Some("\n\n")
     );
 }

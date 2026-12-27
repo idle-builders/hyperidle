@@ -195,3 +195,41 @@ fn nearest_counts_utf16_and_a_spot_inside_an_emoji_does_not_shift_later_pins() {
     );
     assert_eq!(find_pin("a 🦀  a", "a", (3, 4)), Some(0..1));
 }
+
+/// doc-page.test.ts "between the stored text and the editor's positions", `toMd`.
+#[test]
+fn a_place_in_the_document_reads_back_as_the_same_place_in_the_text() {
+    let md = "Intro **bold** end\n\n- item";
+    let blocks = hyperidle_editor::Editor::load(md).blocks().to_vec();
+    let segments = Segments::of(&blocks, md);
+    let at = |word| md.find(word).unwrap();
+    // Inside a word, and the end of the text.
+    assert_eq!(
+        segments.text(Pos::new(0, 8), Pos::new(1, 4)),
+        Some(at("ld**")..md.len())
+    );
+    // A place between runs is in the run that ends there, as the old editor's is.
+    assert_eq!(
+        segments.text(Pos::new(0, 6), Pos::new(0, 10)),
+        Some(6..at("**bold") + 6)
+    );
+    assert_eq!(segments.text(Pos::new(0, 8), Pos::new(0, 8)), None);
+}
+
+/// Think.tsx `blockRange`: a rule or an empty line holds no words to comment on.
+#[test]
+fn a_block_with_no_words_gives_no_stretch() {
+    let md = "One\n\n---\n\nTwo";
+    let blocks = hyperidle_editor::Editor::load(md).blocks().to_vec();
+    let segments = Segments::of(&blocks, md);
+    assert_eq!(segments.text(Pos::new(1, 0), Pos::new(1, 0)), None);
+    assert_eq!(segments.text(Pos::new(2, 0), Pos::new(2, 3)), Some(10..13));
+}
+
+#[test]
+fn a_spot_and_its_bytes_count_the_same_words() {
+    let text = "a 😀 é end";
+    let range = 2..text.len() - 4;
+    assert_eq!(spot_units(text, &range), (2, 6));
+    assert_eq!(spot_bytes(text, (2, 6)), range);
+}

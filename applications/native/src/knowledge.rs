@@ -1174,20 +1174,30 @@ fn detail(state: &State, id: &str) -> El {
                 doc.rev,
                 &doc.blocks,
                 open_link,
-                &marks,
+                &doc::Picks {
+                    comments: &marks,
+                    prefix: margin::READ,
+                    over: <State as crate::field::Writes>::block,
+                },
             )),
         ]
     };
     if editor.is_some() {
         parts.push(writing::append_line());
     }
+    let mut dragging = false;
     if let Some(open) = open {
         let (cards, below) = margin::view(state, open);
         reach = reach.max(below);
         parts.push(margin::page_marker());
         parts.extend(cards);
+        dragging = open.margin.dragging();
     }
-    let page = margin::watch(page::doc_page(parts).selection_group(true).min_h(reach));
+    let mut page = page::doc_page(parts).selection_group(true).min_h(reach);
+    if dragging {
+        page = page.cursor(rune::Cursor::ResizeEw); // app.css .page--dragging
+    }
+    let page = margin::watch(page);
     let page = page::detail(None, [page]);
     col()
         .w_full()

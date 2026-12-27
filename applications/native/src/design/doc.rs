@@ -48,6 +48,8 @@ pub(crate) struct Writing {
     pub comments: Rc<[Comment]>,
     /// Makes the `n`th checklist box one to tick.
     pub tick: Box<dyn Fn(El, usize) -> El>,
+    /// Hangs on the `n`th piece of the text what watches the pointer on it.
+    pub over: Box<dyn Fn(El, usize) -> El>,
 }
 
 /// Places in the page read that something beside it wants to find.
@@ -69,6 +71,8 @@ pub struct Comment {
     pub key: String,
     /// The open comment is highlighted, a waiting one underlined.
     pub open: bool,
+    /// Only found by the layout, not drawn: picked words.
+    pub bare: bool,
     /// The pointer is on it.
     pub hover: bool,
 }
@@ -84,8 +88,18 @@ pub(crate) const CARET: &str = "caret";
 /// The key of the highlight that stands where the menu belongs.
 pub(crate) const MENU_AT: &str = "menu-at";
 
+/// What a piece of the text read has hung on it (see [`Writing::over`]).
+pub type Over = fn(El, usize) -> El;
+
+/// The text read, when its words can be picked: its texts are keyed `{prefix}t{block}`.
+pub struct Picks<'a> {
+    pub comments: &'a [Comment],
+    pub prefix: &'static str,
+    pub over: Over,
+}
+
 enum Mode<'a, S> {
-    Read(Press<S>, Option<&'a Marks>, &'a [Comment]),
+    Read(Press<S>, Option<&'a Marks>, Option<&'a Picks<'a>>),
     Write(&'a Writing, &'a HashMap<u32, usize>),
 }
 
@@ -156,9 +170,13 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         Mode::Write(write, _) => Some(*write),
         Mode::Read(..) => None,
     };
+    let picks = match look.mode {
+        Mode::Read(_, _, picks) => *picks,
+        Mode::Write(..) => None,
+    };
     let comments = in_blocks(
         match look.mode {
-            Mode::Read(_, _, comments) => comments,
+            Mode::Read(..) => picks.map_or(&[][..], |p| p.comments),
             Mode::Write(write, _) => &write.comments,
         },
         i,
@@ -271,6 +289,10 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     let mut marked = Vec::new();
     for c in comments {
         let range = shift(c.range.start.min(len)..c.range.end.min(len));
+        if c.bare {
+            marked.push(TextHighlight::caret(range.start, Color::TRANSPARENT).key(c.key.as_str()));
+            continue;
+        }
         let mut mark = TextHighlight::new(range.clone(), t.unseen())
             .pad(0.)
             .radius(0.)
@@ -320,6 +342,9 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
             words = words.link(Link::new(range, href.to_owned()).focused(focus));
         }
         words = words.text_highlights(marked);
+        if let Some(picks) = picks {
+            words = words.key(format!("{}t{i}", picks.prefix));
+        }
         if let Mode::Read(_, Some(marks), _) = look.mode {
             let found = marks.at.iter().filter(|(block, ..)| *block == i);
             words = words
@@ -800,18 +825,18 @@ pub fn marked<S: 'static>(
     press: Press<S>,
     marks: Option<&Marks>,
 ) -> El {
-    read(key, rev, blocks, press, marks, &[])
+    read(key, rev, blocks, press, marks, None)
 }
 
-/// [`body`] with the words the comments are about.
+/// [`body`] with the words the comments are about, and words that can be picked for more.
 pub fn commented<S: 'static>(
     key: &str,
     rev: u64,
     blocks: &[Block],
     press: Press<S>,
-    comments: &[Comment],
+    picks: &Picks<'_>,
 ) -> El {
-    read(key, rev, blocks, press, None, comments)
+    read(key, rev, blocks, press, None, Some(picks))
 }
 
 fn read<S: 'static>(
@@ -820,9 +845,10 @@ fn read<S: 'static>(
     blocks: &[Block],
     press: Press<S>,
     marks: Option<&Marks>,
-    comments: &[Comment],
+    picks: Option<&Picks<'_>>,
 ) -> El {
-    let mode = Mode::Read(press, marks, comments);
+    let mode = Mode::Read(press, marks, picks);
+    let comments = picks.map_or(&[][..], |p| p.comments);
     let look = look(&mode);
     frame(key).children(tops(blocks).enumerate().map(|(n, (from, to))| {
         let id = format!("{key}-{n}");
@@ -831,7 +857,11 @@ fn read<S: 'static>(
         // The ink stands for light or dark.
         let version = (rev, look.ink.r.to_bits(), about.finish());
         rune::memo(id.clone(), version, || {
-            top(blocks, from, to, look).key(id.clone())
+            let piece = top(blocks, from, to, look).key(id.clone());
+            match picks {
+                Some(picks) => (picks.over)(piece, n),
+                None => piece,
+            }
         })
     }))
 }
@@ -903,7 +933,9 @@ pub(crate) fn written<S: 'static>(
             }
             let version = (hasher.finish(), look.ink.r.to_bits(), write.hidden);
             let id = row_key("written", n);
-            rune::memo(id, version, || top(&blocks, from, to, look))
+            rune::memo(id, version, || {
+                (write.over)(top(&blocks, from, to, look), n)
+            })
         },
     )
 }

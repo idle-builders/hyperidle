@@ -100,7 +100,7 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
   `LATEST_REQUEST`, so checking multiple blocks in one frame drops redraw wakes for earlier
   blocks. Fixing spelling needs per-block async `requestCheckingOfString:` with a wake per reply.
 - **Not built yet:** HTML paste, rich copy, `/`
-  menu, `@` mention, comment grips, spelling underlines, screen-reader letter places.
+  menu, spelling underlines, screen-reader letter places.
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
   (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
   earlier there. Rune's text layout has no such setting.

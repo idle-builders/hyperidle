@@ -139,6 +139,18 @@ fn position(text: &str, from: usize, units: usize) -> (usize, bool) {
     (at, false)
 }
 
+/// A pin's UTF-16 spot as bytes of `text`.
+pub(crate) fn spot_bytes(text: &str, spot: (usize, usize)) -> Range<usize> {
+    let start = advance(text, 0, spot.0);
+    start..advance(text, 0, spot.1).max(start)
+}
+
+/// Bytes of `text` as a pin's UTF-16 spot.
+pub(crate) fn spot_units(text: &str, range: &Range<usize>) -> (usize, usize) {
+    let start = utf16(&text[..range.start]);
+    (start, start + utf16(&text[range.clone()]))
+}
+
 /// The nearest occurrence by UTF-16 distance, earlier on ties. Only the last
 /// match on the left and the first on the right can win, even for overlapping words.
 fn nearest(body: &str, words: &str, (at, split): (usize, bool)) -> Option<usize> {
@@ -270,6 +282,28 @@ impl Segments {
             None if start => self.0.get(i).map(|s| Self::place(s, s.md)),
             None => self.0[..i].last().map(|s| Self::place(s, s.md + s.length)),
         }
+    }
+
+    /// The byte of the Markdown at a place; between runs it moves into the run on its side.
+    fn md(&self, at: Pos, start: bool) -> Option<usize> {
+        let ends = |s: &Segment| (s.block, s.offset + s.length);
+        // The first run that has not ended before `at`.
+        let i = self.0.partition_point(|s| ends(s) < (at.block, at.offset));
+        let inside = self
+            .0
+            .get(i)
+            .filter(|s| (s.block, s.offset) <= (at.block, at.offset));
+        match inside {
+            Some(s) => Some(s.md + at.offset - s.offset),
+            None if start => self.0.get(i).map(|s| s.md),
+            None => self.0[..i].last().map(|s| s.md + s.length),
+        }
+    }
+
+    /// Two places in the document as a stretch of the Markdown (doc-page.ts `toMd`).
+    pub(crate) fn text(&self, from: Pos, to: Pos) -> Option<Range<usize>> {
+        let (start, end) = (self.md(from, true)?, self.md(to, false)?);
+        (start < end).then_some(start..end)
     }
 
     /// A stretch of the Markdown as places in the document.

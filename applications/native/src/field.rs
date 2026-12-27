@@ -185,6 +185,14 @@ pub(crate) trait Writes: Sized + 'static {
     fn people(&self) -> Vec<Mentionable> {
         Vec::new()
     }
+
+    /// A key or the pointer was let go of in the field: `places` are the words selected.
+    fn released(&mut self, _places: Option<(Pos, Pos)>, _tx: &mut Tx) {}
+
+    /// The piece `n` of the text, for what wants to know the pointer is on it.
+    fn block(piece: El, _n: usize) -> El {
+        piece
+    }
 }
 
 impl Writes for State {
@@ -195,6 +203,26 @@ impl Writes for State {
     fn people(&self) -> Vec<Mentionable> {
         self.mentionables()
     }
+
+    fn released(&mut self, places: Option<(Pos, Pos)>, tx: &mut Tx) {
+        self.pick(places, tx);
+    }
+
+    fn block(piece: El, n: usize) -> El {
+        piece.on_pointer_move_local(move |s: &mut State, at, tx: &mut Tx| {
+            s.pointed_at_block(n, at, tx)
+        })
+    }
+}
+
+/// Tells the app what is selected, unless a drag is still making the selection.
+fn report<S: Writes>(state: &mut S, target: Target<S>, tx: &mut Tx) {
+    let Some(f) = (target.field)(state).filter(|f| f.drag.is_none()) else {
+        return;
+    };
+    let sel = f.editor.selection();
+    let places = (!sel.is_empty() && f.preedit.is_empty()).then(|| (sel.start(), sel.end()));
+    state.released(places, tx);
 }
 
 /// Where a field is in the app's state, and who hears its text change.
@@ -237,7 +265,7 @@ fn edit<S: 'static>(
 
 /// What a button beside the field does to its text: the field takes the focus and shows its
 /// caret.
-pub(crate) fn apply<S: 'static>(
+pub(crate) fn apply<S: Writes>(
     state: &mut S,
     field: fn(&mut S) -> Option<&mut Field>,
     changed: fn(&mut S, &mut Tx),
@@ -287,6 +315,7 @@ pub(crate) fn view<S: Writes>(
         comments,
         menu: of.typed_from(),
         tick: Box::new(tick),
+        over: Box::new(S::block),
     };
     let input = of.focused.then(|| {
         let [x, y, _, h] = of.caret;
@@ -340,7 +369,7 @@ fn hidden<S: Writes>(of: &Field, target: Target<S>) -> El {
 }
 
 /// What a screen reader or another assistive program asks of the text.
-fn assist<S: 'static>(
+fn assist<S: Writes>(
     state: &mut S,
     target: Target<S>,
     action: A11yTextAction,
@@ -511,7 +540,7 @@ struct Caret {
 }
 
 /// Looks where the caret is, and with `reveal` scrolls the page just enough to show it.
-fn follow<S: 'static>(tx: &mut Tx, target: Target<S>, reveal: bool) {
+fn follow<S: Writes>(tx: &mut Tx, target: Target<S>, reveal: bool) {
     place_menu(tx, target);
     if !reveal {
         // Only the place of a drawn caret is wanted: nothing moves.
@@ -541,8 +570,9 @@ fn follow<S: 'static>(tx: &mut Tx, target: Target<S>, reveal: bool) {
 }
 
 /// Once what was just changed is laid out, where the menu for what is being typed stands.
-fn place_menu<S: 'static>(tx: &mut Tx, target: Target<S>) {
-    tx.read_layout(KEY, move |_: &mut S, field, tx| {
+fn place_menu<S: Writes>(tx: &mut Tx, target: Target<S>) {
+    tx.read_layout(KEY, move |s: &mut S, field, tx| {
+        report(s, target, tx);
         tx.read_layout(menu::AT, move |s: &mut S, at, _| {
             let (Some(field), Some(at), Some(f)) = (field, at, (target.field)(s)) else {
                 return;
@@ -596,7 +626,7 @@ fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut T
 }
 
 /// The keys as the old window's: the Mac's text keys, TipTap's own shortcuts, and typing.
-fn act<S: 'static>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> Act {
+fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> Act {
     let Mods {
         shift,
         alt,
@@ -720,7 +750,7 @@ fn act<S: 'static>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut 
     }
 }
 
-fn command<S: 'static>(
+fn command<S: Writes>(
     f: &mut Field,
     target: Target<S>,
     c: char,
@@ -799,7 +829,7 @@ fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
 }
 
 /// Backspace and Delete: a character, a word, or back to the start of the drawn line.
-fn remove<S: 'static>(
+fn remove<S: Writes>(
     f: &mut Field,
     target: Target<S>,
     forward: bool,
@@ -844,7 +874,7 @@ fn remove<S: 'static>(
 }
 
 /// ⌘← and ⌘→: the far ends of the line the caret is drawn on.
-fn line_edge<S: 'static>(
+fn line_edge<S: Writes>(
     f: &mut Field,
     target: Target<S>,
     end: bool,
@@ -874,7 +904,7 @@ fn line_edge<S: 'static>(
 }
 
 /// Up and Down: the text under or over the caret, in this block or the next one.
-fn vertical<S: 'static>(
+fn vertical<S: Writes>(
     f: &mut Field,
     target: Target<S>,
     down: bool,
@@ -893,7 +923,7 @@ fn vertical<S: 'static>(
 
 /// Looks for another line `lines` further than the next one: table cells and code blocks have
 /// room around their text where the nearest text is still the caret's own.
-fn probe<S: 'static>(
+fn probe<S: Writes>(
     tx: &mut Tx,
     target: Target<S>,
     block: usize,
@@ -939,7 +969,7 @@ fn probe<S: 'static>(
 }
 
 /// Nothing on screen that way: the next block, or the far end of this one.
-fn beyond<S: 'static>(
+fn beyond<S: Writes>(
     s: &mut S,
     target: Target<S>,
     block: usize,
@@ -966,7 +996,7 @@ fn beyond<S: 'static>(
 }
 
 /// Puts the caret at a place of a drawn text and shows it.
-fn arrive<S: 'static>(
+fn arrive<S: Writes>(
     s: &mut S,
     target: Target<S>,
     block: usize,
@@ -981,7 +1011,7 @@ fn arrive<S: 'static>(
 }
 
 /// Option+Shift+Up and Down: to the paragraph before or after, at the same place across.
-fn paragraph<S: 'static>(f: &mut Field, target: Target<S>, down: bool, tx: &mut Tx) -> Act {
+fn paragraph<S: Writes>(f: &mut Field, target: Target<S>, down: bool, tx: &mut Tx) -> Act {
     let block = f.editor.selection().head.block;
     with_caret(tx, target, move |s: &mut S, caret, tx| {
         let [x, ..] = caret.window;
@@ -997,7 +1027,7 @@ fn scroll_page(down: bool, tx: &mut Tx) -> Act {
 }
 
 /// Moves the page and the caret a page.
-fn page_move<S: 'static>(
+fn page_move<S: Writes>(
     _: &mut Field,
     target: Target<S>,
     down: bool,
@@ -1020,7 +1050,7 @@ fn page_move<S: 'static>(
     Act::Later
 }
 
-fn with_caret_at<S: 'static>(tx: &mut Tx, target: Target<S>, was: Caret, rest: f32, extend: bool) {
+fn with_caret_at<S: Writes>(tx: &mut Tx, target: Target<S>, was: Caret, rest: f32, extend: bool) {
     let [x, y, _, h] = was.window;
     point(tx, x, y + h / 2. + rest, move |s: &mut S, hit, tx| {
         let Some((f, (block, offset))) = (target.field)(s).zip(hit) else {
@@ -1106,11 +1136,12 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
     chars[from].0..chars.get(to).map_or(text.len(), |c| c.0)
 }
 
-fn pointer<S: 'static>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mut Tx) {
+fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mut Tx) {
     if drag.phase == Phase::Up {
         if let Some(f) = (target.field)(state) {
             f.drag = None;
         }
+        report(state, target, tx);
         return;
     }
     let down = drag.phase == Phase::Down;
@@ -1132,7 +1163,7 @@ fn pointer<S: 'static>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &m
 }
 
 /// Takes the selection to a point: the start of a drag says whether Shift was held.
-fn select_to<S: 'static>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
+fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
     point(tx, x, y, move |s: &mut S, hit, tx| {
         let Some((f, (block, offset))) = (target.field)(s).zip(hit) else {
             return;
@@ -1170,7 +1201,7 @@ fn select_to<S: 'static>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: O
 }
 
 /// A drag held past the page's top or foot scrolls it on: Rune only does inside the window.
-fn drag_on<S: 'static>(tx: &mut Tx, target: Target<S>, [x, y]: [f32; 2]) {
+fn drag_on<S: Writes>(tx: &mut Tx, target: Target<S>, [x, y]: [f32; 2]) {
     with_caret(tx, target, move |_, caret, tx| {
         let top = caret.window[1] - caret.viewport[1];
         let foot = top + caret.height;
