@@ -1,0 +1,238 @@
+{
+ "users": [
+  {
+   "id": "parity-agent-writer",
+   "name": "Writer",
+   "role": "agent",
+   "status": "active",
+   "created_at": "2030-01-07T07:00:00.000Z",
+   "kind": "ai",
+   "avatar_url": null,
+   "agent_category": "individual",
+   "owner_user_id": "demo-human-maya",
+   "health": null,
+   "discipline": null,
+   "what": null,
+   "key_hash": null,
+   "run": false,
+   "program": null
+  }
+ ],
+ "user_teams": [
+  {
+   "user_id": "parity-agent-writer",
+   "team_id": "demo-team-support",
+   "is_default_runner": false
+  }
+ ],
+ "threads": [
+  {
+   "id": "parity-thread-working",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Who is working",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-asked",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Waiting for an answer",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-yours",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Waiting for your review",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-theirs",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Waiting for someone else's review",
+   "deleted_at": null,
+   "position": 0
+  }
+ ],
+ "messages": [
+  {
+   "id": "parity-working-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-working",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-working-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-asked-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-asked",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-asked-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-asked-2",
+   "sender_id": "parity-agent-writer",
+   "thread_id": "parity-thread-asked",
+   "created_at": "2030-01-07T08:30:00.000Z",
+   "type": "questionnaire",
+   "payload": "{\"title\": \"Which wording?\", \"question\": \"Which wording do we keep?\", \"options\": [\"Ten days\", \"Fourteen days\"]}",
+   "client_key": "parity-asked-ck-2",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-yours-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-yours",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-yours-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-yours-2",
+   "sender_id": "parity-agent-writer",
+   "thread_id": "parity-thread-yours",
+   "created_at": "2030-01-07T08:30:00.000Z",
+   "type": "review",
+   "payload": "{\"title\": \"Trial-end page\", \"reasoning\": [\"The page says the date before the trial runs out.\"], \"parts\": []}",
+   "client_key": "parity-yours-ck-2",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-theirs-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-theirs",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-theirs-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-theirs-2",
+   "sender_id": "parity-agent-writer",
+   "thread_id": "parity-thread-theirs",
+   "created_at": "2030-01-07T08:30:00.000Z",
+   "type": "review",
+   "payload": "{\"title\": \"Trial-end page\", \"reasoning\": [\"The page says the date before the trial runs out.\"], \"parts\": [], \"reviewer\": \"demo-human-maya\"}",
+   "client_key": "parity-theirs-ck-2",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  }
+ ],
+ "agent_sessions": [
+  {
+   "id": "parity-sess-working",
+   "agent_id": "parity-agent-writer",
+   "task_id": null,
+   "thread_id": "parity-thread-working",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  },
+  {
+   "id": "parity-sess-asked",
+   "agent_id": "parity-agent-writer",
+   "task_id": null,
+   "thread_id": "parity-thread-asked",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  },
+  {
+   "id": "parity-sess-yours",
+   "agent_id": "parity-agent-writer",
+   "task_id": null,
+   "thread_id": "parity-thread-yours",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  },
+  {
+   "id": "parity-sess-theirs",
+   "agent_id": "parity-agent-writer",
+   "task_id": null,
+   "thread_id": "parity-thread-theirs",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  }
+ ]
+}

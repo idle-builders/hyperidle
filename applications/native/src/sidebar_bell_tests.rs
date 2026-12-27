@@ -293,11 +293,11 @@ fn an_emptied_list_forgets_its_titles_and_asks_for_none() {
     settle(&mut live);
     assert!(notes(&live).is_empty());
     assert!(asked_titles(&sent).is_empty(), "{sent:?}");
-    // The same rows back have no title until it is read again.
+    // The titles of the same rows back are read again.
     live.answer("open_user", &me(&four()));
     live.rt.update(|s, _| s.changed("user:u"));
-    says(&mut live, "note-n-task", "4m Task done · Maya");
     says(&mut live, "note-n-task", "First 4m Task done · Maya");
+    assert!(!asked_titles(&sent).is_empty());
 }
 
 #[test]

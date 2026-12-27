@@ -1,8 +1,13 @@
+pub(crate) mod banners;
 mod cards;
 #[cfg(target_os = "macos")]
 mod huddle;
 mod thumbs;
-use crate::design::{compose, content, controls::button, marks, page, surfaces, theme};
+use crate::design::{
+    compose, content,
+    controls::{button, button_in_words},
+    marks, page, surfaces, theme,
+};
 use crate::{
     State,
     load::{Load, NO_REASON},
@@ -251,8 +256,19 @@ pub(crate) fn post(
     })
 }
 
-/// Pins or archives the conversation, or answers a question in it. Answers with why the server
-/// refused.
+/// What a write that worked does to the open conversation.
+#[derive(Clone, Copy)]
+enum After {
+    /// Pinned or archived: the conversation and the list are read again.
+    Adjusted,
+    /// Sent: the line that said why something failed goes too.
+    Sent,
+    /// Stopped: the runs are read again.
+    Stopped,
+}
+
+/// Pins or archives the conversation, answers a question in it or stops a run. Answers with why
+/// the server refused.
 struct Write {
     action: &'static str,
     body: Value,
@@ -440,8 +456,8 @@ pub struct Reader {
     pub(crate) problem: Option<String>,
     /// Counts the conversations opened, so an answer to an earlier visit is told from this one's.
     visit: u64,
-    /// Pins, archives and answers under way, each with its visit and whether it sends.
-    writes: Vec<(u64, bool, Option<Pending<Option<String>>>)>,
+    /// Writes under way, each with its visit.
+    writes: Vec<(u64, After, Option<Pending<Option<String>>>)>,
     /// Try again was pressed, and the conversation has not loaded since.
     tried: bool,
 }
@@ -635,31 +651,30 @@ impl State {
         self.reader.thread = Some(id);
     }
 
-    /// Pins or archives the open conversation.
-    fn adjust_open_thread(&mut self, thread: &str, field: &'static str, on: bool) {
+    /// Sends a write of the open conversation and keeps it to hear the answer.
+    fn write_in_thread(&mut self, thread: &str, after: After, write: Write) {
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
             return;
         };
         if !self.reader.is_thread(thread) {
             return;
         }
+        let pending = navigation::dispatch(commands, session, write);
+        self.reader.writes.push((self.reader.visit, after, pending));
+    }
+
+    /// Pins or archives the open conversation.
+    fn adjust_open_thread(&mut self, thread: &str, field: &'static str, on: bool) {
         let write = Write {
             action: "adjust_thread",
             body: object([("id", thread.into()), (field, on.into())]),
             refused: NOT_UPDATED,
         };
-        let pending = navigation::dispatch(commands, session, write);
-        self.reader.writes.push((self.reader.visit, false, pending));
+        self.write_in_thread(thread, After::Adjusted, write);
     }
 
     /// Picks an option of a question (Thread.tsx `send`). Each click sends.
     fn answer_question(&mut self, thread: &str, question: &str, option: &str) {
-        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
-            return;
-        };
-        if !self.reader.is_thread(thread) {
-            return;
-        }
         let answer = object([
             ("resolvesMessageId", question.into()),
             ("option", option.into()),
@@ -669,18 +684,22 @@ impl State {
             body: object([("threadId", thread.into()), ("answer", answer)]),
             refused: NOT_SENT,
         };
-        let pending = navigation::dispatch(commands, session, write);
-        self.reader.writes.push((self.reader.visit, true, pending));
+        self.write_in_thread(thread, After::Sent, write);
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
         let mut changed = self.poll_find() | self.poll_comment_resolution(tx);
-        for (visit, sends, mut pending) in std::mem::take(&mut self.reader.writes) {
+        for (visit, after, mut pending) in std::mem::take(&mut self.reader.writes) {
             let shown = visit == self.reader.visit;
             match Pending::poll(&mut pending, UNSENT) {
+                Some(Ok(None)) if matches!(after, After::Stopped) => {
+                    if shown && let Some(sessions) = &mut self.reader.sessions {
+                        sessions.reload();
+                    }
+                }
                 Some(Ok(None)) => {
                     if shown {
-                        if sends {
+                        if matches!(after, After::Sent) {
                             self.reader.problem = None;
                         }
                         self.reader.refresh_now();
@@ -689,10 +708,10 @@ impl State {
                         sidebar.data.changed("conversations");
                     }
                 }
-                Some(Ok(problem)) if shown => self.reader.problem = problem,
+                Some(Ok(Some(problem))) if shown => self.reader.problem = Some(problem),
                 Some(_) => {}
                 None if pending.is_some() => {
-                    self.reader.writes.push((visit, sends, pending));
+                    self.reader.writes.push((visit, after, pending));
                     continue;
                 }
                 None => continue,
@@ -824,6 +843,18 @@ fn people(state: &State) -> HashMap<&str, marks::Sender<'_>> {
         .collect()
 }
 
+/// What a person is called in a conversation (Thread.tsx `firstName`).
+fn first_name(people: &HashMap<&str, marks::Sender<'_>>, you: &str, id: &str) -> String {
+    if id == you {
+        "You".into()
+    } else {
+        people.get(id).map_or_else(
+            || "Someone".into(),
+            |p| short_name(p.name, p.run).to_owned(),
+        )
+    }
+}
+
 /// Plain words on the page. Without a colour Rune draws them white.
 pub fn note(words: impl Into<String>) -> El {
     text(words.into()).color(Color::srgb(INK)).wrap()
@@ -868,6 +899,7 @@ pub fn view(state: &State, base: El) -> El {
     {
         base = base.children(huddle::strip(state));
     }
+    base = base.children(banners::view(state, page));
     let base = match page {
         Some(page) => base.child(log(state, page)),
         None => base.child(col().grow(1.).min_h(0.)),
@@ -939,16 +971,7 @@ fn log(state: &State, page: &Page) -> El {
     let list = rune::memo("messages-list", version, || {
         let people = people(state);
         let you = session.map_or("", |s| s.user.as_str());
-        let first_name = |id: &str| {
-            if id == you {
-                "You".into()
-            } else {
-                people.get(id).map_or_else(
-                    || "Someone".into(),
-                    |p| short_name(p.name, p.run).to_owned(),
-                )
-            }
-        };
+        let first_name = |id: &str| first_name(&people, you, id);
         let senders: Vec<&str> = page
             .rows
             .iter()

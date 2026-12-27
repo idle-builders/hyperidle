@@ -559,6 +559,24 @@ pub fn hint_skip(key: impl Into<String>, label: &str) -> El {
         .child(text(label.to_owned()).font(t.t_meta).color(t.ink_3))
 }
 
+/// app.css `.session-banner`: a line under a conversation's header. Without an `action` it is
+/// the quieter `--waiting` one.
+pub fn banner(said: &str, action: Option<El>) -> El {
+    let t = theme();
+    let ink = if action.is_some() { t.ink_2 } else { t.ink_3 };
+    row()
+        .w_full()
+        .items_center()
+        .gap(t.sp_3)
+        .px(t.sp_6)
+        .py(t.sp_3)
+        .border_sides([0., 0., t.line_w, 0.], t.line)
+        .border_layout()
+        .fill(t.sunk)
+        .child(words(said, t.t_body, ink).grow(1.).min_w(0.))
+        .children(action)
+}
+
 /// Failed.tsx: `what` did not load, why, and a way to try again. `tried` once it has been.
 pub fn failed<S: 'static>(
     key: &str,

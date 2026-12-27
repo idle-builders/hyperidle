@@ -1,5 +1,6 @@
 //! The message list: what the old `Thread.tsx` shows and does, against a fake workspace.
 
+mod banners;
 mod cards;
 
 use super::*;

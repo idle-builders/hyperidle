@@ -1,0 +1,243 @@
+{
+ "users": [
+  {
+   "id": "parity-agent-writer",
+   "name": "Writer",
+   "role": "agent",
+   "status": "active",
+   "created_at": "2030-01-07T07:00:00.000Z",
+   "kind": "ai",
+   "avatar_url": null,
+   "agent_category": "individual",
+   "owner_user_id": "demo-human-maya",
+   "health": null,
+   "discipline": null,
+   "what": null,
+   "key_hash": null,
+   "run": false,
+   "program": null
+  },
+  {
+   "id": "parity-agent-outsider",
+   "name": "Outsider",
+   "role": "agent",
+   "status": "active",
+   "created_at": "2030-01-07T07:00:00.000Z",
+   "kind": "ai",
+   "avatar_url": null,
+   "agent_category": "individual",
+   "owner_user_id": "demo-human-maya",
+   "health": null,
+   "discipline": null,
+   "what": null,
+   "key_hash": null,
+   "run": false,
+   "program": null
+  },
+  {
+   "id": "parity-agent-long",
+   "name": "Customer onboarding and lifecycle messaging specialist for the support team",
+   "role": "agent",
+   "status": "active",
+   "created_at": "2030-01-07T07:00:00.000Z",
+   "kind": "ai",
+   "avatar_url": null,
+   "agent_category": "individual",
+   "owner_user_id": "demo-human-maya",
+   "health": null,
+   "discipline": null,
+   "what": null,
+   "key_hash": null,
+   "run": true,
+   "program": "claude"
+  },
+  {
+   "id": "parity-run-maya",
+   "name": "Claude for Maya",
+   "role": "agent",
+   "status": "active",
+   "created_at": "2030-01-07T07:00:00.000Z",
+   "kind": "ai",
+   "avatar_url": null,
+   "agent_category": "individual",
+   "owner_user_id": "demo-human-maya",
+   "health": null,
+   "discipline": null,
+   "what": null,
+   "key_hash": null,
+   "run": true,
+   "program": "claude"
+  }
+ ],
+ "user_teams": [
+  {
+   "user_id": "parity-agent-writer",
+   "team_id": "demo-team-support",
+   "is_default_runner": false
+  },
+  {
+   "user_id": "parity-agent-long",
+   "team_id": "demo-team-support",
+   "is_default_runner": false
+  }
+ ],
+ "threads": [
+  {
+   "id": "parity-thread-queued",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Waiting its turn",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-norunner",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "No runner",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-long",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "A long name",
+   "deleted_at": null,
+   "position": 0
+  },
+  {
+   "id": "parity-thread-refused",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:00:00.000Z",
+   "direct_key": null,
+   "title": "Stop refused",
+   "deleted_at": null,
+   "position": 0
+  }
+ ],
+ "messages": [
+  {
+   "id": "parity-queued-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-queued",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-queued-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-norunner-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-norunner",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"@claude can you look?\", \"refs\": [{\"kind\": \"mention\", \"identityId\": \"parity-run-maya\", \"displayName\": \"claude\", \"sourceText\": \"@claude\"}]}",
+   "client_key": "parity-norunner-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-long-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-long",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-long-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-refused-1",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-refused",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Please take this one.\"}",
+   "client_key": "parity-refused-ck-1",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  }
+ ],
+ "agent_sessions": [
+  {
+   "id": "parity-sess-queued",
+   "agent_id": "parity-agent-writer",
+   "task_id": null,
+   "thread_id": "parity-thread-queued",
+   "state": "queued",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": null,
+   "ended_at": null,
+   "received_report_ids": []
+  },
+  {
+   "id": "parity-sess-long",
+   "agent_id": "parity-agent-long",
+   "task_id": null,
+   "thread_id": "parity-thread-long",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  },
+  {
+   "id": "parity-sess-refused",
+   "agent_id": "parity-agent-outsider",
+   "task_id": null,
+   "thread_id": "parity-thread-refused",
+   "state": "running",
+   "outcome": null,
+   "attempt": 1,
+   "failure_reason": null,
+   "handover_notes": null,
+   "queued_at": "2030-01-07T08:00:00.000Z",
+   "started_at": "2030-01-07T08:01:00.000Z",
+   "ended_at": null,
+   "received_report_ids": []
+  }
+ ]
+}
