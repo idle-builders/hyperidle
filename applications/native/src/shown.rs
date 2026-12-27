@@ -124,6 +124,7 @@ impl State {
                 match part {
                     // Each of its reads has topics of its own.
                     Part::Reader => self.reader.changed(topic),
+                    Part::Work => self.navigation.work.changed(topic),
                     _ => self.reread_part(part),
                 }
             }

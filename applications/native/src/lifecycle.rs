@@ -1,8 +1,20 @@
 use super::*;
 use crate::design::controls::{button, input};
+use crate::{navigation::Request, sidebar_lists::Paused};
+use rune::{TextEdit, row, text};
 
 const STOP_UNKNOWN: &str = "Stop unconfirmed. Check session history.";
 const UNKNOWN: &str = "Outcome unknown. Refresh task state before another change.";
+
+fn muted(copy: &str) -> El {
+    text(copy.to_owned())
+        .color(crate::design::theme().ink_3)
+        .wrap()
+}
+fn non_empty(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
 
 #[derive(Clone)]
 enum Edit {
@@ -55,16 +67,19 @@ impl Panel {
     pub(super) fn message(&self) -> Option<&'static str> {
         self.notice
     }
-    pub(super) fn unlock(&mut self) {
-        self.locked = false;
-        self.confirm = false;
-        self.picker = false;
+    /// The task was read again: what was written is in it, unless the write is still out.
+    pub(super) fn read_again(&mut self) {
+        if self.pending.is_none() {
+            self.locked = false;
+            self.confirm = false;
+            self.picker = false;
+        }
     }
 }
 enum Reply {
     History(String, Vec<crate::history::Entry>, Option<&'static str>),
     People(String, Vec<(String, String)>),
-    Updated(String, Box<TaskDetail>),
+    Updated(String),
     Refresh(String, &'static str),
 }
 struct Operation {
@@ -81,20 +96,17 @@ impl Request for Operation {
         if let Some(edit) = self.edit {
             let body = patch(&self.id, self.version.as_deref(), &edit);
             return Ok(match action(client, &session.link, "edit_task", body) {
-                Ok(data) => match TaskDetail::parse(&data, &self.id) {
-                    Some(mut detail) => {
-                        read_owner(client, &session.link, &mut detail);
-                        Reply::Updated(self.id, Box::new(detail))
-                    }
-                    None => Reply::Refresh(self.id, UNKNOWN),
-                },
+                Ok(data) if data.get("task").and_then(|t| string(t, "id")) == Some(&self.id) => {
+                    Reply::Updated(self.id)
+                }
+                Ok(_) => Reply::Refresh(self.id, UNKNOWN),
                 Err(ApiError::Stale) => Reply::Refresh(
                     self.id,
                     "Task changed on the server. Refreshing task state.",
                 ),
-                Err(
-                    ApiError::Access | ApiError::Denied | ApiError::Repeated | ApiError::Refused,
-                ) => Reply::Refresh(self.id, "Change refused. Refreshing task state."),
+                Err(ApiError::Access | ApiError::Refused) => {
+                    Reply::Refresh(self.id, "Change refused. Refreshing task state.")
+                }
                 Err(ApiError::Unavailable | ApiError::Invalid) => Reply::Refresh(self.id, UNKNOWN),
             });
         }
@@ -196,13 +208,22 @@ fn session_rows(
     }
     body
 }
-fn can_start(task: &TaskSummary, active: bool) -> bool {
+fn can_start(task: &Value, active: bool) -> bool {
     !active
-        && task.paused.is_none()
+        && paused(task).is_none()
         && matches!(
-            task.state,
-            TaskState::Proposed | TaskState::Hold | TaskState::Accepted | TaskState::InProgress
+            task_state(task),
+            Some(
+                TaskState::Proposed | TaskState::Hold | TaskState::Accepted | TaskState::InProgress
+            )
         )
+}
+/// Accepting on start is what a task nobody has accepted needs.
+fn accepts(task: &Value) -> bool {
+    matches!(
+        task_state(task),
+        Some(TaskState::Proposed | TaskState::Hold)
+    )
 }
 fn start(state: &mut State, target_id: &str, edit: Option<Edit>) {
     if state.navigation.destination != Destination::Work
@@ -211,23 +232,19 @@ fn start(state: &mut State, target_id: &str, edit: Option<Edit>) {
         return;
     }
     let p = &mut state.navigation.work;
-    let Some(version) = p
-        .detail
-        .as_ref()
-        .filter(|d| p.selected.as_deref() == Some(target_id) && d.task.id == target_id)
-        .map(|d| d.updated_at.clone())
+    let Some(task) = p
+        .selected_task()
+        .filter(|t| string(t, "id") == Some(target_id))
     else {
         return;
     };
-    if p.lifecycle.pending.is_some() || p.lifecycle.locked {
+    let version = string(task, "updatedAt").map(str::to_owned);
+    if let Some(Edit::Start(accept)) = &edit
+        && !(can_start(task, p.active_run_owner()) && *accept == accepts(task))
+    {
         return;
     }
-    if let Some(Edit::Start(accept)) = &edit
-        && !p.detail.as_ref().is_some_and(|d| {
-            can_start(&d.task, d.active_run_owner)
-                && *accept == matches!(d.task.state, TaskState::Proposed | TaskState::Hold)
-        })
-    {
+    if p.lifecycle.pending.is_some() || p.lifecycle.locked {
         return;
     }
     let writing = edit.is_some();
@@ -260,43 +277,25 @@ pub(super) fn poll(state: &mut State) -> bool {
     };
     p.lifecycle.stopping = false;
     match result {
-        Ok(Reply::History(id, entries, notice)) if p.selected.as_deref() == Some(&id) => {
+        Ok(Reply::History(id, entries, notice)) if p.task_id().as_deref() == Some(&id) => {
             p.lifecycle.history = Some(entries);
             p.lifecycle.notice = notice;
         }
-        Ok(Reply::People(id, people)) if p.selected.as_deref() == Some(id.as_str()) => {
+        Ok(Reply::People(id, people)) if p.task_id().as_deref() == Some(id.as_str()) => {
             p.lifecycle.people = people;
             p.lifecycle.picker = true;
         }
-        Ok(Reply::Updated(id, mut detail)) if p.selected.as_deref() == Some(id.as_str()) => {
-            if detail.owner_name.is_none()
-                && let Some(uid) = detail.task.owner_id.as_deref()
-            {
-                let pick = p.lifecycle.people.iter().find(|x| x.0 == uid).map(|x| &x.1);
-                let prev = p
-                    .detail
-                    .as_ref()
-                    .filter(|d| d.task.owner_id.as_deref() == Some(uid));
-                detail.owner_name = pick.or_else(|| prev?.owner_name.as_ref()).cloned();
-            }
+        Ok(Reply::Updated(id)) if p.task_id().as_deref() == Some(id.as_str()) => {
             p.lifecycle.history = None;
-            p.detail = Some(*detail);
-            p.notice = None;
-            p.lifecycle.unlock();
             p.lifecycle.notice = Some("Task updated.");
+            state.reload_work();
         }
-        Ok(Reply::Refresh(id, message)) if p.selected.as_deref() == Some(id.as_str()) => {
+        Ok(Reply::Refresh(id, message)) if p.task_id().as_deref() == Some(id.as_str()) => {
             // A read is safe after any refused or uncertain write; never replay the write.
             p.lifecycle.notice = Some(message);
             p.lifecycle.picker = false;
             p.lifecycle.confirm = false;
-            if let (Ok(session), Some(commands)) = (&state.status, &state.commands) {
-                let load = Load {
-                    id,
-                    need_teams: p.teams.is_empty(),
-                };
-                p.pending = navigation::dispatch(commands, session, load);
-            }
+            state.reload_work();
         }
         Ok(_) => {}
         Err(message) => p.lifecycle.notice = Some(message),
@@ -307,81 +306,68 @@ fn control(key: &str, label: &str, task_id: &str, edit: Edit) -> El {
     let task_id = task_id.to_owned();
     button(key, label).on_press(move |s: &mut State| start(s, &task_id, Some(edit.clone())))
 }
-pub(super) fn view(state: &State, task: &TaskSummary) -> El {
+pub(super) fn view(state: &State, task: &Value) -> El {
+    let task_id = string(task, "id").unwrap_or_default();
     let p = &state.navigation.work.lifecycle;
     let mut out = col().gap(6.);
     if p.pending.is_some() {
         return out.child(muted("Updating…"));
     }
     if p.locked {
-        return out.child(if state.navigation.work.pending.is_some() {
-            muted("Refreshing task state…")
-        } else {
-            button("lifecycle-refresh", "Refresh task state").on_press(State::reload_work)
-        });
+        return out
+            .child(button("lifecycle-refresh", "Refresh task state").on_press(State::reload_work));
     }
-    let id = task.id.clone();
+    let id = task_id.to_owned();
     out = out.child(
         button(format!("work-history-{id}"), "Session history")
             .on_press(move |s: &mut State| sessions(s, &id, None)),
     );
     if let Some(rows) = &p.history {
-        let id = task.id.clone();
+        let id = task_id.to_owned();
         out = session_rows(out, rows, move |s, key| sessions(s, &id, Some(key)));
     }
-    if task.state == TaskState::Done {
-        return out.child(if task.archived {
+    let state_of = task_state(task);
+    if state_of == Some(TaskState::Done) {
+        return out.child(if string(task, "archivedAt").is_some() {
             muted("Archived")
         } else {
             control(
                 "lifecycle-archive",
                 "Archive done task",
-                &task.id,
+                task_id,
                 Edit::Archive,
             )
         });
     }
-    if task.state == TaskState::Killed {
+    if state_of == Some(TaskState::Killed) {
         return out;
     }
-    let mut controls = row().gap(8.);
-    if can_start(
-        task,
-        state
-            .navigation
-            .work
-            .detail
-            .as_ref()
-            .is_some_and(|d| d.active_run_owner),
-    ) {
+    let mut controls = row().gap(8.).flex_wrap();
+    let paused = paused(task);
+    if can_start(task, state.navigation.work.active_run_owner()) {
         controls = controls.child(control(
             "lifecycle-start",
             "Start run",
-            &task.id,
-            Edit::Start(matches!(task.state, TaskState::Proposed | TaskState::Hold)),
+            task_id,
+            Edit::Start(accepts(task)),
         ));
     }
-    if task.paused != Some(Paused::Stopped) {
-        controls = controls.child(control("lifecycle-stop", "Stop task", &task.id, Edit::Stop));
+    if paused != Some(Paused::Stopped) {
+        controls = controls.child(control("lifecycle-stop", "Stop task", task_id, Edit::Stop));
     }
-    controls = controls.child(if task.paused == Some(Paused::Stopped) {
-        control("lifecycle-resume", "Start again", &task.id, Edit::Resume)
-    } else if task.paused.is_some() {
-        control("lifecycle-resume", "Resume", &task.id, Edit::Resume)
+    controls = controls.child(if paused == Some(Paused::Stopped) {
+        control("lifecycle-resume", "Start again", task_id, Edit::Resume)
+    } else if paused.is_some() {
+        control("lifecycle-resume", "Resume", task_id, Edit::Resume)
     } else {
-        control("lifecycle-pause", "Pause", &task.id, Edit::Pause)
+        control("lifecycle-pause", "Pause", task_id, Edit::Pause)
     });
-    if task.paused.is_none() && matches!(task.state, TaskState::Proposed | TaskState::Hold) {
-        controls = controls.child(control(
-            "lifecycle-accept",
-            "Accept",
-            &task.id,
-            Edit::Accept,
-        ));
+    if paused.is_none() && accepts(task) {
+        controls = controls.child(control("lifecycle-accept", "Accept", task_id, Edit::Accept));
     }
-    out = out.child(el().w_full().scroll_x().child(controls));
-    let assign_id = task.id.clone();
-    let assign_label = if task.owner_id.is_some() {
+    out = out.child(controls);
+    let assign_id = task_id.to_owned();
+    let assign_label = if string(task, "ownerAgentId").is_some() {
         "Reassign"
     } else {
         "Assign"
@@ -402,7 +388,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
                 out = out.child(control(
                     &format!("lifecycle-agent-{id}"),
                     name,
-                    &task.id,
+                    task_id,
                     Edit::Assign(id.clone()),
                 ));
             }
@@ -419,7 +405,7 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
             .child(control(
                 "lifecycle-confirm",
                 "Confirm cancellation",
-                &task.id,
+                task_id,
                 Edit::Cancel,
             ))
             .child(
@@ -438,38 +424,18 @@ pub(super) fn view(state: &State, task: &TaskSummary) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::Command;
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
-    use std::{io::Write, net::TcpListener, sync::mpsc, thread};
-
-    const EXITS: [&str; 4] = [
-        "work-back",
-        "work-list",
-        "work-review",
-        "work-open-conversation",
-    ];
+    use crate::{navigation::refresh_tests::Live, work::tests::until};
+    use rune::{Env, Runtime};
+    use std::{io::Write, net::TcpListener, thread};
 
     fn no_proxy() -> Client {
         Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
     }
 
-    fn task_view(id: &str, state: &str, paused: &str, archived: &str, updated: &str) -> String {
+    fn task(id: &str, state: &str, paused: &str, updated: &str) -> String {
         format!(
-            r#"{{"ok":true,"data":{{"task":{{"id":"{id}","teamId":"team-1","ownerAgentId":null,"title":"Task {id}","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"{state}","dependencies":null,"threadId":"th-1","notes":null,"reasons":[],"paused":{paused},"need":null,"archivedAt":{archived},"updatedAt":"{updated}"}},"ancestors":[],"children":[],"openBelow":{{"input":0,"review":0}},"threadId":"th-1","attachments":[]}}}}"#
+            r#"{{"task":{{"id":"{id}","title":"Task {id}","state":"{state}","paused":{paused},"threadId":"th-1","updatedAt":"{updated}"}},"ancestors":[],"children":[]}}"#
         )
-    }
-
-    fn summary(id: &str, state: TaskState, paused: Option<Paused>, archived: bool) -> TaskSummary {
-        TaskSummary {
-            id: id.into(),
-            title: "Task".into(),
-            team_id: "team".into(),
-            state,
-            paused,
-            need: None,
-            owner_id: None,
-            archived,
-        }
     }
 
     fn reply_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
@@ -481,100 +447,46 @@ mod tests {
         .unwrap();
     }
 
-    fn step(rt: &mut Runtime<State>, jobs: &mpsc::Receiver<Command>, session: &Session) {
-        let Command::Screen(_, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        job(&no_proxy(), session, &|| true);
-        rt.update(|s, tx| assert!(s.poll_work(tx)));
+    fn has(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    /// The task page of `t`, once it and the follow lookup have answered.
+    fn open(live: &mut Live, data: &str) {
+        live.answer("open_task", data);
+        live.answer("open_user", r#"{"user":{"id":"u"},"follows":[]}"#);
+        live.rt.update(|s, tx| {
+            s.go(crate::route::Route::task("t"), tx);
+        });
+        until(live, |live| has(&live.rt, "work-history-t"));
     }
 
     #[test]
-    fn session_history_and_stop_are_scoped_to_selected_task() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            for (path, body, response) in [
-                (
-                    "search_sessions",
-                    r#"{"taskId":"part","limit":40}"#,
-                    r#"{"ok":true,"data":[{"id":"live","taskId":"part","state":"queued"},{"id":"old","taskId":"part","state":"ended"}]}"#,
-                ),
-                (
-                    "stop_session",
-                    r#"{"id":"live"}"#,
-                    r#"{"ok":true,"data":null}"#,
-                ),
-                (
-                    "search_sessions",
-                    r#"{"taskId":"part","limit":40}"#,
-                    r#"{"ok":true,"data":[{"id":"live","taskId":"part","state":"ended","outcome":"stopped"}]}"#,
-                ),
-            ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let req = super::super::tests::read_http(&mut stream);
-                assert!(
-                    req.starts_with(&format!("POST /api/actions/{path} ")) && req.ends_with(body),
-                    "{req}"
-                );
-                reply_http(&mut stream, "200 OK", response);
-            }
+    fn a_queued_stop_keeps_the_page_and_is_scoped_to_the_picked_task() {
+        let mut live = Live::new();
+        live.answer(
+            "search_sessions",
+            r#"[{"id":"live","taskId":"t","state":"queued"},{"id":"old","taskId":"t","state":"ended"}]"#,
+        );
+        live.answer("stop_session", "null");
+        open(&mut live, &task("t", "accepted", "null", "v1"));
+        live.click("work-history-t");
+        until(&mut live, |live| has(&live.rt, "work-session-stop-live"));
+        assert!(!has(&live.rt, "work-session-stop-old"));
+
+        live.click("work-session-stop-live");
+        live.click("task-conversation");
+        live.rt.update(|s, tx| {
+            s.go(crate::route::Route::task("other"), tx);
         });
-        let (mut state, jobs) = super::super::tests::state();
-        state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        let session = state.status.clone().unwrap();
-        let mut rt = Runtime::new(state, crate::view, (900., 1100.), Env::new(false, 2.));
-        rt.update(|s, tx| {
-            s.go_new(crate::route::Route::task("part"), tx);
-            let _ = jobs.try_recv().unwrap();
-            let panel = &mut s.navigation.work;
-            panel.pending = None;
-            panel.selected = Some("part".into());
-            let data = json(&task_view("part", "accepted", "null", "null", "v1")).unwrap();
-            let mut detail = TaskDetail::parse(data.get("data").unwrap(), "part").unwrap();
-            detail.review_message_id = Some("card".into());
-            detail.active_run_owner = true;
-            panel.detail = Some(detail);
-        });
-        rt.frame(1.);
-        assert!(rt.find("lifecycle-start").is_none());
-        for key in ["work-history-part", "work-session-stop-live"] {
-            assert!(rt.find("work-session-stop-old").is_none());
-            let (x, y) = rt.find(key).unwrap();
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            rt.frame(1.);
-            if key == "work-session-stop-live" {
-                for exit in EXITS {
-                    let (x, y) = rt.find(exit).unwrap();
-                    rt.pointer_down(x, y);
-                    rt.pointer_up(x, y);
-                    rt.update(|_, tx| tx.focus(exit, false));
-                    rt.frame(1.);
-                    rt.key(KeyEvent {
-                        key: Key::Enter,
-                        mods: Mods::default(),
-                    });
-                    rt.key(KeyEvent {
-                        key: Key::Escape,
-                        mods: Mods::default(),
-                    });
-                    rt.frame(1.);
-                    rt.update(|s, _| {
-                        let work = &s.navigation.work;
-                        assert!(
-                            work.lifecycle.pending.is_some()
-                                && work.selected.as_deref() == Some("part"),
-                            "{exit} dropped a queued stop"
-                        );
-                    });
-                }
-            }
-            step(&mut rt, &jobs, &session);
-            rt.frame(1.);
-        }
-        assert!(rt.find("work-session-stop-live").is_none());
-        server.join().unwrap();
+        let panel = &live.rt.state.navigation.work;
+        assert!(panel.held() && panel.task_id().as_deref() == Some("t"));
+        until(&mut live, |live| !live.rt.state.navigation.work.held());
+        let stops = live.sent();
+        let stops = stops.iter().filter(|r| r.starts_with("stop_session "));
+        assert_eq!(stops.collect::<Vec<_>>(), [r#"stop_session {"id":"live"}"#]);
     }
 
     #[test]
@@ -632,23 +544,16 @@ mod tests {
         let mut rt = Runtime::new(
             state,
             |s, _| {
+                let of = |raw: &str| view(s, &json(raw).unwrap());
                 col()
-                    .child(view(s, &summary("t", TaskState::Accepted, None, false)))
-                    .child(view(
-                        s,
-                        &summary("p", TaskState::Proposed, Some(Paused::Hold), false),
-                    ))
-                    .child(view(s, &summary("d", TaskState::Done, None, true)))
+                    .child(of(r#"{"id":"t","state":"accepted"}"#))
+                    .child(of(r#"{"id":"p","state":"proposed","paused":"hold"}"#))
+                    .child(of(r#"{"id":"d","state":"done","archivedAt":"v1"}"#))
             },
             (720., 580.),
             Env::new(false, 2.),
         );
         rt.frame(1. / 60.);
-        let has = |rt: &Runtime<State>, key| {
-            rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some(key))
-        };
         assert!(
             has(&rt, "lifecycle-start") && has(&rt, "lifecycle-stop") && has(&rt, "work-history-t")
         );
@@ -703,95 +608,39 @@ mod tests {
     }
 
     #[test]
-    fn stale_target_close_reset_real_refresh_and_unlock() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            let cases = [
-                (
-                    "edit_task",
-                    r#""version":"v1""#,
-                    "200 OK",
-                    task_view("t1", "accepted", r#""hold""#, "null", "v2"),
-                ),
-                (
-                    "edit_task",
-                    r#""version":"v2""#,
-                    "500 Internal Server Error",
-                    "err".into(),
-                ),
-                (
-                    "open_task",
-                    r#""id":"t1""#,
-                    "500 Internal Server Error",
-                    "err".into(),
-                ),
-                (
-                    "open_task",
-                    r#""id":"t1""#,
-                    "200 OK",
-                    task_view("t1", "accepted", "null", "null", "v3"),
-                ),
-            ];
-            for (path, must_have, status, body) in cases {
-                let (mut stream, _) = listener.accept().unwrap();
-                let req = super::super::tests::read_http(&mut stream);
-                assert!(
-                    req.starts_with(&format!("POST /api/actions/{path} "))
-                        && req.contains(must_have),
-                    "{req}"
-                );
-                reply_http(&mut stream, status, &body);
-            }
-        });
-        let (mut state, jobs) = super::super::tests::state();
-        state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        let session = state.status.clone().unwrap();
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
-        let _ = jobs.try_recv().unwrap();
+    fn a_write_is_locked_until_the_task_is_read_again() {
+        let mut live = Live::new();
+        open(&mut live, &task("t", "accepted", "null", "v1"));
+        live.rt
+            .update(|s, _| start(s, "other-task", Some(Edit::Pause)));
+        assert!(!live.rt.state.navigation.work.held());
 
-        let v1 = task_view("t1", "accepted", "null", "null", "v1");
-        let detail = TaskDetail::parse(json(&v1).unwrap().get("data").unwrap(), "t1").unwrap();
-        rt.update(|s, _| {
-            s.navigation.work.selected = Some("t1".into());
-            start(s, "t1", Some(Edit::Pause));
-            s.navigation.work.detail = Some(detail.clone());
-            start(s, "other-task", Some(Edit::Pause));
-        });
-        assert!(jobs.try_recv().is_err());
+        live.answer("edit_task", &task("t", "accepted", r#""hold""#, "v2"));
+        live.answer("open_task", &task("t", "accepted", r#""hold""#, "v2"));
+        live.click("lifecycle-pause");
+        assert!(live.rt.state.navigation.work.held());
+        until(&mut live, |live| has(&live.rt, "lifecycle-resume"));
+        assert!(live.shows("On hold") && live.shows("Task updated."));
 
-        rt.update(|s, tx| {
-            s.navigation.work.lifecycle.confirm = true;
-            s.navigation.work.lifecycle.locked = true;
-            s.close_work_detail(tx);
-        });
-        let lc = &rt.state.navigation.work.lifecycle;
-        assert!(!lc.confirm && !lc.locked);
-
-        rt.update(|s, tx| {
-            s.go_new(crate::route::Route::task("t1"), tx);
-            while jobs.try_recv().is_ok() {}
-            s.navigation.work.pending = None;
-            s.navigation.work.selected = Some("t1".into());
-            s.navigation.work.detail = Some(detail);
-            start(s, "t1", Some(Edit::Pause));
-        });
-        step(&mut rt, &jobs, &session);
-        let w = &rt.state.navigation.work;
-        assert!(
-            !w.lifecycle.locked && w.detail.as_ref().unwrap().task.paused == Some(Paused::Hold)
+        // An answer that cannot be read stays locked until the task reads.
+        live.fail("edit_task");
+        live.fail("open_task");
+        live.click("lifecycle-resume");
+        until(&mut live, |live| has(&live.rt, "failed"));
+        live.answer("open_task", &task("t", "accepted", "null", "v3"));
+        live.click("failed-retry");
+        until(&mut live, |live| has(&live.rt, "lifecycle-pause"));
+        let writes = live.sent();
+        let writes: Vec<_> = writes
+            .iter()
+            .filter(|r| r.starts_with("edit_task "))
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                r#"edit_task {"id":"t","version":"v1","paused":"hold"}"#,
+                r#"edit_task {"id":"t","version":"v2","paused":null}"#,
+            ]
         );
-
-        rt.update(|s, _| start(s, "t1", Some(Edit::Resume)));
-        step(&mut rt, &jobs, &session);
-        assert!(rt.state.navigation.work.lifecycle.locked);
-        step(&mut rt, &jobs, &session);
-        assert!(rt.state.navigation.work.lifecycle.locked);
-        rt.update(|s, _| s.reload_work());
-        step(&mut rt, &jobs, &session);
-        let w = &rt.state.navigation.work;
-        assert!(!w.lifecycle.locked && w.detail.as_ref().unwrap().task.paused.is_none());
-        server.join().unwrap();
     }
 }

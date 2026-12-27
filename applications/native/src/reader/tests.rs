@@ -888,7 +888,9 @@ fn a_link_to_work_leaves_the_conversation_for_it() {
     ));
     press_link(&mut rt);
     assert_eq!(rt.state.navigation.destination, Destination::Work);
-    assert!(matches!(jobs.try_recv(), Ok(Command::Screen(..))));
+    let history = &rt.state.navigation.places.history;
+    assert_eq!(history.current().to_string(), "/work/task-1");
+    drop(jobs);
     assert!(rt.state.reader.message_row("t", "m1").is_some());
 }
 

@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn rune_find_back_focus_and_denial_across_categories() {
         use crate::{app::Command, app::Session, local::Connection};
-        use rune::{Env, Key, KeyEvent, Mods, Runtime};
+        use rune::{Env, Runtime};
         use std::{io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
 
         let (commands, jobs) = mpsc::channel();
@@ -479,11 +479,6 @@ mod tests {
         let hits = || {
             parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"message","id":"m","title":"App","snippet":"meta","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap()
         };
-        let esc = KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        };
-
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.update(|s, tx| {
             s.find.edit = TextEdit::new("hit");
@@ -519,10 +514,9 @@ mod tests {
         rt.frame(1. / 60.);
         assert_eq!(
             (address(&rt).as_str(), focused(&rt).as_deref()),
-            ("/work/w", Some("work-list"))
+            ("/work/w", None)
         );
-        let _ = jobs.try_recv().unwrap();
-        rt.key(esc.clone());
+        rt.update(|s, tx| assert!(s.back(tx)));
         rt.frame(1. / 60.);
         assert_eq!(address(&rt), "/conversations");
         assert!(!rt.state.find.active && rt.state.navigation.is_home());

@@ -2330,7 +2330,7 @@ fn dragging_a_teams_work_keeps_the_hidden_teams_gaps() {
 }
 
 #[test]
-fn bare_work_and_task_navigation_keep_drafts_conversation_and_live_updates() {
+fn bare_work_and_task_navigation_keep_the_conversation_and_live_updates() {
     // 1. Bare /work with no tasks receives a live tasks update and opens the new task.
     let mut empty = app_with(&demo_threads(), "[]");
     empty.click("spine-work");
@@ -2350,17 +2350,14 @@ fn bare_work_and_task_navigation_keep_drafts_conversation_and_live_updates() {
     assert!(empty.rt.state.topics().contains("task:fresh-1"));
     assert!(empty.rt.state.topics().contains("tasks"));
 
-    // 2. Conversation stays loaded beneath a task; half-written answer survives Back/Forward;
-    //    Escape returns to the conversation.
+    // 2. Conversation stays loaded beneath a task; Back and Forward keep it;
+
     let mut live = app();
     assert!(live.rt.state.reader.is_thread("th-ask"));
     live.click("spine-work");
     live.poll();
     assert_eq!(address(&live), "/work/tk-a");
     assert_eq!(live.rt.state.navigation.destination, Destination::Work);
-    live.rt.update(|s, _| {
-        s.navigation.work.set_draft("Half-written note");
-    });
     live.rt.update(|s, tx| assert!(s.back(tx)));
     live.poll();
     assert_eq!(address(&live), "/conversations/th-ask");
@@ -2369,27 +2366,4 @@ fn bare_work_and_task_navigation_keep_drafts_conversation_and_live_updates() {
     live.rt.update(|s, tx| assert!(s.forward(tx)));
     live.poll();
     assert_eq!(address(&live), "/work/tk-a");
-    assert_eq!(live.rt.state.navigation.work.draft(), "Half-written note");
-    live.rt.key(KeyEvent {
-        key: Key::Escape,
-        mods: Mods::default(),
-    });
-    live.rt.frame(1.);
-    live.poll();
-    assert_eq!(address(&live), "/conversations/th-ask");
-    assert!(live.rt.state.reader.is_thread("th-ask"));
-
-    // 3. Closing a task with no back history goes to Conversations rather than duplicating /work/:id.
-    live.rt.state.navigation.places.history = Default::default();
-    live.rt
-        .state
-        .navigation
-        .places
-        .history
-        .replace(Route::task("tk-a"));
-    live.rt.update(|s, tx| s.show(tx));
-    live.poll();
-    live.click("work-list");
-    live.poll();
-    assert_eq!(address(&live), "/conversations/th-ask");
 }

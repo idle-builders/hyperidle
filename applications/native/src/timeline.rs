@@ -1,6 +1,7 @@
 //! A conversation read top to bottom (thread-page.ts, thread-timeline.ts). Messages from one
 //! sender close together read as one block; a verdict or an answer is a small event.
 
+use crate::sidebar_data::{need, task_state};
 use crate::{
     design::marks::Dot,
     reader::{parse_iso_ms, redacted, string},
@@ -73,12 +74,7 @@ pub fn roots(tasks: &[Value]) -> Vec<&Value> {
 
 /// thread-timeline.ts `workState`: a task's state in words, and the dot beside it.
 pub fn work_state(task: &Value, open_reviews: usize) -> (String, Dot) {
-    let need = match string(task, "need") {
-        Some("stuck") => Some(Need::Stuck),
-        Some("input") => Some(Need::Input),
-        Some("review") => Some(Need::Review),
-        _ => None,
-    };
+    let need = need(task);
     if need == Some(Need::Review) && open_reviews > 0 {
         let reviews = if open_reviews == 1 {
             "review"
@@ -92,13 +88,7 @@ pub fn work_state(task: &Value, open_reviews: usize) -> (String, Dot) {
         return (need_words(need).into(), Dot::Wait);
     }
     use TaskState::*;
-    let state = string(task, "state").and_then(|raw| {
-        [
-            Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == raw)
-    });
+    let state = task_state(task);
     let dot = match state {
         Some(InProgress) => Dot::Live,
         Some(Done) => Dot::Done,

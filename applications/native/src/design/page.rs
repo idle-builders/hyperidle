@@ -5,8 +5,8 @@
 use super::controls::pressable;
 use super::{Theme, theme};
 use rune::{
-    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, col, rich, row,
-    text,
+    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, col, el, rich,
+    row, text,
 };
 
 /// The key of the part of a page that scrolls. Its width is what the old container query read.
@@ -16,7 +16,7 @@ const STACK_AT: f32 = 760.;
 /// app.css `@container (max-width: 480px)`: the workflow rows collapse.
 pub const NARROW_AT: f32 = 480.;
 /// app.css `.tk-main > *`.
-const MEASURE: f32 = 720.;
+pub const MEASURE: f32 = 720.;
 
 /// Whether the part of the page that scrolls is `limit` wide or narrower inside its padding,
 /// as a container query: the window's width does not matter, an app open beside the page narrows
@@ -137,44 +137,154 @@ fn heading_text(words: &str, font: rune::TextStyle, t: Theme) -> El {
         .wrap()
 }
 
-/// app.css `.stand`: where it stands, under the title.
-pub fn stand(words: &str) -> El {
+/// app.css `.stand`: where it stands, under the title, after the mark of what it needs.
+pub fn stand(mark: Option<El>, words: &str) -> El {
     let t = theme();
     let mut font = t.t_lead;
     font.weight = 500.; // app.css .stand
-    row().items_center().gap(t.sp_3).max_w(MEASURE).child(
-        text(words.to_owned())
-            .font(font)
-            .color(t.ink)
-            .wrap()
-            .min_w(0.)
-            .shrink(),
-    )
+    row()
+        .items_center()
+        .gap(t.sp_3)
+        .max_w(MEASURE)
+        .children(mark)
+        .child(
+            text(words.to_owned())
+                .font(font)
+                .color(t.ink)
+                .wrap()
+                .min_w(0.)
+                .shrink(),
+        )
+}
+
+/// app.css `.wf-made`: what made a task, ending in a [`wf_link`].
+pub fn wf_made(lead: &str, link: El) -> El {
+    let t = theme();
+    let space = rune::text::measure(" ", &[], t.t_lead, None).0;
+    row()
+        .flex_wrap()
+        .items_baseline()
+        .gaps(0., space)
+        .max_w(MEASURE)
+        .child(words(lead.trim_end(), t.t_lead, t.ink_2))
+        .child(link)
+}
+
+/// app.css `.wf-link`.
+pub fn wf_link(key: impl Into<String>, name: &str) -> El {
+    let t = theme();
+    let mut font = t.t_lead;
+    font.weight = 550.; // app.css .wf-link
+    let instant = rune::Anim::INSTANT;
+    let underline = TextDecoration::underline(0..name.len()).offset(3.); // app.css .wf-link:hover
+    pressable(key, name)
+        .justify_start()
+        .max_w_full()
+        .min_w(0.)
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .child(
+            words(name, font, t.ink)
+                .group_opacity(1., 0.)
+                .group_motion(instant, instant),
+        )
+        .child(
+            words(name, font, t.ink)
+                .text_decoration(underline)
+                .a11y_hidden()
+                .absolute(0., 0.)
+                .w_full()
+                .group_opacity(0., 1.)
+                .group_motion(instant, instant),
+        )
 }
 
 /// app.css `.tk-main h3`: a section's name and a few words about it.
 pub fn section_head(title: &str, tally: &str) -> El {
     let t = theme();
+    let tally = (!tally.is_empty()).then(|| {
+        text(tally.to_owned())
+            .font(t.t_meta)
+            .color(t.ink_3)
+            .wrap()
+            .min_w(0.)
+            .shrink()
+    });
+    heading_row(title, tally)
+}
+
+/// A [`section_head`] with something to press beside the name.
+pub fn section_head_with(title: &str, beside: El) -> El {
+    heading_row(title, Some(beside))
+}
+
+fn heading_row(title: &str, beside: Option<El>) -> El {
+    let t = theme();
     let mut font = t.t_title;
     font.size = 17.; // app.css .tk-main h3
     font.line_height = 22.95; // app.css .tk-main h3
-    let head = row()
+    row()
         .items_baseline()
         .gap(t.sp_3)
         .mt(t.sp_5)
         .max_w(MEASURE)
-        .child(heading_text(title, font, t).level(3).min_w(0.).shrink());
-    if tally.is_empty() {
-        head
+        .child(heading_text(title, font, t).level(3).min_w(0.).shrink())
+        .children(beside)
+}
+
+/// app.css `.tk-none`: what is said where a section has nothing.
+pub fn section_none(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_body, t.ink_3).max_w(MEASURE)
+}
+
+/// app.css `.task-list`, its discs as Chrome draws them.
+pub fn task_list(lines: &[&str]) -> El {
+    let t = theme();
+    col()
+        .role("list")
+        .gap(t.sp_1)
+        .max_w(MEASURE)
+        .children(lines.iter().map(|line| {
+            let disc = el()
+                .absolute(t.sp_5 - 15., t.t_lead.line_height / 2. - 2.5) // as Chrome draws its disc
+                .size(5., 5.)
+                .radius(t.r_sm) // more than half its size, so a disc
+                .fill(t.ink)
+                .a11y_hidden();
+            el().role("listitem")
+                .pl(t.sp_5) // app.css .task-list
+                .child(disc)
+                .child(words(line, t.t_lead, t.ink).w_full())
+        }))
+}
+
+/// app.css `.tk-part-title`.
+pub fn part_title(said: &str) -> El {
+    let t = theme();
+    let mut font = t.t_title;
+    font.size = 24.; // app.css .tk-part-title
+    font.weight = 600.; // app.css .tk-part-title
+    font.line_height = 30.; // app.css .tk-part-title
+    heading_text(said, font, t).level(2).max_w(MEASURE)
+}
+
+/// app.css `.tk-part`: what shows of the picked task; a part of it, `below`, under its own line.
+pub fn part(key: &str, below: bool, parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let part = col()
+        .key(format!("tk-part-{key}"))
+        .w_full()
+        .min_w(0.)
+        .gap(t.sp_3)
+        .children(parts);
+    if below {
+        part.mt(t.sp_5)
+            .pt(t.sp_4)
+            .border_sides([t.line_w, 0., 0., 0.], t.line)
+            .border_layout()
     } else {
-        head.child(
-            text(tally.to_owned())
-                .font(t.t_meta)
-                .color(t.ink_3)
-                .wrap()
-                .min_w(0.)
-                .shrink(),
-        )
+        part
     }
 }
 
@@ -241,7 +351,7 @@ pub fn column(parts: impl IntoIterator<Item = El>) -> El {
         .w_full()
         .min_w(0.)
         .gap(t.sp_3)
-        .children(parts.into_iter().map(|part| part.max_w(MEASURE)))
+        .children(parts)
 }
 
 /// app.css `.tk-page`: the column and the info box beside it, which stays in view as the column
@@ -370,7 +480,6 @@ pub fn tbox_link(key: impl Into<String>, label: &str) -> El {
     let t = theme();
     let underline = TextDecoration::underline(0..label.len()).offset(2.); // app.css .tbox-link
     pressable(key, label)
-        .self_start()
         .justify_start()
         .max_w_full()
         .min_w(0.)

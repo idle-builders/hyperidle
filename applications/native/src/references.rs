@@ -68,6 +68,13 @@ pub struct Panel {
     notice: Option<&'static str>,
 }
 
+impl Panel {
+    /// Whether these are the documents listed.
+    pub(crate) fn lists(&self, ids: &[String]) -> bool {
+        self.entries.iter().map(|e| &e.0).eq(ids)
+    }
+}
+
 impl State {
     fn start_ref(&mut self, req: Req) {
         let ok = self.status.as_ref().ok().zip(self.commands.as_ref());
@@ -131,8 +138,6 @@ impl State {
             let key = format!("reference-{id}");
             tx.focus(key.clone(), false);
             tx.scroll_into_view(key);
-        } else {
-            tx.focus("work-list", false);
         }
     }
 }
@@ -180,109 +185,77 @@ pub fn view(p: &Panel) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{app::Command, work::tests::*};
-    use rune::{Env, Key, KeyEvent, Runtime};
-    use std::{net::TcpListener, thread};
+    use crate::{
+        navigation::refresh_tests::Live,
+        work::tests::{focused_key, until},
+    };
+    use rune::{Key, KeyEvent};
+
+    fn has(live: &Live, key: &str) -> bool {
+        live.rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    }
+
+    fn open(live: &mut Live, id: &str, answer: &str) {
+        live.answer("open_document", answer);
+        let id = id.to_owned();
+        live.rt.update(move |s, tx| s.open_reference(id, tx));
+        live.rt.frame(1.);
+        until(live, |live| !live.shows("Loading documents…"));
+    }
 
     #[test]
     fn references_resolve_open_and_focus() {
         assert_eq!(ids(&["a".into(), " b ".into()], Some(" a ")), ["a", "b"]);
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        let srv = thread::spawn(move || {
-            let (ok, err) = ("200 OK", "422 Unprocessable Entity");
-            let t = r#"{"ok":true,"data":{"task":{"id":"t1","teamId":"tm","ownerAgentId":null,"title":"T","description":null,"descriptionFormat":"markdown","doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"sourceDocumentId":"d1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th","attachments":["d1","d2","d3"]}}"#;
-            let ls = r#"{"ok":true,"data":[{"id":"d1","title":"D"},{"id":"d2","title":"A"}]}"#;
-            let md = r#"{"ok":true,"data":{"document":{"id":"d1","title":"D","body":"  # Exact\n\n[source](doc:x)  ","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
-            let ht = r#"{"ok":true,"data":{"document":{"id":"d2","title":"A","body":"<script>x</script>","format":"html","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}}"#;
-            let no = r#"{"ok":false,"problems":[{"code":"not_found"}]}"#;
-            let me = r#"{"ok":true,"data":{"user":{"id":"u","teams":[{"id":"team-1","name":"Studio"}]}}}"#;
-            for (p, exp, st, out) in [
-                ("open_task", r#"{"id":"t1"}"#, ok, t),
-                ("open_user", "{}", ok, me),
-                ("search_documents", r#"{"ids":["d1","d2","d3"]}"#, ok, ls),
-                ("open_document", r#"{"id":"d1"}"#, ok, md),
-                (
-                    "search_users",
-                    r#"{"ids":["u"],"limit":1}"#,
-                    ok,
-                    r#"{"ok":true,"data":[{"id":"u","name":"Ada"}]}"#,
-                ),
-                ("open_document", r#"{"id":"d2"}"#, ok, ht),
-                (
-                    "search_users",
-                    r#"{"ids":["u"],"limit":1}"#,
-                    ok,
-                    r#"{"ok":true,"data":[{"id":"u","name":"Ada"}]}"#,
-                ),
-                ("open_document", r#"{"id":"d1"}"#, err, no),
-            ] {
-                let (mut s, _) = l.accept().unwrap();
-                let r = read_http(&mut s);
-                assert!(r.starts_with(&format!("POST /api/actions/{p} ")) && r.ends_with(exp));
-                assert!(r.to_lowercase().contains("x-api-key: secret"));
-                write_http(&mut s, st, out);
-            }
+        let mut live = Live::new();
+        live.answer(
+            "open_task",
+            r#"{"task":{"id":"t1","title":"T","state":"accepted","threadId":"th","sourceDocumentId":"d1"},"ancestors":[],"children":[]}"#,
+        );
+        live.answer(
+            "search_documents",
+            r#"[{"id":"d1","title":"D"},{"id":"d2","title":"A"}]"#,
+        );
+        live.rt.update(|s, tx| {
+            s.go(crate::route::Route::task("t1"), tx);
         });
-        let (mut s, jobs) = state();
-        s.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(port);
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        let go = |rt: &mut Runtime<State>, open: Option<&str>| {
-            if let Some(id) = open {
-                rt.update(|s, tx| s.open_reference(id.into(), tx));
-            }
-            if let Ok(Command::Screen(sess, job)) = jobs.try_recv() {
-                job(&client, &sess, &|| true);
-            }
-            rt.update(|s, tx| assert!(s.poll_screen(tx)));
-            rt.frame(1. / 60.);
-        };
-        let has = |r: &Runtime<State>, k| {
-            r.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
-        };
-        let esc = |r: &mut Runtime<State>| {
-            r.key(KeyEvent {
+        until(&mut live, |live| has(live, "reference-d1"));
+        assert!(has(&live, "reference-d2"));
+        let esc = |live: &mut Live| {
+            live.rt.key(KeyEvent {
                 key: Key::Escape,
                 mods: Default::default(),
             });
-            r.frame(1. / 60.);
+            live.rt.frame(1.);
         };
-        rt.update(|s, tx| s.go_new(crate::route::Route::task("t1"), tx));
-        let _ = jobs.try_recv();
-        rt.update(|s, tx| s.open_work_task("t1".into(), tx));
-        go(&mut rt, None);
-        // Task details also queue a follow lookup before document titles.
-        assert!(matches!(jobs.try_recv(), Ok(Command::Screen(..))));
-        go(&mut rt, None);
-        assert!(has(&rt, "reference-d1") && has(&rt, "reference-denied-d3"));
-        go(&mut rt, Some("d1"));
-        assert_eq!(focused_key(&rt).as_deref(), Some("reference-back"));
-        assert!(has(&rt, "reference-markdown"));
-        assert_eq!(
-            rt.state
-                .navigation
-                .work
-                .references
-                .opened
-                .as_ref()
-                .unwrap()
-                .body,
-            "  # Exact\n\n[source](doc:x)  "
+
+        open(
+            &mut live,
+            "d1",
+            r##"{"document":{"id":"d1","title":"D","body":"  # Exact\n\n[source](doc:x)  ","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"##,
         );
-        esc(&mut rt);
-        assert_eq!(focused_key(&rt).as_deref(), Some("reference-d1"));
-        go(&mut rt, Some("d2"));
-        assert!(has(&rt, "reference-refusal") && !has(&rt, "reference-markdown"));
-        go(&mut rt, Some("d1"));
+        assert_eq!(focused_key(&live.rt).as_deref(), Some("reference-back"));
+        assert!(has(&live, "reference-markdown"));
+        let opened = live.rt.state.navigation.work.references.opened.as_ref();
+        assert_eq!(opened.unwrap().body, "  # Exact\n\n[source](doc:x)  ");
+        esc(&mut live);
+        assert_eq!(focused_key(&live.rt).as_deref(), Some("reference-d1"));
+        open(
+            &mut live,
+            "d2",
+            r#"{"document":{"id":"d2","title":"A","body":"<script>x</script>","format":"html","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#,
+        );
+        assert!(has(&live, "reference-refusal") && !has(&live, "reference-markdown"));
+        open(
+            &mut live,
+            "d1",
+            r#"={"ok":false,"problems":[{"code":"not_found"}]}"#,
+        );
         assert!(
-            rt.state.navigation.work.references.opened.is_none() && has(&rt, "reference-notice")
+            live.rt.state.navigation.work.references.opened.is_none()
+                && has(&live, "reference-notice")
         );
-        esc(&mut rt);
-        assert_eq!(focused_key(&rt).as_deref(), Some("work-list"));
-        srv.join().unwrap();
     }
 }

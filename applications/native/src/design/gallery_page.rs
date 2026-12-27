@@ -119,10 +119,11 @@ fn info_box() -> El {
 fn framed(t: Theme, key: &str, width: f32, height: f32) -> El {
     let main = page::column([
         page::page_title("Pricing page"),
-        page::stand("Claude is writing the first draft."),
+        page::stand(None, "Claude is writing the first draft."),
         rune::text("A page is a column of what there is to read, with the info box beside it.")
             .font(t.t_lead)
             .color(t.ink)
+            .max_w(page::MEASURE)
             .wrap(),
         page::section_head("Parts", "2 of 5 done"),
         page::none("Nothing yet."),
@@ -296,7 +297,7 @@ pub(super) fn states(fields: &Fields) -> El {
                     marks::avatar(Face::Person, "AL", AvatarSize::Title),
                     "Ada Lovelace",
                 ),
-                page::stand("Working on two things."),
+                page::stand(None, "Working on two things."),
                 page::section_head("Waiting for you", "3"),
                 page::none("Nothing waits here."),
             ],
@@ -308,7 +309,10 @@ pub(super) fn states(fields: &Fields) -> El {
             [
                 page::page_title("A page title that goes on to more lines than one"),
                 page::page_title(WORD),
-                page::stand("A long sentence of where it stands, which goes on to a second line."),
+                page::stand(
+                    None,
+                    "A long sentence of where it stands, which goes on to a second line.",
+                ),
                 page::section_head("Instructions, skills and memory", "12 of them"),
             ],
         ),

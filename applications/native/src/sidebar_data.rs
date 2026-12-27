@@ -38,13 +38,31 @@ fn number(value: &Value, field: &str) -> i64 {
     value.get(field).and_then(Value::as_i64).unwrap_or(0)
 }
 
-fn need(value: &Value) -> Option<Need> {
+pub(crate) fn need(value: &Value) -> Option<Need> {
     match string(value, "need")? {
         "stuck" => Some(Need::Stuck),
         "input" => Some(Need::Input),
         "review" => Some(Need::Review),
         _ => None,
     }
+}
+
+pub(crate) fn paused(value: &Value) -> Option<Paused> {
+    match string(value, "paused")? {
+        "hold" => Some(Paused::Hold),
+        "stopped" => Some(Paused::Stopped),
+        _ => None,
+    }
+}
+
+pub(crate) fn task_state(value: &Value) -> Option<TaskState> {
+    use TaskState::*;
+    let state = string(value, "state")?;
+    [
+        Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
+    ]
+    .into_iter()
+    .find(|s| s.as_str() == state)
 }
 
 fn thread(t: &Value) -> Option<ThreadRow<'_>> {
@@ -63,25 +81,15 @@ fn thread(t: &Value) -> Option<ThreadRow<'_>> {
 }
 
 fn task(t: &Value) -> Option<TaskRow<'_>> {
-    use TaskState::*;
-    let state = string(t, "state")?;
     Some(TaskRow {
         id: string(t, "id")?,
         parent_id: string(t, "parentTaskId"),
         team_id: string(t, "teamId")?,
         owner_id: string(t, "ownerAgentId"),
         title: string(t, "title")?,
-        state: [
-            Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == state)?,
+        state: task_state(t)?,
         need: need(t),
-        paused: match string(t, "paused") {
-            Some("hold") => Some(Paused::Hold),
-            Some("stopped") => Some(Paused::Stopped),
-            _ => None,
-        },
+        paused: paused(t),
         updated_at: string(t, "updatedAt")?,
         archived: string(t, "archivedAt").is_some(),
         position: number(t, "position"),

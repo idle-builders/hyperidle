@@ -854,13 +854,18 @@ fn rows_of(load: &Option<Load>) -> &[Value] {
 
 /// Everyone who can be in a conversation, by id (thread-page.ts `peopleOf`).
 fn people(state: &State) -> HashMap<&str, marks::Sender<'_>> {
+    people_of(state.sidebar.iter().flat_map(|s| s.data.users()))
+}
+
+pub(crate) fn people_of<'a>(
+    users: impl IntoIterator<Item = &'a Value>,
+) -> HashMap<&'a str, marks::Sender<'a>> {
     let system = marks::Sender {
         name: SYSTEM.1,
         ..Default::default()
     };
-    let users = state.sidebar.iter().flat_map(|s| s.data.users());
     std::iter::once((SYSTEM.0, system))
-        .chain(users.filter_map(|u| {
+        .chain(users.into_iter().filter_map(|u| {
             let person = marks::Sender {
                 name: string(u, "name")?,
                 human: string(u, "kind") == Some("human"),
@@ -1101,7 +1106,7 @@ fn log(state: &State, page: &Page) -> El {
 
 /// Where a link in formatted words goes. The text's own parser makes links of in-app paths
 /// and web addresses only.
-fn follow(s: &mut State, href: &str, tx: &mut Tx) {
+pub(crate) fn follow(s: &mut State, href: &str, tx: &mut Tx) {
     if href.starts_with('/') {
         s.follow(href, tx);
     } else {

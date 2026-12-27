@@ -539,13 +539,14 @@ fn topics_per_screen_match_what_each_screen_shows() {
     state.navigation.destination = Destination::Work;
 
     // 7. Work task detail and task part (with root ancestor)
-    state
-        .navigation
-        .work
-        .set_test_task("part-2", Some("root-1"), "th-w");
+    state.open_work_task(
+        "root-1".into(),
+        Some("part-2".into()),
+        &mut Default::default(),
+    );
     assert_eq!(
         state.topics(),
-        topics(&["task:part-2", "task:root-1", "users", "thread:th-w"])
+        topics(&["task:part-2", "task:root-1", "users", "sessions:running"])
     );
 
     // 8. Follows

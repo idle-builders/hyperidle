@@ -1,0 +1,52 @@
+{
+ "threads": [
+  {
+   "id": "parity-thread-made",
+   "pinned": false,
+   "participants": "[\"demo-agent-growth\"]",
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "host_kind": "team",
+   "host_id": "demo-team-product",
+   "initiator_id": "demo-agent-growth",
+   "resolved_at": null,
+   "last_active_at": "2026-12-22T16:37:04.457Z",
+   "direct_key": null,
+   "title": "Support themes, this week",
+   "deleted_at": null,
+   "position": 0
+  }
+ ],
+ "tasks": [
+  {
+   "id": "parity-task-made",
+   "team_id": "demo-team-product",
+   "owner_agent_id": "demo-agent-growth",
+   "title": "Support themes, this week",
+   "description": "Sort last week’s tickets into themes and say which **one** to fix first.",
+   "state": "in_progress",
+   "dependencies": null,
+   "thread_id": "parity-thread-made",
+   "notes": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-25T14:37:04.457Z",
+   "outcome_verdict": null,
+   "outcome_recorded_at": null,
+   "outcome_recorded_by": null,
+   "parent_task_id": null,
+   "tokens_actual_json": null,
+   "source_document_id": null,
+   "completed_at": null,
+   "outcome_summary": null,
+   "position": 0,
+   "done_when": "[{\"id\": \"d1\", \"what\": \"Three themes are named, each with its tickets\", \"by\": \"review\", \"state\": \"open\", \"how\": null}]",
+   "reasons": "[{\"id\": \"r1\", \"kind\": \"assumption\", \"what\": \"Spam is left out\", \"state\": \"made\", \"why\": \"It would swamp the count\"}]",
+   "paused": null,
+   "started_by": "demo-founder",
+   "description_format": "markdown",
+   "workflow_id": "demo-wf-growth-weekly-themes",
+   "review_message_id": null,
+   "archived_at": null,
+   "workflow_step_id": "demo-wf-growth-weekly-themes"
+  }
+ ]
+}

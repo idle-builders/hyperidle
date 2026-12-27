@@ -202,7 +202,7 @@ impl Request for Action {
 
 #[derive(Default)]
 pub struct Panel {
-    source: Option<(String, Option<String>)>,
+    source: Option<String>,
     editor: authoring::Editor,
     rows: Vec<Workflow>,
     pending: Option<Pending<Vec<Workflow>>>,
@@ -220,9 +220,9 @@ impl Panel {
 }
 
 impl State {
-    pub(crate) fn open_workflow_source(&mut self, source: (String, Option<String>), tx: &mut Tx) {
+    pub(crate) fn open_workflow_source(&mut self, source: String, tx: &mut Tx) {
         if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
-            let key = format!("workflow-source-{}", source.0);
+            let key = format!("workflow-source-{source}");
             self.navigation.routines.source = Some(source);
             self.request_routines(Action::Load, Some(key), tx);
         }
@@ -312,7 +312,7 @@ impl State {
                 if !was_updating {
                     panel.editor = Default::default();
                 }
-                if let Some((id, _)) = &panel.source
+                if let Some(id) = &panel.source
                     && !panel.rows.iter().any(|w| w.id == *id)
                 {
                     panel.notice = Some("The originating workflow is unavailable.");
@@ -427,20 +427,11 @@ pub fn view(state: &State, base: El) -> El {
         let action_label = if workflow.paused { "Resume" } else { "Pause" };
         let focus_key = key.clone();
         let status = if workflow.paused { "Paused" } else { "Enabled" };
-        let title = match &panel.source {
-            Some((source, step)) if source == &id => {
-                // Removing a step clears its id on the task, so no id also means a removed step.
-                let step = raw_steps(&raw)
-                    .iter()
-                    .position(|row| step.is_some() && non_empty(row, "id") == step.as_deref())
-                    .map_or("Original step unavailable".into(), |index| {
-                        format!("Step {}", index + 1)
-                    });
-                text(format!("{} · {step} · {status}", workflow.name))
-                    .key(format!("workflow-source-{id}"))
-                    .focusable(true)
-            }
-            _ => text(format!("{} · {status}", workflow.name)),
+        let title = text(format!("{} · {status}", workflow.name));
+        let title = if panel.source.as_ref() == Some(&id) {
+            title.key(format!("workflow-source-{id}")).focusable(true)
+        } else {
+            title
         };
         let mut item = col()
             .key(format!("workflow-row-{id}"))

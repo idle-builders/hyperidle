@@ -130,8 +130,10 @@ fn open(rows: &[String]) -> Live {
         s.sync_sidebar();
         s.go(Route::conversation("t"), tx);
     });
-    until(&mut app, "the header", |app| {
+    until(&mut app, "the header and the names", |app| {
+        let people = app.rt.state.sidebar.as_ref().map(|s| s.data.users());
         app.rt.find("pin-thread").is_some()
+            && people.is_some_and(|p| p.into_iter().next().is_some())
     });
     app
 }

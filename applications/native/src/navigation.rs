@@ -131,7 +131,6 @@ pub enum Destination {
 /// What a history entry's screen needs to look the same on return.
 #[derive(Default)]
 pub(crate) struct Kept {
-    draft: String,
     /// The newer versions a review was reached through.
     rounds: Vec<(String, String)>,
 }
@@ -261,12 +260,12 @@ impl State {
         true
     }
 
-    /// Whether a save in flight keeps the person here: no other task while one is being saved.
+    /// Whether a save in flight keeps the person here.
     fn stays(&self, target: Option<&Route>) -> bool {
         self.conversation.creating
             || (self.navigation.destination == Destination::Work
                 && self.navigation.work.held()
-                && target.is_some_and(|route| matches!(route.page, Page::Work | Page::Task { .. })))
+                && target.is_some())
     }
 
     /// Parks what is being written in a document before its screen is dropped.
@@ -304,18 +303,6 @@ impl State {
             )
         {
             self.navigation.places.history.kept().rounds = rounds;
-        }
-        if self.navigation.destination == Destination::Work
-            && matches!(
-                self.navigation.places.history.current().page,
-                Page::Task { .. }
-            )
-        {
-            let draft = self.navigation.work.draft().to_owned();
-            *self.navigation.places.history.kept() = Kept {
-                draft,
-                ..Kept::default()
-            };
         }
     }
 
@@ -616,19 +603,12 @@ impl State {
             Page::Person { .. } => self.open_follows(tx),
             Page::Team { .. } => self.open_people(tx),
             Page::Task { id, part } => {
-                let task = part.unwrap_or(id);
-                if left != Destination::Work {
-                    if !self.open_destination(Destination::Work, "work-list", tx) {
-                        return;
-                    }
+                if left != Destination::Work
+                    && !self.open_destination(Destination::Work, "detail-scroll", tx)
+                {
+                    return;
                 }
-                if self.navigation.work.task_id().as_deref() != Some(&task) {
-                    self.open_work_task(task, tx);
-                    let draft = self.navigation.places.history.kept().draft.clone();
-                    if !draft.is_empty() {
-                        self.navigation.work.set_draft(&draft);
-                    }
-                }
+                self.open_work_task(id, part, tx);
             }
             Page::Knowledge => {
                 if left == Destination::Knowledge {
@@ -651,7 +631,7 @@ impl State {
                 }
                 self.load_knowledge_list(tx);
             }
-            Page::Workflow { id } => self.open_workflow_source((id, None), tx),
+            Page::Workflow { id } => self.open_workflow_source(id, tx),
             Page::Plugin { team, .. } => {
                 self.open_plugins(tx);
                 self.navigation.plugins.want_team(team);
@@ -706,7 +686,7 @@ impl State {
             Destination::Home => false,
             Destination::People => self.poll_people(tx),
             Destination::Plugins => self.poll_plugins(),
-            Destination::Work => self.poll_work(tx) | self.reread_work(tx),
+            Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),
             Destination::Follows => self.poll_follows(tx) | self.reread_follows(),
             Destination::Knowledge => self.poll_knowledge(tx),
@@ -777,13 +757,6 @@ impl<T: Send + 'static> Again<T> {
             }
         }
         Pending::poll(&mut self.pending, "Workspace unavailable.")
-    }
-}
-
-#[cfg(test)]
-impl<T> Again<T> {
-    pub(crate) fn in_flight(&self) -> bool {
-        self.pending.is_some()
     }
 }
 
@@ -1075,7 +1048,6 @@ mod walk_tests {
         rt.update(|s, tx| {
             s.go(Route::conversation("th"), tx);
             s.go(Route::task("t1"), tx);
-            s.navigation.work.set_draft("Half a note");
             s.go(Route::document("d1"), tx);
             s.go(Route::person("mira"), tx);
         });
@@ -1084,13 +1056,11 @@ mod walk_tests {
         assert_eq!(at(&live), ("/knowledge/d1".into(), Knowledge));
         live.rt.update(|s, tx| assert!(s.back(tx)));
         assert_eq!(at(&live), ("/work/t1".into(), Work));
-        assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
         live.rt.update(|s, tx| assert!(s.back(tx)));
         assert_eq!(at(&live), ("/conversations/th".into(), Home));
         assert!(live.rt.state.reader.is_thread("th"));
         live.rt.update(|s, tx| assert!(s.forward(tx)));
         assert_eq!(at(&live), ("/work/t1".into(), Work));
-        assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
 
         // Back first lifts a screen that has no address of its own.
         live.rt.update(|s, tx| {
@@ -1150,24 +1120,8 @@ mod walk_tests {
     }
 
     #[test]
-    fn a_direct_task_names_its_team_and_lifting_a_screen_keeps_the_app() {
+    fn lifting_a_screen_keeps_the_app() {
         let mut live = Live::new();
-        live.answer(
-            "open_task",
-            r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Ship","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#,
-        );
-        live.answer(
-            "open_user",
-            r#"{"user":{"id":"u","teams":[{"id":"team-1","name":"Product"}]}}"#,
-        );
-        // Opening a task directly (without visiting Work list) resolves its team name.
-        live.rt.update(|s, tx| {
-            s.follow("/work/t1", tx);
-        });
-        live.settle();
-        assert!(live.shows("Team: Product"), "{:?}", live.shown());
-        assert!(!live.shows("Team: Team name unavailable"));
-
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);

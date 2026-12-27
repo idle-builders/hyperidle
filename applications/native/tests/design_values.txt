@@ -18,9 +18,5 @@ src/references.rs 4
 src/routines.rs 6
 src/settings.rs 1
 src/sharing.rs 1
-src/standards.rs 2
-src/work.rs 9
-src/work/planning.rs 6
-src/work_requests.rs 1
 src/you.rs 10
 src/you/pins.rs 1

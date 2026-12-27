@@ -133,8 +133,6 @@ fn another_app_replaces_the_pane_and_open_as_a_page_leaves_it() {
 fn what_is_being_written_beside_the_pane_stays() {
     let mut live = app();
     go(&mut live, "/work/t");
-    live.rt
-        .update(|s, _| s.navigation.work.set_draft("Half a note"));
     // The first reads of the sidebar and the page are out before the pane opens.
     let mut first = Vec::new();
     until(&mut live, "first reads", |live| {
@@ -146,11 +144,9 @@ fn what_is_being_written_beside_the_pane_stays() {
     });
     go(&mut live, "/work/t?app=d");
     painted(&mut live, "Price");
-    assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
     live.click("app-close");
     live.poll();
     assert_eq!(address(&live), "/work/t");
-    assert_eq!(live.rt.state.navigation.work.draft(), "Half a note");
     // Neither opening nor closing read the task list or the task again.
     live.settle();
     let again = live.asked();
@@ -369,7 +365,7 @@ fn bare_addresses_keep_or_drop_the_pane_as_the_old_shell_did() {
 }
 
 #[test]
-fn a_task_brief_opens_beside_the_task_which_stays_scrolled() {
+fn a_task_app_opens_beside_the_task_which_stays_scrolled() {
     let mut live = app();
     let notes = "line\\n".repeat(80);
     live.answer(
@@ -383,24 +379,24 @@ fn a_task_brief_opens_beside_the_task_which_stays_scrolled() {
         r#"[{"id":"t1","title":"Ship","description":"<title>Sketch</title>","descriptionFormat":"html"}]"#,
     );
     go(&mut live, "/work/t1");
-    live.settle();
-    let top = rect(&live, "task-brief-preview")[1];
+    painted(&mut live, "Sketch");
+    let top = rect(&live, "task-app-t1")[1];
     live.rt.wheel(900., 500., -60.);
     for _ in 0..60 {
         live.rt.frame(1. / 60.);
     }
-    let scrolled = rect(&live, "task-brief-preview")[1];
+    let scrolled = rect(&live, "task-app-t1")[1];
     assert!(scrolled != top, "the task scrolled");
 
-    live.click("task-brief-preview");
+    live.click("task-app-t1");
     live.poll();
     assert_eq!(address(&live), "/work/t1?app=task%3At1");
     painted(&mut live, "Sketch");
-    assert_eq!(rect(&live, "task-brief-preview")[1], scrolled);
+    assert_eq!(rect(&live, "task-app-t1")[1], scrolled);
     live.click("app-close");
     live.poll();
     assert_eq!(address(&live), "/work/t1");
-    assert_eq!(rect(&live, "task-brief-preview")[1], scrolled);
+    assert_eq!(rect(&live, "task-app-t1")[1], scrolled);
 }
 
 #[test]

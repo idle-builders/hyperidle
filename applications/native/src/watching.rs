@@ -134,9 +134,7 @@ impl Request for Follow {
             let updated = match action(c, &s.link, "edit_user", body) {
                 Ok(d) => d,
                 Err(ApiError::Access) => return Ok(FollowResult::AccessDenied),
-                Err(
-                    ApiError::Stale | ApiError::Denied | ApiError::Repeated | ApiError::Refused,
-                ) => return Err(REFUSED),
+                Err(ApiError::Stale | ApiError::Refused) => return Err(REFUSED),
                 Err(ApiError::Invalid) => return Err(UNEXPECTED),
                 Err(ApiError::Unavailable) => return Err(UNCERTAIN),
             };

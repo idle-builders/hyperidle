@@ -310,7 +310,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let screen = match &state.status {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
-            navigation::view(state, make_base(false))
+            // A task's page is its own from edge to edge, as a conversation's is.
+            let edge = state.navigation.destination == navigation::Destination::Work;
+            navigation::view(state, make_base(edge))
         }
         Ok(session) if !session.user.is_empty() && state.you.open => {
             you::view(state, make_base(false))
