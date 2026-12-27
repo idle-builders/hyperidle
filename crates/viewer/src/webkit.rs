@@ -1,4 +1,13 @@
 #[cfg(target_os = "macos")]
+#[path = "preview_tests.rs"]
+mod preview;
+
+#[cfg(target_os = "macos")]
+pub(super) fn quit_still(url: String) {
+    preview::quit_still(url);
+}
+
+#[cfg(target_os = "macos")]
 fn wait(what: &str, done: impl Fn() -> bool) {
     let start = std::time::Instant::now();
     while !done() {
@@ -521,7 +530,8 @@ pub(super) fn verify() {
         );
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.03));
     };
-    assert_eq!(direct_point.selector, "body > button");
+    // As the old app says it: from the top of the body, without naming it.
+    assert_eq!(direct_point.selector, "button");
     assert_eq!(direct_point.label, "Direct");
     drop(direct);
 
@@ -574,6 +584,7 @@ pub(super) fn verify() {
     assert!(super::Window::follow(html, "#ok\n").is_none());
     drop(follow);
 
+    preview::verify(mtm);
     let _ = std::fs::remove_dir_all(super::mac::test_rule_store_dir());
 
     let leaked: Vec<String> = [

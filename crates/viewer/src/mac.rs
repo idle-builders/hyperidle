@@ -1,3 +1,4 @@
+use crate::preview::{Heard, world};
 use core::cell::{Cell, RefCell};
 use core::ffi::{c_char, c_void};
 use core::ptr;
@@ -12,14 +13,15 @@ use objc2_app_kit::{
     NSWindowStyleMask as Style,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSRunLoop,
-    NSSize, NSString,
+    NSArray, NSDate, NSHTTPURLResponse, NSNotification, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSRunLoop, NSSize, NSString,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKFrameInfo,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType,
-    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKUserScript, WKUserScriptInjectionTime,
-    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKContentWorld,
+    WKFrameInfo, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKPermissionDecision,
+    WKSecurityOrigin, WKUIDelegate, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
@@ -63,6 +65,10 @@ for(const name of ["mediaDevices","getUserMedia","webkitGetUserMedia"]){
  try{Object.defineProperty(navigator,name,{value:undefined,configurable:false,writable:false});}catch{}
 }
 try{Object.defineProperty(window,"open",{value:function(){return null;},configurable:false,writable:false});}catch{}
+})();"##;
+/// A link goes nowhere in a sealed page. Not for a picking window, which stops every click itself:
+/// WebKit keeps no order between its script and this one, so this could swallow the pick.
+const LINKS_JS: &str = r##"(function(){
 const blockedHref=el=>{
  const h=(el && el.getAttribute && (el.getAttribute("href") || el.getAttribute("xlink:href")) || "").trim();
  return !!h && !h.startsWith("#");
@@ -85,15 +91,7 @@ try{
  },configurable:false,writable:false});
 }catch{}
 })();"##;
-const GUARD: &str = r#"<style>html{color-scheme:light;background:Canvas}</style><body><script>(function(){
-for(const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCSessionDescription","RTCIceCandidate"]){
- try{Object.defineProperty(window,name,{value:undefined,configurable:false,writable:false});}
- catch{try{delete window[name];}catch{}}
-}
-for(const name of ["mediaDevices","getUserMedia","webkitGetUserMedia"]){
- try{Object.defineProperty(navigator,name,{value:undefined,configurable:false,writable:false});}catch{}
-}
-})();</script>"#;
+const BODY_STYLE: &str = "<style>html{color-scheme:light;background:Canvas}</style><body>";
 
 fn frame(page: &str) -> String {
     let safe = page.replace('&', "&amp;").replace('"', "&quot;");
@@ -101,21 +99,17 @@ fn frame(page: &str) -> String {
         r#"<iframe sandbox="allow-scripts" allow="microphone 'none'; camera 'none'; geolocation 'none'" srcdoc="{safe}" style="display:block;width:100%;height:100%;border:none"></iframe>"#
     )
 }
-fn page(html: &str, target: Option<&str>, token: Option<&str>) -> String {
+fn page(html: &str, picking: bool) -> String {
     let shell =
         format!("{HEAD}<style>html,body{{margin:0;height:100%;overflow:hidden}}</style><body>");
-    let style = if target == Some("") {
-        crate::pointer::PICK_STYLE
+    let style = if picking {
+        "<style>*{cursor:crosshair!important}</style>"
     } else {
         ""
     };
-    let inner = frame(&format!("{HEAD}{GUARD}{style}{html}"));
+    let inner = frame(&format!("{HEAD}{BODY_STYLE}{style}{html}"));
     let outer = frame(&format!("{shell}{inner}"));
-    let receiver = match (target, token) {
-        (Some(""), Some(token)) => crate::pointer::receive(token),
-        _ => String::new(),
-    };
-    let page = format!("{shell}{outer}{receiver}");
+    let page = format!("{shell}{outer}");
     #[cfg(test)]
     let page = format!(
         r#"{page}<script>addEventListener("message",e=>{{if(e.data?.width!==undefined && e.origin==="null" && e.source===frames[0].frames[0])document.title=String(e.data.width)}})</script>"#
@@ -154,6 +148,7 @@ unsafe impl Sync for CompileBlock {}
 thread_local! {
     static RULE_LIST: RefCell<Option<Retained<WKContentRuleList>>> = const { RefCell::new(None) };
     static RULE_COMPILE_DONE: Cell<bool> = const { Cell::new(false) };
+    static LIVE_STORE: RefCell<Option<Retained<WKWebsiteDataStore>>> = const { RefCell::new(None) };
 }
 
 unsafe extern "C" fn on_rule_list_compiled(
@@ -258,6 +253,35 @@ fn is_allowed_navigation(
     }
 }
 
+/// The shell loads once; inside its frame the web is open, as it was in the old app's frame.
+fn is_allowed_live(action: &WKNavigationAction, main_loads: &Cell<u8>) -> bool {
+    // SAFETY: called on the main thread from WKNavigationDelegate with a valid action.
+    unsafe {
+        let Some(frame) = action.targetFrame() else {
+            return false;
+        };
+        if action.shouldPerformDownload() {
+            return false;
+        }
+        if frame.isMainFrame() {
+            let ours = action.navigationType() == WKNavigationType::Other
+                && action
+                    .sourceFrame()
+                    .is_some_and(|source| source.isMainFrame())
+                && main_loads.get() == 0;
+            if ours {
+                main_loads.set(1);
+            }
+            return ours;
+        }
+        let scheme = action.request().URL().and_then(|url| url.scheme());
+        scheme.is_some_and(|scheme| {
+            let scheme = scheme.to_string().to_ascii_lowercase();
+            ["http", "https", "about", "data", "blob"].contains(&scheme.as_str())
+        })
+    }
+}
+
 fn block_all_networking(store: &WKWebsiteDataStore) -> Option<()> {
     // SAFETY: macOS 14+ Network.framework proxy configuration on a non-persistent store.
     // Failover is disabled and excluded domains are cleared as a second layer behind the required content rules.
@@ -300,6 +324,9 @@ fn block_all_networking(store: &WKWebsiteDataStore) -> Option<()> {
 pub(super) fn teardown_web(web: &WKWebView) {
     // SAFETY: called on the main thread for an owned web view.
     unsafe {
+        let ucc = web.configuration().userContentController();
+        ucc.removeAllScriptMessageHandlers();
+        ucc.removeAllScriptMessageHandlersFromContentWorld(&world(web.mtm()));
         web.setNavigationDelegate(None);
         web.setUIDelegate(None);
         web.stopLoading();
@@ -309,7 +336,7 @@ pub(super) fn teardown_web(web: &WKWebView) {
 
 pub(super) struct DelegateIvars {
     closed: Cell<bool>,
-    report: RefCell<Option<String>>,
+    live: bool,
     main_loads: Cell<u8>,
     srcdoc_loads: Cell<u8>,
 }
@@ -333,8 +360,6 @@ define_class!(
                 if let Some(view) = window.contentView()
                     && let Ok(web) = view.downcast::<WKWebView>()
                 {
-                    // SAFETY: windowWillClose runs on the main thread before WebKit teardown.
-                    self.ivars().report.replace(unsafe{web.title()}.map(|s|s.to_string()));
                     teardown_web(&web);
                 }
                 window.setContentView(None);
@@ -366,16 +391,42 @@ define_class!(
             decision_handler: *mut AnyObject,
         ) {
             let ivars = self.ivars();
-            let policy = if is_allowed_navigation(
-                navigation_action,
-                &ivars.main_loads,
-                &ivars.srcdoc_loads,
-            ) {
+            let allowed = if ivars.live {
+                is_allowed_live(navigation_action, &ivars.main_loads)
+            } else {
+                is_allowed_navigation(navigation_action, &ivars.main_loads, &ivars.srcdoc_loads)
+            };
+            let policy = if allowed {
                 WKNavigationActionPolicy::Allow
             } else {
                 WKNavigationActionPolicy::Cancel
             };
             unsafe { invoke_decision(decision_handler, policy.0) };
+        }
+
+        /// Nothing is saved to disk: a download stays on the page it came from.
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _web_view: &WKWebView,
+            response: &WKNavigationResponse,
+            decision_handler: *mut AnyObject,
+        ) {
+            // SAFETY: main-thread WebKit hands over a live response and its handler.
+            unsafe {
+                let attached = response
+                    .response()
+                    .downcast::<NSHTTPURLResponse>()
+                    .ok()
+                    .and_then(|r| r.valueForHTTPHeaderField(&NSString::from_str("Content-Disposition")))
+                    .is_some_and(|v| v.to_string().trim_start().to_ascii_lowercase().starts_with("attachment"));
+                let policy = if attached || !response.canShowMIMEType() {
+                    WKNavigationResponsePolicy::Cancel
+                } else {
+                    WKNavigationResponsePolicy::Allow
+                };
+                invoke_decision(decision_handler, policy.0);
+            }
         }
 
         #[unsafe(method(webView:didFinishNavigation:))]
@@ -428,10 +479,10 @@ define_class!(
 );
 
 impl Delegate {
-    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+    fn new(mtm: MainThreadMarker, live: bool) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
             closed: Cell::new(false),
-            report: RefCell::default(),
+            live,
             main_loads: Cell::new(0),
             srcdoc_loads: Cell::new(0),
         });
@@ -442,10 +493,12 @@ impl Delegate {
 
 define_class!(
     /// WebKit keeps every mouse button to itself; Back and Forward belong to the app around it.
-    // SAFETY: WKWebView may be subclassed for event handling; no ivars and no Drop.
+    /// A deaf one lets the mouse and keys pass it by.
+    // SAFETY: WKWebView may be subclassed for event handling; the ivar is plain data and no Drop.
     #[unsafe(super(WKWebView))]
     #[thread_kind = MainThreadOnly]
-    struct Web;
+    #[ivars = Cell<bool>]
+    pub(super) struct Web;
 
     impl Web {
         #[unsafe(method(otherMouseDown:))]
@@ -465,6 +518,25 @@ define_class!(
                 None => unsafe { msg_send![super(self), otherMouseUp: event] },
             }
         }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: WKWebView's own answer for the point it was given.
+            (!self.ivars().get()).then(|| unsafe { msg_send![super(self), hitTest: point] }).flatten()
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            // SAFETY: WKWebView's own answer.
+            !self.ivars().get() && unsafe { msg_send![super(self), acceptsFirstResponder] }
+        }
+
+        /// `makeFirstResponder` does not ask the above.
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> bool {
+            // SAFETY: WKWebView's own answer.
+            !self.ivars().get() && unsafe { msg_send![super(self), becomeFirstResponder] }
+        }
     }
 );
 
@@ -476,16 +548,131 @@ impl Web {
             .then(|| unsafe { self.superview() })
             .flatten()
     }
+
+    pub(super) fn set_deaf(&self, deaf: bool) {
+        self.ivars().set(deaf);
+        let Some(window) = self.window().filter(|_| deaf) else {
+            return;
+        };
+        let typing = window
+            .firstResponder()
+            .and_then(|r| r.downcast::<NSView>().ok())
+            .is_some_and(|view| view.isDescendantOf(self));
+        if typing {
+            let back = window.contentView();
+            window.makeFirstResponder(back.as_deref().map(|view| &**view));
+        }
+    }
+
+    fn make(
+        mtm: MainThreadMarker,
+        rect: NSRect,
+        config: &WKWebViewConfiguration,
+        delegate: &Delegate,
+    ) -> Retained<Self> {
+        // SAFETY: main-thread WebKit objects with retained ownership throughout.
+        unsafe {
+            let web: Retained<Self> = msg_send![
+                super(Self::alloc(mtm).set_ivars(Cell::new(false))),
+                initWithFrame: rect,
+                configuration: config,
+            ];
+            web.setAllowsLinkPreview(false);
+            web.setAllowsBackForwardNavigationGestures(false);
+            web.unregisterDraggedTypes();
+            web.setNavigationDelegate(Some(ProtocolObject::from_ref(delegate)));
+            web.setUIDelegate(Some(ProtocolObject::from_ref(delegate)));
+            web
+        }
+    }
 }
 
-/// The one sealed web view, loaded with `html`: the window, the embedded view and the still
-/// picture all show it.
+/// The AppKit view a handle names.
+pub(super) fn host_view<'a>(host: &'a WindowHandle<'_>) -> Option<&'a NSView> {
+    let RawWindowHandle::AppKit(handle) = host.as_raw() else {
+        return None;
+    };
+    // SAFETY: a borrowed AppKit handle names a live NSView for as long as it is borrowed,
+    // and the main thread is where it is used.
+    Some(unsafe { handle.ns_view.cast().as_ref() })
+}
+
+/// Adds a script that runs first in every frame, in the page's world or the hidden one.
+fn add_script(mtm: MainThreadMarker, config: &WKWebViewConfiguration, source: &str, hidden: bool) {
+    // SAFETY: main-thread WebKit objects with retained ownership throughout.
+    unsafe {
+        let in_world = if hidden {
+            world(mtm)
+        } else {
+            WKContentWorld::pageWorld(mtm)
+        };
+        let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+            WKUserScript::alloc(mtm),
+            &NSString::from_str(source),
+            WKUserScriptInjectionTime::AtDocumentStart,
+            false,
+            &in_world,
+        );
+        config.userContentController().addUserScript(&script);
+    }
+}
+
+/// One non-persistent store shared by all live previews of a run, so storage survives closing and
+/// reopening a preview while nothing is written to disk.
+// @lore: WebKit gives a framed page of another site no cookies, and keeps its localStorage only until the app quits (measured)
+fn live_store(mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    LIVE_STORE.with(|slot| {
+        slot.borrow_mut()
+            .get_or_insert_with(|| unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) })
+            .clone()
+    })
+}
+
+/// A web view showing the live page at `url`, for a preview (`preview = true`) or its picture.
+pub(super) fn live(
+    mtm: MainThreadMarker,
+    rect: NSRect,
+    url: &str,
+    ours: &str,
+    preview: bool,
+) -> Option<(Retained<Web>, Retained<Delegate>)> {
+    // SAFETY: main-thread WebKit objects with retained ownership throughout.
+    unsafe {
+        let config = WKWebViewConfiguration::new(mtm);
+        let store = if preview {
+            live_store(mtm)
+        } else {
+            WKWebsiteDataStore::nonPersistentDataStore(mtm)
+        };
+        config.setWebsiteDataStore(&store);
+        config.setAllowsAirPlayForMediaPlayback(false);
+        config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::Audio);
+        config
+            .preferences()
+            .setJavaScriptCanOpenWindowsAutomatically(false);
+        add_script(mtm, &config, crate::live::RULES, false);
+        let delegate = Delegate::new(mtm, true);
+        let web = Web::make(mtm, rect, &config, &delegate);
+        let rights = if preview {
+            crate::live::OWN_SITE
+        } else {
+            crate::live::SCRIPTS
+        };
+        crate::live::load(&web, url, ours, rights)?;
+        Some((web, delegate))
+    }
+}
+
+/// The one sealed web view, loaded with `html`: the window, the embedded view, the preview and
+/// the still picture all show it. `pointing` is who hears its pointing script and what that
+/// script marks; `picking` takes clicks.
 pub(super) fn sealed(
     mtm: MainThreadMarker,
     rect: NSRect,
     html: &str,
-    target: Option<&str>,
-) -> Option<(Retained<WKWebView>, Retained<Delegate>)> {
+    pointing: Option<(&Heard, &str)>,
+    picking: bool,
+) -> Option<(Retained<Web>, Retained<Delegate>)> {
     // SAFETY: main-thread WebKit objects with retained ownership throughout.
     unsafe {
         let config = WKWebViewConfiguration::new(mtm);
@@ -497,49 +684,27 @@ pub(super) fn sealed(
         let prefs = config.preferences();
         prefs.setJavaScriptCanOpenWindowsAutomatically(false);
         prefs.setFraudulentWebsiteWarningEnabled(false);
-        let token = if target == Some("") {
-            Some(crate::pointer::nonce()?)
-        } else {
-            None
-        };
         let ucc = config.userContentController();
-        if let Some(target) = target {
-            let pointer_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-                WKUserScript::alloc(mtm),
-                &NSString::from_str(&crate::pointer::script(target, token.as_deref())),
-                WKUserScriptInjectionTime::AtDocumentStart,
-                false,
-            );
-            ucc.addUserScript(&pointer_script);
+        if let Some((heard, mark)) = pointing {
+            heard.listen(&ucc);
+            // Added before the guard, so that a picked link is heard before the guard stops it.
+            let script = include_str!("point.js")
+                .replace("__PICK__", if picking { "true" } else { "false" })
+                .replace("__TRUSTED__", if cfg!(test) { "false" } else { "true" })
+                .replace("__MARK__", &serde_json::json!(mark).to_string());
+            add_script(mtm, &config, &script, true);
         }
-        let guard_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
-            WKUserScript::alloc(mtm),
-            &NSString::from_str(GUARD_JS),
-            WKUserScriptInjectionTime::AtDocumentStart,
-            false,
-        );
-        ucc.addUserScript(&guard_script);
+        add_script(mtm, &config, GUARD_JS, false);
+        if !picking {
+            add_script(mtm, &config, LINKS_JS, false);
+        }
         let rules = block_all_rule_list(mtm)?;
         ucc.addContentRuleList(&rules);
 
-        let web: Retained<Web> = msg_send![
-            super(Web::alloc(mtm).set_ivars(())),
-            initWithFrame: rect,
-            configuration: &*config,
-        ];
-        let web = Retained::into_super(web);
-        web.setAllowsLinkPreview(false);
-        web.setAllowsBackForwardNavigationGestures(false);
-        web.unregisterDraggedTypes();
-
-        let delegate = Delegate::new(mtm);
-        web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        let delegate = Delegate::new(mtm, false);
+        let web = Web::make(mtm, rect, &config, &delegate);
         if web
-            .loadHTMLString_baseURL(
-                &NSString::from_str(&page(html, target, token.as_deref())),
-                None,
-            )
+            .loadHTMLString_baseURL(&NSString::from_str(&page(html, picking)), None)
             .is_none()
         {
             teardown_web(&web);
@@ -552,7 +717,7 @@ pub(super) fn sealed(
 /// An app running inside another view, which sizes it: the sealed view of [`Window`] without a
 /// window of its own. Dropping it takes the web view away.
 pub struct Embedded {
-    pub(super) web: Retained<WKWebView>,
+    pub(super) web: Retained<Web>,
     _delegate: Retained<Delegate>,
 }
 
@@ -561,13 +726,8 @@ impl Embedded {
     /// for any other kind of handle, or when the sealed view cannot be made.
     pub fn open(host: WindowHandle<'_>, html: &str) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let RawWindowHandle::AppKit(handle) = host.as_raw() else {
-            return None;
-        };
-        // SAFETY: a borrowed AppKit handle names a live NSView for as long as it is borrowed,
-        // and the main thread is where it is used.
-        let host: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-        let (web, delegate) = sealed(mtm, host.bounds(), html, None)?;
+        let host = host_view(&host)?;
+        let (web, delegate) = sealed(mtm, host.bounds(), html, None, false)?;
         web.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -589,9 +749,10 @@ impl Drop for Embedded {
 
 pub struct Window {
     pub(super) window: Retained<NSWindow>,
-    pub(super) web: Retained<WKWebView>,
+    pub(super) web: Retained<Web>,
     delegate: Retained<Delegate>,
-    picking: bool,
+    /// Hears the click, while the window is for picking.
+    picking: Option<Retained<Heard>>,
 }
 impl Window {
     pub fn open(html: &str) -> Option<Self> {
@@ -601,52 +762,57 @@ impl Window {
         Self::show(html, Some(""))
     }
     pub fn follow(html: &str, selector: &str) -> Option<Self> {
-        if !crate::pointer::valid(selector, 512) {
+        let valid = !selector.trim().is_empty()
+            && !selector.chars().any(char::is_control)
+            && selector.encode_utf16().count() <= 512;
+        if !valid {
             return None;
         }
         Self::show(html, Some(selector))
     }
     pub fn point(&self) -> Option<crate::Point> {
-        if !self.picking {
-            return None;
-        }
-        if self.closed() {
-            return crate::pointer::parse(self.delegate.ivars().report.borrow().as_ref()?);
-        }
-        // SAFETY: the retained view is only accessed on the main thread.
-        crate::pointer::parse(&unsafe { self.web.title() }?.to_string())
+        let picked = self.picking.as_ref()?.ivars().picked.borrow();
+        picked.as_ref().map(|point| crate::Point {
+            selector: point.selector.clone(),
+            label: point.label.clone(),
+        })
     }
     fn show(html: &str, target: Option<&str>) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
-        let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
-        let (web, delegate) = sealed(mtm, rect, html, target)?;
-        // SAFETY: main-thread AppKit objects with retained ownership throughout.
-        // Disable release-on-close before showing the window so Drop owns teardown.
-        unsafe {
-            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect,
-                Style::Titled | Style::Closable | Style::Resizable | Style::Miniaturizable,
-                NSBackingStoreType::Buffered,
-                false,
-            );
-            window.setReleasedWhenClosed(false);
-            window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-            window.setTitle(&NSString::from_str(if target == Some("") {
-                "Click an element, then close to comment"
-            } else {
-                "HyperIdle · App preview"
-            }));
-            window.setContentView(Some(&web));
-            window.center();
-            window.makeKeyAndOrderFront(None);
-            Some(Self {
-                window,
-                web,
-                delegate,
-                picking: target == Some(""),
-            })
-        }
+        objc2::rc::autoreleasepool(|_| {
+            let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
+            let picking = target == Some("");
+            let heard = target.map(|_| Heard::new(mtm));
+            let pointing = heard.as_deref().zip(target);
+            let (web, delegate) = sealed(mtm, rect, html, pointing, picking)?;
+            // SAFETY: main-thread AppKit objects with retained ownership throughout.
+            // Disable release-on-close before showing the window so Drop owns teardown.
+            unsafe {
+                let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    rect,
+                    Style::Titled | Style::Closable | Style::Resizable | Style::Miniaturizable,
+                    NSBackingStoreType::Buffered,
+                    false,
+                );
+                window.setReleasedWhenClosed(false);
+                window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                window.setTitle(&NSString::from_str(if picking {
+                    "Click an element, then close to comment"
+                } else {
+                    "HyperIdle · App preview"
+                }));
+                window.setContentView(Some(&web));
+                window.center();
+                window.makeKeyAndOrderFront(None);
+                Some(Self {
+                    window,
+                    web,
+                    delegate,
+                    picking: heard.filter(|_| picking),
+                })
+            }
+        })
     }
     pub fn closed(&self) -> bool {
         self.delegate.ivars().closed.get()
@@ -654,11 +820,13 @@ impl Window {
 }
 impl Drop for Window {
     fn drop(&mut self) {
-        self.window.setDelegate(None);
-        teardown_web(&self.web);
-        self.window.setContentView(None);
-        if !self.closed() {
-            self.window.close();
-        }
+        objc2::rc::autoreleasepool(|_| {
+            self.window.setDelegate(None);
+            teardown_web(&self.web);
+            self.window.setContentView(None);
+            if !self.closed() {
+                self.window.close();
+            }
+        });
     }
 }

@@ -1,6 +1,6 @@
-//! One picture of a page, taken in the sealed web view and then thrown away. A list shows the
+//! One picture of a page, taken in a web view and then thrown away. A list shows the
 //! picture: it scrolls, is clipped and costs like any image, where a running page would not.
-use crate::mac::{Delegate, GlobalBlockDescriptor, sealed, teardown_web};
+use crate::mac::{Delegate, GlobalBlockDescriptor, Web, live, sealed, teardown_web};
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use objc2::{
@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 
 /// How many seconds a page may take before the next one gets its turn.
 const TIMEOUT: f64 = 5.0;
+/// A live page may take this long to load before it is pictured as far as it got.
+const LOADING: f64 = 8.0;
+/// Given to a live page after it loaded, for what its scripts still draw.
+const SETTLE: f64 = 1.0;
 
 /// Straight-from-the-screen pixels, RGBA and opaque.
 pub struct Picture {
@@ -23,8 +27,13 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
+enum Source {
+    Sealed(String),
+    Live { url: String, ours: String },
+}
+
 struct Job {
-    html: String,
+    source: Source,
     /// The page's window, in points.
     size: (f64, f64),
     /// How much of its top is pictured.
@@ -34,11 +43,13 @@ struct Job {
 
 struct Current {
     id: u64,
-    web: Retained<WKWebView>,
+    web: Retained<Web>,
     delegate: Retained<Delegate>,
     window: Retained<NSWindow>,
     size: (f64, f64),
     top: f64,
+    live: bool,
+    loaded: bool,
     asked: bool,
     done: Box<dyn FnOnce(Option<Picture>)>,
 }
@@ -50,7 +61,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn current_for_test() -> Option<(Retained<WKWebView>, Retained<Delegate>)> {
+pub(crate) fn current_for_test() -> Option<(Retained<Web>, Retained<Delegate>)> {
     CURRENT.with(|current| {
         current
             .borrow()
@@ -59,29 +70,47 @@ pub(crate) fn current_for_test() -> Option<(Retained<WKWebView>, Retained<Delega
     })
 }
 
-/// Pictures the `top` points of `html` in a window of `size`, at two pixels a point. One page
-/// runs at a time; `done` hears of it on the main thread, with `None` if it cannot be made.
+/// Pictures the `top` points of the sealed page `html` in a window of `size`, at two pixels a
+/// point. One page runs at a time; `done` hears of it on the main thread, with `None` if it cannot
+/// be made.
 pub fn still(
     html: String,
     size: (f64, f64),
     top: f64,
     done: impl FnOnce(Option<Picture>) + 'static,
 ) {
+    ask(Source::Sealed(html), size, top, Box::new(done));
+}
+
+/// The same for a live http(s) page, run as the old app's review card ran it: scripts only, no
+/// origin, no forms. `ours` is the workspace's server. A page still loading after eight seconds is
+/// pictured as far as it got.
+pub fn still_address(
+    url: String,
+    ours: String,
+    size: (f64, f64),
+    top: f64,
+    done: impl FnOnce(Option<Picture>) + 'static,
+) {
+    ask(Source::Live { url, ours }, size, top, Box::new(done));
+}
+
+fn ask(source: Source, size: (f64, f64), top: f64, done: Box<dyn FnOnce(Option<Picture>)>) {
     QUEUE.with(|queue| {
         queue.borrow_mut().push_back(Job {
-            html,
+            source,
             size,
             top,
-            done: Box::new(done),
+            done,
         })
     });
     next();
 }
 
-/// Runs the main run loop until the pictures asked for are made, or ten seconds. Only for a run
+/// Runs the main run loop until the pictures asked for are made, or fifteen seconds. Only for a run
 /// without a window, where nothing else runs it; an app has no reason to wait.
 pub fn finish_stills() {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + Duration::from_secs(15);
     while CURRENT.with(|current| current.borrow().is_some()) && Instant::now() < until {
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.01));
     }
@@ -97,10 +126,15 @@ fn next() {
             continue;
         };
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(job.size.0, job.size.1));
-        let Some((web, delegate)) = sealed(mtm, rect, &job.html, None) else {
+        let made = match &job.source {
+            Source::Sealed(html) => sealed(mtm, rect, html, None, false),
+            Source::Live { url, ours } => live(mtm, rect, url, ours, false),
+        };
+        let Some((web, delegate)) = made else {
             (job.done)(None);
             continue;
         };
+        let live = matches!(job.source, Source::Live { .. });
         // SAFETY: main-thread AppKit; the window is never shown and lives as long as its view.
         let window = unsafe {
             let window = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -112,14 +146,9 @@ fn next() {
             );
             window.setReleasedWhenClosed(false);
             window.setContentView(Some(&web));
-            let _: () = msg_send![
-                &*delegate,
-                performSelector: sel!(stillTimedOut:),
-                withObject: core::ptr::null::<AnyObject>(),
-                afterDelay: TIMEOUT,
-            ];
             window
         };
+        ring_after(&delegate, if live { LOADING } else { TIMEOUT });
         let id = NEXT_ID.with(|next| {
             let id = next.get();
             next.set(id + 1);
@@ -133,6 +162,8 @@ fn next() {
                 window,
                 size: job.size,
                 top: job.top,
+                live,
+                loaded: false,
                 asked: false,
                 done: job.done,
             })
@@ -140,16 +171,33 @@ fn next() {
     }
 }
 
-fn finish(current: Current, picture: Option<Picture>) {
-    // SAFETY: takes back this delegate's own time limit, on the main thread.
+/// The one clock of the page being pictured.
+fn ring_after(delegate: &Delegate, seconds: f64) {
+    // SAFETY: this delegate's own delayed message, on the main thread.
+    unsafe {
+        let _: () = msg_send![
+            delegate,
+            performSelector: sel!(stillTimedOut:),
+            withObject: core::ptr::null::<AnyObject>(),
+            afterDelay: seconds,
+        ];
+    }
+}
+
+fn stop_clock(delegate: &Delegate) {
+    // SAFETY: takes back this delegate's own delayed message, on the main thread.
     unsafe {
         let _: () = msg_send![
             NSObject::class(),
-            cancelPreviousPerformRequestsWithTarget: &*current.delegate,
+            cancelPreviousPerformRequestsWithTarget: delegate,
             selector: sel!(stillTimedOut:),
             object: core::ptr::null::<AnyObject>(),
         ];
     }
+}
+
+fn finish(current: Current, picture: Option<Picture>) {
+    stop_clock(&current.delegate);
     teardown_web(&current.web);
     current.window.setContentView(None);
     current.window.close();
@@ -157,14 +205,35 @@ fn finish(current: Current, picture: Option<Picture>) {
     next();
 }
 
-/// A sealed view finished loading: if it is the one being pictured, take the picture.
+/// A view finished loading: if it is the one being pictured, take the picture, a live page's
+/// after it settles.
 pub(crate) fn loaded(web: &WKWebView) {
-    let wanted = CURRENT.with(|current| {
+    let now = CURRENT.with(|current| {
         let mut current = current.borrow_mut();
         let current = current.as_mut()?;
-        let ours = !current.asked && core::ptr::eq::<WKWebView>(&*current.web, web);
-        current.asked |= ours;
-        ours.then(|| (current.id, current.web.clone(), current.size.0, current.top))
+        let ours = !current.loaded && core::ptr::eq::<WKWebView>(&**current.web, web);
+        current.loaded |= ours;
+        if ours && current.live && !current.asked {
+            stop_clock(&current.delegate);
+            ring_after(&current.delegate, SETTLE);
+        }
+        (ours && !current.live).then_some(())
+    });
+    if now.is_some() {
+        take();
+    }
+}
+
+fn take() {
+    let wanted = CURRENT.with(|current| {
+        let mut current = current.borrow_mut();
+        let current = current.as_mut().filter(|c| !c.asked)?;
+        current.asked = true;
+        if current.live {
+            stop_clock(&current.delegate);
+            ring_after(&current.delegate, TIMEOUT);
+        }
+        Some((current.id, current.web.clone(), current.size.0, current.top))
     });
     let (Some((id, web, width, top)), Some(mtm)) = (wanted, MainThreadMarker::new()) else {
         return;
@@ -201,12 +270,22 @@ fn end(is: impl Fn(&Current) -> bool, picture: impl FnOnce(&Current) -> Option<P
 
 /// A sealed view did not load, or its process is gone.
 pub(crate) fn failed(web: &WKWebView) {
-    end(|c| core::ptr::eq::<WKWebView>(&*c.web, web), |_| None);
+    end(|c| core::ptr::eq::<WKWebView>(&**c.web, web), |_| None);
 }
 
-/// The page took too long.
+/// The clock rang: a live page not yet pictured is pictured now, anything else took too long.
 pub(crate) fn timed_out(delegate: &Delegate) {
-    end(|c| core::ptr::eq(&*c.delegate, delegate), |_| None);
+    let pending = CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .is_some_and(|c| core::ptr::eq(&*c.delegate, delegate) && c.live && !c.asked)
+    });
+    if pending {
+        take();
+    } else {
+        end(|c| core::ptr::eq(&*c.delegate, delegate), |_| None);
+    }
 }
 
 #[repr(C)]
