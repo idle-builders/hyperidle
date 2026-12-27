@@ -143,7 +143,7 @@ impl Margin {
         self.front = front;
         self.held = None;
         self.hover = None;
-        self.say = TextEdit::default();
+        self.clear_box();
         self.choice = 0;
         self.drag = None;
     }
@@ -233,17 +233,24 @@ pub(super) fn new_box(state: &State, m: &Margin) -> El {
     );
     let post = send_button(m, "Comment");
     let acts = look::field_acts([cancel, post]);
-    let field = look::field(input, [picker, Some(note), Some(acts)]);
-    keys(field, true)
+    let under = [
+        picker,
+        change::draft(m),
+        change::offer(m, true),
+        Some(note),
+        Some(acts),
+    ];
+    look::field(keys(input, true), under)
 }
 
 /// The box a reply is written in: one line until it is used.
 pub(super) fn reply_box(state: &State, m: &Margin) -> El {
-    let used = m.say.focused || !m.say.text.is_empty();
+    let used = m.say.focused || !m.say.text.is_empty() || m.to.is_some();
     let input = controls::growing(&m.say, REPLY, "Reply…", !used, |field| bind(field));
     let picker = mention_picker(state, m);
     let acts = used.then(|| look::field_acts([send_button(m, "Reply")]));
-    keys(look::field(input, [picker, acts]), false)
+    let under = [picker, change::draft(m), change::offer(m, used), acts];
+    look::field(keys(input, false), under)
 }
 
 /// Not `comment-new`: that is the new comment's card.
@@ -260,7 +267,8 @@ fn bind(field: El) -> El {
 }
 
 fn send_button(m: &Margin, label: &str) -> El {
-    let ready = !m.say.text.trim_matches(content::js_space).is_empty() && !m.busy();
+    let words = !m.say.text.trim_matches(content::js_space).is_empty();
+    let ready = (words || m.replacement().is_some()) && !m.busy();
     controls::btn(Kind::Accent, Size::Small, "comment-send", label)
         .off(!ready)
         .keeps_text_selection()

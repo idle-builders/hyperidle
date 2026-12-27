@@ -214,7 +214,7 @@ struct Emphasis {
 }
 
 /// Collapses ASCII white space as CSS `white-space: normal` / `nowrap` does, preserving NBSP.
-fn collapse_space(words: &str) -> String {
+pub(crate) fn collapse_space(words: &str) -> String {
     let mut line = Line::default();
     line.push(words);
     let kept = line.body.trim_end_matches(' ').len();

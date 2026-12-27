@@ -333,34 +333,6 @@ pub(crate) fn ask(
     })
 }
 
-/// A message that proposes a change to a document, with the change spelled out.
-fn change_words(payload: &Value) -> Option<String> {
-    let change = payload.get("change")?;
-    let (from, to) = (string(change, "from")?, string(change, "to")?);
-    let status = match change.get("settled") {
-        None | Some(Value::Null) => "Proposed change",
-        Some(value) => match string(value, "state") {
-            Some("applied") => "Applied",
-            Some("dismissed") => "Dismissed",
-            _ => "Decision unavailable",
-        },
-    };
-    let original = if from.is_empty() {
-        "Insert new text".into()
-    } else {
-        format!("Original\n{from}")
-    };
-    let replacement = if to.is_empty() {
-        "Delete this text".into()
-    } else {
-        format!("Replacement\n{to}")
-    };
-    let message = string(payload, "text").unwrap_or_default();
-    Some(format!(
-        "{message}\n\n{status}\n\n{original}\n\n{replacement}"
-    ))
-}
-
 /// What `open_thread` says of one conversation.
 #[derive(Debug, PartialEq)]
 pub struct Page {
@@ -371,8 +343,6 @@ pub struct Page {
     asking: bool,
     /// The people in it, agents aside.
     people: Vec<String>,
-    /// The document this conversation is about.
-    document: Option<String>,
     /// Oldest first, without deleted messages.
     pub(crate) rows: Vec<Value>,
     /// No two answers have the same number: the list is drawn again only for a new one.
@@ -401,9 +371,6 @@ impl Page {
                 .filter(|m| m.get("isAgent").and_then(Value::as_bool) == Some(false))
                 .filter_map(|m| string(m, "id").map(str::to_owned))
                 .collect(),
-            document: string(thread, "hostId")
-                .filter(|_| string(thread, "hostKind") == Some("document"))
-                .map(str::to_owned),
             rows,
             number: ANSWERS.fetch_add(1, Ordering::Relaxed),
         })
@@ -418,7 +385,6 @@ pub struct Reader {
     pub(crate) call_problem: Option<String>,
     /// The live huddle you are in, once its fold has been opened for you.
     in_live: Option<String>,
-    pub(crate) comment: crate::discussion::CommentPanel,
     folds: BTreeSet<String>,
     pub(crate) thread: Option<String>,
     load: Option<Load>,
@@ -685,7 +651,7 @@ impl State {
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = self.poll_find() | self.poll_comment_resolution(tx);
+        let mut changed = self.poll_find();
         for (visit, after, mut pending) in std::mem::take(&mut self.reader.writes) {
             let shown = visit == self.reader.visit;
             match Pending::poll(&mut pending, UNSENT) {
@@ -986,7 +952,6 @@ fn log(state: &State, page: &Page) -> El {
         // The accent stands for light or dark.
         t.accent.r.to_bits(),
         session,
-        state.reader.comment.version(),
         page.number,
         &state.reader.folds,
         state.sidebar.as_ref().map(|s| s.data.revision()),
@@ -1003,15 +968,7 @@ fn log(state: &State, page: &Page) -> El {
             .filter_map(|m| string(m, "senderId"))
             .collect();
         let look = marks::sender_looks(&senders, &people, you);
-        let cards = cards::Cards::new(
-            state,
-            &page.rows,
-            cards::Place::Thread {
-                document: page.document.as_deref(),
-            },
-            &people,
-            you,
-        );
+        let cards = cards::Cards::new(state, &page.rows, cards::Place::Thread, &people, you);
         // One sender's block: the name once, then what they said.
         let said = |sender: &str, at: &str, rows: &[&Value]| {
             let spot = rows

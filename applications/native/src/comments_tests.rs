@@ -233,3 +233,60 @@ fn a_spot_and_its_bytes_count_the_same_words() {
     assert_eq!(spot_units(text, &range), (2, 6));
     assert_eq!(spot_bytes(text, (2, 6)), range);
 }
+
+/// The change a message pinned to `words` of [`BODY`] proposes.
+fn proposed(words: &str, from: &str, to: &str) -> Change {
+    let raw = message("m1", "c1", words, 1, "").to_string().replace(
+        r#""text":"c1""#,
+        &format!(
+            r#""text":"c1","change":{{"from":{},"to":{}}}"#,
+            Value::from(from),
+            Value::from(to)
+        ),
+    );
+    let mut comment = comments_of(&[json(&raw).unwrap()], "doc").remove(0);
+    comment.messages.remove(0).change.unwrap()
+}
+
+// doc-page.test.ts `applying a proposed change`.
+#[test]
+fn a_change_is_applied_where_its_text_is_now_and_refused_when_it_changed() {
+    let change = proposed(LINE, LINE, "Day 13.");
+    let done = Some("Trials run 14 days.\n\n- Day 13.".to_owned());
+    assert_eq!(change.applied_to(BODY), done);
+    assert_eq!(
+        change.applied_to(&format!("A new first line. 😀\n\n{BODY}")),
+        done.map(|done| format!("A new first line. 😀\n\n{done}"))
+    );
+    assert_eq!(change.applied_to("Something else entirely."), None);
+    assert_eq!(
+        proposed(LINE, "Most people stay.", "x").applied_to(BODY),
+        None
+    );
+    // Nothing for `to` takes the text out.
+    let gone = proposed(LINE, LINE, "").applied_to(BODY).unwrap();
+    assert_eq!(gone, "Trials run 14 days.\n\n- ");
+}
+
+#[test]
+fn the_lines_of_a_change_are_the_gone_ones_then_the_new_ones() {
+    let lines = |from, to| {
+        proposed(LINE, from, to)
+            .lines()
+            .iter()
+            .map(|(kind, line)| (*kind, line.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let said = |kind, line: &str| (kind, line.to_owned());
+    assert_eq!(
+        lines("a\nb\n\nc", "a\n\nB\nc"),
+        [
+            said(Line::Out, "b"),
+            said(Line::Out, ""),
+            said(Line::Same, "a"),
+            said(Line::In, "B"),
+            said(Line::Same, "c"),
+        ]
+    );
+    assert_eq!(lines("a", ""), [said(Line::Out, "a")]);
+}

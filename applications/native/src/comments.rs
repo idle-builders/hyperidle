@@ -20,8 +20,57 @@ pub(crate) struct Said {
     /// The mentions as they are written in `text`.
     pub mentions: Vec<String>,
     mentioned: Vec<String>,
-    /// The words a change that was applied put in, which the comment then covers.
-    applied: Option<String>,
+    pub change: Option<Change>,
+}
+
+/// A change proposed in a message: `from` is what its pin covered, `to` what it should become.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Change {
+    pub from: String,
+    pub to: String,
+    /// Who settled it, and whether they applied it.
+    pub settled: Option<(bool, String)>,
+    /// The message's own pin, where the change is looked for.
+    label: String,
+    spot: (usize, usize),
+}
+
+/// How a line of a change is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Line {
+    Out,
+    Same,
+    In,
+}
+
+impl Change {
+    /// Think.tsx `ChangeBox`: the old lines that are gone, then the new ones, those that were
+    /// there before without a sign. Empty new lines are left out.
+    pub(crate) fn lines(&self) -> Vec<(Line, &str)> {
+        let was: Vec<&str> = self.from.split('\n').collect();
+        let now: Vec<&str> = self.to.split('\n').filter(|l| !l.is_empty()).collect();
+        let gone = was
+            .iter()
+            .filter(|l| !now.contains(l))
+            .map(|l| (Line::Out, *l));
+        let here = now.iter().map(|l| {
+            let kind = if was.contains(l) {
+                Line::Same
+            } else {
+                Line::In
+            };
+            (kind, *l)
+        });
+        gone.chain(here).collect()
+    }
+
+    /// `body` with the change put in where its text is now, or `None` when the text there is no
+    /// longer `from` (doc-page.ts `locate`, then `changeAt`).
+    pub(crate) fn applied_to(&self, body: &str) -> Option<String> {
+        let at = find_pin(body, &self.label, self.spot)?;
+        (body[at.clone()] == self.from)
+            .then(|| format!("{}{}{}", &body[..at.start], self.to, &body[at.end..]))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,8 +102,6 @@ fn said(message: &Value) -> Said {
         .unwrap_or_default();
     let mentions = refs.iter().filter(|r| string(r, "kind") == Some("mention"));
     let field = |m: &Value, key| string(m, key).unwrap_or_default().to_owned();
-    let change = payload.and_then(|p| p.get("change"));
-    let settled = change.and_then(|c| c.get("settled")?.get("state")?.as_str());
     Said {
         id: field(message, "id"),
         sender: field(message, "senderId"),
@@ -62,12 +109,23 @@ fn said(message: &Value) -> Said {
         text: payload.map(|p| field(p, "text")).unwrap_or_default(),
         mentions: mentions.clone().map(|r| field(r, "sourceText")).collect(),
         mentioned: mentions.map(|r| field(r, "identityId")).collect(),
-        applied: change
-            .filter(|_| settled == Some("applied"))
-            .and_then(|c| string(c, "to"))
-            .filter(|to| !to.is_empty())
-            .map(str::to_owned),
+        change: None,
     }
+}
+
+fn change_of(message: &Value, label: &str, spot: (usize, usize)) -> Option<Change> {
+    let change = message.get("payload")?.get("change")?;
+    let settled = change.get("settled").and_then(|s| {
+        let applied = string(s, "state")? == "applied";
+        Some((applied, string(s, "by").unwrap_or_default().to_owned()))
+    });
+    Some(Change {
+        from: string(change, "from")?.to_owned(),
+        to: string(change, "to")?.to_owned(),
+        settled,
+        label: label.to_owned(),
+        spot,
+    })
 }
 
 /// `open_thread`'s messages in any order; comments come in the order they were started.
@@ -102,7 +160,11 @@ pub(crate) fn comments_of(messages: &[Value], document: &str) -> Vec<Comment> {
         let comment = &mut comments[i];
         comment.label = label.to_owned();
         comment.spot = spot.unwrap_or_else(|| (0, utf16(label)));
-        comment.messages.push(said(message));
+        let change = change_of(message, label, comment.spot);
+        comment.messages.push(Said {
+            change,
+            ..said(message)
+        });
     }
     comments
 }
@@ -188,7 +250,7 @@ fn nearest(body: &str, words: &str, (at, split): (usize, bool)) -> Option<usize>
 
 /// Where the text of a pin is in `body` now: at the pinned spot, or else at the nearest copy of
 /// its words.
-pub(crate) fn find_pin(body: &str, label: &str, spot: (usize, usize)) -> Option<Range<usize>> {
+fn find_pin(body: &str, label: &str, spot: (usize, usize)) -> Option<Range<usize>> {
     let was = position(body, 0, spot.0);
     pin_near(body, label, was, spot.1.saturating_sub(spot.0))
 }
@@ -222,7 +284,9 @@ pub(crate) fn locate(body: &str, comments: &[Comment]) -> Vec<Option<Range<usize
                 .messages
                 .iter()
                 .rev()
-                .filter_map(|m| m.applied.as_deref());
+                .filter_map(|m| m.change.as_ref())
+                .filter(|c| matches!(c.settled, Some((true, _))) && !c.to.is_empty())
+                .map(|c| c.to.as_str());
             applied.find_map(|to| nearest(body, to, was).map(|at| at..at + to.len()))
         });
     }

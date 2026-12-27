@@ -1,10 +1,10 @@
 //! The comments beside a document (app.css `.mg`, `.sum`, `.tv`, `.fld`, `.cm-*`): a waiting
-//! comment as one faded summary, the open one as a card, and the box a reply is written in. A
-//! button is returned without its `.on_press`.
+//! comment as one faded summary, the open one as a card, the box a reply is written in and a
+//! proposed change (`.chg`). A button is returned without its `.on_press`.
 
-use super::controls::{self, pressable};
+use super::controls::{self, Css, pressable};
 use super::{theme, tokens};
-use rune::{Align, El, TextDecoration, col, el, row, text};
+use rune::{Align, El, TextDecoration, TextEdit, col, el, row, text, text_input};
 
 /// app.css `.mg`: a card stands this much above its line's box (the old page took 6 from the top
 /// of the letters, which stand 3 into it), and this far under the one before.
@@ -78,6 +78,11 @@ pub fn summary(key: String, avatars: Vec<El>, count: &str, last: Option<String>)
         .child(inside)
 }
 
+/// app.css `.tv-turn`: a message with the change it proposes.
+pub fn turn(message: El, change: El) -> El {
+    col().gap(theme().sp_2).child(message).child(change)
+}
+
 /// app.css `.tv-head`: where the thread also is, then what can be done with the comment.
 pub fn head(also: El, resolve: El, close: El) -> El {
     let t = theme();
@@ -89,23 +94,30 @@ pub fn head(also: El, resolve: El, close: El) -> El {
         .child(close)
 }
 
-/// app.css `.tv-where`.
+/// app.css `.tv-where`: underlined under the pointer.
 pub fn also(key: &str, label: &str) -> El {
     let t = theme();
-    let underline = TextDecoration::underline(0..label.len());
-    pressable(key, label)
+    let said = |ink| words(label, t.t_meta, ink).truncate().min_w(0.).shrink();
+    underlined_on_hover(key, label, said(t.ink_3), said(t.ink))
         .justify_start()
-        .self_start()
         .max_w_full()
+}
+
+/// A button whose words take another ink and a line under them while the pointer is on it.
+fn underlined_on_hover(key: &str, label: &str, plain: El, hovered: El) -> El {
+    let instant = rune::Anim::INSTANT;
+    pressable(key, label)
+        .self_start()
         .hover_group_pointer()
+        .child(plain.group_opacity(1., 0.).group_motion(instant, instant))
         .child(
-            words(label, t.t_meta, t.ink_3)
-                .truncate()
-                .min_w(0.)
-                .shrink()
-                .group_color(t.ink)
-                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
-                .text_decoration(underline.color(rune::Color::TRANSPARENT)),
+            hovered
+                .text_decoration(underline(label))
+                .a11y_hidden()
+                .absolute(0., 0.)
+                .max_w_full()
+                .group_opacity(0., 1.)
+                .group_motion(instant, instant),
         )
 }
 
@@ -289,4 +301,133 @@ pub fn marker(name: &str) -> El {
             .text_highlight(rune::TextHighlight::caret(0, rune::Color::TRANSPARENT).key(name))
             .a11y_hidden(),
     )
+}
+
+/// app.css `.chg`: a proposed change, edge to edge in the card. `off` is one that was dismissed.
+pub fn change(off: bool, parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let change = col().mx(-t.sp_3).children(parts);
+    if off {
+        change.opacity(tokens::DISMISSED_OPACITY)
+    } else {
+        change
+    }
+}
+
+/// app.css `.chg-h`: the heading, and what takes the change away again.
+pub fn change_head(remove: Option<El>) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .justify_between()
+        .px(t.sp_3)
+        .pb(t.sp_1)
+        .child(words("Proposed change", t.t_meta, t.ink_3))
+        .children(remove)
+}
+
+/// app.css `.chg-h button`.
+pub fn change_remove() -> El {
+    let t = theme();
+    let label = "Remove";
+    pressable("comment-change-remove", label)
+        .child(words(label, t.t_meta, t.ink_2).text_decoration(underline(label)))
+}
+
+fn underline(label: &str) -> TextDecoration {
+    TextDecoration::underline(0..label.len())
+}
+
+/// app.css `.chg-l`: the sign in its column, then what is on the line.
+fn change_line(sign: &str, sign_ink: rune::Color, fill: Option<rune::Color>, said: El) -> El {
+    let t = theme();
+    let mut strong = t.t_body;
+    strong.weight = tokens::CHANGE_SIGN_WEIGHT;
+    let line = row()
+        .items_start()
+        .px(t.sp_3)
+        .py(tokens::CHANGE_LINE_PADDING)
+        .child(
+            col()
+                .w(tokens::CHANGE_SIGN_WIDTH)
+                .child(words(sign, strong, sign_ink)),
+        )
+        .child(said.grow(1.).shrink().min_w(0.));
+    match fill {
+        Some(fill) => line.fill(fill),
+        None => line,
+    }
+}
+
+fn line_words(said: &str, ink: rune::Color) -> El {
+    words(said, theme().t_body, ink).wrap().select_text()
+}
+
+/// A line of the old text that goes.
+pub fn line_out(said: &str) -> El {
+    let t = theme();
+    change_line(
+        "−",
+        t.diff_out_ink,
+        Some(t.diff_out),
+        line_words(said, t.ink_2),
+    )
+}
+
+/// A line that stays.
+pub fn line_same(said: &str) -> El {
+    let t = theme();
+    change_line("", t.ink_3, None, line_words(said, t.ink_3))
+}
+
+/// A line that comes.
+pub fn line_in(said: &str) -> El {
+    let t = theme();
+    change_line("+", t.diff_in_ink, Some(t.diff_in), line_words(said, t.ink))
+}
+
+/// app.css `.chg-in`: the new text, typed straight into the line that comes. The line has an edge
+/// while it is typed in.
+pub fn line_typed(edit: &TextEdit, bind: impl FnOnce(El) -> El) -> El {
+    let t = theme();
+    let input = text_input(edit, t.t_body)
+        .highlight()
+        .key("comment-change")
+        .label("Text as it should become")
+        .color(t.ink)
+        .w_full()
+        .no_focus_ring()
+        .return_inserts_newline(true)
+        .animate_edit_layout();
+    let typed = col().child(bind(input));
+    let line = change_line("+", t.diff_in_ink, Some(t.diff_in), typed);
+    if edit.focused {
+        line.box_shadow(t.inset_typed())
+    } else {
+        line
+    }
+}
+
+/// app.css `.chg-f`: what can be done with a proposed change, or what was.
+pub fn change_foot(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .gap(t.sp_2)
+        .px(t.sp_3)
+        .pt(t.sp_2)
+        .children(parts)
+}
+
+/// Who settled a change.
+pub fn change_said(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_meta, t.ink_2).wrap()
+}
+
+/// app.css `.fld-link`: underlined under the pointer.
+pub fn link(key: &str, label: &str) -> El {
+    let t = theme();
+    let said = |ink| words(label, t.t_label, ink);
+    underlined_on_hover(key, label, said(t.ink_2), said(t.ink))
 }

@@ -935,38 +935,6 @@ fn an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for() {
 }
 
 #[test]
-fn a_proposed_change_to_the_conversations_document_is_decided_once() {
-    let data = one(
-        "plain",
-        r#"{"text":"Shorter","anchor":{"part":"d","label":"Long"},"change":{"from":"Long","to":"Short"}}"#,
-    )
-    .replace(r#""type":"plain""#, r#""resolvedAt":null,"type":"plain""#);
-    let hosted = data.replace(
-        r#""computedTitle":"Rollout""#,
-        r#""computedTitle":"Rollout","hostKind":"document","hostId":"d""#,
-    );
-    // Without the document behind it there is nothing to decide.
-    let (rt, _jobs) = shows(&data);
-    assert!(rt.find("apply-change-m1").is_none());
-    let (mut rt, jobs) = shows(&hosted);
-    assert!(rt.find("dismiss-change-m1").is_some());
-    tap(&mut rt, "apply-change-m1");
-    let Ok(Command::Screen(session, job)) = jobs.try_recv() else {
-        panic!("expected the decision");
-    };
-    assert!(!rt.state.reader.comment.idle());
-    tap(&mut rt, "apply-change-m1");
-    assert!(jobs.try_recv().is_err(), "decided once");
-    // Nothing answers here, and the page says the change is not confirmed.
-    job(&Client::new(), &session, &|| true);
-    rt.update(|s, tx| assert!(s.poll_comment_resolution(tx)));
-    assert_eq!(
-        rt.state.reader.comment.notice("m1"),
-        Some("Change unconfirmed. Reopen the proposal to check.")
-    );
-}
-
-#[test]
 fn selected_words_stay_selected_while_the_conversation_is_read_again() {
     let data = one("plain", r#"{"text":"Read this sentence with care."}"#);
     let (mut rt, _jobs) = shows(&data);
@@ -1246,5 +1214,34 @@ fn a_huddle_is_named_by_who_was_in_it_and_how_long_it_lasted() {
         let payload = format!("{{{people}{comma}{rest}}}");
         let label = huddle_label(&json(&payload).unwrap(), &str::to_owned);
         assert_eq!(label, words, "{payload}");
+    }
+}
+
+#[test]
+fn a_proposed_change_in_conversations_shows_only_the_message_words() {
+    let proposal = |id, words| {
+        row(id, "maya", "08:12", words).replace(
+            r#""payload":{"text""#,
+            r#""payload":{"change":{"from":"Old line","to":"New line"},"text""#,
+        )
+    };
+    let data = thread(&[proposal("m1", "Try this"), proposal("m2", "")]);
+    let hosted = data.replace(
+        r#""computedTitle""#,
+        r#""hostKind":"document","hostId":"doc","computedTitle""#,
+    );
+    for answer in [&data, &hosted] {
+        let live = open_on(answer);
+        assert!(live.shows("Try this"));
+        assert!(keyed(&live, "message-m2").is_some());
+        for text in [
+            "Old line",
+            "New line",
+            "Apply",
+            "Dismiss",
+            "Read proposed change",
+        ] {
+            assert!(!live.shows(text));
+        }
     }
 }

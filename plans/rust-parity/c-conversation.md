@@ -39,7 +39,7 @@
 | C17 | Verdict timeline event reads `"<ShortName> approved <review title>"` or `"<ShortName> rejected <review title>"` (fallback `"the review"`) | `layers/core-ui/src/thread-timeline.ts:128-131` | `applications/native/src/timeline.rs` | `same` |  | — |
 | C18 | Multiple resolutions for one ask: latest visible answer/verdict wins | `layers/core-ui/src/thread-page.ts:45-56` | `applications/native/src/timeline.rs`, `crates/server/src/reads.rs` | `same` | `read_message` takes the latest resolution too. | — |
 | C19 | Comment with `payload.anchor.label` shows `"· on <label>"` in the message header | `layers/core-ui/src/Thread.tsx:629-634` | `applications/native/src/reader.rs` | `same` | The macOS `"Show <label> in preview"` button on review element pins is still extra. | — |
-| C20 | Inline (on the document's own conversation) `"Apply change"` / `"Dismiss change"`, plus document-comment `"Resolve"` / `"Reopen"` controls | `none` | `applications/native/src/reader.rs`, `applications/native/src/discussion.rs` | `extra` | Kept only on a document's own conversation until piece 8 builds the Document page's comments. | low |
+| C20 | Inline (on the document's own conversation) document-comment `"Resolve"` / `"Reopen"` controls | `none` | `applications/native/src/reader.rs` | `extra` | Kept only on a document's own conversation until piece 8 builds the Document page's comments. | low |
 
 ### Senders, grouping, and times
 

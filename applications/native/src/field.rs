@@ -92,6 +92,13 @@ impl Field {
         self.goal = None;
     }
 
+    /// Takes `markdown` as the text while it is written, as one step that can be undone.
+    pub(crate) fn replace(&mut self, markdown: &str) {
+        self.editor.replace_all(markdown);
+        self.preedit.clear();
+        self.goal = None;
+    }
+
     /// The text as the old editor saves it. Written anew at every call: ask when it is needed.
     pub(crate) fn markdown(&self) -> String {
         self.editor.save()

@@ -1,6 +1,8 @@
 //! Think.tsx's comments: the document's thread and the tasks handed off from it, the words each
 //! comment is about, and the cards in the margin, level with the first line they are about.
 
+#[path = "comment_change.rs"]
+mod change;
 #[path = "comment_start.rs"]
 mod start;
 pub(crate) use start::READ;
@@ -56,6 +58,8 @@ struct Send {
     title: String,
     words: String,
     anchor: Value,
+    /// The change proposed with the words.
+    change: Option<Value>,
     comment: String,
 }
 
@@ -96,11 +100,14 @@ impl Request for Send {
                 }
             }
         };
-        let body = object([
+        let fields = [
             ("threadId", thread.as_str().into()),
             ("text", self.words.as_str().into()),
             ("anchor", self.anchor),
-        ]);
+        ];
+        let change = self.change.map(|change| ("change", change));
+        let fields = fields.into_iter().chain(change);
+        let body = Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect());
         Ok(match Call("send_message", body).run(client, session)? {
             Ok(_) => Ok((thread, self.comment)),
             Err(why) => Err(refused(why, NOT_SENT)),
@@ -112,6 +119,8 @@ impl Request for Send {
 struct Posting {
     comment: String,
     words: String,
+    /// What the covered text should become, when a change to it was typed.
+    to: Option<String>,
     /// The stretch as it was when it was sent, for a new comment or dragged ends.
     held: Option<(usize, usize)>,
 }
@@ -179,6 +188,13 @@ pub(super) struct Margin {
     /// The comment the pointer is on.
     hover: Option<String>,
     say: TextEdit,
+    /// What the covered text should become, while a change is proposed with the words.
+    to: Option<TextEdit>,
+    /// The message whose change waits for the document to be saved before it is applied.
+    apply: Option<String>,
+    /// A change being applied or dismissed, and whether it writes the text.
+    deciding: Option<Pending<change::Settled>>,
+    writing_change: bool,
     post: Option<Posting>,
     sending: Option<Pending<<Send as Request>::Output>>,
     /// The comment being resolved, or brought back, and the server's answer to come.
@@ -237,6 +253,10 @@ impl Margin {
             resolved: None,
             hover: None,
             say: TextEdit::default(),
+            to: None,
+            apply: None,
+            deciding: None,
+            writing_change: false,
             post: None,
             sending: None,
             resolving: None,
@@ -319,6 +339,7 @@ impl Margin {
                         .any(|c| !c.resolved && Some(&c.id) == self.front.as_ref())
                 {
                     self.say = TextEdit::default();
+                    self.to = None;
                 }
                 // Places are beside the comments: they are found again before they are read.
                 self.places.clear();
@@ -351,12 +372,23 @@ impl Margin {
                 polled.moved = true;
             }
         }
+        if let Some(answer) = Pending::poll(&mut self.deciding, navigation::UNSENT) {
+            polled.changed = true;
+            // Nothing answered: nothing changes, as with resolving.
+            if let Ok(done) = answer {
+                if done.answered {
+                    self.reread();
+                }
+                polled.settled = Some(done);
+            }
+        }
         if let Some(answer) = Pending::poll(&mut self.sending, navigation::UNSENT) {
             polled.changed = true;
             match answer {
                 Ok(Ok((thread, comment))) => {
                     if self.front.as_ref() == Some(&comment) {
                         self.say.clear();
+                        self.to = None;
                         self.held = None;
                     } else {
                         self.open(comment);
@@ -383,10 +415,22 @@ impl Margin {
     /// A save the post was waiting for did not go through: the words stay in the box.
     pub(super) fn save_failed(&mut self) {
         self.post = None;
+        self.apply = None;
     }
 
     pub(super) fn waits_for_save(&self) -> bool {
-        self.post.is_some()
+        self.post.is_some() || self.apply.is_some()
+    }
+
+    /// A change's text is on its way into the document: nothing else is saved meanwhile.
+    pub(super) fn applying(&self) -> bool {
+        self.writing_change && self.deciding.is_some()
+    }
+
+    /// Empties the box a comment or reply is written in.
+    fn clear_box(&mut self) {
+        self.say = TextEdit::default();
+        self.to = None;
     }
 
     fn busy(&self) -> bool {
@@ -582,6 +626,8 @@ pub(super) struct Polled {
     pub(super) moved: bool,
     /// What a post came to: sent, or why not.
     pub(super) sent: Option<Result<(), String>>,
+    /// What applying or dismissing a change came to.
+    pub(super) settled: Option<change::Settled>,
 }
 
 fn mark_key(id: &str, block: usize) -> String {
@@ -756,7 +802,7 @@ pub(super) fn toggle(m: &Margin) -> Option<El> {
         if let Some(m) = margin(s) {
             m.hidden = !m.hidden;
             if m.front.as_deref() != Some(NEW) {
-                m.say = TextEdit::default();
+                m.clear_box();
             }
             m.hover = None;
         }
@@ -937,13 +983,17 @@ fn thread_view(
                 crate::reader::follow,
             ))
         });
-        look::message(
+        let message = look::message(
             people.avatar(&said.sender),
             people.name(&said.sender),
             &timeline::clock(&said.at, clock.now_ms, clock.utc_offset_secs),
             body,
         )
-        .key(format!("comment-message-{}", said.id))
+        .key(format!("comment-message-{}", said.id));
+        match &said.change {
+            Some(proposed) => look::turn(message, change::posted(&said.id, proposed, people)),
+            None => message,
+        }
     }));
     parts.extend(tasks.iter().map(|task| {
         let who = people.name(&task.owner).to_owned();
@@ -997,21 +1047,33 @@ impl State {
             return;
         };
         let words = m.say.text.trim_matches(content::js_space).to_owned();
-        let (Some(comment), false) = (m.front.clone(), m.busy() || words.is_empty()) else {
+        let to = m.replacement().map(str::to_owned);
+        let empty = words.is_empty() && to.is_none();
+        let waiting = m.busy() || m.waits_for_save();
+        let (Some(comment), false) = (m.front.clone(), waiting || empty) else {
             return;
         };
         let held = m.held;
         m.post = Some(Posting {
             comment,
             words,
+            to,
             held,
         });
         self.step_save();
         measure(self, tx);
     }
 
-    /// Send after saving, carrying the pending save along if the page is closing.
-    pub(super) fn send_comment(&mut self, save: Option<Pending<Answer>>) {
+    /// What waited for the save goes on, carrying the pending save along if the page is closing.
+    pub(super) fn after_save(&mut self, save: Option<Pending<Answer>>) {
+        if let Some(message) = margin(self).and_then(|m| m.apply.take()) {
+            self.apply_change(&message, save);
+        } else {
+            self.send_comment(save);
+        }
+    }
+
+    fn send_comment(&mut self, save: Option<Pending<Answer>>) {
         let Some(open) = &mut self.navigation.knowledge.open else {
             return;
         };
@@ -1061,6 +1123,9 @@ impl State {
             ("label", label.into()),
             ("spot", spot),
         ]);
+        let change = post
+            .to
+            .map(|to| object([("from", covered.into()), ("to", to.into())]));
         let send = Send {
             save,
             thread: m.thread.as_ref().map(|t| t.id.clone()),
@@ -1068,6 +1133,7 @@ impl State {
             title: doc.title.clone(),
             words: post.words,
             anchor,
+            change,
             comment: id,
         };
         let pending = self.dispatch_call(send);

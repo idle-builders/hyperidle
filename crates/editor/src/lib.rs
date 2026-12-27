@@ -249,6 +249,25 @@ impl Editor {
         editor
     }
 
+    /// Puts `markdown` in place of the whole text as one step that can be undone, with the caret
+    /// at its end, as the old editor's `setContent` does.
+    pub fn replace_all(&mut self, markdown: &str) {
+        self.flush_undo();
+        let before = self.snapshot();
+        let fresh = Editor::load(markdown);
+        self.blocks = fresh.blocks;
+        self.next_id = self.next_id.max(fresh.next_id);
+        self.marked.clear();
+        self.all_selected = false;
+        self.pending = None;
+        self.revert = None;
+        let last = self.blocks.iter().rposition(|b| b.kind != Kind::Rule);
+        let last = last.unwrap_or(0);
+        self.sel = Selection::caret(self.clamp(Pos::new(last, self.blocks[last].len())));
+        self.push_diff(before);
+        self.redo.clear();
+    }
+
     pub fn save(&self) -> String {
         write::write(&self.blocks)
     }

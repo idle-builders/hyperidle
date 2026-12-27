@@ -119,15 +119,13 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
 
 1. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
    navigation) and **`@` mention** picker (people/agents) anchored to the caret.
-2. **Comment highlights and grips** (8.5–8.6, ~550 lines): map comment ranges between saved Markdown
-   and `Editor::marked()`, draw **comment highlights and grips** (drag handles to adjust range).
-3. **HTML paste and rich copy** (8.9, ~400 lines): parse clipboard HTML (`content.html()`) into
+2. **HTML paste and rich copy** (8.9, ~400 lines): parse clipboard HTML (`content.html()`) into
    blocks (**HTML paste**, including headings, lists, checklists, tables, links) and write HTML on
    copy (`copy_rich`).
-4. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
+3. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
    (`requestCheckingOfString:`) without blocking `view()` or dropping wakes across blocks, wavy
    red underline (matching old app: no right-click suggestions needed for parity).
-5. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
+4. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
    drawn `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden
    `text_input`), then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in
    `applications/native`.

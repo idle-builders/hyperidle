@@ -374,3 +374,17 @@ fn every_format_button_is_one_undo_step_and_noops_push_none() {
         }
     }
 }
+
+#[test]
+fn the_whole_text_replaced_is_one_step_to_undo_with_the_caret_at_the_end() {
+    let mut editor = Editor::load("one\n\ntwo");
+    editor.select(Pos::new(0, 3), Pos::new(0, 3));
+    editor.type_text("!");
+    editor.replace_all("new\n\ntext");
+    assert_eq!(editor.save(), "new\n\ntext");
+    assert_eq!(editor.selection().head, Pos::new(1, 4));
+    editor.undo();
+    assert_eq!(editor.save(), "one!\n\ntwo");
+    editor.redo();
+    assert_eq!(editor.save(), "new\n\ntext");
+}

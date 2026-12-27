@@ -445,6 +445,28 @@ impl Panel {
             Some(Err(why)) => open.problem = Some(why),
             None => {}
         }
+        if let Some(settled) = comments.settled {
+            // A change applied: the page shows the new text at once, also while it is written.
+            if let Some((version, body)) = &settled.written {
+                open.problem = None;
+                open.version.fetch_max(*version, Ordering::Relaxed);
+                if let Some(doc) = &mut self.opened {
+                    doc.apply(*version, None, Some(body));
+                }
+                if let Some(editor) = &mut open.editor {
+                    editor.text.replace(body);
+                    editor.dirty = false;
+                    if !editor.titled {
+                        editor.due = None;
+                    }
+                }
+                open.view.reload();
+            }
+            if let Some(why) = settled.refused {
+                open.problem = Some(why);
+            }
+            step |= open.after.is_some() || open.margin.waits_for_save();
+        }
         if open.view.poll() {
             changed = true;
             if open.view.problem().is_some() {
@@ -571,11 +593,16 @@ impl State {
             .as_ref()
             .and_then(|s| s.body.as_deref())
             .unwrap_or(&doc.body);
-        let (title, body) = open
+        let (title, mut body) = open
             .editor
             .as_ref()
             .map(|editor| editor.diff(expected_title, expected_body))
             .unwrap_or_default();
+        // A change on its way writes the text: what was typed over it would undo it, where the
+        // old server found it written on an older version and refused it.
+        if open.margin.applying() {
+            body = None;
+        }
         let mut fields = Vec::new();
         if let Some(t) = title {
             fields.push(("title", Value::from(t)));
@@ -599,7 +626,7 @@ impl State {
             navigation::dispatch(commands, session, edit)
         };
         if open.margin.waits_for_save() && save.is_some() {
-            self.send_comment(save);
+            self.after_save(save);
         }
     }
 
@@ -729,7 +756,7 @@ impl State {
             return;
         };
         match editor.due {
-            Some(due) if tx.clock() >= due && open.saving.is_none() => {
+            Some(due) if tx.clock() >= due && open.saving.is_none() && !open.margin.applying() => {
                 editor.due = None;
                 self.step_save();
             }
@@ -748,7 +775,7 @@ impl State {
         let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
             return;
         };
-        if open.saving.is_some() {
+        if open.saving.is_some() || open.margin.applying() {
             return;
         }
         let (title, mut body) = open
@@ -787,7 +814,7 @@ impl State {
                 open.after = None;
                 p.sync_frame();
             }
-            self.send_comment(None);
+            self.after_save(None);
             return;
         }
         if let Some(editor) = &mut open.editor {
@@ -1188,7 +1215,9 @@ fn detail(state: &State, id: &str) -> El {
     let mut dragging = false;
     if let Some(open) = open {
         let (cards, below) = margin::view(state, open);
-        reach = reach.max(below);
+        // The old margin is absolutely positioned. Its last card can extend into
+        // the bottom padding of .detail-scroll.
+        reach = reach.max(below - t.sp_6);
         parts.push(margin::page_marker());
         parts.extend(cards);
         dragging = open.margin.dragging();
@@ -1230,46 +1259,6 @@ pub fn view(state: &State, base: El) -> El {
             .min_h(0.)
             .child(detail(state, id)),
     )
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
-    use std::io::{Read, Write};
-
-    pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
-        let mut bytes = Vec::new();
-        let mut buf = [0; 4096];
-        loop {
-            let n = stream.read(&mut buf).unwrap();
-            if n == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buf[..n]);
-            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&bytes[..end]);
-                let length = headers
-                    .lines()
-                    .find_map(|line| {
-                        let (key, value) = line.split_once(':')?;
-                        key.eq_ignore_ascii_case("content-length")
-                            .then(|| value.trim().parse::<usize>().unwrap())
-                    })
-                    .unwrap_or(0);
-                if bytes.len() >= end + 4 + length {
-                    break;
-                }
-            }
-        }
-        String::from_utf8(bytes).unwrap()
-    }
-
-    pub(crate) fn write_http(stream: &mut std::net::TcpStream, status: &str, body: &str) {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-    }
 }
 
 #[cfg(test)]

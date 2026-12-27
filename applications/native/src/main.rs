@@ -8,7 +8,6 @@ mod composer;
 mod conversation;
 mod decision;
 mod design;
-mod discussion;
 mod draft;
 #[cfg(target_os = "macos")]
 mod failure;

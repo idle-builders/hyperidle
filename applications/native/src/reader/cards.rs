@@ -1,19 +1,15 @@
 //! What a conversation holds beside plain words (Thread.tsx `Body`, `Question`, `Review`,
 //! `WorkItem`; Apps.tsx `AppCard`, `MadeCard`).
 
-use super::{change_words, object, redacted, rich, string};
+use super::{redacted, rich, string};
 use crate::{
     State,
     app::Session,
-    design::{
-        content,
-        controls::{self, Css, button},
-        marks, theme,
-    },
+    design::{content, controls, marks, theme},
     route::{AppRef, Route},
     timeline,
 };
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col};
 use rune_json::Value;
 use std::collections::HashMap;
 
@@ -28,17 +24,17 @@ enum Lead {
     App,
 }
 
-/// Where the messages are drawn: a conversation page (with its optional document, pins, and
+/// Where the messages are drawn: a conversation page (with its pins and
 /// comment controls) or the conversation section of a task page.
 #[derive(Clone, Copy)]
-pub(super) enum Place<'a> {
-    Thread { document: Option<&'a str> },
+pub(super) enum Place {
+    Thread,
     Task,
 }
 
 pub(super) struct Cards<'a> {
     state: &'a State,
-    place: Place<'a>,
+    place: Place,
     people: &'a HashMap<&'a str, marks::Sender<'a>>,
     you: &'a str,
     /// The answer or verdict of each question and review.
@@ -51,12 +47,12 @@ impl<'a> Cards<'a> {
     pub(super) fn new(
         state: &'a State,
         rows: &'a [Value],
-        place: Place<'a>,
+        place: Place,
         people: &'a HashMap<&'a str, marks::Sender<'a>>,
         you: &'a str,
     ) -> Self {
         let mut open_reviews = HashMap::new();
-        if matches!(place, Place::Thread { .. }) {
+        if matches!(place, Place::Thread) {
             for row in rows {
                 if string(row, "type") == Some("review")
                     && string(row, "resolvedAt").is_none()
@@ -73,13 +69,6 @@ impl<'a> Cards<'a> {
             you,
             resolving: timeline::resolving(rows),
             open_reviews,
-        }
-    }
-
-    fn document(&self) -> Option<&'a str> {
-        match self.place {
-            Place::Thread { document } => document,
-            Place::Task => None,
         }
     }
 
@@ -113,18 +102,8 @@ impl<'a> Cards<'a> {
     /// One message inside its sender's block.
     fn message(&self, row: &Value, first: bool) -> (El, Lead) {
         let t = theme();
-        let state = self.state;
         let id = string(row, "id").unwrap_or_default();
         let mut item = col().key(format!("message-{id}")).w_full().gap(t.sp_2);
-        let words = |words: String| {
-            text(words)
-                .key(format!("body-{id}"))
-                .font(t.t_lead)
-                .color(t.ink_2)
-                .w_full()
-                .wrap()
-                .select_text()
-        };
         // app.css `.card` and `.reviews`: a margin, which the block's own takes in when first.
         let above = if first { t.sp_4 - t.sp_2 } else { t.sp_4 };
         let session = self.session();
@@ -165,53 +144,8 @@ impl<'a> Cards<'a> {
                     }
                     item = item.child(card);
                 }
-                _ => match self.document().and_then(|_| change_words(payload)) {
-                    Some(change) => item = item.child(words(change)),
-                    None => item = item.child(rich(payload, id)),
-                },
+                _ => item = item.child(rich(payload, id)),
             }
-        }
-        if let Place::Thread { document } = self.place {
-            // A proposed change to the document this conversation is about is decided here.
-            if let Some(document) = document
-                && let Some(session) = session
-                && row
-                    .get("payload")
-                    .is_some_and(|p| p.get("change").is_some())
-                && let Some(change) = crate::discussion::Proposal::read(&object([
-                    ("documentId", document.into()),
-                    ("message", row.clone()),
-                ]))
-            {
-                for (key, label, apply) in [
-                    ("apply-change", "Apply change", true),
-                    ("dismiss-change", "Dismiss change", false),
-                ] {
-                    let (thread, id) = (thread.to_owned(), id.to_owned());
-                    let (change, owner) = (change.clone(), session.clone());
-                    let enabled = self.state.reader.comment.idle();
-                    item = item.child(
-                        button(format!("{key}-{id}"), label)
-                            .off(!enabled)
-                            .focusable(enabled)
-                            .on_press(move |s: &mut State| {
-                                if s.status.as_ref().ok() == Some(&owner) {
-                                    s.request_comment(
-                                        crate::discussion::Action::Decide(
-                                            thread.clone(),
-                                            id.clone(),
-                                            change.clone(),
-                                            apply,
-                                        ),
-                                        thread.clone(),
-                                        id.clone(),
-                                    );
-                                }
-                            }),
-                    );
-                }
-            }
-            item = crate::discussion::comment(state, row, item);
         }
         (item, lead)
     }

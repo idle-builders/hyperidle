@@ -9,6 +9,12 @@ use rune::{Color, Family, Shadow, TextStyle};
 pub const FONT_UI: &str = r#""Space Grotesk Light", "System Font", "Hiragino Sans", "Lucida Grande", system-ui, -apple-system, sans-serif"#;
 pub const FONT_MONO: &str = r#""Space Mono", ui-monospace, SFMono-Regular, monospace"#;
 
+/// app.css .chg-l, .chg-s and .chg--off.
+pub const CHANGE_LINE_PADDING: f32 = 3.;
+pub const CHANGE_SIGN_WIDTH: f32 = 18.;
+pub const CHANGE_SIGN_WEIGHT: f32 = 600.;
+pub const DISMISSED_OPACITY: f32 = 0.55;
+
 /// The browser's own `::placeholder` grey, light and dark: the old app's fields never set one.
 pub fn placeholder() -> Color {
     Color::srgb(0x757575)
@@ -304,6 +310,16 @@ impl Theme {
         Shadow {
             y: self.line_w,
             color: self.glass_hi,
+            inset: true,
+            ..Shadow::default()
+        }
+    }
+
+    /// `inset 2px 0 0 var(--diff-in-ink)`, app.css `.chg-in textarea:focus`'s line.
+    pub fn inset_typed(&self) -> Shadow {
+        Shadow {
+            x: 2. * self.line_w,
+            color: self.diff_in_ink,
             inset: true,
             ..Shadow::default()
         }
