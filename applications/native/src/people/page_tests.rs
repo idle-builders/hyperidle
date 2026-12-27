@@ -263,10 +263,10 @@ fn your_own_page_speaks_to_you_and_keeps_what_you_could_do() {
     back(&mut live);
     says(&mut live, &["Waiting for you"]);
     for (key, destination) in [
-        ("you-people", Destination::People),
         ("you-plugins", Destination::Plugins),
         ("you-workflows", Destination::Workflows),
-        ("person-edit", Destination::People),
+        ("person-edit", Destination::Forms),
+        ("person-teams", Destination::Forms),
     ] {
         press(&mut live, key);
         assert_eq!(live.rt.state.navigation.destination, destination);
@@ -341,11 +341,11 @@ fn the_buttons_of_later_packages_reach_todays_screens() {
     assert!(has(&live, "workflow-save"));
 
     back(&mut live);
-    for key in ["person-edit", "person-folders"] {
+    for key in ["person-edit", "person-folders", "person-teams"] {
         says(&mut live, &["On now"]);
         press(&mut live, key);
         until(&mut live, |live| {
-            live.rt.state.navigation.destination == Destination::People
+            live.rt.state.navigation.destination == Destination::Forms
         });
         back(&mut live);
         says(&mut live, &["On now"]);

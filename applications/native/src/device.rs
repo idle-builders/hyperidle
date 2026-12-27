@@ -1,6 +1,4 @@
-use super::{
-    Client, INK, MUTED, Pending, Request, Session, State, Value, navigation, object, string,
-};
+use super::{Client, Pending, Request, Session, State, Value, navigation, object, string};
 use crate::design::controls::{Css, button};
 use rune::{Color, El, FileDialogOptions, Tx, col, text};
 use std::{
@@ -11,6 +9,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+const INK: u32 = 0x282622;
+const MUTED: u32 = 0x655e53;
 
 const OFFLINE: &str = "Couldn’t reach this device’s runner. Refresh to check again.";
 const MAX_REQUEST_LINE: usize = 8192;
@@ -228,7 +229,7 @@ impl Panel {
 }
 
 fn active_agent(s: &mut State) -> Option<String> {
-    if !s.people_ready() {
+    if !s.forms_ready() {
         return None;
     }
     let p = &s.navigation.people;
@@ -404,10 +405,7 @@ pub(super) fn view(p: &Panel) -> El {
 mod tests {
     use super::*;
     use crate::{
-        app::Command,
-        local::Connection,
-        navigation::Destination,
-        people::{Person, tests::state_with},
+        app::Command, local::Connection, navigation::Destination, people::tests::state_with,
     };
     use rune::{Env, FileDialogKind, Runtime};
     use std::{
@@ -688,42 +686,13 @@ mod tests {
                 .find(|e| !e.exiting && e.key.as_deref() == Some(key))
         };
 
-        // Open People and seed rows directly.
-        rt.update(|s, tx| s.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.browse = None;
-            p.rows = vec![
-                Person {
-                    id: "ada".into(),
-                    name: "Ada".into(),
-                    agent: false,
-                    teams: vec![],
-                },
-                Person {
-                    id: "mira".into(),
-                    name: "Mira".into(),
-                    agent: true,
-                    teams: vec![],
-                },
-                Person {
-                    id: "nova".into(),
-                    name: "Nova".into(),
-                    agent: true,
-                    teams: vec![],
-                },
-            ];
-            p.selected = Some("ada".into());
-        });
+        rt.update(|s, tx| s.open_forms(None, tx));
+        rt.update(|s, _| s.navigation.people.select("ada".into(), false));
         rt.frame(1. / 60.);
         assert!(find_el(&rt, "device-refresh").is_none());
 
         // Inspect agent Mira: accessible "Runner and folders" button appears.
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.selected = Some("mira".into());
-        });
+        rt.update(|s, _| s.navigation.people.select("mira".into(), true));
         rt.frame(1. / 60.);
         let refresh = find_el(&rt, "device-refresh").unwrap();
         assert_eq!(refresh.role, "button");
@@ -816,7 +785,7 @@ mod tests {
         rt.click("device-add");
         rt.frame(1. / 60.);
         assert!(rt.file_dialog().is_some());
-        rt.update(|s, _| s.navigation.people.select("nova".into()));
+        rt.update(|s, _| s.navigation.people.select("nova".into(), true));
         rt.frame(1. / 60.);
         assert!(
             find_el(&rt, "device-add").is_none(),
@@ -835,16 +804,13 @@ mod tests {
         let Command::Screen(_, cancelled_job) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        rt.update(|s, _| s.navigation.people.select("ada".into()));
+        rt.update(|s, _| s.navigation.people.select("ada".into(), false));
         cancelled_job(&client, &s1, &|| {
             panic!("cancelled device job must not run")
         });
 
         // 7b. Unverified session fails before touching host.sock.
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.selected = Some("nova".into());
-        });
+        rt.update(|s, _| s.navigation.people.select("nova".into(), true));
         rt.frame(1. / 60.);
         rt.click("device-refresh");
         rt.frame(1. / 60.);
@@ -856,12 +822,8 @@ mod tests {
         rt.frame(1. / 60.);
         assert!(find_el(&rt, "device-error").is_some());
 
-        // 7c. search_people invalidates an open picker and resets device state.
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.selected = Some("mira".into());
-            p.device.reset();
-        });
+        // 7c. Opening the forms again invalidates an open picker and resets device state.
+        rt.update(|s, _| s.navigation.people.select("mira".into(), true));
         rt.frame(1. / 60.);
         rt.click("device-refresh");
         rt.frame(1. / 60.);
@@ -874,24 +836,13 @@ mod tests {
         rt.click("device-add");
         rt.frame(1. / 60.);
         assert!(rt.file_dialog().is_some());
-        rt.update(|s, _| s.search_people());
-        let _ = jobs.try_recv().unwrap(); // Browse
+        rt.update(|s, tx| s.open_forms(None, tx));
         rt.resolve_file_dialog(Some(target_repo.clone())).unwrap();
         rt.frame(1. / 60.);
         assert!(jobs.try_recv().is_err());
 
-        // 8. Session change before picker resolves suspends People and ignores callback.
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.browse = None;
-            p.rows = vec![Person {
-                id: "mira".into(),
-                name: "Mira".into(),
-                agent: true,
-                teams: vec![],
-            }];
-            p.selected = Some("mira".into());
-        });
+        // 8. Session change before picker resolves suspends the forms and ignores the callback.
+        rt.update(|s, _| s.navigation.people.select("mira".into(), true));
         rt.frame(1. / 60.);
         rt.click("device-refresh");
         rt.frame(1. / 60.);

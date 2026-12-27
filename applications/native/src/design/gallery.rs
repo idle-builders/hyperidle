@@ -12,8 +12,8 @@ use super::marks::{self, AvatarSize, Chip, Dot, Face, Need, NeedBox, Node, NodeM
 use super::surfaces::{self, Dialog};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
-    BackdropBlur, Color, Curve, Cx, Easing, El, PopupMenu, ScrollSpec, Shadow, TextEdit, TextStyle,
-    Tx, col, el, row, text,
+    BackdropBlur, Color, Curve, Cx, Easing, El, ScrollSpec, Shadow, TextEdit, TextStyle, Tx, col,
+    el, row, text,
 };
 use std::{collections::HashMap, f32::consts::PI, path::PathBuf};
 
@@ -504,17 +504,13 @@ fn control_states(t: Theme, fields: &Fields) -> El {
             controls::time(&fields.time, "c-time", "Time")
                 .on_edit(|s: &mut Gallery| &mut s.fields.time),
         )
-        .child(
-            controls::select("c-select", "How often", "week", &OPTIONS).on_press(
-                |_: &mut Gallery, tx: &mut Tx| {
-                    tx.popup_menu(
-                        PopupMenu::picker(OPTIONS.map(|o| (o, o)), "week"),
-                        "c-select",
-                        |_: &mut Gallery, _, _| {},
-                    )
-                },
-            ),
-        )
+        .child(controls::select(
+            "c-select",
+            "How often",
+            "week",
+            &OPTIONS.map(|o| (o, o)),
+            |_: &mut Gallery, _, _| {},
+        ))
         .child(
             controls::in_row()
                 .child(
@@ -540,7 +536,13 @@ fn control_states(t: Theme, fields: &Fields) -> El {
     let field = col().w(480.).child(controls::field(
         "Tell me when",
         [
-            controls::select("c-field-select", "When", "day", &OPTIONS),
+            controls::select(
+                "c-field-select",
+                "When",
+                "day",
+                &OPTIONS.map(|o| (o, o)),
+                |_: &mut Gallery, _, _| {},
+            ),
             marks::meta("Things that happen count anywhere you can see."),
         ],
     ));

@@ -778,7 +778,13 @@ fn every_focusable_control_activates_on_space_and_return() {
         base(cx)
             .child(controls::button("k-btn", "Btn").on_press(inc(0)))
             .child(controls::fact_switch("k-sw", "Switch", false).on_press(inc(1)))
-            .child(controls::select("k-sel", "Often", "day", &["day", "week"]).on_press(inc(2)))
+            .child(controls::select(
+                "k-sel",
+                "Often",
+                "day",
+                &[("d", "day"), ("w", "week")],
+                |s: &mut S, _, _| s.picked.push(2),
+            ))
             .child(
                 marks::node(
                     "k-node",
@@ -821,8 +827,12 @@ fn every_focusable_control_activates_on_space_and_return() {
     for (i, k) in keys.iter().enumerate() {
         rt.update(|_, tx| tx.focus(*k, true));
         frames(&mut rt);
-        hit(&mut rt, Key::Enter);
-        hit(&mut rt, Key::Text(" ".into()));
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            hit(&mut rt, key);
+            if *k == "k-sel" {
+                rt.resolve_popup(Some("w")).unwrap();
+            }
+        }
         assert_eq!(
             rt.state.picked.iter().filter(|&&x| x == i).count(),
             2,

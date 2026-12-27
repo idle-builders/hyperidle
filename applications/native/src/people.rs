@@ -1,53 +1,39 @@
+//! Today's interim forms, until the edit dialogs (10.4) and the Folders box (10.5): edit a person
+//! or an agent, add one, change who is in a team, and Runner and folders.
+
 #[path = "device.rs"]
 mod device;
 pub(crate) mod page;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the team page, Move here and your own page (10.3, 10.5, 10.6) use the rest"
-    )
-)]
+pub(crate) mod team;
 pub(crate) mod words;
-use crate::design::controls::{Css, button, input};
-use crate::route::{Page, Route};
+
+use crate::design::controls::{button, input};
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending, Request},
-    reader::{object, post, string},
+    reader::{note, object, post, string},
 };
-use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
+use rune::{El, Key, Mods, ScrollSpec, TextEdit, Tx, col};
 use rune_http::Client;
 use rune_json::Value;
-use std::collections::HashSet;
 
-const INK: u32 = 0x282622;
-const MUTED: u32 = 0x655e53;
 const UNAVAILABLE: &str = "People unavailable. Try again.";
 const UNEXPECTED: &str = "Unexpected people response.";
 
-#[derive(Debug, PartialEq)]
-pub struct Person {
-    id: String,
-    name: String,
-    agent: bool,
-    teams: Vec<String>,
-}
-
+/// A team someone is in, and whether you are.
 #[derive(Debug, PartialEq)]
 pub struct Team {
     pub(crate) id: String,
     pub(crate) name: String,
-    members: Vec<String>,
     pub(crate) current: bool,
-    default_runner_id: Option<String>,
 }
 
-pub struct Browse(pub String);
+/// The teams of everyone who is listed, by name.
+pub struct Teams;
 
-impl Request for Browse {
-    type Output = (Vec<Person>, Vec<Team>);
+impl Request for Teams {
+    type Output = Vec<Team>;
 
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         let data = post(
@@ -57,77 +43,32 @@ impl Request for Browse {
             object([]),
         )
         .map_err(|_| UNAVAILABLE)?;
-        let rows = data.as_array().ok_or(UNEXPECTED)?;
-        let query = self.0.trim().to_lowercase();
-        let mut seen = HashSet::new();
-        let mut people = Vec::new();
         let mut teams: Vec<Team> = Vec::new();
-        for row in rows {
-            let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
-                continue;
-            };
-            let Some(name) = string(row, "name")
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            else {
-                continue;
-            };
-            let agent = match string(row, "kind") {
-                Some("human") => false,
-                Some("ai") => true,
-                _ => continue,
-            };
+        for row in data.as_array().ok_or(UNEXPECTED)? {
             if string(row, "role") == Some("system")
                 || string(row, "status") == Some("retired")
                 || row.get("run").and_then(Value::as_bool) == Some(true)
-                || !seen.insert(id)
             {
                 continue;
             }
-            let mut person_teams = Vec::new();
-            if let Some(ts) = row.get("teams").and_then(Value::as_array) {
-                let mut user_teams = HashSet::new();
-                for t in ts {
-                    let Some(tid) = string(t, "id").filter(|id| !id.trim().is_empty()) else {
-                        continue;
-                    };
-                    if !user_teams.insert(tid) {
-                        continue;
-                    }
-                    person_teams.push(tid.to_owned());
-                    let Some(tname) = string(t, "name").map(str::trim).filter(|n| !n.is_empty())
-                    else {
-                        continue;
-                    };
-                    if !query.is_empty() && !tname.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    let runner = string(t, "defaultRunnerId")
-                        .map(str::trim)
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned);
-                    if let Some(team) = teams.iter_mut().find(|team| team.id == tid) {
-                        team.members.push(name.to_owned());
-                        team.current |= id == session.user;
-                        team.default_runner_id = team.default_runner_id.take().or(runner);
-                    } else {
-                        teams.push(Team {
-                            id: tid.to_owned(),
-                            name: tname.to_owned(),
-                            members: vec![name.to_owned()],
-                            current: id == session.user,
-                            default_runner_id: runner,
-                        });
-                    }
+            let yours = string(row, "id") == Some(&session.user);
+            for t in row
+                .get("teams")
+                .and_then(Value::as_array)
+                .unwrap_or_default()
+            {
+                let filled = |field| string(t, field).map(str::trim).filter(|v| !v.is_empty());
+                let (Some(id), Some(name)) = (filled("id"), filled("name")) else {
+                    continue;
+                };
+                match teams.iter_mut().find(|team| team.id == id) {
+                    Some(team) => team.current |= yours,
+                    None => teams.push(Team {
+                        id: id.to_owned(),
+                        name: name.to_owned(),
+                        current: yours,
+                    }),
                 }
-            }
-            if query.is_empty() || name.to_lowercase().contains(&query) {
-                people.push(Person {
-                    id: id.to_owned(),
-                    name: name.to_owned(),
-                    agent,
-                    teams: person_teams,
-                });
             }
         }
         teams.sort_by(|a, b| {
@@ -136,62 +77,70 @@ impl Request for Browse {
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| a.id.cmp(&b.id))
         });
-        Ok((people, teams))
+        Ok(teams)
     }
 }
-
-type Listed = (Vec<Person>, Vec<Team>);
 
 #[derive(Default)]
 pub struct Panel {
     device: device::Panel,
     pub(crate) settings: crate::settings::Panel,
-    pub(crate) query: TextEdit,
+    /// Who the team form and Runner and folders are about, and whether that is an agent.
+    selected: Option<(String, bool)>,
     team_name: TextEdit,
     team_notice: Option<&'static str>,
     saving_team: Option<Pending<crate::teams::Outcome>>,
-    browse: Option<Pending<Listed>>,
-    /// The words the list was read for.
-    asked: String,
-    list_again: navigation::Again<Listed>,
-    /// Who the team form and Runner and folders are about.
-    selected: Option<String>,
+    listing: Option<Pending<Vec<Team>>>,
     teams: Vec<Team>,
-    rows: Vec<Person>,
-    notice: Option<&'static str>,
-    runner: Option<Pending<crate::defaults::RunnerUpdated>>,
-    runner_notice: Option<&'static str>,
 }
 
 impl Panel {
-    pub(crate) fn reread_list(&mut self) {
-        self.list_again.ask();
-    }
-
-    pub(crate) fn select(&mut self, id: String) {
+    #[cfg(test)]
+    pub(crate) fn select(&mut self, id: String, agent: bool) {
         self.team_name = TextEdit::default();
         self.team_notice = None;
         self.saving_team = None;
         self.device.reset();
-        self.selected = Some(id);
+        self.selected = Some((id, agent));
     }
 
     fn selected_agent(&self) -> Option<&str> {
-        let id = self.selected.as_deref()?;
-        self.rows
-            .iter()
-            .any(|r| r.agent && r.id == id)
-            .then_some(id)
+        let (id, agent) = self.selected.as_ref()?;
+        agent.then_some(id)
     }
 }
 
 impl State {
-    fn change_team(&mut self, add: bool) {
-        if self.navigation.destination != Destination::People {
+    /// Opens the forms over the page, about `selected` or about nobody.
+    pub(crate) fn open_forms(&mut self, selected: Option<(String, bool)>, tx: &mut Tx) {
+        if !self.open_destination(Destination::Forms, "people-back", tx) {
             return;
+        }
+        self.navigation.people.selected = selected;
+        if self.navigation.people.selected.is_some() {
+            self.read_teams();
+        }
+    }
+
+    fn read_teams(&mut self) {
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
+            self.navigation.people.listing = navigation::dispatch(commands, session, Teams);
+        }
+    }
+
+    fn forms_ready(&mut self) -> bool {
+        if self.navigation.destination != Destination::Forms {
+            return false;
         }
         if !self.navigation.same_session(&self.status) {
             self.suspend_screens();
+            return false;
+        }
+        true
+    }
+
+    fn change_team(&mut self, add: bool) {
+        if !self.forms_ready() {
             return;
         }
         let panel = &mut self.navigation.people;
@@ -202,7 +151,7 @@ impl State {
             panel.team_notice = Some("Enter a team name");
             return;
         }
-        if let (Some(user), Ok(session), Some(commands)) =
+        if let (Some((user, _)), Ok(session), Some(commands)) =
             (&panel.selected, &self.status, &self.commands)
         {
             panel.saving_team = navigation::dispatch(
@@ -221,103 +170,15 @@ impl State {
             }
         }
     }
-    pub fn search_people(&mut self) {
-        if self.navigation.destination != Destination::People {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return;
-        }
-        if self.navigation.people.query.preedit().is_some() {
-            return;
-        }
-        self.navigation.people.runner = None;
-        self.navigation.people.runner_notice = None;
-        self.navigation.people.device.reset();
-        self.navigation.people.browse = None;
-        self.navigation.people.saving_team = None;
-        self.navigation.people.team_name = TextEdit::default();
-        self.navigation.people.team_notice = None;
-        self.navigation.people.selected = None;
-        self.navigation.people.teams.clear();
-        self.navigation.people.rows.clear();
-        self.navigation.people.notice = None;
-        self.navigation.people.list_again = Default::default();
-        if let (Ok(session), Some(commands)) = (&self.status, &self.commands) {
-            let asked = self.navigation.people.query.text.clone();
-            self.navigation.people.asked.clone_from(&asked);
-            self.navigation.people.browse = navigation::dispatch(commands, session, Browse(asked));
-        }
-        if self.navigation.people.browse.is_none() {
-            self.navigation.people.notice = Some(UNAVAILABLE);
-        }
-    }
 
-    fn people_ready(&mut self) -> bool {
-        if self.navigation.destination != Destination::People {
-            return false;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return false;
-        }
-        true
-    }
-
-    fn set_default_runner(&mut self, person: String, team: String) {
-        if !self.people_ready() || self.navigation.people.runner.is_some() {
-            return;
-        }
-        let p = &mut self.navigation.people;
-        p.runner_notice = None;
-        p.runner = match (&self.status, &self.commands) {
-            (Ok(s), Some(c)) => navigation::dispatch(c, s, crate::defaults::Set(person, team)),
-            _ => None,
-        };
-        if p.runner.is_none() {
-            p.runner_notice = Some(UNAVAILABLE);
-        }
-    }
-
-    /// What changed elsewhere, taken in without touching forms or focus. A read that fails
-    /// leaves what is shown.
-    fn reread_shown_people(&mut self) -> bool {
-        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
-            return false;
-        };
-        let p = &mut self.navigation.people;
-        let writing = p.saving_team.is_some() || p.runner.is_some() || p.settings.saving();
-        if writing {
-            return false;
-        }
-        let mut changed = false;
-        if p.browse.is_none()
-            && let Some(Ok((rows, teams))) = p
-                .list_again
-                .poll(commands, session, || Browse(p.asked.clone()))
-        {
-            changed = rows != p.rows || teams != p.teams;
-            (p.rows, p.teams, p.notice) = (rows, teams, None);
-        }
-        changed
-    }
-
-    pub fn poll_people(&mut self) -> bool {
-        if self.navigation.destination != Destination::People {
-            return false;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
+    pub(crate) fn poll_forms(&mut self, tx: &mut Tx) -> bool {
+        if !self.forms_ready() {
             return true;
         }
-        // Before any write settles: a re-read started before it must not overwrite its result.
-        let p = &mut self.navigation.people;
-        let writing = p.saving_team.is_some() || p.runner.is_some() || p.settings.saving();
-        if writing || p.browse.is_some() {
-            p.list_again.put_off();
+        let mut changed = self.poll_settings(tx);
+        if self.navigation.destination != Destination::Forms {
+            return true;
         }
-        let mut changed = self.poll_settings();
         if let Some(result) = Pending::poll(
             &mut self.navigation.people.saving_team,
             "Save uncertain. Reopen person before trying again.",
@@ -326,69 +187,30 @@ impl State {
             panel.team_notice = Some(match result {
                 Ok(crate::teams::Outcome::Confirmed) => {
                     panel.team_name = TextEdit::default();
-                    panel.list_again.ask();
                     "Membership confirmed."
                 }
                 Ok(crate::teams::Outcome::Refused(msg)) => msg,
                 Ok(crate::teams::Outcome::Unknown(msg)) | Err(msg) => msg,
             });
-            changed = true;
-        }
-        let p = &mut self.navigation.people;
-        if let Some(res) = Pending::poll(
-            &mut p.runner,
-            "Runner update uncertain. Search people to check current state.",
-        ) {
-            changed = true;
-            match res {
-                Ok(crate::defaults::RunnerUpdated(team, person)) => {
-                    if let Some(t) = p.teams.iter_mut().find(|t| t.id == team) {
-                        t.default_runner_id = Some(person);
-                    }
-                    p.runner_notice = Some("Default runner updated.");
-                }
-                Err(e) => p.runner_notice = Some(e),
+            if panel.team_notice == Some("Membership confirmed.") {
+                self.read_teams();
             }
-        }
-        if let Some(result) = Pending::poll(&mut self.navigation.people.browse, UNAVAILABLE) {
             changed = true;
-            match result {
-                Ok((rows, teams)) => {
-                    self.navigation.people.rows = rows;
-                    self.navigation.people.teams = teams;
-                    self.navigation.people.notice = None;
-                }
-                Err(e) => {
-                    self.navigation.people.rows.clear();
-                    self.navigation.people.teams.clear();
-                    self.navigation.people.notice = Some(e);
-                }
-            }
         }
-        changed |= self.reread_shown_people();
-        let people = &mut self.navigation.people;
-        let agent = people.selected_agent().map(str::to_owned);
-        changed |= people.device.poll(agent.as_deref());
+        let panel = &mut self.navigation.people;
+        if let Some(Ok(teams)) = Pending::poll(&mut panel.listing, UNAVAILABLE) {
+            panel.teams = teams;
+            changed = true;
+        }
+        let agent = panel.selected_agent().map(str::to_owned);
+        changed |= panel.device.poll(agent.as_deref());
         changed
     }
 }
 
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.navigation.people;
-    let ink = Color::srgb(INK);
-    let muted = Color::srgb(MUTED);
     let mut rows = col().gap(7.).w_full().child(crate::settings::view(state));
-    rows = rows.child(button("people-own-profile", "Edit your profile").on_press(
-        |s: &mut State, _: &mut Tx| {
-            if let Ok(session) = &s.status {
-                s.edit_profile(Some(session.user.clone()), false);
-            }
-        },
-    ));
-    rows = rows.child(
-        button("people-create-agent", "Create agent")
-            .on_press(|s: &mut State, _: &mut Tx| s.edit_profile(None, true)),
-    );
     if panel.selected_agent().is_some() {
         rows = rows.child(device::view(&panel.device));
     }
@@ -419,161 +241,21 @@ pub fn view(state: &State, base: El) -> El {
         }
     }
     if panel.saving_team.is_some() {
-        rows = rows.child(text("Saving team membership…").color(muted));
+        rows = rows.child(note("Saving team membership…"));
     } else if let Some(message) = panel.team_notice {
-        rows = rows.child(text(message).key("team-notice").color(muted).wrap());
+        rows = rows.child(note(message).key("team-notice").wrap());
     }
-    if panel.runner.is_some() {
-        rows = rows.child(text("Updating default runner…").color(muted));
-    } else if let Some(m) = panel.runner_notice {
-        rows = rows.child(text(m).key("people-runner-notice").color(muted).wrap());
-    }
-    for person in &panel.rows {
-        let id = person.id.clone();
-        rows = rows.child(
-            button(
-                format!("person-{}", person.id),
-                &format!(
-                    "{} · {}",
-                    person.name,
-                    if person.agent { "Agent" } else { "Person" }
-                ),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.go(Route::person(&id), tx);
-            }),
-        );
-        let id = person.id.clone();
-        rows = rows.child(
-            button(
-                format!("team-of-{}", person.id),
-                &format!("Teams of {}", person.name),
-            )
-            .on_press(move |s: &mut State, _: &mut Tx| s.navigation.people.select(id.clone())),
-        );
-    }
-    for person in &panel.rows {
-        if person.agent {
-            let id = person.id.clone();
-            rows = rows.child(
-                button(
-                    format!("edit-agent-{}", person.id),
-                    &format!("Edit {}", person.name),
-                )
-                .on_press(move |s: &mut State, _: &mut Tx| s.edit_profile(Some(id.clone()), true)),
-            );
+    base.on_key_preview(|s: &mut State, event, tx| {
+        let writing = s.navigation.people.settings.has_preedit()
+            || s.navigation.people.team_name.preedit().is_some();
+        let out = matches!(event.key, Key::Escape) && event.mods == Mods::default() && !writing;
+        if out {
+            s.close_screen(tx);
         }
-    }
-    for team in panel.teams.iter().filter(|t| t.current) {
-        for person in panel
-            .rows
-            .iter()
-            .filter(|p| !p.agent && p.teams.contains(&team.id))
-        {
-            let (pid, tid) = (person.id.clone(), team.id.clone());
-            let cur = team.default_runner_id.as_deref() == Some(person.id.as_str());
-            let dis = panel.runner.is_some() || cur;
-            rows = rows.child(
-                button(
-                    format!("runner-{tid}-{pid}"),
-                    &format!("Use {} as {} runner", person.name, team.name),
-                )
-                .off(dis)
-                .focusable(!dis)
-                .on_press(move |s: &mut State| s.set_default_runner(pid.clone(), tid.clone())),
-            );
-        }
-    }
-    for team in &panel.teams {
-        let mut label = format!("Team: {}\nMembers: {}", team.name, team.members.join(", "));
-        if let Some(rid) = &team.default_runner_id {
-            let name = panel
-                .rows
-                .iter()
-                .find(|p| p.id == *rid)
-                .map(|p| p.name.as_str())
-                .unwrap_or(rid);
-            label.push_str(&format!("\nDefault runner: {name}"));
-        }
-        let id = team.id.clone();
-        let session = state.status.clone();
-        let name = team.name.clone();
-        rows = rows.child(
-            button(
-                format!("team-conversation-{}", team.id),
-                &format!("Start a conversation in {name}"),
-            )
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.status != session || !s.people_ready() {
-                    return;
-                }
-                let page = Page::NewConversation {
-                    team: Some(id.clone()),
-                };
-                s.go(page.into(), tx);
-            }),
-        );
-        rows = rows.child(
-            text(label)
-                .key(format!("team-{}", team.id))
-                .color(ink)
-                .wrap(),
-        );
-    }
-    let mut page = base
-        .on_key_preview(|s: &mut State, event, tx| {
-            if matches!(event.key, Key::Escape)
-                && event.mods == Mods::default()
-                && s.navigation.people.query.preedit().is_none()
-                && !s.navigation.people.settings.has_preedit()
-                && s.navigation.people.team_name.preedit().is_none()
-            {
-                if s.navigation.people.settings.is_open() {
-                    s.close_settings(tx);
-                } else {
-                    s.close_screen(tx);
-                }
-                true
-            } else {
-                false
-            }
-        })
-        .child(button("people-back", "Back").on_press(State::close_screen))
-        .child(text("People").font(TextStyle::new(19., 650.)).color(ink))
-        .child(
-            row()
-                .gap(8.)
-                .child(
-                    input(&panel.query, "people-query", "Search people or teams")
-                        .on_edit(|s: &mut State| &mut s.navigation.people.query)
-                        .on_submit(|s: &mut State, tx: &mut Tx| {
-                            tx.clear_text_selection();
-                            s.search_people();
-                        }),
-                )
-                .child(
-                    button("people-search", "Search").on_press(|s: &mut State, tx: &mut Tx| {
-                        tx.clear_text_selection();
-                        s.search_people();
-                    }),
-                ),
-        );
-    if let Some(message) = panel.notice {
-        page = page.child(text(message).color(muted).wrap());
-        if panel.browse.is_none() {
-            page = page.child(button("people-retry", "Retry").on_press(
-                |s: &mut State, tx: &mut Tx| {
-                    tx.clear_text_selection();
-                    s.search_people();
-                },
-            ));
-        }
-    } else if panel.browse.is_some() {
-        page = page.child(text("Loading people…").color(muted));
-    } else if panel.rows.is_empty() && panel.teams.is_empty() {
-        page = page.child(text("No people or teams found").color(muted));
-    }
-    page.child(
+        out
+    })
+    .child(button("people-back", "Back").on_press(State::close_screen))
+    .child(
         col()
             .grow(1.)
             .shrink()
@@ -698,10 +380,9 @@ pub(crate) mod tests {
         let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
         rt.frame(1. / 60.);
-        rt.update(|state, tx| state.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
+        rt.update(|state, tx| state.open_forms(None, tx));
 
-        rt.state.navigation.people.selected = Some("ada".into());
+        rt.state.navigation.people.select("ada".into(), false);
         rt.frame(1. / 60.);
 
         // Empty team name must refuse locally without dispatching.
@@ -723,7 +404,7 @@ pub(crate) mod tests {
         // Another person's form does not take the typed team name over.
         rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
         rt.state.navigation.people.team_name = TextEdit::new("SecretTeam");
-        rt.update(|state, _| state.navigation.people.select("bob".into()));
+        rt.update(|state, _| state.navigation.people.select("bob".into(), false));
         assert!(rt.state.navigation.people.team_name.text.is_empty());
 
         // A refusal and an unknown outcome both say so and keep the form.
@@ -752,9 +433,8 @@ pub(crate) mod tests {
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
         rt.state.status = Ok(s_http.clone());
-        rt.update(|state, tx| state.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
-        rt.state.navigation.people.selected = Some("mira".into());
+        rt.update(|state, tx| state.open_forms(None, tx));
+        rt.state.navigation.people.select("mira".into(), true);
         rt.state.navigation.people.team_name = TextEdit::new("Foreign");
 
         rt.update(|state, _| state.change_team(true));
@@ -795,7 +475,7 @@ pub(crate) mod tests {
         let Command::Screen(_, stale_job) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        rt.update(|state, _| state.navigation.people.select("bob".into()));
+        rt.update(|state, _| state.navigation.people.select("bob".into(), false));
         stale_job(&client, &s_http, &|| false);
         rt.update(|state, tx| assert!(!state.poll_screen(tx)));
     }
@@ -840,14 +520,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn membership_controls_use_team_names() {
+    fn the_team_form_is_about_the_person_it_was_opened_for() {
         let mut state = state_with(
             PathBuf::new(),
             Ok(session("w", "u", 1)),
             mpsc::channel().0,
             Default::default(),
         );
-        state.navigation.people.selected = Some("ada".into());
+        state.navigation.people.select("ada".into(), false);
         let mut rt = Runtime::new(
             state,
             |s, _| view(s, col()),
@@ -867,8 +547,7 @@ pub(crate) mod tests {
         let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
         let mut rt = Runtime::new(state, crate::view, (720., 900.), Env::new(false, 2.));
         rt.frame(1. / 60.);
-        rt.update(|state, tx| state.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
+        rt.update(|state, tx| state.open_forms(None, tx));
 
         // Failed profile load must not render editable form inputs.
         rt.update(|state, _| state.edit_profile(Some("other-agent".into()), true));
@@ -899,7 +578,7 @@ pub(crate) mod tests {
             mods: Mods::default(),
         });
         rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::People);
+        assert_eq!(rt.state.navigation.destination, Destination::Forms);
         assert!(
             rt.elements()
                 .iter()
@@ -913,12 +592,7 @@ pub(crate) mod tests {
             mods: Mods::default(),
         });
         rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::People);
-        assert!(
-            !rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some("settings-name"))
-        );
+        assert_eq!(rt.state.navigation.destination, Destination::Home);
 
         // Definite refusal (422) unlocks editor for retry; unknown write (500) keeps draft & lock.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -938,8 +612,7 @@ pub(crate) mod tests {
         });
         while jobs.try_recv().is_ok() {}
         rt.state.status = Ok(s_http.clone());
-        rt.update(|state, tx| state.open_people(tx));
-        let _browse = jobs.try_recv().unwrap();
+        rt.update(|state, tx| state.open_forms(None, tx));
         rt.state.navigation.people.settings = crate::settings::Panel::new_agent();
         rt.state.navigation.people.settings.name.text = "Mira".into();
         // Edit existing agent path by setting loaded via edit_profile + save via mock edit:
@@ -1035,126 +708,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn a_team_is_listed_with_its_buttons() {
-        let (commands, jobs) = mpsc::channel();
-        let st = state_with(
-            PathBuf::new(),
-            Ok(session("w", "ada", 1)),
-            commands,
-            Default::default(),
-        );
-        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
-        let has = |rt: &Runtime<State>, k| {
-            rt.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
-        };
-        rt.update(|s, tx| s.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            p.browse = None;
-            p.rows = [("ada", "Ada", false), ("mira", "Mira", true)]
-                .map(|(i, n, a)| Person {
-                    teams: Default::default(),
-                    id: i.into(),
-                    name: n.into(),
-                    agent: a,
-                })
-                .into();
-            let team = Team {
-                id: "t".into(),
-                name: "Harbor Studio".into(),
-                members: vec!["Ada".into(), "Mira".into()],
-                current: true,
-                default_runner_id: None,
-            };
-            p.teams.push(team);
-            p.selected = Some("mira".into());
-        });
-        rt.frame(1. / 60.);
-        let keys = ["team-conversation-t", "team-t", "team-add"];
-        assert!(keys.iter().all(|&k| has(&rt, k)));
-        // The old app has no button that starts a conversation with one person.
-        assert!(!has(&rt, "person-conversation"));
-    }
-
-    #[test]
-    fn a_teams_button_opens_its_new_conversation_and_blocks_stale_identity() {
-        let (commands, jobs) = mpsc::channel();
-        let st = state_with(
-            PathBuf::new(),
-            Ok(session("w", "ada", 1)),
-            commands,
-            Default::default(),
-        );
-        let mut rt = Runtime::new(st, crate::view, (720., 580.), Env::new(false, 2.));
-        let show = |rt: &mut Runtime<State>| {
-            rt.update(|s, tx| {
-                s.open_people(tx);
-                let p = &mut s.navigation.people;
-                p.browse = None;
-                p.teams = [("t", true), ("other", false)]
-                    .map(|(id, current)| Team {
-                        id: id.into(),
-                        name: id.into(),
-                        members: vec!["Ada".into(), "Mira".into()],
-                        current,
-                        default_runner_id: None,
-                    })
-                    .into();
-            });
-            rt.frame(1. / 60.);
-            while jobs.try_recv().is_ok() {}
-        };
-        let click = |rt: &mut Runtime<State>, key: &str| {
-            let (x, y) = rt.find(key).expect(key);
-            rt.pointer_down(x, y);
-            rt.pointer_up(x, y);
-            rt.frame(1. / 60.);
-        };
-        let team_of = |rt: &Runtime<State>| {
-            let page = &rt.state.navigation.places.history.current().page;
-            match page {
-                Page::NewConversation { team } => team.clone(),
-                _ => None,
-            }
-        };
-
-        for team in ["t", "other"] {
-            show(&mut rt);
-            click(&mut rt, &format!("team-conversation-{team}"));
-            assert!(rt.state.navigation.is_home() && rt.state.on_new_page());
-            assert_eq!(team_of(&rt).as_deref(), Some(team));
-        }
-
-        // The account changes between the painted button and its press.
-        let before = team_of(&rt);
-        show(&mut rt);
-        let (x, y) = rt.find("team-conversation-t").unwrap();
-        rt.pointer_down(x, y);
-        rt.state.status = Ok(session("w", "mira", 1));
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-        assert_eq!(team_of(&rt), before);
-
-        // Even once the new account has the same team on screen, the old press is dropped.
-        show(&mut rt);
-        let (x, y) = rt.find("team-conversation-t").unwrap();
-        rt.pointer_down(x, y);
-        rt.update(|s, tx| {
-            let teams = std::mem::take(&mut s.navigation.people.teams);
-            s.status = Ok(session("w", "ada", 1));
-            s.open_people(tx);
-            s.navigation.people.teams = teams;
-        });
-        while jobs.try_recv().is_ok() {}
-        rt.pointer_up(x, y);
-        rt.frame(1. / 60.);
-        assert_eq!(team_of(&rt), before);
-    }
-
     pub(crate) fn session(workspace: &str, user: &str, port: u16) -> Session {
         Session {
             link: Connection {
@@ -1198,13 +751,6 @@ pub(crate) mod tests {
             pane: None,
             moment: None,
         }
-    }
-
-    fn focused_key(rt: &Runtime<State>) -> Option<String> {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.focused && !el.exiting)
-            .and_then(|el| el.key)
     }
 
     pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
@@ -1279,141 +825,61 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn directory_uses_authenticated_action_kind_contract_and_rejects_changed_identity() {
+    fn teams_are_read_with_the_key_and_a_changed_identity_drops_the_answer() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let session = session("w", "ada", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
             let body = r#"{"ok":true,"data":[
-                {"id":"ada","name":" Ada ","kind":"human","role":"member","status":"active","run":false,"teams":[{"id":"t-z","name":" Zeta "},{"id":"t-z","name":"Zeta"},{"id":"t-h","name":"Harbor Studio"}]},
-                {"id":"ada","name":"Ada Dup","kind":"human","role":"member","status":"active","teams":[{"id":"t-h","name":"Harbor Studio"}]},
-                {"id":"mira","name":"Mira","kind":"ai","role":"member","status":"active","run":false,"teams":[{"id":"t-h","name":"Harbor Studio"}]},
-                {"id":"idle-bot","name":"Idle Bot","kind":"ai","role":"member","status":"inactive","teams":[]},
-                {"id":"run-1","name":"Claude Run","kind":"ai","role":"member","status":"active","run":true,"teams":[{"id":"t-h","name":"Harbor Studio"}]},
-                {"id":"ret-1","name":"Retired","kind":"ai","role":"member","status":"retired","teams":[{"id":"t-ret","name":"Retired Team"}]},
-                {"id":"sys-1","name":"System","kind":"ai","role":"system","status":"active","teams":[{"id":"t-sys","name":"System Team"}]},
-                {"id":"unk-1","name":"Unknown Kind","kind":"other","role":"member","status":"active"},
-                {"id":"blank","name":"   ","kind":"human","role":"member","status":"active"}
+                {"id":"ada","name":"Ada","kind":"human","teams":[{"id":"t-z","name":" Zeta "},{"id":"t-h","name":"Harbor Studio"}]},
+                {"id":"mira","name":"Mira","kind":"ai","teams":[{"id":"t-h","name":"Harbor Studio"},{"id":"t-o","name":"Ops"}]},
+                {"id":"ret-1","name":"Retired","kind":"ai","status":"retired","teams":[{"id":"t-ret","name":"Retired Team"}]},
+                {"id":"sys-1","name":"System","kind":"ai","role":"system","teams":[{"id":"t-sys","name":"System Team"}]}
             ]}"#;
-            // 1. Blank query returns all people and sorted deduplicated teams.
-            let (mut stream, _) = listener.accept().unwrap();
-            let request = read_http_request(&mut stream);
-            assert!(request.starts_with("POST /api/actions/search_users "));
-            assert!(request.to_lowercase().contains("x-api-key: secret"));
-            assert!(request.ends_with("{}"), "{request}");
-            write_http(&mut stream, "200 OK", body);
-
-            // 2. Trimmed team query returns matching team with all non-retired members.
-            let (mut stream, _) = listener.accept().unwrap();
-            let request = read_http_request(&mut stream);
-            assert!(request.ends_with("{}"), "{request}");
-            write_http(&mut stream, "200 OK", body);
-
-            // 3. Non-array payload rejected.
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http_request(&mut stream);
-            write_http(&mut stream, "200 OK", r#"{"ok":true,"data":{}}"#);
-
-            // 4. 401 surfaces unavailable error.
+            for reply in [("200 OK", body), ("200 OK", r#"{"ok":true,"data":{}}"#)] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_http_request(&mut stream);
+                assert!(request.starts_with("POST /api/actions/search_users "));
+                assert!(request.to_lowercase().contains("x-api-key: secret"));
+                write_http(&mut stream, reply.0, reply.1);
+            }
             let (mut stream, _) = listener.accept().unwrap();
             let _ = read_http_request(&mut stream);
             write_http(&mut stream, "401 Unauthorized", "");
         });
-
         let (commands, jobs) = mpsc::channel();
         let client =
             Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        let result = navigation::dispatch(&commands, &session, Browse("   ".into())).unwrap();
-        let Command::Screen(_, job) = jobs.recv().unwrap() else {
-            panic!()
+        let run = || {
+            let result = navigation::dispatch(&commands, &session, Teams).unwrap();
+            let Command::Screen(_, job) = jobs.recv().unwrap() else {
+                panic!()
+            };
+            job(&client, &session, &|| true);
+            result.recv().unwrap()
         };
-        job(&client, &session, &|| true);
-        let (people, teams) = result.recv().unwrap().unwrap();
+        let team = |id: &str, name: &str, current| Team {
+            id: id.into(),
+            name: name.into(),
+            current,
+        };
         assert_eq!(
-            people,
-            vec![
-                Person {
-                    id: "ada".into(),
-                    name: "Ada".into(),
-                    agent: false,
-                    teams: vec!["t-z".into(), "t-h".into()],
-                },
-                Person {
-                    id: "mira".into(),
-                    name: "Mira".into(),
-                    agent: true,
-                    teams: vec!["t-h".into()],
-                },
-                Person {
-                    id: "idle-bot".into(),
-                    name: "Idle Bot".into(),
-                    agent: true,
-                    teams: vec![],
-                },
-            ]
+            run(),
+            Ok(vec![
+                team("t-h", "Harbor Studio", true),
+                team("t-o", "Ops", false),
+                team("t-z", "Zeta", true),
+            ])
         );
-        assert_eq!(
-            teams,
-            vec![
-                Team {
-                    id: "t-h".into(),
-                    name: "Harbor Studio".into(),
-                    members: vec!["Ada".into(), "Mira".into()],
-                    current: true,
-                    default_runner_id: None,
-                },
-                Team {
-                    id: "t-z".into(),
-                    name: "Zeta".into(),
-                    members: vec!["Ada".into()],
-                    current: true,
-                    default_runner_id: None,
-                },
-            ]
-        );
-
-        // Trimmed team search matches Harbor Studio and does not duplicate Ada.
-        let result =
-            navigation::dispatch(&commands, &session, Browse("  harbor  ".into())).unwrap();
-        let Command::Screen(_, job) = jobs.recv().unwrap() else {
-            panic!()
-        };
-        job(&client, &session, &|| true);
-        let (people, teams) = result.recv().unwrap().unwrap();
-        assert!(people.is_empty());
-        assert_eq!(
-            teams,
-            vec![Team {
-                id: "t-h".into(),
-                name: "Harbor Studio".into(),
-                members: vec!["Ada".into(), "Mira".into()],
-                current: true,
-                default_runner_id: None,
-            }]
-        );
-
-        // Non-array payload rejected.
-        let result = navigation::dispatch(&commands, &session, Browse("   ".into())).unwrap();
-        let Command::Screen(_, job) = jobs.recv().unwrap() else {
-            panic!()
-        };
-        job(&client, &session, &|| true);
-        assert_eq!(result.recv().unwrap(), Err(UNEXPECTED));
-
-        // 401 surfaces unavailable error.
-        let result = navigation::dispatch(&commands, &session, Browse("Ada".into())).unwrap();
-        let Command::Screen(_, job) = jobs.recv().unwrap() else {
-            panic!()
-        };
-        job(&client, &session, &|| true);
-        assert_eq!(result.recv().unwrap(), Err(UNAVAILABLE));
+        assert_eq!(run(), Err(UNEXPECTED));
+        assert_eq!(run(), Err(UNAVAILABLE));
         server.join().unwrap();
 
         // Unbound session is refused before dispatch.
         let unbound = session_with_user(&session, "");
-        assert!(navigation::dispatch(&commands, &unbound, Browse("Ada".into())).is_none());
+        assert!(navigation::dispatch(&commands, &unbound, Teams).is_none());
 
         // Pre-check failure skips execution.
-        let result = navigation::dispatch(&commands, &session, Browse("Ada".into())).unwrap();
+        let result = navigation::dispatch(&commands, &session, Teams).unwrap();
         let Command::Screen(_, job) = jobs.recv().unwrap() else {
             panic!()
         };
@@ -1506,7 +972,7 @@ pub(crate) mod tests {
                     write_http(
                         &mut stream,
                         "200 OK",
-                        r#"{"ok":true,"data":[{"id":"u-ada","name":"Ada","kind":"human","status":"active"},{"id":"u-mira","name":"Mira","kind":"ai","status":"active"}]}"#,
+                        r#"{"ok":true,"data":[{"id":"u-ada","name":"Ada","kind":"human","teams":[{"id":"t","name":"Product"}]}]}"#,
                     );
                 }
             }
@@ -1527,19 +993,18 @@ pub(crate) mod tests {
         let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("connected session");
         while wake_rx.try_recv().is_ok() {}
-        let pending = navigation::dispatch(&cmd_tx, &s1, Browse(String::new())).unwrap();
-        let (rows, _) = pending
+        let pending = navigation::dispatch(&cmd_tx, &s1, Teams).unwrap();
+        let rows = pending
             .recv_timeout(Duration::from_secs(3))
             .unwrap()
             .unwrap();
-        assert_eq!(rows.len(), 2);
-        assert!(!rows[0].agent && rows[1].agent);
+        assert_eq!(rows.len(), 1);
         wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(search_hits.load(Ordering::SeqCst), 1);
 
         // Once the server identity changes, Screen refuses to hit search_users and worker reports IDENTITY_CHANGED.
         *user.lock().unwrap() = "u-other".into();
-        let pending = navigation::dispatch(&cmd_tx, &s1, Browse("Ada".into())).unwrap();
+        let pending = navigation::dispatch(&cmd_tx, &s1, Teams).unwrap();
         assert!(
             pending
                 .recv_timeout(Duration::from_secs(3))
@@ -1559,135 +1024,6 @@ pub(crate) mod tests {
         drop(upd_rx);
         worker.join().unwrap();
         let _ = fs::remove_dir_all(profile);
-    }
-
-    #[test]
-    fn navigation_focus_ime_retry_stale_reply_and_background_polling() {
-        let (commands, jobs) = mpsc::channel();
-        let s1 = session("ws-1", "u-ada", 1);
-        let state = state_with(PathBuf::new(), Ok(s1.clone()), commands, Default::default());
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.frame(1. / 60.);
-
-        // Open People from Home (Recent conversations).
-        rt.update(|state, tx| state.open_people(tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("people-query"));
-
-        // Verify search input and Search button fit inside viewport.
-        let elements = rt.elements();
-        let rect = |key| {
-            elements
-                .iter()
-                .find(|el| el.key.as_deref() == Some(key))
-                .unwrap()
-                .rect
-        };
-        let input_rect = rect("people-query");
-        let btn_rect = rect("people-search");
-        assert!(
-            input_rect[2] >= 200. && btn_rect[2] >= 40. && btn_rect[0] + btn_rect[2] <= 720.,
-            "people search row layout broken: input={input_rect:?} btn={btn_rect:?}"
-        );
-
-        let Command::Screen(_, initial_job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-
-        // While People is active, main::poll does NOT dispatch background reader queries.
-        rt.update(|state, tx| {
-            crate::poll(state, 1. / 60., tx);
-        });
-        assert!(jobs.try_recv().is_err());
-
-        // Typing and pressing Enter submits a new search and discards the old receiver.
-        rt.paste("Ada");
-        let enter = KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        };
-        rt.key(enter.clone());
-        rt.key_up(enter);
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.people.query.text, "Ada");
-        let Command::Screen(_, search_job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-
-        // Late initial job cannot reach the screen or even execute.
-        initial_job(&Client::new(), &s1, &|| false);
-        rt.update(|state, tx| assert!(!state.poll_screen(tx)));
-
-        // A failure renders Retry; retrying dispatches a fresh request and recovers on success.
-        search_job(&Client::new(), &s1, &|| false);
-        rt.update(|state, tx| assert!(state.poll_screen(tx)));
-        rt.frame(1. / 60.);
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("people-retry"))
-        );
-        rt.update(|state, _| state.search_people());
-        let Command::Screen(_, retry_job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = read_http_request(&mut stream);
-            write_http(
-                &mut stream,
-                "200 OK",
-                r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","status":"active"},{"id":"mira","name":"Mira","kind":"ai","status":"active"}]}"#,
-            );
-        });
-        let s1_http = session("ws-1", "u-ada", port);
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        retry_job(&client, &s1_http, &|| true);
-        server.join().unwrap();
-        rt.update(|state, tx| assert!(state.poll_screen(tx)));
-        rt.frame(1. / 60.);
-        assert!(rt.state.navigation.people.notice.is_none());
-        assert_eq!(rt.state.navigation.people.rows.len(), 1);
-        assert!(
-            !rt.elements()
-                .iter()
-                .any(|el| !el.exiting && el.key.as_deref() == Some("people-retry"))
-        );
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|el| !el.exiting && el.key.as_deref() == Some("person-ada"))
-        );
-
-        // Active IME preedit blocks Escape and blocks Search submission.
-        rt.update(|_, tx| tx.focus("people-query", false));
-        rt.frame(1. / 60.);
-        rt.ime(Ime::Preedit("あ".into(), Some((0, 3)), Vec::new()));
-        rt.frame(1. / 60.);
-        assert!(rt.state.navigation.people.query.preedit().is_some());
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::People);
-        rt.update(|state, _| state.search_people());
-        assert!(jobs.try_recv().is_err());
-
-        // Ending IME preedit lets Escape close People and leave no focus.
-        rt.ime(Ime::Commit("あ".into()));
-        rt.frame(1. / 60.);
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.browse.is_none());
-        assert_eq!(focused_key(&rt), None);
     }
 
     #[test]
@@ -1727,9 +1063,8 @@ pub(crate) mod tests {
         assert!(expected_draft.contains("unsaved"));
 
         // Open People, then Escape back: reader thread, in-memory draft, and on-disk draft stay intact.
-        rt.update(|state, tx| state.open_people(tx));
+        rt.update(|state, tx| state.open_forms(None, tx));
         rt.frame(1. / 60.);
-        let _ = jobs.try_recv().unwrap();
         rt.key(KeyEvent {
             key: Key::Escape,
             mods: Mods::default(),
@@ -1746,25 +1081,23 @@ pub(crate) mod tests {
             })
         );
 
-        // Identity change resets People via poll_screen even without direct suspend_screens call.
-        rt.update(|state, tx| state.open_people(tx));
+        // Identity change resets the forms via poll_screen even without direct suspend_screens call.
+        rt.update(|state, tx| state.open_forms(Some(("ada".into(), false)), tx));
         let Command::Screen(_, old_job) = jobs.try_recv().unwrap() else {
             panic!()
         };
         rt.state.status = Ok(s2.clone());
         rt.update(|state, tx| assert!(state.poll_screen(tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.browse.is_none());
+        assert!(rt.state.navigation.people.listing.is_none());
         old_job(&Client::new(), &s1, &|| true);
-        assert!(rt.state.navigation.people.rows.is_empty());
         assert!(rt.state.navigation.people.teams.is_empty());
 
         // main::poll status transition to IDENTITY_CHANGED suspends People and wipes state.
         let (upd_tx, upd_rx) = mpsc::channel();
         rt.state.status = Ok(s1);
         rt.state.updates = Some(upd_rx);
-        rt.update(|state, tx| state.open_people(tx));
-        rt.paste("Ada");
+        rt.update(|state, tx| state.open_forms(Some(("ada".into(), false)), tx));
         upd_tx
             .send((Err(IDENTITY_CHANGED), None, false, None))
             .unwrap();
@@ -1772,74 +1105,9 @@ pub(crate) mod tests {
             assert!(crate::poll(state, 1. / 60., tx));
         });
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.query.text.is_empty());
-        assert!(rt.state.navigation.people.browse.is_none());
+        assert!(rt.state.navigation.people.selected.is_none());
 
         let _ = fs::remove_dir_all(profile);
-    }
-
-    #[test]
-    fn default_runner_ui_access_and_identity() {
-        let (commands, jobs) = mpsc::channel();
-        let state = state_with(
-            PathBuf::new(),
-            Ok(session("w", "ada", 1)),
-            commands,
-            Default::default(),
-        );
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_people(tx));
-        let _ = jobs.try_recv().unwrap();
-        let ln = TcpListener::bind("127.0.0.1:0").unwrap();
-        let http = session("w", "ada", ln.local_addr().unwrap().port());
-        let srv = thread::spawn(move || {
-            let dir = r#"{"ok":true,"data":[{"id":"ada","name":"Ada","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"}]},{"id":"bo","name":"Bo","kind":"human","status":"active","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"ada"},{"id":"t-o","name":"Other","defaultRunnerId":"bo"}]},{"id":"mira","name":"Mira","kind":"ai","status":"active","teams":[{"id":"t-h","name":"Harbor"}]}]}"#;
-            let u = r#"{"ok":true,"data":{"user":{"id":"bo","kind":"human","teams":[{"id":"t-h","name":"Harbor","defaultRunnerId":"bo"}]}}}"#;
-            for (want, body) in [("{}", dir), (r#"{"id":"bo","defaultRunnerFor":"t-h"}"#, u)] {
-                let (mut s, _) = ln.accept().unwrap();
-                assert!(read_http_request(&mut s).ends_with(want));
-                write_http(&mut s, "200 OK", body);
-            }
-        });
-        let c =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
-        let (rows, teams) = Browse(String::new()).run(&c, &http).unwrap();
-        rt.update(|s, _| {
-            let p = &mut s.navigation.people;
-            (p.browse, p.rows, p.teams, p.selected) = (None, rows, teams, Some("mira".into()));
-        });
-        rt.frame(1. / 60.);
-        let has = |r: &Runtime<State>, k| {
-            r.elements()
-                .iter()
-                .any(|e| !e.exiting && e.key.as_deref() == Some(k))
-        };
-        assert!(
-            has(&rt, "runner-t-h-bo")
-                && !has(&rt, "runner-t-h-mira")
-                && !has(&rt, "runner-t-o-bo")
-                && has(&rt, "device-refresh")
-        );
-
-        rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
-        let Command::Screen(_, j) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        j(&c, &http, &|| true);
-        rt.update(|s, tx| assert!(s.poll_screen(tx)));
-        assert_eq!(
-            rt.state.navigation.people.teams[0]
-                .default_runner_id
-                .as_deref(),
-            Some("bo")
-        );
-
-        srv.join().unwrap();
-
-        rt.state.status = Ok(session("w", "other", 1));
-        rt.update(|s, _| s.set_default_runner("bo".into(), "t-h".into()));
-        assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(jobs.try_recv().is_err());
     }
 
     /// The routine editor for Mira, as the button on her page opens it.
@@ -1936,11 +1204,10 @@ pub(crate) mod tests {
                     r#""identity":"""#,
                 ],
             ),
-            ("open_user", "200 OK", MIRA, vec![]),
         ];
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let http = session("w", "ada", listener.local_addr().unwrap().port());
-        let server = thread::spawn(move || {
+        thread::spawn(move || {
             for (action, status, reply, wants) in script {
                 let (mut stream, _) = listener.accept().unwrap();
                 let req = read_http_request(&mut stream);
@@ -1952,6 +1219,17 @@ pub(crate) mod tests {
                     assert!(req.contains(want), "wanted {want}, got {req}");
                 }
                 write_http(&mut stream, status, reply);
+            }
+            // Then the new page's own reads and the next profile, in any order.
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let req = read_http_request(&mut stream);
+                let reply = if req.starts_with("POST /api/actions/open_user ") {
+                    MIRA
+                } else {
+                    r#"{"ok":true,"data":[]}"#
+                };
+                write_http(&mut stream, "200 OK", reply);
             }
         });
         let (commands, jobs) = mpsc::channel();
@@ -1978,11 +1256,12 @@ pub(crate) mod tests {
                 .any(|e| !e.exiting && e.text.as_deref() == Some(words))
         };
         let new_agent = |rt: &mut Runtime<State>| {
-            click(rt, "people-create-agent");
+            rt.update(|s, _| s.edit_profile(None, true));
+            rt.frame(1.);
             assert!(says(rt, "Team: Default team") && says(rt, "Works for the team"));
             rt.update(|s, _| s.navigation.people.settings.name.text = "Mira".into());
         };
-        rt.update(|s, tx| s.open_people(tx));
+        rt.update(|s, tx| s.open_forms(None, tx));
         new_agent(&mut rt);
         click(&mut rt, "settings-owner");
         assert!(says(&rt, "Works for you"));
@@ -2019,10 +1298,15 @@ pub(crate) mod tests {
         click(&mut rt, "settings-owner");
         click(&mut rt, "settings-save");
         answer(&mut rt);
-        assert!(says(&rt, "Saved. Close to return to People."));
+        // A new agent's page opens, as after the old dialog.
+        assert_eq!(
+            rt.state.navigation.places.history.current().to_string(),
+            "/people/mira"
+        );
 
         // A new form starts from the default; an existing agent has no such choices.
-        click(&mut rt, "settings-close");
+        while jobs.try_recv().is_ok() {}
+        rt.update(|s, tx| s.open_forms(None, tx));
         new_agent(&mut rt);
         assert!(shown(&rt, "settings-team-t-o").is_none());
         while jobs.try_recv().is_ok() {}
@@ -2030,7 +1314,6 @@ pub(crate) mod tests {
         answer(&mut rt);
         assert!(shown(&rt, "settings-save").is_some());
         assert!(shown(&rt, "settings-teams").is_none() && shown(&rt, "settings-owner").is_none());
-        server.join().unwrap();
     }
 
     #[test]

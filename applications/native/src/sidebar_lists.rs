@@ -177,7 +177,7 @@ pub(crate) fn compare_words(a: &str, b: &str) -> Ordering {
 }
 
 /// Pairs by key, as a JavaScript `Map` keeps them: in the order first seen, with the last value.
-fn latest<'a, V>(pairs: impl IntoIterator<Item = (&'a str, V)>) -> Vec<(&'a str, V)> {
+pub(crate) fn latest<'a, V>(pairs: impl IntoIterator<Item = (&'a str, V)>) -> Vec<(&'a str, V)> {
     let mut at: HashMap<&str, usize> = HashMap::new();
     let mut out: Vec<(&str, V)> = Vec::new();
     for (key, value) in pairs {

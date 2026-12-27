@@ -129,13 +129,13 @@ impl Panel {
     }
 }
 
-fn rows(load: Option<&Load>) -> &[Value] {
+pub(super) fn rows(load: Option<&Load>) -> &[Value] {
     load.and_then(Load::data)
         .and_then(Value::as_array)
         .unwrap_or_default()
 }
 
-fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+pub(super) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
@@ -288,13 +288,13 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
     })
 }
 
-fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
+pub(super) fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
     move |s: &mut State, tx: &mut Tx| {
         s.go(to.clone(), tx);
     }
 }
 
-fn start(
+pub(super) fn start(
     wake: &Option<rune::Waker>,
     session: &Session,
     action: &'static str,
@@ -563,20 +563,12 @@ impl State {
         }
     }
 
-    // What later packages replace: the interim screens a button of the page leads to.
+    // What later packages replace: the interim forms a button of the page leads to.
 
     /// 10.4 replaces this with the edit dialog.
     fn edit_person(&mut self, id: String, agent: bool, tx: &mut Tx) {
-        self.open_people(tx);
-        self.navigation.people.select(id.clone());
+        self.open_forms(Some((id.clone(), agent)), tx);
         self.edit_profile(Some(id), agent);
-        self.navigation.people.settings.from_page = true;
-    }
-
-    /// 10.5 replaces this with the Folders box and Move here.
-    fn runner_and_folders(&mut self, id: String, tx: &mut Tx) {
-        self.open_people(tx);
-        self.navigation.people.select(id);
     }
 }
 
@@ -612,10 +604,16 @@ fn section(title: &str, items: &[Job], none: &str) -> impl Iterator<Item = El> {
 }
 
 /// People.tsx `Section`: a part of the box, with its rows and what may be added to it.
-fn box_section(title: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
+pub(super) fn box_section(
+    title: &str,
+    sub: &str,
+    rows: Vec<El>,
+    none: Option<&str>,
+    add: Option<El>,
+) -> El {
     let none = rows.is_empty().then(|| none.map(page::none)).flatten();
     page::tbox_sec(
-        std::iter::once(page::tbox_title(title, ""))
+        std::iter::once(page::tbox_title(title, sub))
             .chain(none)
             .chain(rows)
             .chain(add),
@@ -762,6 +760,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
         });
         parts.push(box_section(
             "Starts working when",
+            "",
             rows.collect(),
             Some("Only when someone hands it a task or names it in a thread."),
             add,
@@ -789,39 +788,38 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
             },
         )
     });
-    parts.push(box_section(title, about.collect(), none, add));
-    parts.extend(bridges(m));
+    parts.push(box_section(title, "", about.collect(), none, add));
+    parts.push(bridges(m));
     page::tbox(&format!("How {} is set up", m.name), parts)
 }
 
 /// Buttons the old page does not have, to screens whose package is still to come.
-fn bridges(m: &Model) -> Option<El> {
+fn bridges(m: &Model) -> El {
     let t = theme();
     let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    let buttons = if m.agent {
+    let forms = |key: &str, label: &str| {
+        let (id, agent) = (m.id.clone(), m.agent);
+        button(key, label).on_press(move |s: &mut State, tx: &mut Tx| {
+            s.open_forms(Some((id.clone(), agent)), tx);
+        })
+    };
+    let mut buttons = Vec::new();
+    if m.agent {
         // 10.5
-        let id = m.id.clone();
-        vec![
-            button("person-folders", "Runner and folders")
-                .on_press(move |s: &mut State, tx: &mut Tx| s.runner_and_folders(id.clone(), tx)),
-        ]
+        buttons.push(forms("person-folders", "Runner and folders"));
     } else if m.me {
-        // 10.6 takes the requests, 10.3 People, 10.7 Plugins, 10.8 Workflows.
-        vec![
+        // 10.6 takes the requests, 10.7 Plugins, 10.8 Workflows.
+        buttons.extend([
             button("you-requests", "Requests").on_press(|s: &mut State, tx: &mut Tx| {
                 s.go(Route::requests(), tx);
             }),
-            button("you-people", "People").on_press(State::open_people),
             button("you-plugins", "Plugins").on_press(State::open_plugins),
             button("you-workflows", "Workflows").on_press(State::open_routines),
-        ]
-    } else {
-        return None;
-    };
-    Some(page::tbox_sec([row()
-        .flex_wrap()
-        .gap(t.sp_2)
-        .children(buttons)]))
+        ]);
+    }
+    // 10.4
+    buttons.push(forms("person-teams", &format!("Teams of {}", m.name)));
+    page::tbox_sec([row().flex_wrap().gap(t.sp_2).children(buttons)])
 }
 
 impl State {

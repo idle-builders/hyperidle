@@ -581,7 +581,6 @@ fn cmd_k_and_ctrl_k_find_from_any_screen() {
 fn your_page_leads_to_the_screens_the_sidebar_does_not_hold() {
     let mut live = app();
     for (key, screen) in [
-        ("you-people", Destination::People),
         ("you-plugins", Destination::Plugins),
         ("you-workflows", Destination::Workflows),
     ] {

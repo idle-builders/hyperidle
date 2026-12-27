@@ -201,11 +201,13 @@ fn always(name: &str) -> [Pair; 2] {
 }
 
 /// What a follow is about, in words.
+#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn reason_words(follow: &Value) -> &'static str {
     filled(follow, "event").map_or("", event_words)
 }
 
 /// The reasons someone without workflow steps starts: the two fixed ones, then their follows.
+#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn start_rows(name: &str, follows: &[Value]) -> Vec<Pair> {
     let own = follows
         .iter()
@@ -604,6 +606,7 @@ pub fn state_label(agent: bool, paused: bool, working: bool, me: bool) -> &'stat
 
 /// Whether the viewer may have the runner take this agent: theirs, or nobody's and in one of
 /// their teams. The same rule as the server's key guard.
+#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn viewer_may_take(agent: &Value, viewer: &str, viewer_teams: &[Value]) -> bool {
     if string(agent, "ownerUserId") == Some(viewer) {
         return true;
@@ -615,6 +618,7 @@ pub fn viewer_may_take(agent: &Value, viewer: &str, viewer_teams: &[Value]) -> b
             .any(|id| in_team(agent, id))
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerButton {
     MoveHere,
@@ -622,6 +626,7 @@ pub enum RunnerButton {
 }
 
 /// Which button an agent's page shows for where it runs.
+#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<RunnerButton> {
     match (has_runner && !held, moved_away) {
         (false, _) => None,
@@ -631,6 +636,7 @@ pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<R
 }
 
 /// What to say when "Move here" did not leave the agent held; `held` is none for no answer.
+#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn move_here_problem(held: Option<bool>, agent: &str) -> Option<String> {
     (held != Some(true)).then(|| format!("Could not move {agent} here. Try again."))
 }
@@ -664,6 +670,7 @@ pub fn default_runner_name<'a>(id: Option<&str>, users: &'a [Value]) -> Option<&
 }
 
 /// A bug report on GitHub with the version, the system and where the logs are.
+#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn report_problem_url(version: &str, platform: &str) -> String {
     let body = [
         &format!("**Version**: {version}"),
@@ -795,6 +802,7 @@ pub fn started_by<'a>(threads: &'a [Value], person: &str) -> HashSet<&'a str> {
 
 /// What you are told about: the follows with no object, the four every person has first, each
 /// group by its words.
+#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn told_rows(follows: &[Value]) -> Vec<&Value> {
     let mut told: Vec<&Value> = follows
         .iter()
@@ -810,6 +818,7 @@ pub fn told_rows(follows: &[Value]) -> Vec<&Value> {
 }
 
 /// "You follow 2 tasks and 1 conversation. You follow a task or a document from its own page."
+#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn follow_words(follows: &[Value]) -> String {
     let counted: Vec<String> = [
         ("document", "document"),

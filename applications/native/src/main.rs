@@ -7,7 +7,6 @@ mod comments;
 mod composer;
 mod conversation;
 mod decision;
-mod defaults;
 mod design;
 mod discussion;
 mod draft;
@@ -358,8 +357,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
             // A task's page and a document's are their own from edge to edge, as a conversation's is.
-            use navigation::Destination::{Knowledge, Person, Work};
-            let edge = matches!(state.navigation.destination, Work | Knowledge | Person);
+            use navigation::Destination::{Knowledge, Person, Team, Work};
+            let edge = matches!(
+                state.navigation.destination,
+                Work | Knowledge | Person | Team
+            );
             navigation::view(state, make_base(edge))
         }
         Ok(session) if !session.user.is_empty() && state.you.open => {

@@ -5,6 +5,7 @@ use crate::{
     local::json,
     navigation::{self, Destination, Pending, Request},
     reader::{note, object, post, string},
+    route::Route,
 };
 use rune::{El, TextEdit, Tx, col};
 use rune_http::{Client, Request as HttpRequest};
@@ -19,17 +20,14 @@ struct Placement {
     team: Option<(String, String)>,
     mine: bool,
 }
-type Directory = (Vec<crate::people::Person>, Vec<crate::people::Team>);
 
 #[derive(Default)]
 pub struct Panel {
-    /// Opened from a person's page: closing goes back there.
-    pub(crate) from_page: bool,
     key: crate::transport::WriteKey,
     status: Option<&'static str>,
     placement: Placement,
     choices: Vec<crate::people::Team>,
-    directory: Option<Pending<Directory>>,
+    directory: Option<Pending<Vec<crate::people::Team>>>,
     target: Option<String>,
     agent: bool,
     paused: bool,
@@ -55,12 +53,17 @@ impl Panel {
         }
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.opened
-    }
-
-    pub(crate) fn saving(&self) -> bool {
-        self.saving.is_some()
+    /// A new agent joins `team`, and works for you when you are in it.
+    pub(crate) fn join(&mut self, id: String, name: String, yours: bool) {
+        self.placement = Placement {
+            team: Some((id.clone(), name.clone())),
+            mine: yours,
+        };
+        self.choices = vec![crate::people::Team {
+            id,
+            name,
+            current: yours,
+        }];
     }
 
     /// A sent change stays as it was sent until its result is known.
@@ -86,7 +89,8 @@ struct Profile {
 
 #[derive(Debug, PartialEq, Eq)]
 enum SaveOutcome {
-    Saved,
+    /// The id of who was saved.
+    Saved(String),
     Refused(&'static str),
     Unknown,
 }
@@ -254,7 +258,7 @@ impl Request for Save {
             fields.push(("id", id.as_str().into()));
         } else {
             let team = if let Some((id, name)) = &self.placement.team {
-                let (_, teams) = crate::people::Browse(String::new())
+                let teams = crate::people::Teams
                     .run(client, session)
                     .map_err(|_| WORKSPACE_UNAVAILABLE)?;
                 if teams.iter().any(|t| t.name == *name && t.id != *id) {
@@ -306,7 +310,7 @@ impl Request for Save {
                         .status
                         .is_none_or(|expected| string(user, "status") == Some(expected));
                 Ok(if valid {
-                    SaveOutcome::Saved
+                    SaveOutcome::Saved(string(user, "id").unwrap_or_default().into())
                 } else {
                     SaveOutcome::Unknown
                 })
@@ -322,18 +326,8 @@ impl Request for Save {
 }
 
 impl State {
-    /// Back to where the form was opened from: a person's page, or the list.
-    pub(crate) fn close_settings(&mut self, tx: &mut Tx) {
-        if self.navigation.people.settings.from_page {
-            self.close_screen(tx);
-        } else {
-            self.navigation.people.settings = Panel::default();
-            self.search_people();
-        }
-    }
-
     pub(crate) fn edit_profile(&mut self, target: Option<String>, agent: bool) {
-        if self.navigation.destination != Destination::People {
+        if self.navigation.destination != Destination::Forms {
             return;
         }
         if !self.navigation.same_session(&self.status) {
@@ -363,7 +357,7 @@ impl State {
     }
 
     fn save_profile(&mut self, status: Option<&'static str>) {
-        if self.navigation.destination != Destination::People {
+        if self.navigation.destination != Destination::Forms {
             return;
         }
         if !self.navigation.same_session(&self.status) {
@@ -410,13 +404,13 @@ impl State {
         self.save_profile(status);
     }
 
-    pub(crate) fn poll_settings(&mut self) -> bool {
+    pub(crate) fn poll_settings(&mut self, tx: &mut Tx) -> bool {
         let p = &mut self.navigation.people.settings;
         let mut changed = false;
         if let Some(result) = Pending::poll(&mut p.directory, WORKSPACE_UNAVAILABLE) {
             changed = true;
             match result {
-                Ok((_, teams)) if !teams.is_empty() => {
+                Ok(teams) if !teams.is_empty() => {
                     if let Some((id, _)) = p.placement.team.take() {
                         let found = teams.iter().find(|t| t.id == id);
                         p.placement.mine &= found.is_some_and(|t| t.current);
@@ -447,9 +441,12 @@ impl State {
         if let Some(result) = Pending::poll(&mut p.saving, FAILED) {
             changed = true;
             match result {
-                Ok(SaveOutcome::Saved) => {
-                    p.notice = Some("Saved. Close to return to People.");
+                // A new agent's page, where its instructions are written next.
+                Ok(SaveOutcome::Saved(id)) if p.target.is_none() => {
+                    self.go(Route::person(id), tx);
+                    return true;
                 }
+                Ok(SaveOutcome::Saved(_)) => p.notice = Some("Saved."),
                 Ok(SaveOutcome::Refused(msg)) => {
                     p.locked = false;
                     p.choices.clear();
@@ -476,10 +473,7 @@ pub fn view(state: &State) -> El {
     }
     page = page
         .child(note(if p.agent { "Agent" } else { "Your profile" }))
-        .child(
-            button("settings-close", "Close editor")
-                .on_press(|s: &mut State, tx: &mut Tx| s.close_settings(tx)),
-        );
+        .child(button("settings-close", "Close editor").on_press(State::close_screen));
     if p.loading.is_some() {
         return page.child(note("Loading profile…"));
     }
@@ -527,7 +521,7 @@ pub fn view(state: &State) -> El {
                 let p = &s.navigation.people.settings;
                 s.status == active
                     && s.navigation.same_session(&s.status)
-                    && s.navigation.destination == Destination::People
+                    && s.navigation.destination == Destination::Forms
                     && p.opened
                     && p.target.is_none()
                     && !p.locked
@@ -549,11 +543,8 @@ pub fn view(state: &State) -> El {
                             && let (Ok(session), Some(commands)) = (&s.status, &s.commands)
                         {
                             let p = &mut s.navigation.people.settings;
-                            p.directory = navigation::dispatch(
-                                commands,
-                                session,
-                                crate::people::Browse(String::new()),
-                            );
+                            p.directory =
+                                navigation::dispatch(commands, session, crate::people::Teams);
                             p.notice = p.directory.is_none().then_some(WORKSPACE_UNAVAILABLE);
                         }
                     },
@@ -721,7 +712,7 @@ mod tests {
             if duplicate || (mine && !member) {
                 assert!(matches!(result, SaveOutcome::Refused(_)))
             } else {
-                assert_eq!(result, SaveOutcome::Saved)
+                assert_eq!(result, SaveOutcome::Saved("a".into()))
             }
             server.join().unwrap();
         }
@@ -779,7 +770,7 @@ mod tests {
                 status: None,
             }
             .run(&client, &session),
-            Ok(SaveOutcome::Saved)
+            Ok(SaveOutcome::Saved("new-agent".into()))
         );
         assert!(
             Load {
@@ -799,13 +790,13 @@ mod tests {
                 "200 OK",
                 r#"{"ok":true,"data":{"user":{"id":"agent","kind":"ai","status":"inactive"}}}"#,
                 Some("inactive"),
-                SaveOutcome::Saved,
+                SaveOutcome::Saved("agent".into()),
             ),
             (
                 "200 OK",
                 r#"{"ok":true,"data":{"user":{"id":"agent","kind":"ai","status":"active"}}}"#,
                 Some("active"),
-                SaveOutcome::Saved,
+                SaveOutcome::Saved("agent".into()),
             ),
             (
                 "422 Unprocessable Content",

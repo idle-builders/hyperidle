@@ -1,8 +1,7 @@
 //! The old app's controls, one function each. A caller adds `.on_press` (or `.on_edit`) itself,
 //! and dims a control that can't be used with [`Css::off`], not with `El::disabled`.
 //!
-//! A `select` opens the Mac's own menu, as the browser does for the old app: its `.on_press`
-//! calls `tx.popup_menu(PopupMenu::picker(options, current), key, …)`.
+//! A `select` opens the Mac’s own menu and calls back only on a change.
 
 use super::{Theme, theme};
 use rune::{
@@ -421,14 +420,81 @@ pub fn growing(
         .child(field)
 }
 
-/// app.css `select.in`, closed, showing the chosen option. As in the browser, it is as wide as
-/// its longest option needs.
-pub fn select(key: impl Into<String>, label: &str, value: &str, options: &[&str]) -> El {
+/// A controlled select. React shows the first option if the saved id isn't listed.
+pub fn select<S: 'static>(
+    key: &'static str,
+    label: &str,
+    current: &str,
+    options: &[(&str, &str)],
+    change: impl Fn(&mut S, &str, &mut rune::Tx) + 'static,
+) -> El {
+    use rune::{Key, PopupMenu, Tx};
+    use std::rc::Rc;
+    let selected = options
+        .iter()
+        .position(|(id, _)| *id == current)
+        .unwrap_or(0);
+    let value = options.get(selected).map_or("", |(_, name)| *name);
+    let button =
+        select_box(key, label, value, options.iter().map(|(_, name)| *name)).expanded(false);
+    if options.is_empty() {
+        return button;
+    }
+    let items: Rc<[_]> = options
+        .iter()
+        .map(|(id, name)| (id.to_string(), name.to_string()))
+        .collect();
+    let change = Rc::new(change);
+    let open = {
+        let items = items.clone();
+        let change = change.clone();
+        move |_: &mut S, tx: &mut Tx| {
+            let current = items[selected].0.clone();
+            let menu = PopupMenu::picker(items.iter().cloned(), &current);
+            let change = change.clone();
+            // .in:focus also paints the darker edge after a pointer press.
+            tx.focus(key, true);
+            tx.popup_menu(menu, key, move |s: &mut S, picked, tx| {
+                if let Some(id) = picked
+                    && id != current
+                {
+                    change(s, id, tx);
+                }
+            });
+        }
+    };
+    button
+        .on_press(open.clone())
+        .on_key(move |s: &mut S, event, tx| {
+            if event.mods.cmd || event.mods.ctrl {
+                return false;
+            }
+            match &event.key {
+                Key::Up | Key::Down | Key::Left | Key::Right => open(s, tx),
+                Key::Text(letter) if !letter.trim().is_empty() => {
+                    let prefix = letter.to_lowercase();
+                    let mut others = items[selected + 1..].iter().chain(&items[..selected]);
+                    if let Some((id, _)) = others
+                        .find(|(_, title)| title.trim_start().to_lowercase().starts_with(&prefix))
+                    {
+                        change(s, id, tx);
+                    }
+                }
+                _ => return false,
+            }
+            true
+        })
+}
+
+/// app.css `select.in`, as wide as its longest option.
+fn select_box<'a>(
+    key: &str,
+    label: &str,
+    value: &str,
+    options: impl Iterator<Item = &'a str>,
+) -> El {
     let t = theme();
     let longest = options
-        .iter()
-        .copied()
-        .chain(std::iter::once(value))
         .map(|option| rune::text::measure(option, &[], t.t_body, None).0)
         .fold(0., f32::max);
     let width = longest + 35.; // the browser's select around app.css select.in

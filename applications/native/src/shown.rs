@@ -11,7 +11,7 @@ enum Part {
     You,
     Work,
     Follows,
-    People,
+    Team,
     Person,
     Plugins,
     Workflows,
@@ -54,7 +54,8 @@ impl State {
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
             Destination::Follows => vec![(Part::Follows, vec![me])],
-            Destination::People => vec![(Part::People, named(&["users"]))],
+            Destination::Team => vec![(Part::Team, self.navigation.team.topics())],
+            Destination::Forms => Vec::new(),
             Destination::Person => {
                 vec![(Part::Person, self.navigation.person.topics(&session.user))]
             }
@@ -84,7 +85,7 @@ impl State {
             Part::You => self.you.refresh_now(),
             Part::Work => self.navigation.work.reread(),
             Part::Follows => self.navigation.follows.reread(),
-            Part::People => self.navigation.people.reread_list(),
+            Part::Team => self.navigation.team.reread(),
             Part::Person => self.navigation.person.reread(),
             Part::Plugins => self.navigation.plugins.reread(),
             Part::Workflows => self.navigation.routines.reread(),
@@ -118,6 +119,7 @@ impl State {
                     Part::Reader => self.reader.changed(topic),
                     Part::Work => self.navigation.work.changed(topic),
                     Part::Person => self.navigation.person.changed(topic),
+                    Part::Team => self.navigation.team.changed(topic),
                     Part::Document => self.navigation.knowledge.changed(topic),
                     Part::Review => {
                         if let Some(review) = &mut self.navigation.review {

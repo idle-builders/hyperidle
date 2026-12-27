@@ -47,13 +47,17 @@ pub struct Pending<T> {
 
 impl<T> Pending<T> {
     pub fn poll(slot: &mut Option<Self>, unavailable: &'static str) -> Option<Result<T>> {
-        let result = match slot.as_ref()?.receive.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(unavailable),
-        };
+        let result = slot.as_ref()?.try_answer(unavailable)?;
         *slot = None;
         Some(result)
+    }
+
+    pub(crate) fn try_answer(&self, unavailable: &'static str) -> Option<Result<T>> {
+        match self.receive.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(unavailable)),
+        }
     }
 
     #[cfg(test)]
@@ -121,7 +125,9 @@ pub enum Destination {
     #[default]
     Home,
     Person,
-    People,
+    Team,
+    /// Today's interim forms, over the page they were opened from.
+    Forms,
     Plugins,
     Work,
     Workflows,
@@ -158,7 +164,7 @@ fn screen_of(page: &Page, me: &str) -> Destination {
             _ => Destination::Person,
         },
         Page::Person { .. } => Destination::Person,
-        Page::Team { .. } => Destination::People,
+        Page::Team { .. } => Destination::Team,
         Page::Workflow { .. } => Destination::Workflows,
         Page::Plugin { .. } => Destination::Plugins,
         _ => Destination::Home,
@@ -179,6 +185,7 @@ pub struct Navigation {
     pub(crate) routines: crate::routines::Panel,
     pub(crate) follows: crate::follows::Panel,
     pub(crate) person: crate::people::page::Panel,
+    pub(crate) team: crate::people::team::Panel,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
@@ -564,7 +571,7 @@ impl State {
             Page::Person { id, .. } if screen == Destination::Person => self.open_person(id, tx),
             Page::Person { .. } if screen == Destination::Home => self.show_you(tx),
             Page::Person { .. } => self.open_follows(tx),
-            Page::Team { .. } => self.open_people(tx),
+            Page::Team { name } => self.open_team(name, tx),
             Page::Task { id, part } => {
                 if left != Destination::Work && !self.open_destination(Destination::Work, None, tx)
                 {
@@ -603,12 +610,6 @@ impl State {
         }
     }
 
-    pub fn open_people(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::People, "people-query", tx) {
-            self.search_people();
-        }
-    }
-
     pub fn open_routines(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
             self.load_routines(tx);
@@ -637,7 +638,8 @@ impl State {
         match self.navigation.destination {
             Destination::Home => false,
             Destination::Person => self.poll_person(tx),
-            Destination::People => self.poll_people(),
+            Destination::Team => self.poll_team(tx),
+            Destination::Forms => self.poll_forms(tx),
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),
@@ -661,7 +663,8 @@ pub fn view(state: &State, base: El) -> El {
     match state.navigation.destination {
         Destination::Home => base,
         Destination::Person => crate::people::page::view(state, base),
-        Destination::People => crate::people::view(state, base),
+        Destination::Team => crate::people::team::view(state, base),
+        Destination::Forms => crate::people::view(state, base),
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
@@ -1077,13 +1080,13 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Follows, Home, Knowledge, People, Person, Plugins, Work, Workflows};
+        use Destination::{Follows, Home, Knowledge, Person, Plugins, Team, Work, Workflows};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
             ("/knowledge/d1", "/knowledge/d1", Knowledge),
             ("/people/mira", "/people/mira", Person),
-            ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", People),
+            ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", Team),
             ("/workflows/w1", "/workflows/w1", Workflows),
             ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
             ("/people/me?open=start", "/people/me?open=start", Follows),
