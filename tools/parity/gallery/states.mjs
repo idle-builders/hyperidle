@@ -21,6 +21,7 @@ const MARKS = [
 	...["meta", "chip", "chip-flag", "chip-quiet", "chip-app", "chip-button"].map((n) => `m-${n}`),
 	...["26", "22", "40"].flatMap((side) => ["person", "claude", "codex", "other"].map((face) => `m-${face}-${side}`)),
 	...["m-dot", "m-dot-live", "m-dot-wait", "m-dot-done"],
+	...["m-pin-mine", "m-pin-agent", "m-pin-done"],
 	"m-graph",
 ];
 // What floats, each with its patch of page.

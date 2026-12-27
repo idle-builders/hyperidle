@@ -323,6 +323,30 @@ fn field_text(edit: &TextEdit, key: &str, label: &str, t: Theme) -> El {
         .no_focus_ring()
 }
 
+/// app.css `.pop-reply input`: one line in the small type, to reply beside a pin.
+pub fn reply(edit: &TextEdit, key: &str, label: &str, hint: &str) -> El {
+    let t = theme();
+    text_input(edit, t.t_meta)
+        .highlight()
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(hint, super::tokens::placeholder())
+        .color(t.ink)
+        .single_line()
+        .align_y(Align::Center)
+        .grow(1.)
+        .min_w(0.)
+        .min_h(30.) // app.css .pop-reply input
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .border(t.line_w, t.line)
+        .border_layout()
+        .fill(t.canvas)
+        // app.css :focus-visible, which a field shows however it got the keyboard.
+        .focus_ring(2. * t.line_w, 2. * t.line_w, t.accent)
+        .focus_ring_always()
+}
+
 /// app.css `.in`: one line of text.
 pub fn input(edit: &TextEdit, key: &str, label: &str) -> El {
     let t = theme();

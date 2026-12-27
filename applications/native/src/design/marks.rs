@@ -494,3 +494,45 @@ pub fn list_bullet() -> El {
             .mt(t.t_body.line_height / 2. - 2.5), // base.css ul
     )
 }
+
+/// Whose pin it is, and whether anything is still wanted of it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pin {
+    /// A person's comment no one has answered.
+    Mine,
+    /// An agent's flag no one has answered.
+    Agent,
+    Done,
+}
+
+/// app.css `.pin` and `.qa-mark`: the round badge with a pin's number or letter.
+pub fn pin_face(badge: El, kind: Pin, mark: &str) -> El {
+    let t = theme();
+    let (edge, ink) = match kind {
+        Pin::Mine => (t.accent, t.accent),
+        Pin::Agent => (t.wait, t.wait),
+        Pin::Done => (t.line_strong, t.ink_3),
+    };
+    let mut font = t.t_label;
+    font.weight = 700.; // app.css .pin
+    badge
+        .size(22., 22.) // app.css .pin
+        .items_center()
+        .justify_center()
+        .radius(11.) // app.css .pin
+        .border(2., edge) // app.css .pin--mine
+        .fill(t.surface)
+        .child(text(mark.to_owned()).font(font).color(ink))
+}
+
+/// app.css `.pin`: the badge to press. It grows under the pointer alone, not with the keyboard.
+pub fn pin_button(key: String, label: &str, kind: Pin, mark: &str) -> El {
+    pressable(key, label)
+        .radius(11.) // app.css .pin
+        .hover_group_pointer()
+        .child(
+            pin_face(row(), kind, mark)
+                .box_shadow(theme().sh_1[0])
+                .group_scale(1.12), // app.css .pin:hover
+        )
+}

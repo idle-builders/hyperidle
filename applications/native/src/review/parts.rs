@@ -1,9 +1,10 @@
-//! ReviewPart.tsx at rest: each part of a review in its frame, without pointing or pins.
+//! ReviewPart.tsx: each part of a review in its frame.
 
-use super::{line, list, strong, words};
+use super::pins::{self, Layer};
+use super::{line, list, spots, strong, words};
 use crate::State;
 use crate::design::{
-    controls::{Css, button},
+    controls::{button, pressable},
     doc,
     marks::tight_col,
     theme,
@@ -11,10 +12,15 @@ use crate::design::{
 use crate::reader::{self, string};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rune::image::{Image, ImageCache};
-use rune::{El, GrowthSpec, SurfaceFit, Waker, col, el, row, text};
+use rune::{
+    Cursor, Drag, El, GrowthSpec, PointerEvent, SelectionChange, SurfaceFit, TextSelection, Tx,
+    Waker, col, el, row, text,
+};
 use rune_json::Value;
 use std::{
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
@@ -44,10 +50,29 @@ enum DiffOp {
 enum CodeRow {
     File(String),
     Line {
+        /// The file it is a line of.
+        file: String,
+        /// Its number as the review gives it (if present), and as it reads in the gutter.
+        at: Option<Value>,
         number: String,
         op: DiffOp,
         text: String,
     },
+}
+
+/// Where a line of code stands in its part.
+pub(super) struct Line {
+    pub(super) row: usize,
+    pub(super) top: f32,
+    pub(super) height: f32,
+}
+
+/// app.css `.code-line` and `.code-file`: the heights of a line and of a file's name over its
+/// lines.
+fn row_heights() -> (f32, f32) {
+    let t = theme();
+    let file = t.t_meta.line_height + 2. * t.sp_2 + t.line_w;
+    (t.t_data.line_height, file)
 }
 
 struct Picture {
@@ -63,6 +88,8 @@ pub(super) struct Shown {
     images: ImageCache,
     pictures: HashMap<(String, String), Picture>,
     texts: Vec<Option<Vec<doc::Block>>>,
+    /// Where each word of a text stands in its source.
+    words: Vec<Vec<spots::Word>>,
     codes: Vec<Option<Vec<CodeRow>>>,
     /// Counts the readings of `parts` and finished image decodes.
     version: u64,
@@ -78,6 +105,7 @@ impl Shown {
             wake,
             pictures: HashMap::new(),
             texts: Vec::new(),
+            words: Vec::new(),
             codes: Vec::new(),
             version: NEXT_VERSION.fetch_add(1, Ordering::Relaxed),
             #[cfg(target_os = "macos")]
@@ -91,6 +119,7 @@ impl Shown {
         self.texts.reserve(parts.len());
         self.codes.clear();
         self.codes.reserve(parts.len());
+        self.words.clear();
         for part in parts {
             let id = string(part, "id").unwrap_or_default();
             match string(part, "kind") {
@@ -98,6 +127,8 @@ impl Shown {
                     // A single line break in an agent's words stays a line break.
                     let body = string(part, "body").unwrap_or_default();
                     let blocks = doc::parse(&soft_breaks(body));
+                    self.words.resize_with(self.texts.len(), Vec::new);
+                    self.words.push(spots::words(&blocks, body));
                     self.texts.push(Some(blocks));
                     self.codes.push(None);
                 }
@@ -125,6 +156,101 @@ impl Shown {
 
     fn code_row(&self, part: usize, row: usize) -> Option<&CodeRow> {
         self.codes.get(part)?.as_deref()?.get(row)
+    }
+
+    /// The first line of part `index` that is line `line` of `file`, the removed one or not.
+    pub(super) fn line(
+        &self,
+        index: usize,
+        file: &str,
+        line: Option<&Value>,
+        removed: bool,
+    ) -> Option<Line> {
+        let (height, named) = row_heights();
+        let mut top = 0.;
+        // What it reads settles nearly every row; a missing number and a null one read the same.
+        let (reads, wanted) = (line_number(line), js_line(line));
+        for (row, entry) in self.codes.get(index)?.as_deref()?.iter().enumerate() {
+            match entry {
+                CodeRow::Line {
+                    file: of,
+                    at,
+                    number,
+                    op,
+                    ..
+                } => {
+                    if *number == reads
+                        && matches!(op, DiffOp::Del) == removed
+                        && of == file
+                        && js_line(at.as_ref()) == wanted
+                    {
+                        return Some(Line { row, top, height });
+                    }
+                    top += height;
+                }
+                CodeRow::File(_) => top += named,
+            }
+        }
+        None
+    }
+
+    /// The spot for the words selected in part `index`, a text.
+    pub(super) fn selection_spot(&self, index: usize, selection: &TextSelection) -> Option<Value> {
+        let blocks = self.texts.get(index)?.as_deref()?;
+        // Each selected text is a block, and its key ends in `t` and the block's number.
+        let places: Vec<(spots::Place, spots::Place)> = selection
+            .texts()
+            .iter()
+            .filter(|s| s.is_selected())
+            .filter_map(|s| {
+                let block: usize = s.key()?.rsplit_once("-t")?.1.parse().ok()?;
+                let shown = blocks.get(block)?;
+                let at = |byte| (block, doc::block_offset(shown, byte));
+                Some((at(s.range().start), at(s.range().end)))
+            })
+            .collect();
+        let from = places.iter().map(|p| p.0).min()?;
+        let to = places.iter().map(|p| p.1).max()?;
+        let words = self.words.get(index)?;
+        let found = spots::stretch(blocks, words, from, to)?;
+        Some(spots::range(found.start, found.end))
+    }
+
+    /// The last letter of one range spot in text part `index`, to be found by the layout.
+    fn range_mark(
+        &self,
+        index: usize,
+        slot: &str,
+        pin: &str,
+        spot: &Value,
+    ) -> Option<(usize, Range<usize>, String)> {
+        if string(spot, "kind") != Some("range") {
+            return None;
+        }
+        let blocks = self.texts.get(index)?.as_deref()?;
+        let words = self.words.get(index)?;
+        let place = |field| spot.get(field).and_then(Value::as_u64).map(|v| v as usize);
+        let (block, bytes) = spots::last_letter(blocks, words, place("start")?, place("end")?)?;
+        let drawn = |byte| doc::shown_offset(&blocks[block], byte);
+        Some((
+            block,
+            drawn(bytes.start)..drawn(bytes.end),
+            pins::range_key(slot, pin),
+        ))
+    }
+
+    /// The last letters of the ranges pointed at in text part `index`.
+    fn marks(&self, index: usize, slot: &str, id: &str, layer: &Layer) -> doc::Marks {
+        let pins = layer.pins.iter().filter(|p| p.part == id);
+        let at = pins
+            .filter_map(|p| Some((p.id, p.from.get("spot")?)))
+            .chain(layer.open.point.draft_spot(id).map(|spot| ("draft", spot)))
+            .filter_map(|(pin, spot)| self.range_mark(index, slot, pin, spot))
+            .collect();
+        doc::Marks {
+            prefix: format!("review-text-{slot}-"),
+            at,
+        }
     }
 
     fn picture(&self, url: &str) -> Picture {
@@ -191,9 +317,7 @@ impl Shown {
     }
 
     /// app.css `.art`, one for each part.
-    pub(super) fn view(&self, round: &str, parts: &[Value]) -> Vec<El> {
-        let t = theme();
-        let look = t.accent.r.to_bits();
+    pub(super) fn view(&self, round: &str, parts: &[Value], layer: &Layer) -> Vec<El> {
         let mut seen = HashSet::with_capacity(parts.len());
         parts
             .iter()
@@ -205,27 +329,14 @@ impl Shown {
                 } else {
                     format!("{raw_id}#{index}")
                 };
-                let key = format!("art-{slot}");
-                let virtual_code = self
-                    .codes
-                    .get(index)
-                    .and_then(Option::as_deref)
-                    .is_some_and(|rows| rows.len() > VIRTUAL_CODE_LINES);
-                if virtual_code {
-                    self.frame(&key, &slot, index, part, look)
-                } else {
-                    rune::memo(
-                        key.clone(),
-                        (round, self.version, look, slot.as_str()),
-                        || self.frame(&key, &slot, index, part, look),
-                    )
-                }
+                self.frame(round, index, &slot, part, layer)
             })
             .collect()
     }
 
-    fn frame(&self, key: &str, slot: &str, index: usize, part: &Value, look: u32) -> El {
+    fn frame(&self, round: &str, index: usize, slot: &str, part: &Value, layer: &Layer) -> El {
         let t = theme();
+        let look = t.accent.r.to_bits();
         let of = |field| string(part, field).unwrap_or_default();
         let bar = row()
             .key(format!("art-bar-{slot}"))
@@ -241,23 +352,40 @@ impl Shown {
             .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
             .child(line(&title(part), t.t_meta, t.ink_3));
         let kind = of("kind");
-        let body = col()
-            .key(format!("art-body-{slot}"))
-            .w_full()
-            .clip_corners([0., 0., t.r, t.r]);
-        let body = match kind {
-            "code" => body.children(self.code(slot, index, look)),
-            "preview" => body.children(self.preview(slot, part)),
-            _ => body.padding(t.sp_6).children(match kind {
-                "text" => self.mail(slot, index, part),
-                "numbers" => Some(numbers(slot, part)),
-                "items" => Some(items(slot, part)),
-                "image" => self.image(slot, part),
-                _ => None,
-            }),
+        let marks = self.marks(index, slot, of("id"), layer);
+        let carried = layer.view(index, slot, part);
+        let content = |keyed: bool| {
+            let content = col().w_full().clip_corners([0., 0., t.r, t.r]);
+            let content = if keyed {
+                content.key(format!("art-content-{slot}"))
+            } else {
+                content
+            };
+            match kind {
+                "code" => content.children(self.code(slot, index, look)),
+                "preview" => content.children(self.preview(slot, part)),
+                _ => content.padding(t.sp_6).children(match kind {
+                    "text" => self.mail(slot, index, part, &marks),
+                    "numbers" => Some(numbers(slot, part)),
+                    "items" => Some(items(slot, part)),
+                    "image" => self.image(slot, part),
+                    _ => None,
+                }),
+            }
+        };
+        let virtual_code = self
+            .codes
+            .get(index)
+            .and_then(Option::as_deref)
+            .is_some_and(|rows| rows.len() > VIRTUAL_CODE_LINES);
+        let content = if virtual_code {
+            content(true)
+        } else {
+            let version = (round, self.version, look, slot, marks.at.clone());
+            rune::memo(format!("art-content-{slot}"), version, || content(false))
         };
         col()
-            .key(key.to_owned())
+            .key(format!("art-{slot}"))
             .w_full()
             .radius(t.r)
             .border(t.line_w, t.line)
@@ -265,11 +393,17 @@ impl Shown {
             .fill(t.surface)
             .box_shadow(t.sh_1[0])
             .child(bar)
-            .child(body)
+            .child(
+                col()
+                    .key(pins::body_key(slot))
+                    .w_full()
+                    .child(content)
+                    .children(carried),
+            )
     }
 
     /// An agent's words as a document reads, under who they are for.
-    fn mail(&self, slot: &str, index: usize, part: &Value) -> Option<El> {
+    fn mail(&self, slot: &str, index: usize, part: &Value, marks: &doc::Marks) -> Option<El> {
         let t = theme();
         let meta: Vec<El> = [("To", "to"), ("Subject", "subject")]
             .into_iter()
@@ -296,18 +430,31 @@ impl Shown {
         });
         let blocks = self.texts.get(index)?.as_deref()?;
         let key = format!("review-text-{slot}");
+        let mut version = DefaultHasher::new();
+        (self.version, &marks.at).hash(&mut version);
+        let body =
+            doc::marked::<State>(&key, version.finish(), blocks, reader::follow, Some(marks));
+        let mail = pins::mail_key(slot);
         Some(
             col()
+                .key(mail.clone())
                 .w_full()
                 .max_w(560.) // app.css .mail
                 .gap(t.sp_3)
+                .cursor(Cursor::Text) // app.css .mail
                 .children(meta)
-                .child(doc::body::<State>(
-                    &key,
-                    self.version,
-                    blocks,
-                    reader::follow,
-                )),
+                .child(
+                    col()
+                        .key(format!("review-words-{slot}"))
+                        .w_full()
+                        .selection_group(true)
+                        .on_selection_change(
+                            move |s: &mut State, change: &SelectionChange, tx: &mut Tx| {
+                                s.selected(index, &mail, change, tx)
+                            },
+                        )
+                        .child(body),
+                ),
         )
     }
 
@@ -325,21 +472,39 @@ impl Shown {
             .image
             .as_ref();
         let size = image.and_then(Image::intrinsic_size);
-        Some(match (image, size) {
-            (Some(image), Some([width, height])) if width > 0. && height > 0. => col()
-                .key(format!("review-image-{slot}"))
-                .w_full()
-                .items_center()
-                .child(
-                    el().role("img")
-                        .label(alt.to_owned())
-                        .w_full()
-                        .max_w(width)
-                        .aspect_ratio(width / height)
-                        .pixels_fit(image.pixels(), SurfaceFit::Fit),
-                ),
-            _ => words(alt, t.t_body, t.ink),
-        })
+        let shot = col()
+            .key(format!("review-shot-{slot}"))
+            .role("button")
+            .label("Point at a region of the image")
+            .focusable(true)
+            .w_full()
+            .items_center()
+            .cursor(Cursor::Crosshair);
+        let shot = match (image, size) {
+            (Some(image), Some([width, height])) if width > 0. && height > 0. => shot.child(
+                el().key(format!("review-image-{slot}"))
+                    .role("img")
+                    .label(alt.to_owned())
+                    .w_full()
+                    .max_w(width)
+                    .aspect_ratio(width / height)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+            ),
+            _ => shot.child(
+                text(alt.to_owned())
+                    .key(format!("review-shot-{slot}-alt"))
+                    .font(t.t_body)
+                    .color(t.ink)
+                    .wrap(),
+            ),
+        };
+        let (pressed, over) = (id.to_owned(), id.to_owned());
+        Some(
+            shot.on_drag(move |s: &mut State, drag: &mut Drag, _| s.image_drag(&pressed, drag))
+                .on_pointer_move_local(move |s: &mut State, at: PointerEvent, _| {
+                    s.image_over(&over, at.x, at.y, at.w, at.h)
+                }),
+        )
     }
 
     /// A page is only seen in a sealed window of its own, until it shows here.
@@ -375,7 +540,7 @@ impl Shown {
             return rows
                 .iter()
                 .enumerate()
-                .map(|(n, r)| code_row_view(slot, n, r))
+                .map(|(n, r)| code_row_view(slot, index, n, r))
                 .collect();
         }
         let t = theme();
@@ -399,17 +564,52 @@ impl Shown {
                             .as_ref()
                             .and_then(|open| open.shown.code_row(index, n));
                         match row {
-                            Some(row) => code_row_view(&prefix_build, n, row),
+                            Some(row) => code_row_view(&prefix_build, index, n, row),
                             None => el(),
                         }
                     },
                 )
-                .virtual_rows_version((self.version, look)),
+                .virtual_rows_version((self.version, look))
+                .virtual_row_heights(move |s: &State, n| {
+                    let (line, file) = row_heights();
+                    let row = s
+                        .navigation
+                        .review
+                        .as_ref()
+                        .and_then(|open| open.shown.code_row(index, n));
+                    match row {
+                        Some(CodeRow::File(_)) => file,
+                        _ => line,
+                    }
+                })
+                .virtual_row_heights_version(self.version),
         ]
     }
 }
 
 impl State {
+    /// ReviewPart.tsx `Code`: a pressed line.
+    fn point_line(&mut self, index: usize, row: usize) {
+        let Some(open) = &self.navigation.review else {
+            return;
+        };
+        let part = open
+            .round()
+            .and_then(|round| list(super::payload(round), "parts").get(index));
+        let Some((id, CodeRow::Line { file, at, op, .. })) = part
+            .and_then(|p| string(p, "id"))
+            .zip(open.shown.code_row(index, row))
+        else {
+            return;
+        };
+        let removed = matches!(op, DiffOp::Del);
+        let name = file.rsplit('/').next().unwrap_or(file);
+        let gone = if removed { " (removed)" } else { "" };
+        let label = format!("{name}:{}{gone}", js_line(at.as_ref()));
+        let (id, spot) = (id.to_owned(), spots::line(file, at.as_ref(), removed));
+        self.point_at(&id, spot, label);
+    }
+
     #[cfg(target_os = "macos")]
     fn open_preview(&mut self, part: &str) {
         let Some(open) = &mut self.navigation.review else {
@@ -464,7 +664,12 @@ pub(super) fn soft_breaks(body: &str) -> String {
         }
         out.push_str(line);
         if i + 1 < lines.len() {
-            if fence.is_none() && !line.is_empty() && !lines[i + 1].is_empty() {
+            if fence.is_none()
+                && !line.is_empty()
+                && !lines[i + 1].is_empty()
+                // An unpaired backslash already makes a hard break.
+                && line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0
+            {
                 out.push_str("  ");
             }
             out.push('\n');
@@ -519,12 +724,31 @@ fn data_bytes(url: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// How JS template string `${l.n}` formats a line's `n` field (for `label` and `data-line`).
+fn js_line(value: Option<&Value>) -> String {
+    match value {
+        None => "undefined".into(),
+        Some(Value::Null) => "null".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// How React renders `<span class="code-n">{l.n}</span>`: empty for `undefined` and `null`.
 fn line_number(value: Option<&Value>) -> String {
     match value {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Null) | None => String::new(),
         Some(other) => other.to_string(),
     }
+}
+
+fn button_name(parts: &[&str]) -> String {
+    parts
+        .iter()
+        .flat_map(|words| words.split_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn read_code(part: &Value) -> Vec<CodeRow> {
@@ -544,6 +768,8 @@ fn read_code(part: &Value) -> Vec<CodeRow> {
                     _ => DiffOp::Same,
                 };
                 rows.push(CodeRow::Line {
+                    file: string(file, "path").unwrap_or_default().to_owned(),
+                    at: changed.get("n").cloned(),
                     number: line_number(changed.get("n")),
                     op,
                     text: string(changed, "text").unwrap_or_default().to_owned(),
@@ -554,7 +780,7 @@ fn read_code(part: &Value) -> Vec<CodeRow> {
     rows
 }
 
-fn code_row_view(slot: &str, index: usize, entry: &CodeRow) -> El {
+fn code_row_view(slot: &str, part: usize, index: usize, entry: &CodeRow) -> El {
     let t = theme();
     match entry {
         CodeRow::File(path) => row()
@@ -565,7 +791,9 @@ fn code_row_view(slot: &str, index: usize, entry: &CodeRow) -> El {
             .border_sides([0., 0., t.line_w, 0.], t.line)
             .border_layout()
             .child(words(path.as_str(), t.t_meta, t.ink_3)),
-        CodeRow::Line { number, op, text } => {
+        CodeRow::Line {
+            number, op, text, ..
+        } => {
             let (sign, fill) = match op {
                 DiffOp::Add => ("+", Some(t.diff_in)),
                 DiffOp::Del => ("-", Some(t.diff_out)),
@@ -574,8 +802,11 @@ fn code_row_view(slot: &str, index: usize, entry: &CodeRow) -> El {
             let code =
                 |words: &str, color| rune::text(words.to_owned()).font(t.t_data).color(color);
             let key = format!("code-{slot}-{index}");
-            let base = row()
-                .key(key.clone())
+            // A line is a button: its name is what it reads.
+            let name = button_name(&[number, sign.trim(), text]);
+            let base = pressable(key.clone(), &name)
+                .justify_start()
+                .on_press(move |s: &mut State| s.point_line(part, index))
                 .w_full()
                 .items_start()
                 .hover_fill(t.sunk)
@@ -593,7 +824,15 @@ fn code_row_view(slot: &str, index: usize, entry: &CodeRow) -> El {
                         .grow(1.)
                         .min_w(0.)
                         .scroll_x()
-                        .child(code(text, t.ink).nowrap().select_text()),
+                        // As wide as the words alone: a pin stands after their end.
+                        // A scroller's content is at least as wide as it, so the words sit one in.
+                        .child(
+                            row().child(
+                                row()
+                                    .key(format!("{key}-words"))
+                                    .child(code(text, t.ink).nowrap()),
+                            ),
+                        ),
                 );
             match fill {
                 Some(fill) => base.fill(fill),
@@ -605,6 +844,7 @@ fn code_row_view(slot: &str, index: usize, entry: &CodeRow) -> El {
 
 /// app.css `.kpis`.
 fn numbers(slot: &str, part: &Value) -> El {
+    let part_id = string(part, "id").unwrap_or_default();
     let t = theme();
     let mut value = t.t_metric;
     value.size = 24.; // app.css .kpi b
@@ -626,10 +866,19 @@ fn numbers(slot: &str, part: &Value) -> El {
                 row()
                     .min_h(t.t_body.line_height)
                     .items_center()
-                    .child(words(c, delta, color))
+                    .child(label(c.to_owned(), delta, color))
             });
+            let name = button_name(&[of("label"), of("value"), of("change")]);
+            let (part, figure_label) = (part_id.to_owned(), of("label").to_owned());
             col()
                 .key(format!("figure-{slot}-{index}"))
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .press_on_return()
+                .on_press(move |s: &mut State| {
+                    s.point_at(&part, spots::figure(&figure_label), figure_label.clone())
+                })
                 .min_w(0.)
                 .justify_center()
                 .padding(t.sp_3)
@@ -638,8 +887,8 @@ fn numbers(slot: &str, part: &Value) -> El {
                 .border_layout()
                 .fill(t.canvas)
                 .hover_border(t.line_strong)
-                .child(words(of("label"), t.t_label, t.ink_3))
-                .child(words(of("value"), value, t.ink))
+                .child(label(of("label").to_owned(), t.t_label, t.ink_3))
+                .child(label(of("value").to_owned(), value, t.ink))
                 .children(change)
         });
     el().w_full()
@@ -651,10 +900,22 @@ fn numbers(slot: &str, part: &Value) -> El {
 /// app.css `.items`.
 fn items(slot: &str, part: &Value) -> El {
     let t = theme();
+    let part_id = string(part, "id").unwrap_or_default();
     let items = list(part, "items").iter().enumerate().map(|(index, item)| {
         let of = |field| string(item, field).unwrap_or_default();
+        let name = button_name(&[of("title"), of("body")]);
+        let (part, id, title) = (
+            part_id.to_owned(),
+            of("id").to_owned(),
+            of("title").to_owned(),
+        );
         col()
             .key(format!("item-{slot}-{index}"))
+            .role("button")
+            .label(name)
+            .focusable(true)
+            .press_on_return()
+            .on_press(move |s: &mut State| s.point_at(&part, spots::item(&id), title.clone()))
             .w_full()
             .gap(t.sp_1)
             .px(t.sp_4)
@@ -664,8 +925,13 @@ fn items(slot: &str, part: &Value) -> El {
             .border_layout()
             .fill(t.canvas)
             .hover_border(t.line_strong)
-            .child(words(of("title"), strong(), t.ink))
-            .child(words(of("body"), t.t_body, t.ink_2))
+            .child(label(of("title").to_owned(), strong(), t.ink))
+            .child(label(of("body").to_owned(), t.t_body, t.ink_2))
     });
     col().w_full().gap(t.sp_3).children(items)
+}
+
+/// Words in a button: they wrap and are not selected.
+fn label(words: String, font: rune::TextStyle, color: rune::Color) -> El {
+    text(words).font(font).color(color).wrap().shrink()
 }

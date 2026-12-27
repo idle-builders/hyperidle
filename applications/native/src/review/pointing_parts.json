@@ -1,0 +1,106 @@
+[
+ {
+  "id": "code",
+  "kind": "code",
+  "label": "Code",
+  "title": "Maths",
+  "files": [
+   {
+    "path": "a/x.ts",
+    "hunks": [
+     {
+      "lines": [
+       {
+        "op": "same",
+        "n": 8,
+        "text": "export function prorate(plan: Plan) {"
+       },
+       {
+        "op": "del",
+        "n": 9,
+        "text": "  return 0;"
+       },
+       {
+        "op": "add",
+        "n": 9,
+        "text": "  const used = 1;"
+       },
+       {
+        "op": "same",
+        "n": 10,
+        "text": ""
+       }
+      ]
+     }
+    ]
+   },
+   {
+    "path": "b/x.ts",
+    "hunks": [
+     {
+      "lines": [
+       {
+        "op": "add",
+        "n": 9,
+        "text": "more"
+       }
+      ]
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "id": "img",
+  "kind": "image",
+  "label": "Image",
+  "title": "Header",
+  "alt": "The header",
+  "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAZAAAADICAIAAABJdyC1AAACq0lEQVR4nO3UQQ0AIBDAsBOGMCQiCwv8yJImFbDX5uwFkDDfCwAeGRaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQIZhARmGBWQYFpBhWECGYQEZhgVkGBaQYVhAhmEBGYYFZBgWkGFYQMYF2ef5IuLZi4cAAAAASUVORK5CYII="
+ },
+ {
+  "id": "text",
+  "kind": "text",
+  "label": "Email",
+  "title": "Warning",
+  "to": "the user",
+  "subject": "Soon",
+  "body": "# Getting started\n\nWelcome to the **team**, and read [the docs](https://example.com) first.\nA single line break stays.\n\n- Read the **hand**book\n- Meet your *buddy*\n\n1. One\n2. Two 😀 smile\n\n```\nnpm\trun dev\n```\n\n| a | b |\n|---|---|\n| cell one | cell two |\n\nSame same same words &amp; more."
+ },
+ {
+  "id": "num",
+  "kind": "numbers",
+  "label": "Numbers",
+  "title": "Month",
+  "figures": [
+   {
+    "label": "Tickets",
+    "value": "31",
+    "change": "−58%",
+    "good": true
+   },
+   {
+    "label": "Refunds 😀 in the whole of the last thirty days counted",
+    "value": "4"
+   }
+  ]
+ },
+ {
+  "id": "items",
+  "kind": "items",
+  "label": "Replies",
+  "title": "Two",
+  "items": [
+   {
+    "id": "s",
+    "title": "Sam",
+    "body": "Hi Sam"
+   },
+   {
+    "id": "p",
+    "title": "Priya",
+    "body": "Hi Priya"
+   }
+  ]
+ }
+]

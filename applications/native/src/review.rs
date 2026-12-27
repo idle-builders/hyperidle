@@ -3,7 +3,9 @@
 //! parts and a comment on the whole thing.
 
 mod parts;
+mod pins;
 mod rounds;
+mod spots;
 
 use crate::composer::Place;
 use crate::design::controls::{Css, accent, button, pressable};
@@ -15,7 +17,7 @@ use crate::reader::{self, object, string};
 use crate::route::Route;
 use crate::{State, timeline};
 use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, rounds_of};
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_json::Value;
 
 const NOT_THERE: &str = "It is not in this conversation.";
@@ -40,7 +42,10 @@ pub(crate) struct Open {
     tasks: Option<Load>,
     /// `view`'s messages, oldest first and without deleted ones.
     messages: Vec<Value>,
+    /// Counts changes to `messages` or `people` (memo key for the questions list).
+    pins_rev: u64,
     shown: parts::Shown,
+    pub(crate) point: pins::Pointing,
     /// `Try again` has been pressed.
     tried: bool,
     rejecting: bool,
@@ -169,7 +174,9 @@ impl State {
             people,
             tasks: None,
             messages: Vec::new(),
+            pins_rev: 0,
             shown: parts::Shown::new(wake),
+            point: pins::Pointing::default(),
             tried: false,
             rejecting: false,
             reason: TextEdit::default(),
@@ -194,6 +201,9 @@ impl State {
             load.reconnect(&session.link);
         }
         let mut changed = open.people.poll();
+        if changed {
+            open.pins_rev += 1;
+        }
         if let Some(tasks) = &mut open.tasks {
             changed |= tasks.poll();
         }
@@ -213,6 +223,7 @@ impl State {
             }
         }
         open.sending.retain(|(_, pending)| pending.is_some());
+        changed |= open.poll_replies();
         changed |= open.shown.poll();
         if !open.view.poll() {
             return changed;
@@ -222,10 +233,15 @@ impl State {
             .data()
             .map(|data| timeline::messages(list(data, "messages")))
             .unwrap_or_default();
+        open.pins_rev += 1;
         let Some(round) = rounds_of(&open.messages, &open.review).pop() else {
             return true;
         };
         open.shown.read(list(payload(round), "parts"));
+        open.keep_box();
+        let Some(round) = rounds_of(&open.messages, &open.review).pop() else {
+            return true;
+        };
         if open.tasks.is_none() {
             let thread = open.thread.clone();
             let review = open.review.clone();
@@ -758,7 +774,7 @@ fn overall_view(state: &State, open: &Open) -> Option<El> {
     )
 }
 
-pub(crate) fn view(state: &State, base: El) -> El {
+pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let t = theme();
     let (Ok(session), Some(open)) = (&state.status, &state.navigation.review) else {
         return base;
@@ -807,15 +823,13 @@ pub(crate) fn view(state: &State, base: El) -> El {
         .copied()
         .filter(|v| string(v, "type") == Some("verdict"));
     let approved = verdict.is_some_and(decision_approved);
-    let unanswered = pins_of(
+    let pins = pins_of(
         round,
         &open.messages,
         flags_before(&rounds, rounds.len() - 1),
         approved,
-    )
-    .iter()
-    .filter(|p| p.state == PinState::Open)
-    .count();
+    );
+    let unanswered = pins.iter().filter(|p| p.state == PinState::Open).count();
     let reviewer = string(review, "reviewer").filter(|r| !r.is_empty());
     let yours = from != session.user && reviewer.is_none_or(|r| r == session.user);
     let next = next_round_of(&open.messages, round_id);
@@ -846,7 +860,14 @@ pub(crate) fn view(state: &State, base: El) -> El {
     }
     body.extend(changed_view(&ctx));
     body.extend(task.and_then(loop_view));
-    body.extend(open.shown.view(round_id, list(review, "parts")));
+    let layer = pins::Layer {
+        cx,
+        open,
+        pins: &pins,
+        names: &ctx.names,
+    };
+    body.extend(open.shown.view(round_id, list(review, "parts"), &layer));
+    body.extend(pins::questions(round_id, open.pins_rev, &pins, &ctx.names));
     body.extend(overall_view(state, open));
 
     let sent = open.problem.as_ref().map(|problem| {

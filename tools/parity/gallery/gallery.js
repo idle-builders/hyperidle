@@ -181,6 +181,7 @@ const marks = () =>
 		line(SIDES.flatMap(([side, cls, wrap]) => FACES.map(([name, face, who]) =>
 			keyed(`m-${name}-${side}`, `<span class="${wrap}" style="display: contents"><span class="avatar ${face} ${cls}">${who}</span></span>`))).join("")),
 		line(["", "live", "wait", "done"].map((k) => keyed(`m-dot${k && `-${k}`}`, `<span class="dot ${k && `dot--${k}`}"></span>`)).join("")),
+		line([["mine", "1"], ["agent", "A"], ["done", "2"]].map(([k, mark]) => keyed(`m-pin-${k}`, `<span class="qa-mark pin--${k}">${mark}</span>`)).join("")),
 		`<div class="g-col" style="gap: var(--sp-2); width: 320px; align-items: stretch">${[
 			nd("n-open", "○", "Write the launch note", "Ada · to do"),
 			nd("n-running", '<span class="avatar nd-av">AL</span>', "Draft the pricing page and check every number on it", "Claude is on it · 2 docs"),

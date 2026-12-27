@@ -367,7 +367,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 false
             });
             if review {
-                review::view(state, page)
+                review::view(state, cx, page)
             } else {
                 reader::view(state, page)
             }

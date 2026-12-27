@@ -289,6 +289,11 @@ impl Theme {
         rune::text::measure("0", &[], style, None).0 * self.w_measure
     }
 
+    /// A highlight that is painted and not seen, for the layout to say where its words are.
+    pub fn unseen(&self) -> Color {
+        self.accent.alpha(0.001)
+    }
+
     /// app.css `.avatar--claude`: 16% of the wait colour over what is behind it.
     pub fn claude_wash(&self) -> Color {
         self.wait.alpha(0.16)

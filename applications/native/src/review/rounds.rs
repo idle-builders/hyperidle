@@ -4,7 +4,7 @@
 
 use crate::reader::string;
 use rune_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq)]
 pub enum PinState {
@@ -13,9 +13,10 @@ pub enum PinState {
     Settled,
 }
 
-/// One pin and what was said under it. The next package draws the pins from all of it.
-#[allow(dead_code)] // the pins are drawn from the rest by the next package
+/// One pin and what was said under it.
 pub struct Pin<'a> {
+    /// The anchor of the comment that opened it, or the flag.
+    pub from: &'a Value,
     pub mark: String,
     pub id: &'a str,
     pub part: &'a str,
@@ -109,13 +110,13 @@ pub fn pins_of<'a>(
         .filter_map(|m| Some((m, m.get("payload")?.get("anchor")?)))
         .filter(|(_, anchor)| string(anchor, "review") == Some(review))
         .collect();
-    let under = |pin: &str| {
-        comments
-            .iter()
-            .filter(|(_, a)| string(a, "id").unwrap_or_default() == pin)
-            .map(|(m, _)| *m)
-            .collect::<Vec<_>>()
-    };
+    let mut by_pin: HashMap<&str, Vec<&Value>> = HashMap::new();
+    for (message, anchor) in &comments {
+        by_pin
+            .entry(string(anchor, "id").unwrap_or_default())
+            .or_default()
+            .push(*message);
+    }
     let sender = |m: &'a Value| string(m, "senderId").unwrap_or_default();
 
     let mut seen: HashSet<&str> = flags(round)
@@ -128,11 +129,12 @@ pub fn pins_of<'a>(
         if !seen.insert(pin) {
             continue;
         }
-        let mut group = under(pin);
+        let mut group = by_pin.remove(pin).unwrap_or_default();
         let replies = group.split_off(1.min(group.len()));
         let asker = sender(message);
         let answered = replies.iter().any(|m| sender(m) != asker);
         pins.push(Pin {
+            from: anchor,
             mark: (pins.len() + 1).to_string(),
             id: pin,
             part: string(anchor, "part").unwrap_or_default(),
@@ -150,9 +152,10 @@ pub fn pins_of<'a>(
     }
     for (index, flag) in flags(round).iter().enumerate() {
         let of = |field| string(flag, field).unwrap_or_default();
-        let replies = under(of("id"));
+        let replies = by_pin.get(of("id")).cloned().unwrap_or_default();
         let settled = approved || !replies.is_empty();
         pins.push(Pin {
+            from: flag,
             mark: letter(letters_before + index),
             id: of("id"),
             part: of("part"),

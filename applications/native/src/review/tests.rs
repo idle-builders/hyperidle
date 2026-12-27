@@ -4,6 +4,9 @@ use crate::navigation::refresh_tests::Live;
 use crate::route::Route;
 use crate::work::tests::until;
 
+#[path = "pins_tests.rs"]
+mod pins;
+
 const USERS: &str = r#"[
   {"id":"u","name":"Finn Olsen","kind":"human"},
   {"id":"b","name":"Builder","kind":"agent"},
@@ -195,14 +198,19 @@ fn the_rounds_lead_to_each_other() {
         ],
     );
     assert!(!live.shows("Round two part"));
+    // Round 1 has its own questions: the first flag is A.
+    says(live, &["A", "Builder flagged · on the amount"]);
     assert!(!has(live, "review-approve"));
-    assert!(
-        !live.shows("2 open"),
-        "a decided review counts nothing open here"
+    assert_eq!(
+        live.shown().iter().filter(|s| *s == "2 open").count(),
+        1,
+        "only the questions count: a decided review's header counts nothing open"
     );
     click(live, "review-next");
     ready(live);
     says(live, &["Review · Final · round 2", "Round two part"]);
+    // Flags go on through the rounds: the second one is B.
+    says(live, &["B", "Builder flagged · on the email"]);
 }
 
 #[test]

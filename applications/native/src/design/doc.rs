@@ -46,11 +46,20 @@ pub(crate) struct Writing {
     pub tick: Box<dyn Fn(El, usize) -> El>,
 }
 
+/// Places in the page read that something beside it wants to find.
+#[derive(Default)]
+pub struct Marks {
+    /// Block `i`'s text is keyed `{prefix}t{i}`.
+    pub prefix: String,
+    /// Block, bytes of its drawn text and the name the layout finds them by.
+    pub at: Vec<(usize, Range<usize>, String)>,
+}
+
 /// The key of the highlight that stands where the caret is.
 pub(crate) const CARET: &str = "caret";
 
 enum Mode<'a, S> {
-    Read(Press<S>),
+    Read(Press<S>, Option<&'a Marks>),
     Write(&'a Writing, &'a HashMap<u32, usize>),
 }
 
@@ -119,7 +128,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     let code = block.is_code();
     let write = match look.mode {
         Mode::Write(write, _) => Some(*write),
-        Mode::Read(_) => None,
+        Mode::Read(..) => None,
     };
     let mut content = String::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -247,8 +256,20 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
             let focus = LinkPaint::new().ring(t.accent, 2.); // app.css :focus-visible
             words = words.link(Link::new(range, href.to_owned()).focused(focus));
         }
+        if let Mode::Read(_, Some(marks)) = look.mode {
+            let found = marks.at.iter().filter(|(block, ..)| *block == i);
+            words = words
+                .key(format!("{}t{i}", marks.prefix))
+                .text_highlights(found.map(|(_, range, name)| {
+                    TextHighlight::new(range.clone(), t.unseen())
+                        .pad(0.)
+                        .radius(0.)
+                        .vpad(0.)
+                        .key(name.as_str())
+                }));
+        }
         return match look.mode {
-            Mode::Read(press) if linked => words.on_link(*press),
+            Mode::Read(press, _) if linked => words.on_link(*press),
             _ => words,
         };
     };
@@ -697,7 +718,18 @@ fn look<'a, S>(mode: &'a Mode<'a, S>) -> Look<'a, S> {
 /// app.css `.doc-body` and `.tiptap`: the text, each top block drawn again only when `rev` or the
 /// look changes.
 pub fn body<S: 'static>(key: &str, rev: u64, blocks: &[Block], press: Press<S>) -> El {
-    let mode = Mode::Read(press);
+    marked(key, rev, blocks, press, None)
+}
+
+/// [`body`] with places in it to be found. `rev` changes when `marks` do.
+pub fn marked<S: 'static>(
+    key: &str,
+    rev: impl Hash + Copy,
+    blocks: &[Block],
+    press: Press<S>,
+    marks: Option<&Marks>,
+) -> El {
+    let mode = Mode::Read(press, marks);
     let look = look(&mode);
     // The ink stands for light or dark.
     let version = (rev, look.ink.r.to_bits());

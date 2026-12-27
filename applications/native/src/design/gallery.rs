@@ -674,6 +674,14 @@ fn mark_states(t: Theme) -> El {
         ]
         .map(|(key, kind)| keyed(key, marks::dot(kind))),
     );
+    let pins = line().children(
+        [
+            ("m-pin-mine", marks::Pin::Mine, "1"),
+            ("m-pin-agent", marks::Pin::Agent, "A"),
+            ("m-pin-done", marks::Pin::Done, "2"),
+        ]
+        .map(|(key, kind, mark)| keyed(key, marks::pin_face(row(), kind, mark))),
+    );
     let nodes = [
         (
             "n-open",
@@ -786,6 +794,7 @@ fn mark_states(t: Theme) -> El {
         .child(chips)
         .child(avatars)
         .child(dots)
+        .child(pins)
         .child(nodes)
         .child(graph_states())
 }
