@@ -8,6 +8,14 @@ pub mod needs;
 pub mod startup;
 pub mod transitions;
 
+/// What every person is told about from the start.
+pub const PERSON_REASONS: [&str; 4] = [
+    "review.raised_for_me",
+    "mention.of_me",
+    "started.done_or_stuck",
+    "followed.changed",
+];
+
 /// Unknown versions are allowed so development builds can connect.
 pub fn version_fits(client: &str, server: &str) -> bool {
     fn major(version: &str) -> Option<&str> {

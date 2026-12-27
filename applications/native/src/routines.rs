@@ -1,5 +1,10 @@
 #[path = "authoring.rs"]
 mod authoring;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the workflow screens of section 10 use the rest")
+)]
+pub(crate) mod words;
 use crate::design::controls::{Css, button};
 use crate::route::Route;
 use crate::{
@@ -51,29 +56,13 @@ fn parse_who(step: &Value) -> navigation::Result<String> {
     }
 }
 
-fn format_step(step: &Value) -> navigation::Result<String> {
+fn format_step(step: &Value, steps: &[Value]) -> navigation::Result<String> {
     let who = parse_who(step)?;
-    let mut parts = Vec::new();
-    if let Some(event) = non_empty(step, "event") {
-        parts.push(format!("Trigger: {event}"));
-        if let Some(filter) = step.get("filter").filter(|value| !value.is_null()) {
-            let mut filters = Vec::new();
-            for (field, label) in [("state", "state"), ("step", "step"), ("objectId", "object")] {
-                if let Some(value) = non_empty(filter, field) {
-                    filters.push(format!("{label}={value}"));
-                }
-            }
-            if !filters.is_empty() {
-                parts.push(format!("Filter: {}", filters.join(", ")));
-            }
-        }
-    } else if let Some(schedule) = non_empty(step, "schedule") {
-        parts.push(format!("Schedule: {schedule}"));
-        if let Some(next) = non_empty(step, "nextRunAt") {
-            parts.push(format!("Next run: {next}"));
-        }
-    } else {
-        parts.push("Trigger: Manual".into());
+    let mut parts = vec![words::starts_words(step, steps)];
+    if non_empty(step, "schedule").is_some()
+        && let Some(next) = non_empty(step, "nextRunAt")
+    {
+        parts.push(format!("Next run: {next}"));
     }
     parts.push(who);
     if let Some(prompt) = non_empty(step, "prompt") {
@@ -99,7 +88,7 @@ fn parse(value: &Value) -> navigation::Result<Vec<Workflow>> {
         } else {
             steps
                 .iter()
-                .map(format_step)
+                .map(|step| format_step(step, steps))
                 .collect::<navigation::Result<Vec<_>>>()?
                 .join("\n")
         };
@@ -723,7 +712,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert!(rows[0].paused);
         assert_eq!(rows[0].name, "Check trial wording");
-        assert!(rows[0].details.contains("Trigger: Manual"));
+        assert!(rows[0].details.contains("By hand"));
         assert!(
             rows[0]
                 .details
@@ -743,15 +732,14 @@ mod tests {
         )
         .unwrap();
         let rows = parse(&varied).unwrap();
-        assert!(rows[0].details.contains("Schedule: 0 9 * * 1"));
+        assert!(rows[0].details.contains("Every Monday at 09:00 UTC"));
         assert!(
             rows[0]
                 .details
                 .contains("Next run: 2026-12-28T09:00:00.000Z")
         );
-        assert!(!rows[0].details.contains("Manual"));
-        assert!(rows[1].details.contains("Trigger: task.changed"));
-        assert!(rows[1].details.contains("Filter: state=done, step=s1"));
+        assert!(!rows[0].details.contains("By hand"));
+        assert!(rows[1].details.contains("When an earlier step is done"));
         assert!(rows[1].details.contains("Agent: mira"));
 
         // Duplicate id and invalid who are rejected.
@@ -1111,7 +1099,7 @@ mod tests {
         assert!(
             rt.state.navigation.routines.rows[1]
                 .details
-                .contains("Schedule: 0 9 * * 1")
+                .contains("Every Monday at 09:00 UTC")
         );
 
         act(&mut rt, Some("workflow-edit-wf-new"), Key::Text(" ".into()));

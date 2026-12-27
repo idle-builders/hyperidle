@@ -1,3 +1,4 @@
+use crate::routines::words::agent_trigger;
 use crate::{
     app::Session,
     local::json,
@@ -142,11 +143,7 @@ fn agent_routines(c: &Client, s: &Session, agent: &str) -> navigation::Result<Ve
         for st in steps {
             let who = st.get("who").ok_or(BAD_ROUTINES)?;
             if string(who, "type") == Some("agent") && string(who, "agentId") == Some(agent) {
-                let t = non_empty(st, "event")
-                    .map(|e| format!("Trigger: {e}"))
-                    .or_else(|| non_empty(st, "schedule").map(|x| format!("Schedule: {x}")))
-                    .unwrap_or_else(|| "Manual".into());
-                tr.push(t);
+                tr.push(agent_trigger(st, steps));
                 if let Some(doc) = non_empty(st, "documentId") {
                     prompts.push(doc.into());
                 }
@@ -267,11 +264,11 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(
             (&*rows[0].name, rows[0].paused, &*rows[0].triggers),
-            ("Daily", false, "Schedule: 0 9 * * *")
+            ("Daily", false, "Every day at 09:00")
         );
         assert_eq!(
             (&*rows[1].name, rows[1].paused, &*rows[1].triggers),
-            ("Watch", true, "Trigger: task.changed")
+            ("Watch", true, "A task changes")
         );
         assert!(rt("mira").unwrap().1.is_empty());
         for (a, e) in [("mira", BAD_ROUTINES), ("mira", ACCESS), (" ", NO_ROUTINES)] {

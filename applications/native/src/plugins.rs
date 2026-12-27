@@ -1,3 +1,8 @@
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the plugin screens of section 10 use the rest")
+)]
+pub(crate) mod words;
 use crate::design::controls::{accent, button, input};
 use crate::{
     State,
@@ -108,7 +113,7 @@ impl Plugin {
         if let Some(source) = self.source.as_deref() {
             meta.push(source);
         }
-        let mut out = format!("{}\n{}", self.name, meta.join(" · "));
+        let mut out = format!("{}\n{}", words::plugin_name(&self.name), meta.join(" · "));
         if let Some(description) = &self.description {
             out.push('\n');
             out.push_str(description);
@@ -1264,7 +1269,7 @@ pub fn view(state: &State, base: El) -> El {
         rows = rows.child(
             button(
                 "plugin-undo-remove",
-                &format!("Undo remove {}", plugin.name),
+                &format!("Undo remove {}", words::plugin_name(&plugin.name)),
             )
             .on_press(move |s: &mut State| s.change_plugin(id.clone(), undo.clone())),
         );
@@ -2354,7 +2359,7 @@ mod tests {
         );
         assert_eq!(catalog.plugins.len(), 2);
         let skills_text = catalog.plugins[0].display(&catalog.teams);
-        assert!(skills_text.contains("discipline-skills"));
+        assert!(skills_text.contains("Discipline skills"));
         assert!(skills_text.contains("1.0.0 · available"));
         assert!(skills_text.contains("document (skill) · builder"));
         assert!(skills_text.contains("document (skill) · qa-engineer"));

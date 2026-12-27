@@ -1,12 +1,6 @@
+use hyperidle_domain::PERSON_REASONS;
 use serde_json::{Value, json};
 use tokio_postgres::{Error, Transaction};
-
-const PERSON_REASONS: [&str; 4] = [
-    "review.raised_for_me",
-    "mention.of_me",
-    "started.done_or_stuck",
-    "followed.changed",
-];
 
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)

@@ -26,6 +26,8 @@ mod menus;
 mod navigation;
 #[cfg(target_os = "macos")]
 mod onboarding;
+#[cfg(test)]
+mod page_words_tests;
 mod pane;
 mod people;
 mod plugins;

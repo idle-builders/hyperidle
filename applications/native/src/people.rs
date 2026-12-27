@@ -2,6 +2,14 @@
 mod device;
 #[path = "profiles.rs"]
 mod profiles;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the people and team screens of section 10 use the rest"
+    )
+)]
+pub(crate) mod words;
 use crate::design::controls::{Css, accent, button, input};
 use crate::route::{Page, Route};
 use crate::{
@@ -3626,7 +3634,7 @@ pub(crate) mod tests {
             assert!(
                 rt.elements()
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("Daily · Enabled · Schedule: 0 9 * * *"))
+                    .any(|e| e.text.as_deref() == Some("Daily · Enabled · Every day at 09:00"))
             );
             click(&mut rt, "routine-toggle-w1");
             answer(&mut rt);

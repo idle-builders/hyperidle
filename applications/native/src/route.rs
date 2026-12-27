@@ -318,7 +318,7 @@ fn component(text: &str) -> String {
 }
 
 /// URLSearchParams' own writing.
-fn form(text: &str) -> String {
+pub(crate) fn form(text: &str) -> String {
     encode(text, b"*-._", "+")
 }
 

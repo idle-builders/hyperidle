@@ -2,6 +2,7 @@
 //! list leads here, at `/people/me?open=start`, until your page shows these itself.
 
 use crate::design::controls::{Css, button};
+use crate::routines::words::{EVENT_WORDS, event_words};
 use crate::{
     State,
     app::Session,
@@ -17,28 +18,9 @@ const INK: u32 = 0x282622;
 const MUTED: u32 = 0x655e53;
 const ERROR: &str = "Follow preferences unavailable. Refresh to check current state.";
 
-const EVENTS: &[(&str, &str)] = &[
-    ("task.created", "A task is created"),
-    ("task.changed", "A task changes"),
-    ("thread.created", "A conversation starts"),
-    ("thread.message", "A message is posted"),
-    ("thread.changed", "A conversation changes"),
-    ("document.created", "A document is created"),
-    ("document.changed", "A document changes"),
-    ("user.created", "Someone joins"),
-    ("user.changed", "A profile changes"),
-    ("review.raised_for_me", "Someone asks for my review"),
-    ("mention.of_me", "Someone mentions me"),
-    (
-        "started.done_or_stuck",
-        "Work I started finishes or gets stuck",
-    ),
-    ("followed.changed", "Something I follow changes"),
-];
 fn event_label(event: &str) -> &str {
-    EVENTS
-        .iter()
-        .find_map(|(key, label)| (*key == event).then_some(*label))
+    Some(event_words(event))
+        .filter(|words| !words.is_empty())
         .unwrap_or(event)
 }
 impl Follows {
@@ -384,7 +366,7 @@ pub fn view(state: &State, base: El) -> El {
                     }),
             );
         }
-        for &(event, label) in EVENTS {
+        for (event, label) in EVENT_WORDS {
             if data.general(event).is_some() {
                 continue;
             }
