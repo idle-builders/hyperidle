@@ -158,12 +158,10 @@ fn what_is_being_written_beside_the_pane_stays() {
     );
 
     // A document being edited keeps its unsent text.
-    go(&mut live, "/knowledge/d1");
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
-        s.navigation.knowledge.edit_body_for_test("unsent");
-    });
+    live.write_in("d1");
+    live.answer("open_document", &document("Price", "html", PAGE));
+    live.rt
+        .update(|s, _| s.navigation.knowledge.edit_body_for_test("unsent"));
     go(&mut live, "/knowledge/d1?app=d");
     painted(&mut live, "Price");
     live.click("app-close");

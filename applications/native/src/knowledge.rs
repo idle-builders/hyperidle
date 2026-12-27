@@ -1,8 +1,10 @@
 //! THINK (Think.tsx): a document's page. Its header says what it is and how it stands, its text is
 //! read formatted, and an app runs where the text would be.
 
-#[path = "documents.rs"]
-mod documents;
+#[path = "body_field.rs"]
+mod body_field;
+#[path = "writing.rs"]
+mod writing;
 use crate::design::controls::Css;
 use crate::design::{controls, doc, marks, page, surfaces, theme};
 use crate::load::{Load, NO_REASON};
@@ -14,13 +16,18 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, string},
 };
-pub(crate) use documents::Editor as DocEditor;
 use rune::{El, Tx, col, el, row, text};
 use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+pub(crate) use writing::UNTITLED;
 
-const UNAVAILABLE: &str = "Knowledge unavailable. Try again.";
 const UNEXPECTED: &str = "Unexpected knowledge response.";
 /// Think.tsx `write`: what a change on an older version says.
 const STALE: &str = "Someone else saved this document while you were writing. Your text is still \
@@ -102,13 +109,6 @@ impl DocumentView {
     }
 }
 
-/// What a button of the header changes.
-enum Change {
-    /// The document, saved on this version.
-    Document(u64),
-    Follow,
-}
-
 /// The new version, or the reason there is none. `None` when the server did not answer: the old
 /// page then stays as it is.
 type Answer = Option<Result<u64, String>>;
@@ -158,9 +158,27 @@ fn written(reason: &str, bytes: &[u8]) -> Answer {
     })
 }
 
-struct Sent {
-    change: Change,
+/// What a header button on its way changes (not part of saving the document's text).
+enum HeaderWrite {
+    Follow(Option<Pending<Answer>>),
+    Discipline(Option<Pending<Answer>>),
+}
+
+/// The one document save currently on its way.
+struct Saving {
     pending: Option<Pending<Answer>>,
+    title: Option<String>,
+    body: Option<String>,
+    /// This request sets `status: "active"`.
+    publishing: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    /// End writing once everything typed is saved.
+    Done,
+    /// Save what was typed, then set `status: "active"` and end writing.
+    Publish,
 }
 
 /// The open page. Each read is one of the old page's, and reloads on the same topics.
@@ -176,9 +194,18 @@ struct Open {
     /// What the last change that was not made said.
     problem: Option<String>,
     tried: bool,
-    /// The newest version a change from here made.
-    base: u64,
-    writes: Vec<Sent>,
+    /// The page while it is written.
+    editor: Option<writing::Editor>,
+    /// Whether it opens written was decided, when its document first came.
+    decided: bool,
+    /// Something was typed in the text since the page was opened.
+    typed: bool,
+    /// The version changes and saves are built on; shared with in-flight saves so a leave save
+    /// builds on the version the one ahead of it made.
+    version: Arc<AtomicU64>,
+    saving: Option<Saving>,
+    after: Option<After>,
+    writes: Vec<HeaderWrite>,
     #[cfg(target_os = "macos")]
     frame: Option<crate::pane::Frame>,
 }
@@ -205,7 +232,12 @@ impl Open {
             picking: false,
             problem: None,
             tried: false,
-            base: 0,
+            editor: None,
+            decided: false,
+            typed: false,
+            version: Arc::new(AtomicU64::new(0)),
+            saving: None,
+            after: None,
             writes: Vec::new(),
             #[cfg(target_os = "macos")]
             frame: None,
@@ -248,9 +280,6 @@ impl Open {
 
 #[derive(Default)]
 pub struct Panel {
-    editor: documents::Editor,
-    /// Drafts set aside, by the document each edits.
-    drafts: HashMap<String, documents::Editor>,
     pub(crate) discussion: crate::discussion::Panel,
     pub(crate) selected: Option<String>,
     pub(crate) opened: Option<DocumentView>,
@@ -258,9 +287,17 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// Whether a document is being written: in the editor, with something typed.
+    /// Think.tsx `writing`: the page is written and something was typed.
     pub(crate) fn writing(&self) -> bool {
-        self.editor.active && self.editor.typed
+        self.open.as_ref().is_some_and(|open| {
+            open.editor
+                .as_ref()
+                .is_some_and(|e| open.typed || e.titled || (e.dirty && self.app_open()))
+        })
+    }
+
+    fn app_open(&self) -> bool {
+        self.opened.as_ref().is_some_and(|doc| doc.app)
     }
 
     /// The page of `id` is up, read or being read.
@@ -294,11 +331,10 @@ impl Panel {
         }
     }
 
-    /// The server says the document is gone: the draft stays, and the page reads again.
+    /// The server says the document is gone: what is written stays, and the page reads again.
     pub(crate) fn drop_denied_document(&mut self, id: &str) {
         self.discussion = Default::default();
         self.opened = None;
-        self.editor.deny(id);
         if let Some(open) = self.open.as_mut().filter(|o| o.id == id) {
             open.view.reload();
         }
@@ -313,7 +349,7 @@ impl Panel {
             let page = self
                 .opened
                 .as_ref()
-                .filter(|doc| doc.app && doc.id == open.id && !self.editor.active)
+                .filter(|doc| doc.app && doc.id == open.id && open.editor.is_none())
                 .map(|doc| doc.body.as_str());
             if open.frame.as_ref().map(|f| f.html.as_str()) != page {
                 // The old web view goes before the new one comes.
@@ -323,36 +359,76 @@ impl Panel {
         }
     }
 
-    /// Takes in what the page has read and what its changes were answered.
-    fn poll_open(&mut self, link: &Connection) -> bool {
+    /// Takes in what the page has read and what its changes were answered. True besides when a
+    /// pending `Done` or `Publish` can take its next step now that the save on its way finished.
+    fn poll_open(&mut self, link: &Connection) -> (bool, bool) {
         let Some(open) = &mut self.open else {
-            return false;
+            return (false, false);
         };
         let mut changed = false;
-        let (mut saved, mut followed) = (false, false);
-        let editor = &mut self.editor;
-        open.writes.retain_mut(|sent| {
-            let Some(answer) = Pending::poll(&mut sent.pending, navigation::UNSENT) else {
-                return true;
-            };
+        let (mut saved, mut followed, mut step) = (false, false, false);
+        open.writes.retain_mut(|write| match write {
+            HeaderWrite::Follow(pending) => match Pending::poll(pending, navigation::UNSENT) {
+                Some(answer) => {
+                    changed = true;
+                    followed |= matches!(answer, Ok(Some(_)));
+                    false
+                }
+                None => true,
+            },
+            HeaderWrite::Discipline(pending) => match Pending::poll(pending, navigation::UNSENT) {
+                Some(answer) => {
+                    changed = true;
+                    match answer {
+                        Ok(Some(Ok(version))) => {
+                            open.version.fetch_max(version, Ordering::Relaxed);
+                            open.problem = None;
+                            saved = true;
+                        }
+                        Ok(Some(Err(why))) => open.problem = Some(why),
+                        Ok(None) => {}
+                        Err(unsent) => open.problem = Some(unsent.into()),
+                    }
+                    false
+                }
+                None => true,
+            },
+        });
+        if let Some(saving) = &mut open.saving
+            && let Some(answer) = Pending::poll(&mut saving.pending, navigation::UNSENT)
+        {
+            let saving = open.saving.take().unwrap();
             changed = true;
-            let Change::Document(on) = sent.change else {
-                followed |= matches!(answer, Ok(Some(_)));
-                return false;
-            };
             match answer {
                 Ok(Some(Ok(version))) => {
                     saved = true;
                     open.problem = None;
-                    open.base = open.base.max(version);
-                    editor.follow(&open.id, on, version);
+                    open.version.fetch_max(version, Ordering::Relaxed);
+                    if let Some(doc) = &mut self.opened {
+                        doc.apply(version, saving.title.as_deref(), saving.body.as_deref());
+                    }
+                    if let Some(editor) = &mut open.editor
+                        && let Some(doc) = &self.opened
+                    {
+                        editor.saved(saving.title.as_deref(), saving.body.as_deref(), doc);
+                        editor.follow(doc);
+                    }
+                    if saving.publishing && open.after == Some(After::Publish) {
+                        open.after = Some(After::Done);
+                    }
+                    step = open.after.is_some();
                 }
-                Ok(Some(Err(why))) => open.problem = Some(why),
-                Ok(None) => {}
-                Err(unsent) => open.problem = Some(unsent.into()),
+                Ok(Some(Err(why))) => {
+                    open.problem = Some(why);
+                    open.after = None;
+                }
+                Ok(None) => open.after = None,
+                Err(unsent) => {
+                    open.problem = Some(unsent.into());
+                    open.after = None;
+                }
             }
-            false
-        });
+        }
         if saved {
             open.view.reload();
         }
@@ -385,21 +461,13 @@ impl Panel {
                         doc.blocks = Arc::clone(&had.blocks);
                         doc.rev = had.rev;
                     }
+                    open.read(&doc);
                     self.opened = Some(doc);
                 }
             }
         }
         self.sync_frame();
-        changed
-    }
-
-    pub(crate) fn stash_drafts(&mut self) -> HashMap<String, DocEditor> {
-        self.park_draft();
-        std::mem::take(&mut self.drafts)
-    }
-
-    pub(crate) fn restore_drafts(&mut self, drafts: HashMap<String, DocEditor>) {
-        self.drafts.extend(drafts);
+        (changed, step)
     }
 
     #[cfg(test)]
@@ -437,18 +505,114 @@ impl Panel {
         Some(&self.open.as_ref()?.frame.as_ref()?.html)
     }
 
+    /// As if `text` had just been typed over the document's.
     #[cfg(test)]
     pub(crate) fn edit_body_for_test(&mut self, text: &str) {
-        self.editor.body.text = text.into();
+        let Some(open) = &mut self.open else { return };
+        if let Some(editor) = &mut open.editor {
+            editor.text.set_text(text);
+            editor.dirty = true;
+            open.typed = true;
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn edit_body_text_for_test(&self) -> &str {
-        &self.editor.body.text
+        let editor = self.open.as_ref().and_then(|o| o.editor.as_ref());
+        editor.map_or("", |e| e.text.markdown())
+    }
+}
+
+impl DocumentView {
+    /// What a save wrote shows at once, before the page is read again.
+    fn apply(&mut self, version: u64, title: Option<&str>, body: Option<&str>) {
+        if let Some(title) = title {
+            self.title = title.to_owned();
+        }
+        if let Some(body) = body {
+            self.body = body.to_owned();
+            if !self.app {
+                self.blocks = doc::parse(body).into();
+                self.rev = crate::work::next_rev();
+            }
+        }
+        // A change of the header alone shows once the page is read again.
+        if title.is_some() || body.is_some() {
+            self.version = version.max(self.version);
+        }
+    }
+}
+
+impl Open {
+    /// Takes a newer reading. The version saves are built on moves only while nothing typed in the
+    /// text is unsaved; what is typed stays as it is.
+    fn read(&mut self, doc: &DocumentView) {
+        let unsaved = !doc.app && self.editor.as_ref().is_some_and(|e| e.dirty);
+        if !unsaved {
+            self.version.fetch_max(doc.version, Ordering::Relaxed);
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.follow(doc);
+        }
     }
 }
 
 impl State {
+    /// Saves what was typed on leaving a Markdown document (Think.tsx unmount cleanup). Uses the
+    /// current session so a reconnect on a new port still saves; skipped if the session changed.
+    pub(crate) fn leave_knowledge(&mut self) {
+        if self.navigation.destination != Destination::Knowledge
+            || !self.navigation.same_session(&self.status)
+        {
+            return;
+        }
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return;
+        };
+        let p = &self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&p.open, &p.opened) else {
+            return;
+        };
+        if doc.app {
+            return;
+        }
+        let Some(editor) = &open.editor else {
+            return;
+        };
+        let expected_title = open
+            .saving
+            .as_ref()
+            .and_then(|s| s.title.as_deref())
+            .unwrap_or(&doc.title);
+        let expected_body = open
+            .saving
+            .as_ref()
+            .and_then(|s| s.body.as_deref())
+            .unwrap_or(&doc.body);
+        let (title, body) = editor.diff(expected_title, expected_body);
+        let mut fields = Vec::new();
+        if let Some(t) = title {
+            fields.push(("title", Value::from(t)));
+        }
+        if let Some(b) = body {
+            fields.push(("body", Value::from(b)));
+        }
+        // A Publish still waiting for its save goes out too, as one change with what is left.
+        let published = open.saving.as_ref().is_some_and(|s| s.publishing);
+        if open.after == Some(After::Publish) && !published {
+            fields.push(("status", "active".into()));
+        }
+        if fields.is_empty() {
+            return;
+        }
+        let edit = writing::Edit {
+            base: Arc::clone(&open.version),
+            id: open.id.clone(),
+            fields,
+        };
+        navigation::dispatch(commands, session, edit);
+    }
+
     pub fn open_knowledge_document(&mut self, id: String, tx: &mut Tx) {
         if self.navigation.destination != Destination::Knowledge {
             return;
@@ -458,11 +622,11 @@ impl State {
             tx.clear_text_selection();
             return;
         }
+        self.leave_knowledge();
         let wake = self.wake.clone();
         let wake = wake.unwrap_or_else(|| Arc::new(|| {}));
         let link = self.status.as_ref().ok().map(|s| s.link.clone());
         let p = &mut self.navigation.knowledge;
-        p.park_draft();
         p.discussion.leave();
         p.opened = None;
         p.selected = Some(id.clone());
@@ -475,12 +639,12 @@ impl State {
 
     /// Leaves the document, on the same screen.
     pub(crate) fn close_knowledge_panel(&mut self, tx: &mut Tx) {
-        let p = &mut self.navigation.knowledge;
-        if p.selected.is_none() {
+        if self.navigation.knowledge.selected.is_none() {
             return;
         }
+        self.leave_knowledge();
+        let p = &mut self.navigation.knowledge;
         p.selected = None;
-        p.park_draft();
         p.discussion.leave();
         p.opened = None;
         p.open = None;
@@ -503,29 +667,195 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let changed = self.poll_discussion(tx) | documents::poll(self, tx);
+        let changed = self.poll_discussion(tx);
         let Ok(session) = &self.status else {
             return changed;
         };
-        changed | self.navigation.knowledge.poll_open(&session.link)
+        let (read, step) = self.navigation.knowledge.poll_open(&session.link);
+        if step {
+            self.step_save();
+        }
+        self.decide_writing(tx);
+        self.save_when_due(tx);
+        changed | read
     }
 
-    /// Sends a change to the open document, on the version the page is built on.
-    fn write_document(&mut self, field: &'static str, value: Value) {
-        let p = &self.navigation.knowledge;
-        let (Some(open), Some(doc)) = (&p.open, &p.opened) else {
+    /// Drafts open written, published documents read, unless the address asks to write. Decided
+    /// once, when the document first comes.
+    fn decide_writing(&mut self, tx: &mut Tx) {
+        let asked = matches!(
+            self.navigation.places.history.current().page,
+            crate::route::Page::Document { edit: true, .. }
+        );
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
             return;
         };
-        let on = open.base.max(doc.version);
-        let body = object([
-            ("id", doc.id.as_str().into()),
-            ("version", on.into()),
-            (field, value),
-        ]);
-        self.write(Change::Document(on), "edit_document", body);
+        if open.decided || doc.id != open.id {
+            return;
+        }
+        open.decided = true;
+        if asked || (doc.status.as_deref() == Some("proposed") && !doc.app) {
+            self.edit_knowledge(tx);
+        }
     }
 
-    fn write(&mut self, change: Change, action: &'static str, body: Value) {
+    /// `✎ Edit`.
+    pub(crate) fn edit_knowledge(&mut self, tx: &mut Tx) {
+        if !self.navigation.same_session(&self.status) {
+            self.suspend_screens();
+            tx.clear_text_selection();
+            return;
+        }
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
+            return;
+        };
+        if open.editor.is_some() {
+            return;
+        }
+        open.editor = Some(writing::Editor::new(doc));
+        if !doc.app && writing::untitled(doc) {
+            writing::focus_title(tx);
+        }
+        p.sync_frame();
+    }
+
+    fn save_when_due(&mut self, tx: &mut Tx) {
+        let Some(open) = self.navigation.knowledge.open.as_mut() else {
+            return;
+        };
+        let Some(editor) = open.editor.as_mut() else {
+            return;
+        };
+        match editor.due {
+            Some(due) if tx.clock() >= due && open.saving.is_none() => {
+                editor.due = None;
+                self.step_save();
+            }
+            Some(due) if tx.clock() < due => tx.wake_at(due),
+            _ => {}
+        }
+    }
+
+    /// Sends the next save if none is on its way; finishes `Done` or `Publish` once everything is
+    /// written.
+    fn step_save(&mut self) {
+        if !self.navigation.same_session(&self.status) {
+            return self.suspend_screens();
+        }
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
+            return;
+        };
+        if open.saving.is_some() {
+            return;
+        }
+        let (title, body) = open
+            .editor
+            .as_ref()
+            .map_or((None, None), |e| e.diff(&doc.title, &doc.body));
+        // An app's Publish sends its page and its state in one change; a Markdown document saves
+        // its text first and sets status only if that succeeds.
+        let publish_now =
+            open.after == Some(After::Publish) && (doc.app || (title.is_none() && body.is_none()));
+        let mut fields = Vec::new();
+        if let Some(t) = &title {
+            fields.push(("title", Value::from(t.as_str())));
+        }
+        if let Some(b) = &body {
+            fields.push(("body", Value::from(b.as_str())));
+        }
+        if publish_now {
+            fields.push(("status", "active".into()));
+        }
+        if fields.is_empty() {
+            if let Some(editor) = &mut open.editor {
+                editor.due = None;
+                if body.is_none() {
+                    editor.dirty = false;
+                }
+            }
+            if open.after == Some(After::Done) {
+                open.editor = None;
+                open.after = None;
+                p.sync_frame();
+            }
+            return;
+        }
+        if let Some(editor) = &mut open.editor {
+            editor.due = None;
+        }
+        let edit = writing::Edit {
+            base: Arc::clone(&open.version),
+            id: open.id.clone(),
+            fields,
+        };
+        let pending = self
+            .status
+            .as_ref()
+            .ok()
+            .zip(self.commands.as_ref())
+            .and_then(|(session, commands)| navigation::dispatch(commands, session, edit));
+        match pending {
+            Some(pending) => {
+                open.saving = Some(Saving {
+                    pending: Some(pending),
+                    title,
+                    body,
+                    publishing: publish_now,
+                });
+            }
+            None => {
+                open.problem = Some(navigation::UNSENT.into());
+                open.after = None;
+            }
+        }
+    }
+
+    fn done_document(&mut self) {
+        if let Some(open) = &mut self.navigation.knowledge.open {
+            open.after = Some(After::Done);
+        }
+        self.step_save();
+    }
+
+    /// `Publish`: what is written is saved first, and a save that fails publishes nothing.
+    fn publish_document(&mut self) {
+        if let Some(open) = &mut self.navigation.knowledge.open {
+            open.after = Some(After::Publish);
+        }
+        self.step_save();
+    }
+
+    /// `ForPick`: saves the discipline on the document's version without saving unsaved text.
+    fn set_discipline(&mut self, discipline: Value) {
+        if !self.navigation.same_session(&self.status) {
+            return self.suspend_screens();
+        }
+        let Some(open) = &mut self.navigation.knowledge.open else {
+            return;
+        };
+        let body = object([
+            ("id", open.id.as_str().into()),
+            ("version", open.version.load(Ordering::Relaxed).into()),
+            ("discipline", discipline),
+        ]);
+        let pending = self
+            .status
+            .as_ref()
+            .ok()
+            .zip(self.commands.as_ref())
+            .and_then(|(session, commands)| {
+                navigation::dispatch(commands, session, Write("edit_document", body))
+            });
+        match pending {
+            Some(pending) => open.writes.push(HeaderWrite::Discipline(Some(pending))),
+            None => open.problem = Some(navigation::UNSENT.into()),
+        }
+    }
+
+    fn follow_document(&mut self, body: Value) {
         if !self.navigation.same_session(&self.status) {
             return self.suspend_screens();
         }
@@ -535,16 +865,13 @@ impl State {
             .ok()
             .zip(self.commands.as_ref())
             .and_then(|(session, commands)| {
-                navigation::dispatch(commands, session, Write(action, body))
+                navigation::dispatch(commands, session, Write("edit_user", body))
             });
         let Some(open) = &mut self.navigation.knowledge.open else {
             return;
         };
         match pending {
-            Some(pending) => open.writes.push(Sent {
-                change,
-                pending: Some(pending),
-            }),
+            Some(pending) => open.writes.push(HeaderWrite::Follow(Some(pending))),
             None => open.problem = Some(navigation::UNSENT.into()),
         }
     }
@@ -613,7 +940,7 @@ fn for_pick(open: &Open, doc: &DocumentView) -> El {
                     open.picking = false;
                 }
                 let discipline = choice.as_deref().map_or(Value::Null, Value::from);
-                s.write_document("discipline", discipline);
+                s.set_discipline(discipline);
             })
         })
         .collect();
@@ -643,64 +970,73 @@ fn for_pick(open: &Open, doc: &DocumentView) -> El {
 fn actions(panel: &Panel, me: Option<&Value>, doc: &DocumentView) -> El {
     let t = theme();
     let mut actions = row().grow(1.).justify_end().items_center().gap(t.sp_3);
-    if panel.editor.active {
-        return actions;
-    }
-    if !doc.app
-        && doc.published()
-        && let Some(me) = me
-    {
-        let follow = me
-            .get("follows")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-            .iter()
-            .find(|f| {
-                string(f, "objectId") == Some(&doc.id)
-                    && string(f, "event") == Some("document.changed")
-            });
-        let change = match follow {
-            Some(f) => object([(
-                "remove",
-                Value::Array(vec![string(f, "id").unwrap_or_default().into()]),
-            )]),
-            None => object([(
-                "add",
-                Value::Array(vec![object([
-                    ("event", "document.changed".into()),
-                    ("objectId", doc.id.as_str().into()),
-                ])]),
-            )]),
-        };
-        let you = me.get("user").and_then(|u| string(u, "id"));
-        let body = object([("id", you.unwrap_or_default().into()), ("follows", change)]);
-        let label = if follow.is_some() {
-            "Following"
+    let editing = panel.open.as_ref().is_some_and(|o| o.editor.is_some());
+    if editing {
+        let mode = if doc.app {
+            "✎ Editing the page"
         } else {
-            "Follow"
+            "✎ Editing"
+        };
+        actions = actions
+            .child(page::doc_mode(mode))
+            .child(controls::button("document-done", "Done").on_press(State::done_document));
+    } else {
+        if !doc.app
+            && doc.published()
+            && let Some(me) = me
+        {
+            actions = actions.child(follow_button(me, doc));
+        }
+        let edit = if doc.app {
+            "✎ Edit the page"
+        } else {
+            "✎ Edit"
         };
         actions = actions.child(
-            controls::button("document-follow", label)
-                .checked(follow.is_some())
-                .on_press(move |s: &mut State| s.write(Change::Follow, "edit_user", body.clone())),
+            controls::button("document-edit", edit)
+                .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(tx)),
         );
     }
-    let edit = if doc.app {
-        "✎ Edit the page"
-    } else {
-        "✎ Edit"
-    };
-    actions = actions.child(
-        controls::button("document-edit", edit)
-            .on_press(|s: &mut State, tx: &mut Tx| s.edit_knowledge(tx)),
-    );
     if !doc.published() {
         actions = actions.child(
-            controls::accent("document-publish", "Publish")
-                .on_press(|s: &mut State| s.write_document("status", "active".into())),
+            controls::accent("document-publish", "Publish").on_press(State::publish_document),
         );
     }
     actions
+}
+
+fn follow_button(me: &Value, doc: &DocumentView) -> El {
+    let follow = me
+        .get("follows")
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .find(|f| {
+            string(f, "objectId") == Some(&doc.id) && string(f, "event") == Some("document.changed")
+        });
+    let change = match follow {
+        Some(f) => object([(
+            "remove",
+            Value::Array(vec![string(f, "id").unwrap_or_default().into()]),
+        )]),
+        None => object([(
+            "add",
+            Value::Array(vec![object([
+                ("event", "document.changed".into()),
+                ("objectId", doc.id.as_str().into()),
+            ])]),
+        )]),
+    };
+    let you = me.get("user").and_then(|u| string(u, "id"));
+    let body = object([("id", you.unwrap_or_default().into()), ("follows", change)]);
+    let label = if follow.is_some() {
+        "Following"
+    } else {
+        "Follow"
+    };
+    controls::button("document-follow", label)
+        .checked(follow.is_some())
+        .on_press(move |s: &mut State| s.follow_document(body.clone()))
 }
 
 /// app.css `.doc-problem`.
@@ -718,8 +1054,8 @@ fn problem(said: &str) -> El {
 /// The page of the document `id`.
 fn detail(panel: &Panel, id: &str) -> El {
     let t = theme();
-    let editing = panel.editor.active;
     let open = panel.open.as_ref().filter(|o| o.id == id);
+    let editor = open.and_then(|o| o.editor.as_ref());
     if let Some(open) = open
         && let Some(why) = open.view.problem()
     {
@@ -737,20 +1073,15 @@ fn detail(panel: &Panel, id: &str) -> El {
             },
         );
         let head = page::detail_head([chip(marks::Chip::Quiet, "Document")]);
-        let draft = editing.then(|| documents::view(panel));
-        return page::detail(Some(head), std::iter::once(failed).chain(draft));
+        return page::detail(Some(head), [failed]);
     }
     let Some(doc) = panel.opened.as_ref().filter(|d| d.id == id) else {
         // What the old page shows while it reads: the chip, no title and an empty text.
         let head = page::detail_head([chip(marks::Chip::Quiet, "Document")]);
-        let waiting = if editing {
-            page::doc_page([documents::view(panel)])
-        } else {
-            page::doc_page([
-                el().mb(t.sp_3),
-                doc::body("document-loading", 0, &doc::parse(""), open_link),
-            ])
-        };
+        let waiting = page::doc_page([
+            el().mb(t.sp_3),
+            doc::body("document-loading", 0, &doc::parse(""), open_link),
+        ]);
         return page::detail(Some(head), [waiting]);
     };
     let problem = open
@@ -766,16 +1097,16 @@ fn detail(panel: &Panel, id: &str) -> El {
         head.push(page::head_title(&doc.title).key("knowledge-doc-title"));
     }
     head.push(page::doc_state(&doc.state_words()));
-    if let Some(open) = open {
-        if !doc.app {
-            head.push(for_pick(open, doc));
-        }
+    if let Some(open) = open
+        && !doc.app
+    {
+        head.push(for_pick(open, doc));
     }
     head.push(actions(panel, open.and_then(|o| o.me.data()), doc));
     let head = page::detail_head(head);
     if doc.app {
-        let app = if editing {
-            documents::view(panel)
+        let app = if let Some(editor) = editor {
+            writing::source(editor)
         } else {
             #[cfg(target_os = "macos")]
             {
@@ -808,8 +1139,11 @@ fn detail(panel: &Panel, id: &str) -> El {
             .children(problem)
             .child(app);
     }
-    let mut parts = if editing {
-        vec![documents::view(panel)]
+    let mut parts = if let Some(editor) = editor {
+        vec![
+            writing::title(editor, doc.icon.as_deref()),
+            writing::body(editor),
+        ]
     } else {
         let title = match &doc.icon {
             Some(icon) => format!("{icon} {}", doc.title),
@@ -825,9 +1159,6 @@ fn detail(panel: &Panel, id: &str) -> El {
             ),
         ]
     };
-    if !editing {
-        parts.extend(documents::notice(panel));
-    }
     parts.push(crate::discussion::document(&panel.discussion, &doc.id));
     let page = page::detail(None, [page::doc_page(parts).selection_group(true)]);
     col()
@@ -864,61 +1195,7 @@ pub fn view(state: &State, base: El) -> El {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
-    use crate::{
-        app::{Command, Status},
-        local::Connection,
-    };
-    use std::{
-        io::{Read, Write},
-        path::PathBuf,
-        sync::mpsc::Sender,
-    };
-
-    pub(crate) fn session(workspace: &str, user: &str, port: u16) -> Session {
-        Session {
-            link: Connection {
-                workspace: workspace.into(),
-                boot: "b".into(),
-                endpoint: crate::local::Endpoint::Local(port),
-                key: "secret".into(),
-            },
-            user: user.into(),
-        }
-    }
-
-    pub(crate) fn state_with(
-        profile: PathBuf,
-        status: Status,
-        commands: Sender<Command>,
-        reader: crate::reader::Reader,
-    ) -> State {
-        State {
-            look: Default::default(),
-            lost: false,
-            navigation: Default::default(),
-            profile,
-            status,
-            notice: None,
-            pending: false,
-            name: Default::default(),
-            company: Default::default(),
-            commands: Some(commands),
-            reader,
-            find: Default::default(),
-            conversation: Default::default(),
-            you: Default::default(),
-            composer: Default::default(),
-            deliveries: Vec::new(),
-            updates: None,
-            live: None,
-            sidebar: None,
-            wake: None,
-            huddle: Default::default(),
-            pane: None,
-            moment: None,
-        }
-    }
+    use std::io::{Read, Write};
 
     pub(crate) fn read_http_request(stream: &mut std::net::TcpStream) -> String {
         let mut bytes = Vec::new();
@@ -954,12 +1231,12 @@ pub(crate) mod tests {
             body.len()
         );
     }
-
-    pub(crate) fn no_proxy_client() -> Client {
-        Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None))
-    }
 }
 
 #[cfg(test)]
 #[path = "knowledge_tests.rs"]
-mod page_tests;
+pub(crate) mod page_tests;
+
+#[cfg(test)]
+#[path = "writing_tests.rs"]
+mod writing_tests;

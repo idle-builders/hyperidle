@@ -6,6 +6,7 @@ use crate::{
     State,
     app::Session,
     design::{nav, surfaces, theme},
+    knowledge::UNTITLED,
     navigation::{self, Pending, Request, UNSENT, dispatch},
     reader::{object, string},
     route::{Page, Route},
@@ -17,9 +18,6 @@ use rune_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const EMPTY: &str = "No documents yet.";
-
-/// What a new document is called until you say otherwise.
-const UNTITLED: &str = "Untitled";
 
 /// What a document's icon can be: none, which is the page outline, or one of these.
 pub(super) const ICONS: [&str; 16] = [

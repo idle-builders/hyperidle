@@ -791,6 +791,11 @@ fn top<S: 'static>(of: &Block, look: Look<S>) -> El {
     holder.child(block(of, At::Top, look))
 }
 
+/// app.css `.doc-text .tiptap > *`: vertical padding on the writing stand-in.
+pub fn edit_block(field: El) -> El {
+    field.py(2.) // app.css .doc-text .tiptap > *
+}
+
 /// app.css `.doc-body` and `.tiptap`: the text, each top block drawn again only when `rev` or the
 /// look changes.
 pub fn body<S: 'static>(key: &str, rev: u64, blocks: &[Block], press: Press<S>) -> El {

@@ -140,8 +140,6 @@ pub(crate) struct Kept {
 pub(crate) struct Places {
     pub(crate) history: History<Kept>,
     owner: Option<(String, String)>,
-    /// Unsaved document drafts parked when leaving Knowledge.
-    doc_drafts: std::collections::HashMap<String, crate::knowledge::DocEditor>,
     /// A new conversation being made. It finishes even after its page is left.
     pub(crate) starting: Option<Pending<crate::conversation::new::Started>>,
     pub(crate) start_visit: u64,
@@ -216,6 +214,12 @@ impl Navigation {
 }
 
 impl State {
+    /// Leaves the open screen (saving any document being written) and clears it.
+    pub(crate) fn leave_screens(&mut self) {
+        self.leave_knowledge();
+        self.navigation.reset();
+    }
+
     pub(crate) fn open_destination(
         &mut self,
         destination: Destination,
@@ -231,13 +235,9 @@ impl State {
         let owner = (session.link.workspace.clone(), session.user.clone());
         self.save_edit();
         self.composer.stop_recording();
-        self.keep_drafts();
-        self.navigation.reset();
+        self.leave_screens();
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
-        if destination == Destination::Knowledge {
-            self.restore_doc_drafts();
-        }
         tx.clear_text_selection();
         tx.focus(focus, false);
         true
@@ -262,27 +262,8 @@ impl State {
         true
     }
 
-    /// Parks what is being written in a document before its screen is dropped.
-    pub(crate) fn keep_drafts(&mut self) {
-        if self.navigation.destination == Destination::Knowledge {
-            let drafts = self.navigation.knowledge.stash_drafts();
-            self.navigation.places.doc_drafts.extend(drafts);
-        }
-    }
-
-    fn restore_doc_drafts(&mut self) {
-        let drafts = std::mem::take(&mut self.navigation.places.doc_drafts);
-        self.navigation.knowledge.restore_drafts(drafts);
-    }
-
-    /// Keeps what the open screen would otherwise lose when left.
-    pub(crate) fn save_kept(&mut self) {
-        self.keep_place();
-        self.keep_drafts();
-    }
-
     /// What this history entry needs to look the same on return.
-    fn keep_place(&mut self) {
+    pub(crate) fn keep_place(&mut self) {
         if !self.adopt_history() {
             return;
         }
@@ -326,7 +307,7 @@ impl State {
         if self.conversation.creating {
             return false;
         }
-        self.save_kept();
+        self.keep_place();
         true
     }
 
@@ -506,7 +487,7 @@ impl State {
             }
             self.save_edit();
             self.composer.stop_recording();
-            self.navigation.reset();
+            self.leave_screens();
             tx.clear_text_selection();
             // A task page seen since has had the box.
             if let Page::Conversation { id, .. } =
@@ -560,7 +541,7 @@ impl State {
             self.composer = Default::default();
         }
         if screen == Destination::Home && left != Destination::Home {
-            self.navigation.reset();
+            self.leave_screens();
             tx.clear_text_selection();
         }
         // The conversation stays open behind the page, its pictures do not.
@@ -615,7 +596,6 @@ impl State {
             }
             Page::Knowledge => {
                 if left == Destination::Knowledge {
-                    self.restore_doc_drafts();
                     self.close_knowledge_panel(tx);
                 } else {
                     self.open_destination(Destination::Knowledge, page::SCROLL, tx);
@@ -627,7 +607,6 @@ impl State {
                 {
                     return;
                 }
-                self.restore_doc_drafts();
                 if !self.navigation.knowledge.showing(&id) {
                     self.open_knowledge_document(id, tx);
                 }
@@ -867,6 +846,25 @@ pub(crate) mod refresh_tests {
         /// The write key of every request that had one, oldest first.
         pub(crate) fn keys(&self) -> Vec<String> {
             self.keys.lock().unwrap().clone()
+        }
+        /// Opens the published document `id`, presses `✎ Edit` and lets the app take it in.
+        pub(crate) fn write_in(&mut self, id: &str) {
+            self.answer(
+                "open_document",
+                &format!(
+                    r#"{{"document":{{"id":"{id}","title":"Doc","body":"Body","format":"markdown","version":1,"status":"active"}},"followers":0}}"#
+                ),
+            );
+            let route = Route::document(id);
+            self.rt.update(|s, tx| {
+                s.go(route, tx);
+            });
+            // Its page may be up already, without this answer.
+            let topic = format!("document:{id}");
+            self.rt.update(|s, _| s.changed(&topic));
+            crate::work::tests::until(self, |live| live.rt.find("document-edit").is_some());
+            self.click("document-edit");
+            self.poll();
         }
         // The app's own poll hook, then a drawn frame.
         pub(crate) fn poll(&mut self) -> bool {
@@ -1127,52 +1125,6 @@ mod walk_tests {
             at(&live),
             ("/conversations/th?app=task%3At1".into(), Destination::Home)
         );
-    }
-
-    #[test]
-    fn document_draft_survives_back_forward_and_sleep_and_drops_on_user_switch() {
-        let mut live = Live::new();
-        live.answer(
-            "open_document",
-            r#"{"document":{"id":"d1","title":"Plan","body":"Old","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#,
-        );
-        live.rt.update(|s, tx| {
-            s.go(Route::document("d1"), tx);
-        });
-        let read = |live: &Live| live.rt.find("document-edit").is_some();
-        crate::work::tests::until(&mut live, read);
-        live.rt.update(|s, tx| {
-            s.edit_knowledge(tx);
-            s.navigation.knowledge.edit_body_for_test("Unsaved notes");
-        });
-        // Leave Knowledge via Back, then Forward back: draft is still parked for d1.
-        live.rt.update(|s, tx| assert!(s.back(tx)));
-        assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
-        live.rt.update(|s, tx| assert!(s.forward(tx)));
-        crate::work::tests::until(&mut live, read);
-        live.rt.update(|s, tx| s.edit_knowledge(tx));
-        assert_eq!(
-            live.rt.state.navigation.knowledge.edit_body_text_for_test(),
-            "Unsaved notes"
-        );
-
-        // Sleep leaves the screen and the draft where they are.
-        live.rt
-            .update(|s, tx| crate::power(s, rune::PowerEvent::WillSleep, tx));
-        assert_eq!(at(&live), ("/knowledge/d1".into(), Destination::Knowledge));
-        assert_eq!(
-            live.rt.state.navigation.knowledge.edit_body_text_for_test(),
-            "Unsaved notes"
-        );
-
-        // Another person never inherits the previous person's stashed drafts.
-        live.rt.update(|s, tx| {
-            s.save_kept();
-            s.status.as_mut().unwrap().user = "other".into();
-            assert!(s.adopt_history());
-            assert!(s.navigation.places.doc_drafts.is_empty());
-            assert!(!s.back(tx));
-        });
     }
 
     #[test]

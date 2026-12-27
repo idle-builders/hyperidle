@@ -322,6 +322,13 @@ fn plus_makes_an_untitled_document_in_the_row_and_opens_it() {
         let team = if row == "t2" { "t2" } else { "t1" };
         docs.push(doc("new", "Untitled", team, &parent));
         live.answer("search_documents", &list(&docs));
+        let draft = [
+            ("id", "new"),
+            ("status", "proposed"),
+            ("title", "Untitled"),
+            ("body", ""),
+        ];
+        live.answer("open_document", &crate::knowledge::page_tests::with(&draft));
         press(&mut live, &format!("tree-{row}-add"));
         until(&mut live, &sent, |sent| at(sent, "edit_document").is_some());
         wait(&mut live, |s| {
@@ -332,6 +339,10 @@ fn plus_makes_an_untitled_document_in_the_row_and_opens_it() {
         assert_eq!(sent_writes(&sent), [expected], "{row}");
         assert_eq!(address(&live), "/knowledge/new", "{row}");
         assert!(has(&live, "tree-new"), "{row}: {:?}", tree(&live));
+        // It opens being written, waiting at its empty title.
+        crate::work::tests::until(&mut live, |live| {
+            live.focused().as_deref() == Some("document-title")
+        });
     }
 }
 
@@ -574,12 +585,8 @@ fn library_fold_follows_every_rule_of_inbox_bare_address_section_and_writing() {
     assert!(!folded(&live), "another filed doc re-opens library");
 
     // While writing in a filed doc: switching spine updates Library without leaving the document.
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("both");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
-    live.focus("document-edit-body");
+    live.write_in("both");
+    live.focus("document-text");
     live.rt.key(KeyEvent {
         key: Key::Text("a".into()),
         mods: Mods::default(),
@@ -597,9 +604,8 @@ fn library_fold_follows_every_rule_of_inbox_bare_address_section_and_writing() {
     assert!(!folded(&live), "spine switch while writing resets library");
 
     // With inbox empty on a filed doc: press shut, then a new unrelated inbox item re-opens it.
-    live.rt.update(|s, _| {
-        let _ = s.navigation.knowledge.stash_drafts();
-    });
+    live.click("document-done");
+    live.poll();
     live.answer(
         "search_documents",
         &list(&[
@@ -721,13 +727,9 @@ fn plus_handles_two_quick_presses_leaving_section_writing_and_sign_out() {
     });
     assert_eq!(address(&live), "/knowledge/away");
 
-    // While writing in a document, + parks the draft and opens the new document.
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("away");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
-    live.focus("document-edit-body");
+    // While writing in a document, + saves what was written and opens the new document.
+    live.write_in("away");
+    live.focus("document-text");
     live.rt.key(KeyEvent {
         key: Key::Text("x".into()),
         mods: Mods::default(),

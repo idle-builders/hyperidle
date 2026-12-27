@@ -11,12 +11,10 @@ mod imp {
             OnceLock,
             atomic::{AtomicU64, Ordering},
         },
-        time::{Duration, Instant},
     };
 
     /// speech.ts, when the helper ends without saying why.
     const STOPPED: &str = "The speech helper stopped unexpectedly.";
-    const STOP_TIMEOUT: Duration = Duration::from_secs(6);
     static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 
     struct Selection {
@@ -119,7 +117,8 @@ mod imp {
                             return;
                         }
                     }
-                    let _ = tx.send(Heard::Failed(STOPPED.into()));
+                    // A closed channel says the helper ended without its last words.
+                    drop(tx);
                     wake();
                 })?;
             Ok(helper)
@@ -168,8 +167,8 @@ mod imp {
         helper: Helper,
         selection: Selection,
         spoke: bool,
-        stopped_at: Option<Instant>,
-        stop_timeout: Duration,
+        /// Told to stop, and the last words have not come yet.
+        stopped: bool,
     }
     impl Capture {
         fn new(scope: Scope, helper: Helper, selection: Selection) -> Self {
@@ -179,13 +178,12 @@ mod imp {
                 helper,
                 selection,
                 spoke: false,
-                stopped_at: None,
-                stop_timeout: STOP_TIMEOUT,
+                stopped: false,
             }
         }
         fn stop(&mut self) {
             self.helper.stop();
-            self.stopped_at.get_or_insert_with(Instant::now);
+            self.stopped = true;
         }
     }
 
@@ -259,26 +257,32 @@ mod imp {
             if let Some(c) = self.composer.capture.as_mut()
                 && c.id == id
                 && c.scope == *scope
-                && c.stopped_at.is_none()
+                && !c.stopped
             {
                 c.stop();
             }
         }
 
-        /// Whether anything changed, when to look again, and whether the last words arrived.
-        fn process_speech(&mut self) -> (bool, Option<Duration>, bool) {
+        /// Whether anything changed, and whether the last words arrived.
+        fn process_speech(&mut self) -> (bool, bool) {
             let Some(capture_scope) = self.composer.capture.as_ref().map(|c| &c.scope) else {
-                return (false, None, false);
+                return (false, false);
             };
             if self.speech_scope() != Some(capture_scope) {
                 self.composer.capture = None;
-                return (true, None, false);
+                return (true, false);
             }
             let (mut changed, mut said_all) = (false, false);
             while let Some(c) = &mut self.composer.capture {
                 let heard = match c.helper.rx.try_recv() {
                     Ok(h) => h,
                     Err(mpsc::TryRecvError::Empty) => break,
+                    // speech.ts says nothing when a helper told to stop ends without
+                    // its words, so the box goes on waiting for them.
+                    Err(_) if c.stopped => {
+                        let _ = c.helper.child.try_wait();
+                        break;
+                    }
                     Err(_) => Heard::Failed(STOPPED.into()),
                 };
                 let done = !matches!(heard, Heard::Partial(_));
@@ -302,29 +306,11 @@ mod imp {
                     break;
                 }
             }
-            let wake_after = if let Some(c) = &self.composer.capture
-                && let Some(stopped_at) = c.stopped_at
-            {
-                let elapsed = stopped_at.elapsed();
-                if elapsed >= c.stop_timeout {
-                    self.composer.capture = None;
-                    self.composer.speech_problem = Some(STOPPED.into());
-                    changed = true;
-                    None
-                } else {
-                    Some(c.stop_timeout - elapsed)
-                }
-            } else {
-                None
-            };
-            (changed, wake_after, said_all)
+            (changed, said_all)
         }
 
         pub(crate) fn poll_speech(&mut self, tx: &mut Tx) -> bool {
-            let (changed, wake_after, said_all) = self.process_speech();
-            if let Some(delay) = wake_after {
-                tx.wake_after(delay);
-            }
+            let (changed, said_all) = self.process_speech();
             if said_all && self.speech_scope().is_some() {
                 tx.focus("message-draft", false);
             }
@@ -353,7 +339,7 @@ mod imp {
                 )
             }
             Some(c) if c.scope != scope => None,
-            Some(c) if c.stopped_at.is_none() => {
+            Some(c) if !c.stopped => {
                 let id = c.id;
                 Some(
                     record("dictate", "Stop", true)
@@ -487,14 +473,26 @@ echo '{"kind":"final","text":"last"}'"#,
                 Heard::Final("last".into())
             );
             drop(helper);
+            // One that ends without saying anything readable only closes its pipe.
             for script in [
                 "exit 1",
                 "echo invalid",
-                r#"echo '{"kind":"error","message":"No access"}'"#,
                 r#"echo '{"kind":"error","message":"   "}'"#,
             ] {
                 let helper = Helper::spawn(
                     std::process::Command::new("/bin/sh").args(["-c", script]),
+                    std::sync::Arc::new(|| {}),
+                )
+                .unwrap();
+                assert_eq!(
+                    helper.rx.recv_timeout(timeout),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+            }
+            {
+                let helper = Helper::spawn(
+                    std::process::Command::new("/bin/sh")
+                        .args(["-c", r#"echo '{"kind":"error","message":"No access"}'"#]),
                     std::sync::Arc::new(|| {}),
                 )
                 .unwrap();
@@ -520,6 +518,7 @@ echo '{"kind":"final","text":"last"}'"#,
             reader::Reader,
         };
         use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
+        use std::time::{Duration, Instant};
 
         fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
             let p = dir.join(name);
@@ -788,7 +787,7 @@ echo '{"kind":"final","text":"done"}'"#,
             let first_pid = s.composer.capture.as_ref().unwrap().helper.child.id();
             s.start_speech(&scope);
             assert_eq!(s.composer.capture.as_ref().unwrap().id, first_id);
-            assert!(s.composer.capture.as_ref().unwrap().stopped_at.is_none());
+            assert!(!s.composer.capture.as_ref().unwrap().stopped);
 
             // Wait for partial, stop explicitly, wait for final.
             let limit = Instant::now() + Duration::from_secs(3);
@@ -815,68 +814,84 @@ echo '{"kind":"final","text":"done"}'"#,
             let second_id = s.composer.capture.as_ref().unwrap().id;
             assert_ne!(second_id, first_id);
             s.stop_speech(&scope, first_id);
-            assert!(s.composer.capture.as_ref().unwrap().stopped_at.is_none());
+            assert!(!s.composer.capture.as_ref().unwrap().stopped);
             s.composer.capture = None;
         }
 
+        /// Composer.tsx stays on "stopping" until the words come, and speech.ts says nothing
+        /// when a helper told to stop ends without them: nothing gives up.
         #[test]
-        fn hung_helper_after_stop_times_out_reaps_process_and_keeps_draft() {
+        fn a_helper_that_ends_after_stop_without_words_is_waited_for() {
             let root = tempfile::tempdir().unwrap();
-            let script = write_script(
-                root.path(),
-                "hung.sh",
-                r#"echo '{"kind":"partial","text":"saved so far"}'
-exec sleep 30"#,
-            );
             let (mut s, scope, _) = test_state(root.path());
-            s.composer.test_helper = Some(script);
-            let mut rt = Runtime::new(
-                s,
-                |st, _| col().w_full().h_full().child(crate::composer::view(st)),
-                (720., 580.),
-                Env::new(false, 2.),
-            );
-            rt.frame(1. / 60.);
-            rt.update(|st, _| st.start_speech(&scope));
-            let pid = rt
-                .state
-                .composer
-                .capture
-                .as_ref()
-                .unwrap()
-                .helper
-                .child
-                .id();
-            let id = rt.state.composer.capture.as_ref().unwrap().id;
-            rt.state.composer.capture.as_mut().unwrap().stop_timeout = Duration::from_millis(80);
-
-            let limit = Instant::now() + Duration::from_secs(3);
-            while rt.state.composer.edit.text != "saved so far" {
+            s.composer.test_helper = Some(write_script(
+                root.path(),
+                "silent.sh",
+                r#"echo '{"kind":"partial","text":"so far"}'
+cat >/dev/null"#,
+            ));
+            s.start_speech(&scope);
+            let id = s.composer.capture.as_ref().unwrap().id;
+            let pid = s.composer.capture.as_ref().unwrap().helper.child.id();
+            let limit = Instant::now() + Duration::from_secs(20);
+            while s.composer.edit.text != "so far" {
                 assert!(Instant::now() < limit);
-                rt.update(|st, tx| {
-                    st.poll_speech(tx);
-                });
+                s.process_speech();
                 std::thread::sleep(Duration::from_millis(5));
             }
-
-            // Stop transitions to Stopping… and schedules a wake; once timeout expires, process is reaped.
-            rt.update(|st, _| st.stop_speech(&scope, id));
-            rt.frame(1. / 60.);
-            assert!(rt.state.composer.capture.is_some());
-            assert!(!rt.state.can_send());
-            std::thread::sleep(Duration::from_millis(100));
-            rt.update(|st, tx| {
-                assert!(st.poll_speech(tx));
-            });
-            assert!(rt.state.composer.capture.is_none());
-            assert_eq!(rt.state.composer.edit.text, "saved so far");
+            s.stop_speech(&scope, id);
+            // A second Stop press while waiting does nothing.
+            s.stop_speech(&scope, id);
+            // Its pipe closing is the last thing there is to hear.
+            let heard = &s.composer.capture.as_ref().unwrap().helper.rx;
             assert_eq!(
-                scope.load(root.path()).unwrap().unwrap().text,
-                "saved so far"
+                heard.recv_timeout(Duration::from_secs(20)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
             );
-            assert_eq!(rt.state.composer.speech_problem.as_deref(), Some(STOPPED));
-            assert!(rt.state.can_send());
-            assert!(!process_alive(pid));
+            s.process_speech();
+            assert!(s.composer.capture.is_some() && !s.can_send());
+            assert_eq!(s.composer.speech_problem, None);
+            assert_eq!(s.composer.edit.text, "so far");
+            assert!(!process_alive(pid), "exited helper should be reaped");
+
+            // Leaving the conversation while waiting clears the stopping state so Record returns.
+            s.open_composer("other-thread");
+            assert!(s.composer.capture.is_none());
+            s.open_composer("thread");
+            assert!(s.composer.capture.is_none() && s.can_send());
+        }
+
+        #[test]
+        fn helper_error_after_stop_clears_waiting_and_shows_its_words() {
+            let root = tempfile::tempdir().unwrap();
+            let (mut s, scope, _) = test_state(root.path());
+            s.composer.test_helper = Some(write_script(
+                root.path(),
+                "err-after-stop.sh",
+                r#"echo '{"kind":"partial","text":"half"}'
+cat >/dev/null
+echo '{"kind":"error","message":"No speech heard."}'"#,
+            ));
+            s.start_speech(&scope);
+            let id = s.composer.capture.as_ref().unwrap().id;
+            let limit = Instant::now() + Duration::from_secs(10);
+            while s.composer.edit.text != "half" {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            s.stop_speech(&scope, id);
+            while s.composer.capture.is_some() {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                s.composer.speech_problem.as_deref(),
+                Some("No speech heard.")
+            );
+            assert_eq!(s.composer.edit.text, "half");
+            assert!(s.can_send());
         }
 
         #[test]

@@ -765,22 +765,15 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
     assert!(!live.rt.state.find.active);
     assert_eq!(address(&live), "/people/me?open=start");
 
-    // 4. Clicking a row while writing in a document keeps the draft:
-    //    - same document keeps editor open with draft intact;
-    //    - another page parks the draft so Back + Edit restores it.
-    let (mut live, _) = bell(&four());
-    live.answer(
-        "open_document",
-        r#"{"document":{"id":"d1","title":"Deploy rule","body":"Old","format":"markdown","version":1,"updatedBy":"m","scopeKind":"team","scopeId":"t1"},"ancestors":[],"children":[]}"#,
-    );
-    go(&mut live, "/knowledge/d1");
-    settle(&mut live);
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
+    // 4. Clicking a row while writing in a document: the same document stays written, another
+    //    page saves what was written.
+    let (mut live, sent) = bell(&four());
+    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    live.write_in("d1");
+    live.rt.update(|s, _| {
         s.navigation
             .knowledge
-            .edit_body_for_test("Unsaved bell draft");
+            .edit_body_for_test("Unsaved bell words");
     });
     live.click("bell");
     live.click("note-n-doc");
@@ -788,21 +781,19 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
     assert_eq!(address(&live), "/knowledge/d1");
     assert_eq!(
         live.rt.state.navigation.knowledge.edit_body_text_for_test(),
-        "Unsaved bell draft"
+        "Unsaved bell words"
     );
 
     live.click("bell");
     live.click("note-n-thread");
     assert!(!is_open(&live));
     assert_eq!(address(&live), "/conversations/th-new");
-    live.rt.update(|s, tx| assert!(s.back(tx)));
-    assert_eq!(address(&live), "/knowledge/d1");
-    settle(&mut live);
-    live.rt.update(|s, tx| s.edit_knowledge(tx));
-    assert_eq!(
-        live.rt.state.navigation.knowledge.edit_body_text_for_test(),
-        "Unsaved bell draft"
-    );
+    wait(&mut live, |_| {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("edit_document ") && r.contains("Unsaved bell words"))
+    });
 }
 
 #[test]

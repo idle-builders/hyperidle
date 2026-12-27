@@ -1,0 +1,266 @@
+//! Think.tsx while a document is written: its title, its text or an app's page, and how they save
+//! themselves.
+
+use super::body_field::{self, Field};
+use super::*;
+use rune::{TextEdit, text_input};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What is written saves itself this long after typing stops, in seconds.
+const SAVE_AFTER: f64 = 1.2;
+const TITLE: &str = "document-title";
+const SOURCE: &str = "document-source";
+/// doc-page.ts `UNTITLED`.
+pub(crate) const UNTITLED: &str = "Untitled";
+
+/// One `edit_document` write that reads the version from `base` when it runs, and advances it
+/// when the server accepts. A save queued on leaving after an in-flight save builds on the version
+/// the first made, so typing while a save is out never looks like someone else's change.
+pub(super) struct Edit {
+    pub(super) base: Arc<AtomicU64>,
+    pub(super) id: String,
+    pub(super) fields: Vec<(&'static str, Value)>,
+}
+
+impl Request for Edit {
+    type Output = Answer;
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
+        let version = self.base.load(Ordering::Relaxed);
+        let mut body = Vec::with_capacity(self.fields.len() + 2);
+        body.push(("id".to_owned(), Value::from(self.id)));
+        body.push(("version".to_owned(), version.into()));
+        body.extend(self.fields.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        let answer = Write("edit_document", Value::Object(body.into_iter().collect()))
+            .run(client, session)?;
+        if let Some(Ok(next)) = answer {
+            self.base.fetch_max(next, Ordering::Relaxed);
+        }
+        Ok(answer)
+    }
+}
+
+/// The page while it is written.
+pub(super) struct Editor {
+    app: bool,
+    pub(super) title: TextEdit,
+    /// Something was typed in the title since it was last saved.
+    pub(super) titled: bool,
+    pub(super) text: Field,
+    pub(super) source: TextEdit,
+    /// Something was typed in the text, or in an app's page, since it was last saved.
+    pub(super) dirty: bool,
+    /// When what is written saves itself, on the clock of the window.
+    pub(super) due: Option<f64>,
+}
+
+impl Editor {
+    pub(super) fn new(doc: &DocumentView) -> Self {
+        let mut editor = Self {
+            app: doc.app,
+            title: TextEdit::default(),
+            titled: false,
+            text: Field::default(),
+            source: TextEdit::default(),
+            dirty: false,
+            due: None,
+        };
+        if doc.app {
+            replace_source(&mut editor.source, &doc.body);
+        } else {
+            editor.text.set_text(&doc.body);
+            editor.follow(doc);
+        }
+        editor
+    }
+
+    /// Follows the document until it is typed in. A new document's title is empty; an app's page
+    /// follows until the source is typed in.
+    pub(super) fn follow(&mut self, doc: &DocumentView) {
+        if self.app {
+            if !self.dirty && self.source.text != doc.body {
+                replace_source(&mut self.source, &doc.body);
+            }
+        } else if !self.titled {
+            let title = if untitled(doc) { "" } else { &doc.title };
+            if self.title.text != title {
+                self.title.replace_text(title);
+            }
+        }
+    }
+
+    /// The text, or an app's page, as it stands.
+    fn body(&self) -> &str {
+        if self.app {
+            &self.source.text
+        } else {
+            self.text.markdown()
+        }
+    }
+
+    /// What differs from `(title, body)`. An empty or blank title is never sent.
+    pub(super) fn diff(&self, title: &str, body: &str) -> (Option<String>, Option<String>) {
+        let next_title = (!self.app && self.titled)
+            .then(|| self.title.text.trim())
+            .filter(|t| !t.is_empty() && *t != title)
+            .map(str::to_owned);
+        let next_body = self
+            .dirty
+            .then(|| self.body())
+            .filter(|b| *b != body)
+            .map(str::to_owned);
+        (next_title, next_body)
+    }
+
+    /// Clears `titled` and `dirty` for what a save wrote, unless more was typed since.
+    pub(super) fn saved(&mut self, title: Option<&str>, body: Option<&str>, doc: &DocumentView) {
+        if title.is_some() || body.is_some() {
+            let same_title = match title {
+                Some(sent) => self.title.text.trim() == sent,
+                None => {
+                    let trimmed = self.title.text.trim();
+                    trimmed.is_empty() || trimmed == doc.title
+                }
+            };
+            if same_title {
+                self.titled = false;
+            }
+        }
+        if let Some(sent) = body
+            && self.body() == sent
+        {
+            self.dirty = false;
+        }
+    }
+}
+
+fn replace_source(edit: &mut TextEdit, body: &str) {
+    let mut buf = String::with_capacity(TextEdit::editing_capacity(body.len()));
+    buf.push_str(body);
+    edit.replace_text(buf);
+    edit.set_caret(0);
+}
+
+/// A new document still says it has no name and no text.
+pub(super) fn untitled(doc: &DocumentView) -> bool {
+    doc.title == UNTITLED && doc.body.is_empty()
+}
+
+fn writing(s: &mut State) -> Option<&mut Editor> {
+    s.navigation.knowledge.open.as_mut()?.editor.as_mut()
+}
+
+/// Something was typed: `what` says where, and the save waits for typing to stop.
+fn typed(s: &mut State, tx: &mut Tx, what: fn(&mut Editor)) {
+    let Some(open) = &mut s.navigation.knowledge.open else {
+        return;
+    };
+    let Some(editor) = &mut open.editor else {
+        return;
+    };
+    what(editor);
+    if !editor.app {
+        let due = tx.clock() + SAVE_AFTER;
+        editor.due = Some(due);
+        tx.wake_at(due);
+    }
+}
+
+/// The title as it is written, in the look of the title (app.css `.page-title--edit`).
+pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
+    let t = theme();
+    let style = page::title_style();
+    let field = text_input(&editor.title, style)
+        .highlight()
+        .key(TITLE)
+        .label("Title")
+        .placeholder(UNTITLED, t.ink_3)
+        .color(t.ink)
+        .single_line()
+        .no_focus_ring()
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .on_edit_opt(|s: &mut State| editor_title(s))
+        .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.titled = true))
+        .on_submit(|s: &mut State, tx: &mut Tx| {
+            if let Some(editor) = writing(s) {
+                editor.text.focus(tx);
+            }
+        });
+    row()
+        .gap(style.size * 0.3) // app.css `.page-title--row`
+        .mb(t.sp_3)
+        .max_w(page::MEASURE)
+        .children(icon.map(|icon| text(icon.to_owned()).font(style).color(t.ink)))
+        .child(field)
+}
+
+fn editor_title(s: &mut State) -> Option<&mut TextEdit> {
+    writing(s).map(|e| &mut e.title)
+}
+
+/// The text as it is written.
+pub(super) fn body(editor: &Editor) -> El {
+    body_field::view(
+        &editor.text,
+        |s| writing(s).map(|e| &mut e.text),
+        |s, tx| {
+            typed(s, tx, |e| e.dirty = true);
+            if let Some(open) = &mut s.navigation.knowledge.open {
+                open.typed = true;
+            }
+        },
+    )
+}
+
+/// app.css `.app-source`: an app's page, as tall as what is left of the screen.
+pub(super) fn source(editor: &Editor) -> El {
+    let t = theme();
+    let field = text_input(&editor.source, t.t_data)
+        .highlight()
+        .key(SOURCE)
+        .label("The app's page")
+        .color(t.ink)
+        .w_full()
+        .grow(1.)
+        .padding(t.sp_4)
+        .no_focus_ring()
+        .reveal_caret_on_focus(true)
+        .return_inserts_newline(true)
+        .on_edit_opt(|s: &mut State| writing(s).map(|e| &mut e.source))
+        .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.dirty = true));
+    let edge = if editor.source.focused {
+        t.accent
+    } else {
+        t.line
+    };
+    el().key("document-source-space")
+        .w_full()
+        .grow(1.)
+        .shrink()
+        .min_h(0.)
+        .px(t.sp_6)
+        .py(t.sp_5)
+        .child(
+            col()
+                .key("document-source-box")
+                .w_full()
+                .h_full()
+                .radius(t.r)
+                .border(t.line_w, edge)
+                .border_layout()
+                .fill(t.surface)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(field),
+        )
+}
+
+/// Focuses the title of a new document.
+pub(super) fn focus_title(tx: &mut Tx) {
+    tx.focus_when_shown(TITLE, false);
+}

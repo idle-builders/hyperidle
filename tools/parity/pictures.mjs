@@ -245,7 +245,12 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		}, FINN_KEY);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>
-			route.fulfill({ json: { ok: true, data: {} } }),
+			route.fulfill({
+				// A screen that shows a change being refused says which words.
+				json: screen.refuse
+					? { ok: false, problems: [{ code: "refused", message: screen.refuse }] }
+					: { ok: true, data: {} },
+			}),
 		);
 		const page = await context.newPage();
 		await page.goto(address + screen.address, { waitUntil: "networkidle" });

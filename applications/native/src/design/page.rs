@@ -118,6 +118,17 @@ pub fn doc_state(words: &str) -> El {
     text(words.to_owned()).font(t.t_meta).color(t.ink_3)
 }
 
+/// app.css `.doc-mode`: that the page is being written.
+pub fn doc_mode(words: &str) -> El {
+    let t = theme();
+    el().self_center()
+        .px(t.sp_2)
+        .py(3.) // app.css .doc-mode
+        .radius(t.r_sm)
+        .fill(t.sunk)
+        .child(text(words.to_owned()).font(t.t_label).color(t.ink_2))
+}
+
 /// app.css `.page-title`.
 pub fn page_title(words: &str) -> El {
     let t = theme();
@@ -144,7 +155,7 @@ pub fn who_title(mark: El, name: &str) -> El {
         )
 }
 
-fn title_style() -> rune::TextStyle {
+pub fn title_style() -> rune::TextStyle {
     let mut font = theme().t_title;
     font.size = 32.; // app.css .page-title
     font.weight = 700.; // app.css .page-title

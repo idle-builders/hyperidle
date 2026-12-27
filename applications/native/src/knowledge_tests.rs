@@ -17,7 +17,7 @@ fn doc(more: &str, followers: u64) -> String {
 }
 
 /// The published document with each `(field, words)` put over it.
-fn with(fields: &[(&str, &str)]) -> String {
+pub(crate) fn with(fields: &[(&str, &str)]) -> String {
     let mut document: Vec<(&str, Value)> = vec![
         ("id", "d1".into()),
         ("title", "Pricing".into()),
@@ -35,7 +35,7 @@ fn with(fields: &[(&str, &str)]) -> String {
     format!(r#"{{"document":{document},"followers":0}}"#)
 }
 
-fn app(document: &str) -> Live {
+pub(super) fn app(document: &str) -> Live {
     let live = Live::new();
     live.answer("open_user", ME);
     live.answer(
@@ -50,7 +50,7 @@ fn app(document: &str) -> Live {
     live
 }
 
-fn go(live: &mut Live, address: &str) {
+pub(super) fn go(live: &mut Live, address: &str) {
     let route = Route::parse(address);
     live.rt.update(move |s, tx| {
         s.go(route, tx);
@@ -58,25 +58,27 @@ fn go(live: &mut Live, address: &str) {
     live.poll();
 }
 
-fn says(live: &mut Live, words: &[&str]) {
+pub(super) fn says(live: &mut Live, words: &[&str]) {
     until(live, |live| words.iter().all(|w| live.shows(w)));
 }
 
-fn has(live: &Live, key: &str) -> bool {
+pub(super) fn has(live: &Live, key: &str) -> bool {
     live.rt.find(key).is_some()
 }
 
 /// Opens the page and waits for every read to have answered.
-fn open(document: &str) -> Live {
+pub(super) fn open(document: &str) -> Live {
     let mut live = app(document);
     go(&mut live, "/knowledge/d1");
-    until(&mut live, |live| has(live, "document-edit"));
+    until(&mut live, |live| {
+        has(live, "document-edit") || has(live, "document-done")
+    });
     loaded(&mut live);
     live
 }
 
 /// Waits for every read of the page under way to have answered and been drawn.
-fn loaded(live: &mut Live) {
+pub(super) fn loaded(live: &mut Live) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         live.work();
@@ -93,12 +95,12 @@ fn loaded(live: &mut Live) {
     live.poll();
 }
 
-fn sent<'a>(all: &'a [String], action: &str) -> Vec<&'a str> {
+pub(super) fn sent<'a>(all: &'a [String], action: &str) -> Vec<&'a str> {
     let start = format!("{action} ");
     all.iter().filter_map(|r| r.strip_prefix(&start)).collect()
 }
 
-fn body(request: &str) -> Value {
+pub(super) fn body(request: &str) -> Value {
     crate::local::json(request).unwrap()
 }
 
@@ -109,9 +111,11 @@ fn a_draft_says_so_and_offers_to_publish() {
         "Document",
         "Draft",
         "For everyone",
-        "✎ Edit",
+        "✎ Editing",
+        "Done",
         "Publish",
-        "🤔 Pricing",
+        "🤔",
+        "Pricing",
         "Trials run 14 days.",
     ] {
         assert!(live.shows(words), "{words}: {:?}", live.shown());

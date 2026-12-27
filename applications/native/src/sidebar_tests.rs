@@ -394,14 +394,10 @@ fn the_new_conversation_is_current_while_it_is_open() {
 fn while_you_write_the_conversations_hold_still() {
     let mut live = app();
     live.click("spine-knowledge");
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
+    live.write_in("d1");
     // Looking at the editor is not yet writing.
     assert!(!live.rt.state.writing());
-    live.focus("document-edit-body");
+    live.focus("document-text");
     live.rt.paste(" more");
     live.poll();
     assert!(live.rt.state.writing());
@@ -746,12 +742,8 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
 
     // 4. Focus mode and Knowledge draft survive Find, You, and Bell.
     live.click("spine-knowledge");
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
-    live.focus("document-edit-body");
+    live.write_in("d1");
+    live.focus("document-text");
     live.rt.paste(" unsent-doc-text");
     live.poll();
     assert!(live.rt.state.writing());
@@ -821,12 +813,8 @@ fn cmd_k_and_ctrl_k_respect_first_start_and_do_not_edit_text_when_signed_in() {
     // While signed in and typing in a field, keys() captures Cmd+K / Ctrl+K so text is untouched.
     let mut live = app();
     live.click("spine-knowledge");
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
-    live.focus("document-edit-body");
+    live.write_in("d1");
+    live.focus("document-text");
     live.rt.paste("keep-this-line");
     live.rt.frame(1.);
     assert!(live.shown().iter().any(|t| t.contains("keep-this-line")));
@@ -1510,12 +1498,8 @@ fn thousands_of_rows_build_only_those_in_view() {
 fn while_you_write_the_held_rows_are_archived_and_folded() {
     let (mut live, sent) = recorded(&demo_threads(), UNREAD_REPLY);
     live.click("spine-knowledge");
-    live.rt.update(|s, tx| {
-        s.navigation.knowledge.set_test_opened("d1");
-        s.edit_knowledge(tx);
-    });
-    live.poll();
-    live.focus("document-edit-body");
+    live.write_in("d1");
+    live.focus("document-text");
     live.rt.paste(" more");
     live.poll();
     live.click("spine-conversations");
@@ -1533,7 +1517,9 @@ fn while_you_write_the_held_rows_are_archived_and_folded() {
         threads.iter().any(|t| t.id == "th-new" && t.resolved)
     });
     // Sent, but the list you write beside holds still, with its one archived.
-    assert_eq!(writes(&sent).len(), 2);
+    let listed = writes(&sent);
+    let not_the_document = listed.iter().filter(|w| !w.starts_with("edit_document "));
+    assert_eq!(not_the_document.count(), 2);
     assert_eq!(rows(&live), ["row-th-ask", "row-th-new", "row-th-old"]);
     assert_eq!(label(&live, "archived-fold"), "Archived 1");
     live.click("archived-fold");

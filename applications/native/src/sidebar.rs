@@ -759,7 +759,7 @@ impl State {
         }
     }
 
-    fn writing(&self) -> bool {
+    pub(crate) fn writing(&self) -> bool {
         self.navigation.destination == Destination::Knowledge && self.navigation.knowledge.writing()
     }
 

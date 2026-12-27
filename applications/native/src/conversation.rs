@@ -456,12 +456,12 @@ impl State {
             }
             Ok(Output::Created(id)) => {
                 let ask_text = self.conversation.ask_message();
-                self.save_kept();
+                self.keep_place();
                 if self.you.open {
                     self.close_you(tx);
                 }
                 if !self.navigation.is_home() {
-                    self.navigation.reset();
+                    self.leave_screens();
                 }
                 self.conversation = Panel::default();
                 self.find.active = false;
