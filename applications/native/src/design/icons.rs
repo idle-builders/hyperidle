@@ -218,6 +218,17 @@ fn mention() -> El {
         .color(t.ink_2)
 }
 
+// The two strokes of the browser's ✕ in .in-x.
+svg!(
+    REMOVE_TIME,
+    10.0,
+    r#"stroke="currentColor" stroke-width="0.9""#,
+    r#"<path d="M1.1 1.1L8.9 8.9M8.9 1.1L1.1 8.9"/>"#
+);
+pub fn remove_time() -> El {
+    icon(&REMOVE_TIME, 10.).color(theme().ink_3)
+}
+
 /// The arrow of a menu's button, `.team-btn` and `.for-btn`.
 pub fn chevron() -> El {
     icon(&CHEVRON, 12.).color(theme().ink_3) // app.css .team-btn svg

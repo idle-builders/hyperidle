@@ -115,6 +115,99 @@ pub fn quiet(key: impl Into<String>, label: &str) -> El {
     controls::underlined(key, label, theme().diff_out_ink)
 }
 
+/// app.css `.dlg-part`: a second half of a dialog, under a line of its own.
+pub fn dialog_part(title: &str, parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let mut head = t.t_strong;
+    head.weight = 600.; // app.css .dlg-part-h
+    ruled(col(), [t.line_w, 0., 0., 0.])
+        .gap(t.sp_4)
+        .pt(t.sp_4)
+        .child(words(title, head, t.ink))
+        .children(parts)
+}
+
+/// app.css `.reach-row`: one thing connected, a word about it under its name, and at the right
+/// what can be done with it.
+pub fn reach_row(first: bool, name: &str, how: &str, side: El) -> El {
+    let t = theme();
+    let line = if first { 0. } else { t.line_w };
+    // The browser's grid keeps a second line's room free under a name on its own, which lifts it.
+    let lift = if how.is_empty() { t.sp_2 } else { 0. };
+    let how = (!how.is_empty()).then(|| words(how, t.t_meta, t.ink_3));
+    ruled(row(), [line, 0., 0., 0.])
+        .items_center()
+        .min_h(44.) // app.css .reach-row
+        .py(t.sp_1)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .pb(lift)
+                .child(words(name, t.t_strong, t.ink))
+                .children(how),
+        )
+        .child(row().ml(t.sp_3).child(side))
+}
+
+/// The list a field offers while it is typed in: what a browser shows for an input with a
+/// datalist. It fits above or below the field and takes no focus.
+pub fn suggestions(anchor: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let list = col()
+        .key("suggestions")
+        .role("listbox")
+        .label("Suggestions")
+        .anchored_fit(
+            anchor.to_owned(),
+            rune::Side::Bottom,
+            rune::Align::Start,
+            2.,
+        )
+        .anchored_in("dialog")
+        .w_full()
+        .max_h(8. * (t.t_body.line_height + 2. * t.sp_2))
+        .raise()
+        .radius(t.r)
+        .border(t.line_w, t.line)
+        .fill(t.surface);
+    let list = t.sh_3.iter().fold(list, |list, &s| list.box_shadow(s));
+    list.child(clipped(t.r, rows).scroll(ScrollSpec {
+        stick_bottom: false,
+    }))
+}
+
+/// The mark a browser puts at the end of a field with a list, while it is pointed at or typed in.
+pub fn listed(field: El, typing: bool) -> El {
+    let t = theme();
+    let mark = row()
+        .top_frac(0.)
+        .right_frac(0.)
+        .h(34.) // app.css .in
+        .pt(t.sp_1)
+        .pr(t.sp_4)
+        .items_center()
+        .group_opacity(if typing { 1. } else { 0. }, 1.)
+        .child(words("▼", t.t_body, t.ink));
+    col().w_full().hover_group().child(field).child(mark)
+}
+
+/// One of [`suggestions`].
+pub fn suggestion(key: impl Into<String>, said: &str, chosen: bool) -> El {
+    let t = theme();
+    let entry = row()
+        .key(key.into())
+        .role("option")
+        .a11y_selected(chosen)
+        .preserve_focus_on_press(true)
+        .px(t.sp_3)
+        .py(t.sp_2)
+        .hover_fill(t.sunk)
+        .child(words(said, t.t_body, t.ink));
+    if chosen { entry.fill(t.sunk) } else { entry }
+}
+
 /// What a [`dialog`] says and holds.
 pub struct Dialog<'a> {
     pub title: &'a str,
@@ -146,6 +239,7 @@ pub fn dialog<S: 'static>(
     let body = col().gap(t.sp_4).py(t.sp_5).px(t.sp_6).children(d.body);
     let problem = d.problem.map(|problem| {
         col()
+            .key("dialog-problem")
             .pt(t.sp_2)
             .px(t.sp_6)
             .child(words(problem, t.t_meta, t.ink_2))

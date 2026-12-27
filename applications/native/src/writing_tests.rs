@@ -269,7 +269,7 @@ fn every_way_off_the_page_saves_what_was_typed() {
     // A screen without an address.
     let mut live = editing();
     type_in(&mut live, "document-text", "Kept. ");
-    live.rt.update(|s, tx| s.open_follows(tx));
+    live.rt.update(|s, tx| s.open_forms(None, tx));
     assert_eq!(saves(&mut live).len(), 1);
 }
 

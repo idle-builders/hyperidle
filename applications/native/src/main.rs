@@ -13,7 +13,6 @@ mod draft;
 mod failure;
 mod field;
 mod find;
-mod follows;
 #[cfg(target_os = "macos")]
 mod huddle;
 mod inline_page;
@@ -35,12 +34,10 @@ mod review;
 mod route;
 mod routines;
 mod send;
-mod settings;
 mod shown;
 mod sidebar;
 mod sidebar_data;
 mod sidebar_lists;
-mod teams;
 mod timeline;
 mod transport;
 mod window_state;
@@ -280,6 +277,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_delivery(tx);
     changed |= state.poll_start(tx);
     changed |= state.poll_person_writes(tx);
+    changed |= state.poll_dialog_writes(tx);
     changed |= state.poll_speech(tx);
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
@@ -468,6 +466,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         false
     });
+    // A dialog lies over the whole window, and waits under Find.
+    let dialog = (state.signed_in() && !state.find.active)
+        .then(|| people::dialogs::view(state))
+        .flatten();
+    let screen = screen.children(dialog);
     // The old window walks its history on the mouse's side buttons, and on nothing else.
     screen
         .on_window_focus(|s: &mut State, focused, tx| {

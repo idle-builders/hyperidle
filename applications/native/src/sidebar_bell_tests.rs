@@ -193,7 +193,7 @@ fn an_empty_list_says_so_and_the_footer_leads_to_what_you_are_told_about() {
     live.click("notes-settings");
     assert!(!is_open(&live));
     assert_eq!(address(&live), "/people/me?open=start");
-    assert_eq!(live.rt.state.navigation.destination, Destination::Follows);
+    assert_eq!(live.rt.state.navigation.destination, Destination::Person);
 }
 
 #[test]
@@ -756,7 +756,7 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
     assert!(!live.rt.state.find.active);
     assert_eq!(address(&live), "/conversations/th-new");
 
-    // Footer link while Find is open also closes both and opens Follows.
+    // Footer link while Find is open also closes both and opens your page.
     live.click("open-find");
     assert!(live.rt.state.find.active);
     live.click("bell");

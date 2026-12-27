@@ -839,6 +839,18 @@ pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
         )
 }
 
+/// app.css `.doc-link`: a field's way to a document.
+pub fn doc_link(key: impl Into<String>, said: &str) -> El {
+    let t = theme();
+    let (label, words_of_it) = hover_underlined(said, t.t_body, t.ink, t.line_strong, t.ink_3);
+    pressable(key, &label)
+        .self_start()
+        .justify_start()
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .child(words_of_it)
+}
+
 /// app.css `.blk-empty`: the line under a document's text while it is written.
 pub fn append_line() -> El {
     let t = theme();

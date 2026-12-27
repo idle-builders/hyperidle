@@ -5,6 +5,7 @@ use super::words::{self, Doing, Job, Own, Pair, SelfRow};
 use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::{Answer, Call, Load, NO_REASON};
 use crate::route::{Page, Route};
+use crate::routines::words::first_cased;
 use crate::sidebar_lists::Clock;
 use crate::{
     State,
@@ -39,6 +40,8 @@ struct Open {
     tried: bool,
     problem: Option<String>,
     visit: u64,
+    /// The address asks for what you are told about.
+    asked: bool,
 }
 
 /// A successful write still navigates after leaving. Only this visit gets its refusal.
@@ -52,6 +55,8 @@ pub(crate) struct Writing {
 enum Write {
     Talk,
     File,
+    /// Pause, or let it work.
+    Status,
 }
 
 /// What the old page reads besides the user.
@@ -127,6 +132,116 @@ impl Panel {
             load.reload();
         }
     }
+
+    pub(super) fn visit(&self) -> Option<u64> {
+        self.open.as_ref().map(|o| o.visit)
+    }
+
+    pub(super) fn reload_view(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.view.reload();
+        }
+    }
+
+    pub(super) fn reload_workflows(&mut self) {
+        if let Some(reads) = self.open.as_mut().and_then(|o| o.reads.as_mut()) {
+            reads.workflows.reload();
+        }
+    }
+
+    /// What the Edit dialog goes by.
+    pub(super) fn about(&self, you: &str, clock: Clock) -> Option<About> {
+        let open = self.open.as_ref()?;
+        let user = open.user()?;
+        let id = string(user, "id")?;
+        let reads = open.reads.as_ref();
+        let named = rows(reads.map(|r| &r.users));
+        let file = list(open.view.data()?, "documentIds")
+            .iter()
+            .find(|d| string(d, "slot") == Some("agent_file"))
+            .and_then(|d| string(d, "id"));
+        let file = file.and_then(|file| {
+            rows(reads.map(|r| &r.files))
+                .iter()
+                .find(|d| string(d, "id") == Some(file))
+        });
+        let said = |field| string(user, field).unwrap_or_default().to_owned();
+        Some(About {
+            id: id.to_owned(),
+            name: said("name"),
+            agent: string(user, "kind") == Some("ai"),
+            me: id == you,
+            what: said("what"),
+            discipline: said("discipline"),
+            edited: file.map(|doc| {
+                let words = words::edited_words(Some(doc), named, you, clock);
+                format!("{}.", first_cased(&words, true))
+            }),
+        })
+    }
+
+    /// Everyone listed, for the disciplines in use.
+    pub(super) fn listed(&self) -> impl Iterator<Item = &Value> {
+        let reads = self.open.as_ref().and_then(|o| o.reads.as_ref());
+        let named = rows(reads.map(|r| &r.users));
+        named.iter().filter(|u| !flag(u, "run"))
+    }
+
+    /// What the start dialog goes by.
+    pub(super) fn reasons(&self) -> Option<Reasons> {
+        let open = self.open.as_ref()?;
+        let user = open.user()?;
+        let id = string(user, "id")?;
+        let name = string(user, "name").unwrap_or_default();
+        let agent = string(user, "kind") == Some("ai");
+        let workflows = rows(open.reads.as_ref().map(|r| &r.workflows));
+        let listed = if agent {
+            words::start_rows_for_agent(name, id, workflows)
+        } else {
+            words::told_rows(list(open.view.data()?, "follows"))
+                .into_iter()
+                .map(|follow| Pair {
+                    id: string(follow, "id").map(str::to_owned),
+                    paused: flag(follow, "paused"),
+                    ..Pair::new(words::reason_words(follow), "")
+                })
+                .collect()
+        };
+        let team = list(user, "teams").first().and_then(|t| string(t, "id"));
+        let ids = workflows.iter().filter_map(|w| string(w, "id"));
+        Some(Reasons {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            agent,
+            team: team.unwrap_or_default().to_owned(),
+            rows: listed,
+            workflows: ids.map(str::to_owned).collect(),
+        })
+    }
+}
+
+/// The user the Edit dialog is about.
+pub(super) struct About {
+    pub id: String,
+    pub name: String,
+    pub agent: bool,
+    pub me: bool,
+    pub what: String,
+    pub discipline: String,
+    /// When their instructions or About were last edited.
+    pub edited: Option<String>,
+}
+
+/// Who the start dialog is about, and the reasons already there.
+pub(super) struct Reasons {
+    pub id: String,
+    pub name: String,
+    pub agent: bool,
+    /// The id of the team a new reason belongs to; empty in none.
+    pub team: String,
+    pub rows: Vec<Pair>,
+    /// The ids of the workflows there are.
+    pub workflows: Vec<String>,
 }
 
 pub(super) fn rows(load: Option<&Load>) -> &[Value] {
@@ -152,6 +267,7 @@ struct Model {
     name: String,
     agent: bool,
     run: bool,
+    paused: bool,
     me: bool,
     mine: bool,
     what: String,
@@ -262,6 +378,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         name: name.into(),
         agent,
         run: flag(user, "run"),
+        paused: string(user, "status") == Some("inactive"),
         me,
         mine: words::may_edit(user, you),
         what: string(user, "what").unwrap_or_default().into(),
@@ -343,6 +460,7 @@ impl State {
             tried: false,
             problem: None,
             visit: crate::work::next_rev(),
+            asked: false,
         });
     }
 
@@ -419,6 +537,10 @@ impl State {
             return false;
         };
         let clock = self.clock();
+        let start = matches!(
+            &self.navigation.places.history.current().page,
+            Page::Person { open: Some(open), .. } if open == "start"
+        );
         let Some(open) = &mut self.navigation.person.open else {
             return false;
         };
@@ -433,16 +555,29 @@ impl State {
         }
         let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
         let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);
-        if stale
-            && let Some(view) = open.view.data()
-            && let Some(model) = model(view, open.reads.as_ref(), &session.user, clock)
-        {
-            open.model = Some((stamp, Rc::new(model)));
+        if stale && let Some(view) = open.view.data() {
+            open.model = model(view, open.reads.as_ref(), &session.user, clock)
+                .map(|model| (stamp, Rc::new(model)));
+            if open.model.is_none() {
+                open.reads = None;
+                open.asked = false;
+                self.navigation.dialog = None;
+            }
         }
         if open.model.is_some() {
             tx.wake_after(Duration::from_millis(TICK as u64));
         }
-        changed || (stale && open.model.is_some())
+        let changed = changed || (stale && open.model.is_some());
+        // The bell's link: the dialog opens once, when your page is first there to ask.
+        let asked = start && open.id == session.user;
+        if open.model.is_some() && asked != open.asked {
+            open.asked = asked;
+            if asked {
+                self.open_start();
+                return true;
+            }
+        }
+        changed
     }
 
     pub(crate) fn poll_person_writes(&mut self, tx: &mut Tx) -> bool {
@@ -463,11 +598,21 @@ impl State {
                 // The server did not answer: the old page stays as it is.
                 Ok(None) => continue,
                 Ok(Some(Err(why))) => why.unwrap_or_else(|| match write {
-                    Write::Talk => FAILED.into(),
+                    Write::Talk | Write::Status => FAILED.into(),
                     Write::File => NOT_MADE.into(),
                 }),
+                Ok(Some(Ok(_))) if matches!(write, Write::Status) => {
+                    if let Some(open) = &mut self.navigation.person.open
+                        && open.visit == visit
+                    {
+                        open.problem = None;
+                        open.view.reload();
+                    }
+                    continue;
+                }
                 Ok(Some(Ok(data))) => {
                     let made = match write {
+                        Write::Status => None,
                         Write::Talk => data
                             .get("thread")
                             .and_then(|t| string(t, "id"))
@@ -490,7 +635,7 @@ impl State {
                             continue;
                         }
                         None => match write {
-                            Write::Talk => FAILED.into(),
+                            Write::Talk | Write::Status => FAILED.into(),
                             Write::File => NOT_MADE.into(),
                         },
                     }
@@ -500,6 +645,10 @@ impl State {
                 && open.visit == visit
             {
                 open.problem = Some(problem);
+                // The old page reads again after a refused pause.
+                if matches!(write, Write::Status) {
+                    open.view.reload();
+                }
             }
         }
         true
@@ -563,12 +712,13 @@ impl State {
         }
     }
 
-    // What later packages replace: the interim forms a button of the page leads to.
-
-    /// 10.4 replaces this with the edit dialog.
-    fn edit_person(&mut self, id: String, agent: bool, tx: &mut Tx) {
-        self.open_forms(Some((id.clone(), agent)), tx);
-        self.edit_profile(Some(id), agent);
+    /// The Edit dialog's way to their instructions or About.
+    pub(super) fn open_own_file(&mut self, tx: &mut Tx) {
+        let open = self.navigation.person.open.as_ref();
+        if let Some((_, model)) = open.and_then(|o| o.model.as_ref()) {
+            let model = model.clone();
+            self.open_person_file(&model.id, model.file.as_ref(), tx);
+        }
     }
 }
 
@@ -720,10 +870,22 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
         );
     }
     if m.mine {
-        let (id, agent) = (m.id.clone(), m.agent);
         acts.push(
             controls::btn(Kind::Plain, Size::Small, "person-edit", "Edit")
-                .on_press(move |s: &mut State, tx: &mut Tx| s.edit_person(id.clone(), agent, tx)),
+                .on_press(State::edit_person),
+        );
+    }
+    if m.mine && m.agent {
+        let said = if m.paused { "Let it work" } else { "Pause" };
+        let (id, paused) = (m.id.clone(), m.paused);
+        acts.push(
+            controls::btn(Kind::Plain, Size::Small, "person-pause", said).on_press(
+                move |s: &mut State| {
+                    let status = if paused { "active" } else { "inactive" };
+                    let input = object([("id", id.as_str().into()), ("status", status.into())]);
+                    s.write_person(Write::Status, "edit_user", input);
+                },
+            ),
         );
     }
     if !acts.is_empty() {
@@ -749,14 +911,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
             .iter()
             .map(|r| page::pair(&r.what, Some(&r.why), true));
         let add = m.mine.then(|| {
-            let id = m.id.clone();
-            controls::link("person-add-start", "Add a time or an event").on_press(
-                move |s: &mut State, tx: &mut Tx| {
-                    // 10.4 replaces the routine editor with the start dialog.
-                    let teams = s.person_teams();
-                    s.new_agent_routine(id.clone(), teams, tx);
-                },
-            )
+            controls::link("person-add-start", "Add a time or an event").on_press(State::open_start)
         });
         parts.push(box_section(
             "Starts working when",
@@ -789,24 +944,22 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
         )
     });
     parts.push(box_section(title, "", about.collect(), none, add));
-    parts.push(bridges(m));
+    parts.extend(bridges(m));
     page::tbox(&format!("How {} is set up", m.name), parts)
 }
 
 /// Buttons the old page does not have, to screens whose package is still to come.
-fn bridges(m: &Model) -> El {
+fn bridges(m: &Model) -> Option<El> {
     let t = theme();
     let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    let forms = |key: &str, label: &str| {
-        let (id, agent) = (m.id.clone(), m.agent);
-        button(key, label).on_press(move |s: &mut State, tx: &mut Tx| {
-            s.open_forms(Some((id.clone(), agent)), tx);
-        })
-    };
     let mut buttons = Vec::new();
     if m.agent {
         // 10.5
-        buttons.push(forms("person-folders", "Runner and folders"));
+        let id = m.id.clone();
+        buttons.push(
+            button("person-folders", "Runner and folders")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_forms(Some(id.clone()), tx)),
+        );
     } else if m.me {
         // 10.6 takes the requests, 10.7 Plugins, 10.8 Workflows.
         buttons.extend([
@@ -817,9 +970,8 @@ fn bridges(m: &Model) -> El {
             button("you-workflows", "Workflows").on_press(State::open_routines),
         ]);
     }
-    // 10.4
-    buttons.push(forms("person-teams", &format!("Teams of {}", m.name)));
-    page::tbox_sec([row().flex_wrap().gap(t.sp_2).children(buttons)])
+    let shown = !buttons.is_empty();
+    shown.then(|| page::tbox_sec([row().flex_wrap().gap(t.sp_2).children(buttons)]))
 }
 
 impl State {
@@ -827,14 +979,6 @@ impl State {
         let open = self.navigation.person.open.as_ref();
         self.navigation.destination == Destination::Person
             && open.is_some_and(|o| self.status.as_ref().is_ok_and(|s| s.user == o.id))
-    }
-
-    /// The ids of the teams of the user on the page.
-    fn person_teams(&self) -> Vec<String> {
-        let user = self.navigation.person.open.as_ref().and_then(Open::user);
-        let teams = user.map_or(&[][..], |u| list(u, "teams"));
-        let ids = teams.iter().filter_map(|t| string(t, "id"));
-        ids.map(str::to_owned).collect()
     }
 }
 

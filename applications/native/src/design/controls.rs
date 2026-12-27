@@ -381,9 +381,21 @@ pub fn input(edit: &TextEdit, key: &str, label: &str) -> El {
         .fill(fill)
 }
 
+/// The colour of a hint in an empty field.
+pub fn hint_ink() -> rune::Color {
+    super::tokens::placeholder()
+}
+
+/// A field with nothing written in it while it is empty.
+pub fn unhinted(field: El) -> El {
+    field.placeholder("", super::tokens::placeholder())
+}
+
 /// app.css `.in--time`.
 pub fn time(edit: &TextEdit, key: &str, label: &str) -> El {
-    input(edit, key, label).w(theme().t_body.size * 4.75) // app.css .in--time
+    let width = theme().t_body.size * 4.75; // app.css .in--time
+    // It keeps its width: a full row runs over, as the browser's does.
+    input(edit, key, label).w(width).min_w(width)
 }
 
 /// app.css `.fld-in`: grows with its text up to 220 pt, then scrolls. `one` starts one line tall.
@@ -422,7 +434,7 @@ pub fn growing(
 
 /// A controlled select. React shows the first option if the saved id isn't listed.
 pub fn select<S: 'static>(
-    key: &'static str,
+    key: impl Into<std::rc::Rc<str>>,
     label: &str,
     current: &str,
     options: &[(&str, &str)],
@@ -430,13 +442,14 @@ pub fn select<S: 'static>(
 ) -> El {
     use rune::{Key, PopupMenu, Tx};
     use std::rc::Rc;
+    let key: Rc<str> = key.into();
     let selected = options
         .iter()
         .position(|(id, _)| *id == current)
         .unwrap_or(0);
     let value = options.get(selected).map_or("", |(_, name)| *name);
     let button =
-        select_box(key, label, value, options.iter().map(|(_, name)| *name)).expanded(false);
+        select_box(&key, label, value, options.iter().map(|(_, name)| *name)).expanded(false);
     if options.is_empty() {
         return button;
     }
@@ -453,8 +466,8 @@ pub fn select<S: 'static>(
             let menu = PopupMenu::picker(items.iter().cloned(), &current);
             let change = change.clone();
             // .in:focus also paints the darker edge after a pointer press.
-            tx.focus(key, true);
-            tx.popup_menu(menu, key, move |s: &mut S, picked, tx| {
+            tx.focus(&*key, true);
+            tx.popup_menu(menu, &*key, move |s: &mut S, picked, tx| {
                 if let Some(id) = picked
                     && id != current
                 {
@@ -548,6 +561,57 @@ pub fn field(label: &str, parts: impl IntoIterator<Item = El>) -> El {
                 .items_start()
                 .gap(t.sp_2)
                 .children(parts),
+        )
+}
+
+/// app.css `.field-h`: a word of help under a control.
+pub fn field_hint(said: &str) -> El {
+    let t = theme();
+    text(said.to_owned()).font(t.t_meta).color(t.ink_3).wrap()
+}
+
+/// app.css `.field-fixed`: what a field says that cannot be changed.
+pub fn field_fixed(said: &str) -> El {
+    let t = theme();
+    text(said.to_owned()).font(t.t_body).color(t.ink_2).wrap()
+}
+
+/// app.css `.field-sub`: the name of a part of a field; `first` when nothing stands above it.
+pub fn field_sub(said: &str, first: bool) -> El {
+    let t = theme();
+    let sub = text(said.to_owned()).font(t.t_label).color(t.ink_3);
+    if first { sub } else { sub.mt(t.sp_2) }
+}
+
+/// app.css `.events-row`: what something happens to, and the chips of how.
+pub fn events_row(about: &str, how: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .child(
+            text(about.to_owned())
+                .font(t.t_body)
+                .color(t.ink_2)
+                .w(t.t_body.size * 7.5) // app.css .events-row
+                .wrap(),
+        )
+        .child(chips().shrink().children(how))
+}
+
+/// app.css `.in-x`: takes a row of a dialog away.
+pub fn in_x(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    pressable(key, label)
+        .size(24., 24.) // app.css .in-x
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .hover_fill(t.sunk)
+        .items_center()
+        .justify_center()
+        .child(
+            super::icons::remove_time()
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
         )
 }
 

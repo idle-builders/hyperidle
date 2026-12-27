@@ -265,8 +265,6 @@ fn your_own_page_speaks_to_you_and_keeps_what_you_could_do() {
     for (key, destination) in [
         ("you-plugins", Destination::Plugins),
         ("you-workflows", Destination::Workflows),
-        ("person-edit", Destination::Forms),
-        ("person-teams", Destination::Forms),
     ] {
         press(&mut live, key);
         assert_eq!(live.rt.state.navigation.destination, destination);
@@ -336,20 +334,12 @@ fn the_buttons_of_later_packages_reach_todays_screens() {
     let mut live = app(AGENT);
     go(&mut live, "/people/bot");
     says(&mut live, &["On now"]);
-    press(&mut live, "person-add-start");
-    says(&mut live, &["Save workflow"]);
-    assert!(has(&live, "workflow-save"));
-
+    press(&mut live, "person-folders");
+    until(&mut live, |live| {
+        live.rt.state.navigation.destination == Destination::Forms
+    });
     back(&mut live);
-    for key in ["person-edit", "person-folders", "person-teams"] {
-        says(&mut live, &["On now"]);
-        press(&mut live, key);
-        until(&mut live, |live| {
-            live.rt.state.navigation.destination == Destination::Forms
-        });
-        back(&mut live);
-        says(&mut live, &["On now"]);
-    }
+    says(&mut live, &["On now"]);
 }
 
 fn settled(live: &mut Live) {

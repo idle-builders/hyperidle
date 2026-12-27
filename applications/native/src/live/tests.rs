@@ -516,10 +516,6 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["task:part-2", "task:root-1", "users", "sessions:running"])
     );
 
-    // 7. Follows
-    state.navigation.destination = Destination::Follows;
-    assert_eq!(state.topics(), topics(&["user:ada"]));
-
     // 8. A team's page
     state.navigation.destination = Destination::Team;
     assert_eq!(

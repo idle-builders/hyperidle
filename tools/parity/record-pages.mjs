@@ -76,9 +76,13 @@ const SCHEDULES = [
 ];
 for (const schedule of SCHEDULES)
 	add("cronWords", { schedule }, (i) => people.cronWords(i.schedule));
+const ODD_TIMES = [
+	"8", "8:5", "25:99", "007:09", ":30", "8:", ":", "abc", "8:xx", " 9 : 5 ", "1.5:2", "-1:0",
+	"+5:6", "1e1:2", "0x10:0", "Infinity:1", ".5:5.", "08h00", "8.30",
+];
 for (const often of ["day", "week", "month"])
 	for (const day of ["Monday", "Sunday", "Saturday", "Thursday", "Someday"])
-		for (const time of ["08:00", "07:05", "23:59", "00:00", "9", "", "10:30:45"])
+		for (const time of ["08:00", "07:05", "23:59", "00:00", "9", "", "10:30:45", ...ODD_TIMES])
 			add("cronOf", { often, day, time }, (i) => people.cronOf(i.often, i.day, i.time));
 
 const EVENTS = Object.keys(people.EVENT_WORDS);

@@ -40,11 +40,16 @@ struct Open {
     /// New whenever something shown changed.
     rev: u64,
     tried: bool,
+    reopen_add: bool,
     problem: Option<String>,
     saves: Vec<Pending<Answer>>,
 }
 
 impl Open {
+    fn unavailable(&self, model: &Model) -> bool {
+        self.users.problem().is_some() || (self.users.data().is_some() && model.team.is_none())
+    }
+
     fn other_loads(&mut self) -> impl Iterator<Item = &mut Load> {
         [
             &mut self.me,
@@ -63,6 +68,14 @@ impl Panel {
         ["users", "tasks", "sessions:running", "conversations"]
             .map(str::to_owned)
             .to_vec()
+    }
+
+    /// What the Add someone dialog goes by: the team's name, whether you are in it, and
+    /// everyone listed.
+    pub(super) fn adding(&self) -> Option<(&str, bool, &[Value])> {
+        let open = self.open.as_ref()?;
+        let (_, model) = open.model.as_ref()?;
+        Some((&model.name, model.yours, rows(Some(&open.users))))
     }
 
     pub(crate) fn changed(&mut self, topic: &str) {
@@ -244,6 +257,7 @@ impl State {
             model: None,
             rev: crate::work::next_rev(),
             tried: false,
+            reopen_add: false,
             problem: None,
             saves: Vec::new(),
         });
@@ -307,9 +321,17 @@ impl State {
         let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
         let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);
         if stale {
-            open.model = Some((stamp, Rc::new(model(open, clock))));
+            let model = Rc::new(model(open, clock));
+            let unavailable = open.unavailable(&model);
+            open.model = Some((stamp, model));
             if users_changed {
                 Self::read_threads(open, session, &self.wake);
+                // TeamScreen keeps the request to add someone, but unmounts the form on failure.
+                if unavailable {
+                    open.reopen_add |= self.navigation.dialog.take().is_some();
+                } else if std::mem::take(&mut open.reopen_add) {
+                    self.add_someone();
+                }
             }
         }
         tx.wake_after(Duration::from_millis(TICK as u64));
@@ -345,15 +367,6 @@ impl State {
         match sent {
             Some(pending) => open.saves.push(pending),
             None => open.problem = Some(navigation::UNSENT.into()),
-        }
-    }
-
-    /// 10.4 replaces this with the Add someone dialog.
-    fn add_someone(&mut self, team: Option<(String, String)>, yours: bool, tx: &mut Tx) {
-        self.open_forms(None, tx);
-        self.edit_profile(None, true);
-        if let Some((id, name)) = team {
-            self.navigation.people.settings.join(id, name, yours);
         }
     }
 
@@ -439,13 +452,8 @@ fn main_column(m: &Rc<Model>) -> El {
         main.push(controls::link("team-workflows", "Workflows").on_press(State::open_routines));
     }
     let button = |key: &str, label: String| controls::btn(Kind::Plain, Size::Normal, key, &label);
-    let model = m.clone();
-    let add = button("team-add-someone", format!("Add someone to {}", m.name)).on_press(
-        move |s: &mut State, tx: &mut Tx| {
-            let team = model.team.clone().map(|id| (id, model.name.clone()));
-            s.add_someone(team, model.yours, tx);
-        },
-    );
+    let add = button("team-add-someone", format!("Add someone to {}", m.name))
+        .on_press(State::add_someone);
     let talk = m.team.clone().map(|team| {
         let to = Page::NewConversation { team: Some(team) };
         button(
@@ -530,8 +538,7 @@ pub fn view(state: &State, base: El) -> El {
     let Some((stamp, model)) = &open.model else {
         return base.child(page::detail(None, []));
     };
-    let unknown = open.users.data().is_some() && model.team.is_none();
-    if open.users.problem().is_some() || unknown {
+    if open.unavailable(model) {
         let why = match open.users.problem() {
             Some("") => NO_REASON.to_owned(),
             Some(why) => why.to_owned(),

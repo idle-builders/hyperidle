@@ -470,17 +470,6 @@ impl State {
         &mut self.navigation.routines.editor
     }
 
-    pub(crate) fn new_agent_routine(&mut self, id: String, teams: Vec<String>, tx: &mut Tx) {
-        if self.open_destination(Destination::Workflows, "workflow-name", tx) {
-            self.open_author(None, tx);
-            self.navigation.routines.notice = Some(NOT_LOADED);
-            let editor = self.ed();
-            editor.agent_teams = teams;
-            editor.who = Some(Actor::Member(true, id));
-            editor.trigger = 3;
-        }
-    }
-
     pub(super) fn open_author(&mut self, row: Option<Value>, tx: &mut Tx) {
         if self.navigation.destination != Destination::Workflows {
             return;

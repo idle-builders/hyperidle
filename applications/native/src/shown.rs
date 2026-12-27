@@ -10,7 +10,6 @@ enum Part {
     Reader,
     You,
     Work,
-    Follows,
     Team,
     Person,
     Plugins,
@@ -53,7 +52,6 @@ impl State {
                 vec![(Part::Reader, topics)]
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
-            Destination::Follows => vec![(Part::Follows, vec![me])],
             Destination::Team => vec![(Part::Team, self.navigation.team.topics())],
             Destination::Forms => Vec::new(),
             Destination::Person => {
@@ -84,7 +82,6 @@ impl State {
             Part::Reader => self.reader.reread(),
             Part::You => self.you.refresh_now(),
             Part::Work => self.navigation.work.reread(),
-            Part::Follows => self.navigation.follows.reread(),
             Part::Team => self.navigation.team.reread(),
             Part::Person => self.navigation.person.reread(),
             Part::Plugins => self.navigation.plugins.reread(),

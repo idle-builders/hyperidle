@@ -77,6 +77,23 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     string(value, field).unwrap_or("")
 }
 
+/// doc-page.ts `disciplinesOf`: every discipline someone has or a document is marked for, once
+/// each, ignoring case.
+pub fn disciplines_of<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+    let mut by_key: Vec<(String, &str)> = Vec::new();
+    for said in rows.into_iter().filter_map(|row| string(row, "discipline")) {
+        let key = said.to_lowercase();
+        if !said.is_empty() && !by_key.iter().any(|(had, _)| *had == key) {
+            by_key.push((key, said));
+        }
+    }
+    by_key.sort_by(|a, b| compare_words(&a.0, &b.0));
+    by_key
+        .into_iter()
+        .map(|(_, said)| said.to_owned())
+        .collect()
+}
+
 /// "A", "A and B", "A, B and C".
 pub fn join_words(words: &[impl AsRef<str>]) -> String {
     let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
@@ -201,7 +218,6 @@ fn always(name: &str) -> [Pair; 2] {
 }
 
 /// What a follow is about, in words.
-#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn reason_words(follow: &Value) -> &'static str {
     filled(follow, "event").map_or("", event_words)
 }
@@ -802,7 +818,6 @@ pub fn started_by<'a>(threads: &'a [Value], person: &str) -> HashSet<&'a str> {
 
 /// What you are told about: the follows with no object, the four every person has first, each
 /// group by its words.
-#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn told_rows(follows: &[Value]) -> Vec<&Value> {
     let mut told: Vec<&Value> = follows
         .iter()

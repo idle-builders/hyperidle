@@ -206,10 +206,7 @@ fn live_changes_say_what_an_agent_does_now_and_what_waits() {
 #[test]
 fn the_page_is_drawn_while_the_users_are_still_being_read() {
     let mut live = app();
-    live.rt.update(|s, tx| {
-        s.go(Route::parse("/teams/Product"), tx);
-    });
-    live.poll();
+    live.before_answers(|live| go(live, "/teams/Product"));
     for said in [
         "Its people and agents",
         "0 people and 0 agents.",
@@ -370,38 +367,6 @@ fn the_buttons_of_later_packages_reach_todays_screens() {
 }
 
 #[test]
-fn adding_someone_joins_this_team_and_opens_their_page() {
-    let mut live = app();
-    go(&mut live, "/teams/Product");
-    says(&mut live, &["2 people and 3 agents."]);
-    press(&mut live, "team-add-someone");
-    says(&mut live, &["Team: Product", "Works for you"]);
-    live.rt
-        .update(|s, _| s.navigation.people.settings.name.text = "Researcher".into());
-    live.answer(
-        "edit_user",
-        r#"{"user":{"id":"new","kind":"ai","status":"active"}}"#,
-    );
-    press(&mut live, "settings-save");
-    there(&mut live, "/people/new");
-    let made = live
-        .sent()
-        .into_iter()
-        .find(|r| r.starts_with("edit_user "))
-        .unwrap();
-    for part in [
-        r#""kind":"ai""#,
-        r#""teams":["Product"]"#,
-        r#""ownerUserId":"u""#,
-        r#""identity":"""#,
-    ] {
-        assert!(made.contains(part), "{part}: {made}");
-    }
-    back(&mut live);
-    says(&mut live, &["2 people and 3 agents."]);
-}
-
-#[test]
 fn works_header_leads_to_the_team_and_back_returns() {
     let mut live = app();
     live.answer("search_threads", "[]");
@@ -481,6 +446,14 @@ fn a_large_team_is_worked_out_only_when_something_changes() {
         let open = live.rt.state.navigation.team.open.as_ref().unwrap();
         open.model.as_ref().unwrap().1.clone()
     };
+    live.rt.update(|s, _| s.add_someone());
+    says(&mut live, &["Add someone"]);
+    live.focus("dlg-name");
+    assert_eq!(live.focused().as_deref(), Some("dlg-name"));
+    let typing = Instant::now();
+    live.write("x");
+    live.rt.frame(1.);
+    println!("typing {:?}", typing.elapsed());
     let before = model(&live);
     let start = Instant::now();
     for _ in 0..100 {
@@ -660,27 +633,6 @@ fn a_failed_reread_unmounts_the_people_until_retry() {
     live.answer("search_users", USERS);
     live.rt.update(|s, _| s.changed("users"));
     says(&mut live, &["There is no team called É / %."]);
-}
-
-#[test]
-fn leaving_an_unsaved_add_form_returns_to_the_team() {
-    let mut live = app();
-    go(&mut live, "/teams/Product");
-    for escape in [true, false] {
-        says(&mut live, &["2 people and 3 agents."]);
-        press(&mut live, "team-add-someone");
-        says(&mut live, &["Team: Product"]);
-        live.rt
-            .update(|s, _| s.navigation.people.settings.name.text = "Draft".into());
-        if escape {
-            hit(&mut live, rune::Key::Escape);
-        } else {
-            press(&mut live, "people-back");
-        }
-        says(&mut live, &["2 people and 3 agents."]);
-        assert_eq!(address(&live), "/teams/Product");
-    }
-    assert!(!live.sent().iter().any(|r| r.starts_with("edit_user ")));
 }
 
 #[test]

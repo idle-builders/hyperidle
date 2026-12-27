@@ -131,7 +131,6 @@ pub enum Destination {
     Plugins,
     Work,
     Workflows,
-    Follows,
     Knowledge,
 }
 
@@ -143,6 +142,7 @@ pub(crate) struct Places {
     pub(crate) starting: Option<Pending<crate::conversation::new::Started>>,
     pub(crate) start_visit: u64,
     pub(crate) person_writes: Vec<crate::people::page::Writing>,
+    pub(crate) dialog_writes: Vec<crate::people::dialogs::Writing>,
     new_visits: u64,
 }
 
@@ -159,7 +159,6 @@ fn screen_of(page: &Page, me: &str) -> Destination {
         Page::Task { .. } => Destination::Work,
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
         Page::Person { id, open } if id == "me" || id == me => match open.as_deref() {
-            Some("start") => Destination::Follows,
             Some("requests") => Destination::Home,
             _ => Destination::Person,
         },
@@ -183,7 +182,8 @@ pub struct Navigation {
     owner: Option<(String, String)>,
     pub(crate) places: Places,
     pub(crate) routines: crate::routines::Panel,
-    pub(crate) follows: crate::follows::Panel,
+    /// The dialog over the page; leaving the page drops it.
+    pub(crate) dialog: Option<Box<crate::people::dialogs::Open>>,
     pub(crate) person: crate::people::page::Panel,
     pub(crate) team: crate::people::team::Panel,
     pub(crate) people: crate::people::Panel,
@@ -569,8 +569,7 @@ impl State {
                 self.show_review(id, review, tx);
             }
             Page::Person { id, .. } if screen == Destination::Person => self.open_person(id, tx),
-            Page::Person { .. } if screen == Destination::Home => self.show_you(tx),
-            Page::Person { .. } => self.open_follows(tx),
+            Page::Person { .. } => self.show_you(tx),
             Page::Team { name } => self.open_team(name, tx),
             Page::Task { id, part } => {
                 if left != Destination::Work && !self.open_destination(Destination::Work, None, tx)
@@ -616,12 +615,6 @@ impl State {
         }
     }
 
-    pub fn open_follows(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Follows, "follows-back", tx) {
-            self.refresh_follows();
-        }
-    }
-
     pub fn suspend_screens(&mut self) {
         self.navigation.reset();
     }
@@ -635,17 +628,18 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        match self.navigation.destination {
-            Destination::Home => false,
-            Destination::Person => self.poll_person(tx),
-            Destination::Team => self.poll_team(tx),
-            Destination::Forms => self.poll_forms(tx),
-            Destination::Plugins => self.poll_plugins(),
-            Destination::Work => self.poll_work(tx),
-            Destination::Workflows => self.poll_routines(tx),
-            Destination::Follows => self.poll_follows(tx) | self.reread_follows(),
-            Destination::Knowledge => self.poll_knowledge(tx),
-        }
+        let dialog = self.poll_dialog();
+        dialog
+            | match self.navigation.destination {
+                Destination::Home => false,
+                Destination::Person => self.poll_person(tx),
+                Destination::Team => self.poll_team(tx),
+                Destination::Forms => self.poll_forms(),
+                Destination::Plugins => self.poll_plugins(),
+                Destination::Work => self.poll_work(tx),
+                Destination::Workflows => self.poll_routines(tx),
+                Destination::Knowledge => self.poll_knowledge(tx),
+            }
     }
 }
 
@@ -668,7 +662,6 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
-        Destination::Follows => crate::follows::view(state, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
     }
 }
@@ -816,6 +809,12 @@ pub(crate) mod refresh_tests {
         /// The server says no, in these words.
         pub(crate) fn refuse(&self, action: &str, words: &str) {
             self.answer(action, &format!("!{words}"));
+        }
+        /// Draw the loading state before the server can return even its fastest answer.
+        pub(crate) fn before_answers(&mut self, draw: impl FnOnce(&mut Self)) {
+            let answers = self.answers.clone();
+            let _hold = answers.lock().unwrap();
+            draw(self);
         }
         pub(crate) fn fail(&self, action: &str) {
             self.answers.lock().unwrap().remove(action);
@@ -1080,7 +1079,7 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Follows, Home, Knowledge, Person, Plugins, Team, Work, Workflows};
+        use Destination::{Home, Knowledge, Person, Plugins, Team, Work, Workflows};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
@@ -1089,7 +1088,7 @@ mod walk_tests {
             ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", Team),
             ("/workflows/w1", "/workflows/w1", Workflows),
             ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
-            ("/people/me?open=start", "/people/me?open=start", Follows),
+            ("/people/me?open=start", "/people/me?open=start", Person),
             (
                 "/conversations/th?app=task%3At1",
                 "/conversations/th?app=task%3At1",
@@ -1116,7 +1115,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_follows(tx);
+            s.open_forms(None, tx);
             assert!(s.back(tx));
         });
         assert_eq!(

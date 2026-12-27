@@ -1,6 +1,13 @@
-use super::{Client, Pending, Request, Session, State, Value, navigation, object, string};
 use crate::design::controls::{Css, button};
+use crate::{
+    State,
+    app::Session,
+    navigation::{self, Destination, Pending, Request},
+    reader::{object, string},
+};
 use rune::{Color, El, FileDialogOptions, Tx, col, text};
+use rune_http::Client;
+use rune_json::Value;
 use std::{
     collections::HashSet,
     io::{Read, Write},
@@ -229,14 +236,14 @@ impl Panel {
 }
 
 fn active_agent(s: &mut State) -> Option<String> {
-    if !s.forms_ready() {
+    if s.navigation.destination != Destination::Forms {
         return None;
     }
-    let p = &s.navigation.people;
-    if p.saving_team.is_some() {
+    if !s.navigation.same_session(&s.status) {
+        s.suspend_screens();
         return None;
     }
-    p.selected_agent().map(str::to_owned)
+    s.navigation.people.selected.clone()
 }
 
 fn request(s: &mut State, action: Action) {

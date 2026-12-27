@@ -493,6 +493,10 @@ fn a_team_lists_each_person_with_their_agents_you_last_and_no_runs() {
 
 #[test]
 fn a_reason_at_a_time_reads_in_words() {
+    assert_eq!(
+        cron_of(Often::Month, "Thursday", "1e-8:1e21"),
+        "1e+21 1e-8 1 * *"
+    );
     for (cron, words) in [
         ("0 7 * * 1", "Every Monday at 07:00"),
         ("30 16 * * 5", "Every Friday at 16:30"),
