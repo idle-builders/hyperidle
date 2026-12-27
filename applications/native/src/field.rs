@@ -1,0 +1,1112 @@
+//! The text of a document while it is written, in place, as the old editor writes it (TipTap in
+//! DocEditor.tsx): the model is `hyperidle_editor`, the drawing is `design::doc`, and the caret,
+//! keys, pointer and input methods are here. A page owns a [`Field`] and shows it with [`view`].
+
+use crate::State;
+use crate::design::{doc, page, theme};
+use hyperidle_editor::{Editor, Format, Kind, Pos};
+use rune::a11y::Action;
+use rune::{
+    A11yTextAction, Align, Color, Cursor, Drag, El, HighlightLayoutBatch, Ime, Key, KeyEvent, Mods,
+    Phase, Side, TextEdit, Tx, col, el, text_input,
+};
+use std::ops::Range;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+/// The key of the field's element, the one that takes focus.
+pub(crate) const KEY: &str = "document-text";
+/// Its texts are keyed `{PREFIX}t{block}`.
+const PREFIX: &str = "document-text-";
+/// The blink of the caret, as Chrome's on the Mac.
+const BLINK: Duration = Duration::from_millis(500);
+const ROWS: &str = "document-body-written";
+/// How often and how far a drag held past the page scrolls it.
+const DRAG_TICK: Duration = Duration::from_millis(16);
+const DRAG_STEP: f32 = 15.;
+/// How far from the edge the caret is kept when typing scrolls (ProseMirror `scrollMargin`).
+const MARGIN: f32 = 5.;
+
+/// Seconds since the app first asked.
+fn now() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// The text of a document being written.
+pub(crate) struct Field {
+    editor: Editor,
+    /// What an input method is composing, shown at the caret but not yet in the text.
+    preedit: String,
+    /// Where the input method's own cursor is in `preedit`.
+    preedit_at: usize,
+    /// Where the caret was last drawn, in the window: the candidate window goes there.
+    caret: [f32; 4],
+    /// The horizontal place a run of Up and Down keeps.
+    goal: Option<f32>,
+    /// Where the pointer of a held drag is.
+    drag: Option<[f32; 2]>,
+    /// What the press that began a drag took: a place, a word or a paragraph.
+    from: (Pos, Pos),
+    /// The last press: when, where, and how many in a row.
+    pressed: (f64, [f32; 2], u32),
+    focused: bool,
+    /// A screen reader is at work.
+    assisted: bool,
+    /// When the caret last began to show.
+    blink: f64,
+}
+
+impl Default for Field {
+    fn default() -> Self {
+        Field {
+            editor: Editor::load(""),
+            preedit: String::new(),
+            preedit_at: 0,
+            caret: [0.; 4],
+            goal: None,
+            drag: None,
+            from: Default::default(),
+            pressed: (-1., [0.; 2], 0),
+            focused: false,
+            assisted: false,
+            blink: 0.,
+        }
+    }
+}
+
+impl Field {
+    /// Takes `markdown` as the text, with the caret at its start.
+    pub(crate) fn set_text(&mut self, markdown: &str) {
+        self.editor = Editor::load(markdown);
+        self.preedit.clear();
+        self.goal = None;
+    }
+
+    /// The text as the old editor saves it. Written anew at every call: ask when it is needed.
+    pub(crate) fn markdown(&self) -> String {
+        self.editor.save()
+    }
+
+    /// Puts the caret at the start of the text and focuses the field.
+    pub(crate) fn focus(&mut self, tx: &mut Tx) {
+        let start = self.first_place();
+        self.editor.select(start, start);
+        tx.focus(KEY, false);
+    }
+
+    fn first_place(&self) -> Pos {
+        let blocks = self.editor.blocks();
+        Pos::new(
+            blocks
+                .iter()
+                .position(|b| b.kind != Kind::Rule)
+                .unwrap_or(0),
+            0,
+        )
+    }
+
+    fn last_place(&self) -> Pos {
+        let blocks = self.editor.blocks();
+        let last = blocks
+            .iter()
+            .rposition(|b| b.kind != Kind::Rule)
+            .unwrap_or(0);
+        Pos::new(last, self.len(last))
+    }
+
+    fn len(&self, block: usize) -> usize {
+        self.editor.blocks()[block].len()
+    }
+
+    fn text(&self, block: usize) -> String {
+        self.editor.blocks()[block].text()
+    }
+
+    /// The place at byte `shown` of the text drawn for `block`.
+    fn place(&self, block: usize, shown: usize) -> Pos {
+        Pos::new(
+            block,
+            doc::block_offset(&self.editor.blocks()[block], shown),
+        )
+    }
+
+    fn move_to(&mut self, head: Pos, extend: bool) {
+        let anchor = if extend {
+            self.editor.selection().anchor
+        } else {
+            head
+        };
+        self.editor.select(anchor, head);
+    }
+
+    /// The document as one plain text, blocks on lines of their own: what a screen reader
+    /// reads, and the place in it of `at`.
+    fn flat(&self, at: Pos) -> usize {
+        let before = &self.editor.blocks()[..at.block];
+        before.iter().map(|b| b.len() + 1).sum::<usize>() + at.offset
+    }
+
+    /// The place in the document of byte `at` of that plain text.
+    fn unflat(&self, mut at: usize) -> Pos {
+        for (i, block) in self.editor.blocks().iter().enumerate() {
+            if at <= block.len() {
+                return Pos::new(i, at);
+            }
+            at -= block.len() + 1;
+        }
+        Pos::new(usize::MAX, usize::MAX)
+    }
+}
+
+/// The state of an app that holds fields: the one with focus takes the input method and blinks.
+pub(crate) trait Writes: Sized + 'static {
+    fn writing(&mut self) -> &mut Option<Target<Self>>;
+}
+
+impl Writes for State {
+    fn writing(&mut self) -> &mut Option<Target<Self>> {
+        &mut self.navigation.writing
+    }
+}
+
+/// Where a field is in the app's state, and who hears its text change.
+pub(crate) struct Target<S> {
+    field: fn(&mut S) -> Option<&mut Field>,
+    changed: fn(&mut S, &mut Tx),
+}
+
+impl<S> Clone for Target<S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<S> Copy for Target<S> {}
+
+/// Does `act` to the field, and tells `changed` if the text is not what it was.
+fn edit<S: 'static>(
+    state: &mut S,
+    target: Target<S>,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut Field, &mut Tx),
+) {
+    let Some(field) = (target.field)(state) else {
+        return;
+    };
+    field.editor.set_time(now());
+    // Holding the old blocks makes every change a new block.
+    let before = field.editor.blocks().to_vec();
+    act(field, tx);
+    let after = field.editor.blocks();
+    let same = before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(a, b)| Rc::ptr_eq(a, b) || a == b);
+    if !same {
+        (target.changed)(state, tx);
+    }
+}
+
+/// The field, drawn as [`doc::body`] draws the text. `field` finds it in the state; `changed`
+/// hears every change of its text, not of the caret.
+pub(crate) fn view<S: Writes>(
+    of: &Field,
+    field: fn(&mut S) -> Option<&mut Field>,
+    changed: fn(&mut S, &mut Tx),
+) -> El {
+    let target = Target { field, changed };
+    let blocks = of.editor.blocks();
+    let tick = move |mark: El, n: usize| {
+        mark.key(format!("{PREFIX}check{n}"))
+            .label("Done")
+            .cursor(Cursor::Default)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                // The old box takes the focus to the editor as it ticks.
+                tx.focus(KEY, false);
+                edit(s, target, tx, |f, _| f.editor.check(n));
+            })
+    };
+    let write = doc::Writing {
+        prefix: PREFIX,
+        selection: of.editor.selection(),
+        focused: of.focused,
+        caret: (((now() - of.blink) / BLINK.as_secs_f64()) as u64).is_multiple_of(2),
+        preedit: of.preedit.clone(),
+        preedit_at: of.preedit_at,
+        hidden: of.assisted,
+        tick: Box::new(tick),
+    };
+    let input = of.focused.then(|| {
+        let [x, y, _, h] = of.caret;
+        // Where the input method puts its candidates.
+        el().size(1., h)
+            .ime_cursor()
+            .anchored_rect([x, y, 1., h], Side::Bottom, Align::Start, -h)
+            .anchored_flip(false)
+            .anchored_shift(false)
+    });
+    col()
+        .key(KEY)
+        .w_full()
+        .focusable(true)
+        .no_focus_ring()
+        .cursor(Cursor::Text)
+        .on_key(move |s: &mut S, event, tx| key(s, target, event, tx))
+        .on_focus_change(move |s: &mut S, on, tx| focus_changed(s, target, on, tx))
+        .on_drag(move |s: &mut S, drag, tx| pointer(s, target, drag, tx))
+        .child(doc::written::<S>(
+            ROWS,
+            blocks.to_vec(),
+            doc::piece_ranges(blocks),
+            write,
+        ))
+        .children(input)
+        .children(of.assisted.then(|| hidden(of, target)))
+}
+
+/// The whole document as one editable text field for assistive programs. It is not seen.
+fn hidden<S: Writes>(of: &Field, target: Target<S>) -> El {
+    let texts: Vec<String> = of.editor.blocks().iter().map(|b| b.text()).collect();
+    let mut all = TextEdit::new(texts.join("\n"));
+    let sel = of.editor.selection();
+    all.set_selection(of.flat(sel.anchor), of.flat(sel.head));
+    let field = text_input(&all, theme().t_lead)
+        .key(format!("{PREFIX}all"))
+        .label("The document's text")
+        .color(Color::TRANSPARENT)
+        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+        .a11y_text_actions(&[Action::SetTextSelection, Action::ReplaceSelectedText])
+        .on_a11y_text_action(move |s: &mut S, action, tx| assist(s, target, action, tx));
+    if of.focused {
+        field.a11y_focused()
+    } else {
+        field
+    }
+}
+
+/// What a screen reader or another assistive program asks of the text.
+fn assist<S: 'static>(
+    state: &mut S,
+    target: Target<S>,
+    action: A11yTextAction,
+    tx: &mut Tx,
+) -> bool {
+    let mut done = true;
+    edit(state, target, tx, |f, tx| {
+        match action {
+            A11yTextAction::SetTextSelection { anchor, focus } => {
+                let (anchor, head) = (f.unflat(anchor), f.unflat(focus));
+                f.editor.select(anchor, head);
+            }
+            A11yTextAction::ReplaceSelectedText { text } => f.editor.paste(&text),
+            _ => {
+                done = false;
+                return;
+            }
+        }
+        follow(tx, target, true);
+    });
+    done
+}
+
+fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut Tx) {
+    let assisted = tx.assistive_technology();
+    if !on {
+        *state.writing() = None;
+    }
+    let Some(field) = (target.field)(state) else {
+        return;
+    };
+    field.focused = on;
+    field.assisted = assisted;
+    field.blink = now();
+    field.preedit.clear();
+    *state.writing() = on.then_some(target);
+    if on {
+        tx.wake_after(BLINK);
+        // The candidate window stands where the caret is drawn.
+        follow(tx, target, false);
+    }
+}
+
+/// What the field with focus does as time passes: the caret blinks and a held drag scrolls.
+/// True while there is one.
+pub(crate) fn tick<S: Writes>(state: &mut S, tx: &mut Tx) -> bool {
+    let Some(target) = *state.writing() else {
+        return false;
+    };
+    let Some(field) = (target.field)(state).filter(|f| f.focused) else {
+        *state.writing() = None;
+        return false;
+    };
+    if let Some(at) = field.drag {
+        drag_on(tx, target, at);
+        tx.wake_after(DRAG_TICK);
+    }
+    tx.wake_after(BLINK);
+    true
+}
+
+/// The input method, for `App::on_ime`: it speaks to the field with focus.
+pub(crate) fn ime<S: Writes>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
+    let Some(target) = *state.writing() else {
+        return false;
+    };
+    if (target.field)(state).is_none_or(|f| !f.focused) {
+        *state.writing() = None;
+        return false;
+    }
+    let mut heard = true;
+    edit(state, target, tx, |f, tx| {
+        match event {
+            Ime::Preedit(composing, cursor, _) => {
+                // Composing over a selection takes its place.
+                if !composing.is_empty() && !f.editor.selection().is_empty() {
+                    f.editor.delete();
+                }
+                f.preedit = composing.clone();
+                f.preedit_at = cursor.map_or(composing.len(), |c| c.1);
+            }
+            Ime::Commit(committed) => {
+                f.preedit.clear();
+                f.editor.type_text(committed);
+            }
+            Ime::Disabled => f.preedit.clear(),
+            _ => {
+                heard = false;
+                return;
+            }
+        }
+        f.blink = now();
+        follow(tx, target, true);
+    });
+    heard
+}
+
+/// Where the caret is drawn, then `then` with the field, its place in the window and in the
+/// page's scroll area, and that area's height.
+fn with_caret<S: 'static>(
+    tx: &mut Tx,
+    target: Target<S>,
+    then: impl FnOnce(&mut S, Caret, &mut Tx) + 'static,
+) {
+    after_layout(tx, move |s: &mut S, batch, tx| {
+        match read_caret(&batch) {
+            Some(caret) => arrived(s, target, caret, then, tx),
+            // Too far from the window to be drawn: bring its piece there first.
+            None => {
+                let Some(f) = (target.field)(s) else { return };
+                let head = f.editor.selection().head.block;
+                let pieces = doc::piece_ranges(f.editor.blocks());
+                let Some(n) = pieces.iter().position(|p| (p.0..p.1).contains(&head)) else {
+                    return;
+                };
+                tx.scroll_into_view(doc::row_key(ROWS, n));
+                after_layout(tx, move |s: &mut S, batch, tx| {
+                    if let Some(caret) = read_caret(&batch) {
+                        arrived(s, target, caret, then, tx);
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// Runs `then` once what was just changed or scrolled is laid out, with what is drawn of the
+/// caret.
+fn after_layout<S: 'static>(
+    tx: &mut Tx,
+    then: impl FnOnce(&mut S, HighlightLayoutBatch, &mut Tx) + 'static,
+) {
+    tx.read_highlights_after_layout(page::SCROLL, [doc::CARET], then);
+}
+
+fn read_caret(batch: &HighlightLayoutBatch) -> Option<Caret> {
+    let found = batch.highlights.first()?.as_ref()?;
+    let view = batch.viewport_rect?;
+    Some(Caret {
+        window: found.window_rect,
+        viewport: found.viewport_rect,
+        height: view[3],
+        scroll: batch.scroll_offset[1],
+        max: batch.scroll_max[1],
+    })
+}
+
+fn arrived<S: 'static>(
+    s: &mut S,
+    target: Target<S>,
+    caret: Caret,
+    then: impl FnOnce(&mut S, Caret, &mut Tx),
+    tx: &mut Tx,
+) {
+    if let Some(field) = (target.field)(s) {
+        field.caret = caret.window;
+    }
+    then(s, caret, tx);
+}
+
+#[derive(Clone, Copy)]
+struct Caret {
+    window: [f32; 4],
+    viewport: [f32; 4],
+    height: f32,
+    scroll: f32,
+    max: f32,
+}
+
+/// Looks where the caret is, and with `reveal` scrolls the page just enough to show it.
+fn follow<S: 'static>(tx: &mut Tx, target: Target<S>, reveal: bool) {
+    if !reveal {
+        // Only the place of a drawn caret is wanted: nothing moves.
+        return after_layout(tx, move |s: &mut S, batch, tx| {
+            if let Some(caret) = read_caret(&batch) {
+                arrived(s, target, caret, |_, _, _| {}, tx);
+            }
+        });
+    }
+    with_caret(tx, target, move |_, caret, tx| {
+        let [_, y, _, h] = caret.viewport;
+        let to = if y < 0. {
+            MARGIN
+        } else if y + h > caret.height {
+            caret.height - h - MARGIN
+        } else {
+            return;
+        };
+        // Nothing to do where the page ends that way already.
+        if (y > to && caret.scroll >= caret.max) || (y < to && caret.scroll <= 0.) {
+            return;
+        }
+        tx.scroll_key_to(doc::CARET, to);
+        // Where it really went: the ends of the page stop the scroll.
+        with_caret(tx, target, |_, _, _| {});
+    });
+}
+
+/// What a key does when it is not typed text.
+enum Act {
+    /// Nothing of ours: the app, the page or the focus order takes it.
+    Pass,
+    /// Done, and the caret is to be shown.
+    Done,
+    /// Done elsewhere or later: nothing to scroll to now.
+    Later,
+}
+
+fn key<S: 'static>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let assisted = tx.assistive_technology();
+    let mut taken = true;
+    edit(state, target, tx, |f, tx| {
+        f.assisted = assisted;
+        match act(f, target, event, tx) {
+            Act::Pass => taken = false,
+            Act::Done => {
+                f.blink = now();
+                follow(tx, target, true);
+            }
+            Act::Later => f.blink = now(),
+        }
+    });
+    taken
+}
+
+/// The keys as the old window's: the Mac's text keys, TipTap's own shortcuts, and typing.
+fn act<S: 'static>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> Act {
+    let Mods {
+        shift,
+        alt,
+        cmd,
+        ctrl,
+        ..
+    } = event.mods;
+    let head = f.editor.selection().head;
+    if !matches!(event.key, Key::Up | Key::Down) {
+        f.goal = None;
+    }
+    let letter = match &event.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(t) => t.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    };
+    if ctrl && !cmd {
+        // The Mac's Emacs keys. Control+K is the app's Find, as in the old window.
+        return match letter {
+            Some('a') => go(f, Pos::new(head.block, 0), shift),
+            Some('e') => go(f, Pos::new(head.block, f.len(head.block)), shift),
+            Some('f') => sideways(f, true, alt, shift),
+            Some('b') => sideways(f, false, alt, shift),
+            Some('n') => vertical(f, target, true, shift, tx),
+            Some('p') => vertical(f, target, false, shift, tx),
+            Some('v') => page_move(f, target, true, shift, tx),
+            Some('d') => remove(f, target, true, alt, false, tx),
+            Some('h') => remove(f, target, false, alt, false, tx),
+            _ => match &event.key {
+                Key::Left => line_edge(f, target, false, shift, tx),
+                Key::Right => line_edge(f, target, true, shift, tx),
+                Key::Up | Key::Down => scroll_page(event.key == Key::Down, tx),
+                _ => Act::Pass,
+            },
+        };
+    }
+    match &event.key {
+        Key::Text(t) if !cmd => {
+            f.editor.type_text(t);
+            Act::Done
+        }
+        Key::Enter if shift || cmd => {
+            f.editor.line_break();
+            Act::Done
+        }
+        Key::Enter => {
+            f.editor.enter();
+            Act::Done
+        }
+        Key::Backspace => remove(f, target, false, alt, cmd, tx),
+        // ⌘ with forward delete does nothing in the old window.
+        Key::Delete if cmd => Act::Later,
+        Key::Delete => remove(f, target, true, alt, false, tx),
+        Key::Tab if !cmd && !alt => {
+            if f.editor.tab(shift) {
+                Act::Done
+            } else {
+                Act::Pass
+            }
+        }
+        Key::Left | Key::Right => {
+            let forward = event.key == Key::Right;
+            if cmd {
+                line_edge(f, target, forward, shift, tx)
+            } else {
+                sideways(f, forward, alt, shift)
+            }
+        }
+        Key::Up | Key::Down => {
+            let down = event.key == Key::Down;
+            if cmd {
+                let to = if down {
+                    f.last_place()
+                } else {
+                    f.first_place()
+                };
+                go(f, to, shift)
+            } else if alt && shift {
+                paragraph(f, target, down, tx)
+            } else if alt {
+                let to = if !down {
+                    Pos::new(head.block, 0)
+                } else if head.offset == f.len(head.block) {
+                    let next = f.editor.step(head, true, false);
+                    Pos::new(next.block, f.len(next.block))
+                } else {
+                    Pos::new(head.block, f.len(head.block))
+                };
+                go(f, to, false)
+            } else {
+                vertical(f, target, down, shift, tx)
+            }
+        }
+        // The Mac scrolls with these, and with Shift selects to an end of the text.
+        Key::Home | Key::End if shift => {
+            let to = if event.key == Key::End {
+                f.last_place()
+            } else {
+                f.first_place()
+            };
+            go(f, to, true)
+        }
+        Key::Home => {
+            tx.scroll_to(page::SCROLL, 0., 0.);
+            Act::Later
+        }
+        Key::End => {
+            tx.scroll_to_bottom(page::SCROLL);
+            Act::Later
+        }
+        Key::PageUp | Key::PageDown => {
+            let down = event.key == Key::PageDown;
+            if shift || alt {
+                page_move(f, target, down, shift, tx)
+            } else {
+                scroll_page(down, tx)
+            }
+        }
+        Key::Command(c) => command(f, target, c.to_ascii_lowercase(), shift, alt, tx),
+        _ => Act::Pass,
+    }
+}
+
+fn command<S: 'static>(
+    f: &mut Field,
+    target: Target<S>,
+    c: char,
+    shift: bool,
+    alt: bool,
+    tx: &mut Tx,
+) -> Act {
+    let format = match (c, shift, alt) {
+        ('a', false, false) => {
+            f.editor.select_all();
+            return Act::Later;
+        }
+        ('z', false, false) => {
+            f.editor.undo();
+            return Act::Done;
+        }
+        ('z', true, false) | ('y', false, false) => {
+            f.editor.redo();
+            return Act::Done;
+        }
+        ('c' | 'x', false, false) => {
+            if let Some(copied) = f.editor.copy() {
+                tx.copy(copied);
+                if c == 'x' {
+                    f.editor.backspace();
+                }
+            }
+            return Act::Done;
+        }
+        ('v', _, false) => {
+            tx.read_clipboard(move |s: &mut S, content, tx| {
+                edit(s, target, tx, |f, tx| {
+                    f.editor.paste(content.text());
+                    follow(tx, target, true);
+                });
+            });
+            return Act::Later;
+        }
+        // TipTap's shortcuts. The keys name what they type with Shift or Option held.
+        ('b', false, false) => Format::Bold,
+        ('i', false, false) => Format::Italic,
+        ('e', false, false) => Format::InlineCode,
+        ('s', true, false) => Format::Strike,
+        ('b', true, false) => Format::Quote,
+        ('7' | '&', true, false) => Format::Numbered,
+        ('8' | '*', true, false) => Format::List,
+        ('9' | '(', true, false) => Format::Checklist,
+        ('0' | 'º', false, true) => Format::Paragraph,
+        ('1' | '¡', false, true) => Format::Heading(1),
+        ('2' | '™', false, true) => Format::Heading(2),
+        ('3' | '£', false, true) => Format::Heading(3),
+        ('4' | '¢', false, true) => Format::Heading(4),
+        ('5' | '∞', false, true) => Format::Heading(5),
+        ('6' | '§', false, true) => Format::Heading(6),
+        ('c' | 'ç', false, true) => Format::Code,
+        _ => return Act::Pass,
+    };
+    f.editor.format(format);
+    Act::Done
+}
+
+fn go(f: &mut Field, to: Pos, extend: bool) -> Act {
+    f.move_to(to, extend);
+    Act::Done
+}
+
+/// Left and Right: a character or a word.
+fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
+    let sel = f.editor.selection();
+    let to = if !extend && !sel.is_empty() && !word {
+        if forward { sel.end() } else { sel.start() }
+    } else {
+        f.editor.step(sel.head, forward, word)
+    };
+    go(f, to, extend)
+}
+
+/// Backspace and Delete: a character, a word, or back to the start of the drawn line.
+fn remove<S: 'static>(
+    f: &mut Field,
+    target: Target<S>,
+    forward: bool,
+    word: bool,
+    line: bool,
+    tx: &mut Tx,
+) -> Act {
+    let sel = f.editor.selection();
+    let head = sel.head;
+    if line && sel.is_empty() && head.offset > 0 {
+        with_caret(tx, target, move |_, caret, tx| {
+            let [_, y, _, h] = caret.window;
+            let id = format!("{PREFIX}t{}", head.block);
+            tx.text_offset_at(id, 0., y + h / 2., move |s: &mut S, offset, tx| {
+                edit(s, target, tx, |f, tx| {
+                    let Some(at) = offset.map(|o| f.place(head.block, o)) else {
+                        return;
+                    };
+                    if at.offset < head.offset {
+                        f.editor.select(at, head);
+                        f.editor.backspace();
+                        follow(tx, target, true);
+                    }
+                });
+            });
+        });
+        return Act::Later;
+    }
+    if word && sel.is_empty() {
+        let to = f.editor.step(head, forward, true);
+        // At the end of a block a word is the join, as one character is.
+        if to.block == head.block {
+            f.editor.select(head, to);
+        }
+    }
+    if forward {
+        f.editor.delete()
+    } else {
+        f.editor.backspace()
+    }
+    Act::Done
+}
+
+/// ⌘← and ⌘→: the far ends of the line the caret is drawn on.
+fn line_edge<S: 'static>(
+    f: &mut Field,
+    target: Target<S>,
+    end: bool,
+    extend: bool,
+    tx: &mut Tx,
+) -> Act {
+    let block = f.editor.selection().head.block;
+    with_caret(tx, target, move |_, caret, tx| {
+        let [_, y, _, h] = caret.window;
+        let x = if end { 100_000. } else { 0. };
+        let id = format!("{PREFIX}t{block}");
+        tx.text_offset_at(id, x, y + h / 2., move |s: &mut S, offset, tx| {
+            let Some((f, offset)) = (target.field)(s).zip(offset) else {
+                return;
+            };
+            let mut at = f.place(block, offset);
+            // The end of a wrapped line is also the start of the next, where the caret would be
+            // drawn: stop before the space.
+            if end && at.offset < f.len(block) && f.text(block)[..at.offset].ends_with(' ') {
+                at.offset -= 1;
+            }
+            f.move_to(at, extend);
+            follow(tx, target, true);
+        });
+    });
+    Act::Later
+}
+
+/// Up and Down: the text under or over the caret, in this block or the next one.
+fn vertical<S: 'static>(
+    f: &mut Field,
+    target: Target<S>,
+    down: bool,
+    extend: bool,
+    tx: &mut Tx,
+) -> Act {
+    let block = f.editor.selection().head.block;
+    with_caret(tx, target, move |s: &mut S, caret, tx| {
+        let [x, y, _, h] = caret.window;
+        let Some(f) = (target.field)(s) else { return };
+        let x = *f.goal.get_or_insert(x);
+        probe(tx, target, block, down, extend, [x, y, h], 0);
+    });
+    Act::Later
+}
+
+/// Looks for another line `lines` further than the next one: table cells and code blocks have
+/// room around their text where the nearest text is still the caret's own.
+fn probe<S: 'static>(
+    tx: &mut Tx,
+    target: Target<S>,
+    block: usize,
+    down: bool,
+    extend: bool,
+    at: [f32; 3],
+    lines: u8,
+) {
+    let [x, y, h] = at;
+    let off = h * (0.5 + f32::from(lines));
+    let to_y = if down { y + h + off } else { y - off };
+    tx.text_at_in(KEY, x, to_y, true, move |s: &mut S, hit, tx| {
+        let found = hit.and_then(|hit| {
+            let found = block_of(hit.key()?)?;
+            let [_, top, _, height] = hit.rect();
+            let inside = (top..=top + height).contains(&to_y);
+            // Only text on a later (or earlier) line will do: not the cell beside, and not
+            // this block again when the probe has left it.
+            let good = if found == block {
+                inside
+            } else if down {
+                found > block && top > y + h / 2.
+            } else {
+                found < block && top + height < y + h / 2.
+            };
+            good.then_some((found, inside.then(|| hit.offset())))
+        });
+        if let Some((found, Some(offset))) = found {
+            arrive(s, target, found, offset, extend, tx);
+        } else if let Some((found, None)) = found {
+            let id = format!("{PREFIX}t{found}");
+            tx.text_offset_on_edge_line(id, down, x, move |s: &mut S, offset, tx| {
+                if let Some(offset) = offset {
+                    arrive(s, target, found, offset, extend, tx);
+                }
+            });
+        } else if lines < 3 {
+            probe(tx, target, block, down, extend, at, lines + 1);
+        } else {
+            beyond(s, target, block, down, extend, x, tx);
+        }
+    });
+}
+
+/// Nothing on screen that way: the next block, or the far end of this one.
+fn beyond<S: 'static>(
+    s: &mut S,
+    target: Target<S>,
+    block: usize,
+    down: bool,
+    extend: bool,
+    x: f32,
+    tx: &mut Tx,
+) {
+    let Some(f) = (target.field)(s) else { return };
+    let here = Pos::new(block, if down { f.len(block) } else { 0 });
+    let next = f.editor.step(here, down, false);
+    if next.block == block {
+        f.move_to(here, extend);
+        follow(tx, target, true);
+        return;
+    }
+    f.move_to(next, extend);
+    let id = format!("{PREFIX}t{}", next.block);
+    tx.text_offset_on_edge_line(id, down, x, move |s: &mut S, offset, tx| {
+        if let Some(offset) = offset {
+            arrive(s, target, next.block, offset, extend, tx);
+        }
+    });
+}
+
+/// Puts the caret at a place of a drawn text and shows it.
+fn arrive<S: 'static>(
+    s: &mut S,
+    target: Target<S>,
+    block: usize,
+    offset: usize,
+    extend: bool,
+    tx: &mut Tx,
+) {
+    let Some(f) = (target.field)(s) else { return };
+    let to = f.place(block, offset);
+    f.move_to(to, extend);
+    follow(tx, target, true);
+}
+
+/// Option+Shift+Up and Down: to the paragraph before or after, at the same place across.
+fn paragraph<S: 'static>(f: &mut Field, target: Target<S>, down: bool, tx: &mut Tx) -> Act {
+    let block = f.editor.selection().head.block;
+    with_caret(tx, target, move |s: &mut S, caret, tx| {
+        let [x, ..] = caret.window;
+        beyond(s, target, block, down, true, x, tx);
+    });
+    Act::Later
+}
+
+/// Page Up and Page Down alone move the page, not the caret.
+fn scroll_page(down: bool, tx: &mut Tx) -> Act {
+    tx.scroll_page(page::SCROLL, if down { 1 } else { -1 });
+    Act::Later
+}
+
+/// Moves the page and the caret a page.
+fn page_move<S: 'static>(
+    _: &mut Field,
+    target: Target<S>,
+    down: bool,
+    extend: bool,
+    tx: &mut Tx,
+) -> Act {
+    with_caret(tx, target, move |_, was, tx| {
+        // Chrome's page: nearly all of the height.
+        let page = (was.height * 0.875).max(was.height - 40.);
+        let step = if down { page } else { -page };
+        let to = (was.scroll + step).clamp(0., was.max);
+        tx.scroll_to_instant(page::SCROLL, 0., to);
+        // What the page could not move, the caret moves on the screen.
+        let rest = step - (to - was.scroll);
+        // Looked for only once the page stands where it was sent.
+        after_layout(tx, move |_: &mut S, _, tx| {
+            with_caret_at(tx, target, was, rest, extend);
+        });
+    });
+    Act::Later
+}
+
+fn with_caret_at<S: 'static>(tx: &mut Tx, target: Target<S>, was: Caret, rest: f32, extend: bool) {
+    let [x, y, _, h] = was.window;
+    point(tx, x, y + h / 2. + rest, move |s: &mut S, hit, tx| {
+        let Some((f, (block, offset))) = (target.field)(s).zip(hit) else {
+            return;
+        };
+        let to = f.place(block, offset);
+        f.move_to(to, extend);
+        follow(tx, target, true);
+    });
+}
+
+/// The block and the place in its drawn text nearest to a point of the window.
+fn point<S: 'static>(
+    tx: &mut Tx,
+    x: f32,
+    y: f32,
+    then: impl FnOnce(&mut S, Option<(usize, usize)>, &mut Tx) + 'static,
+) {
+    tx.text_at_in(KEY, x, y, true, move |s: &mut S, hit, tx| {
+        let found = hit.and_then(|hit| Some((block_of(hit.key()?)?, hit)));
+        let Some((block, hit)) = found else {
+            return then(s, None, tx);
+        };
+        let [_, top, _, height] = hit.rect();
+        if (top..=top + height).contains(&y) {
+            return then(s, Some((block, hit.offset())), tx);
+        }
+        // Between two texts Rune gives an end of one: the old editor keeps the place across.
+        let id = format!("{PREFIX}t{block}");
+        tx.text_offset_on_edge_line(id, y < top, x, move |s: &mut S, offset, tx| {
+            then(s, offset.map(|offset| (block, offset)), tx);
+        });
+    });
+}
+
+/// The block whose text a key names.
+fn block_of(key: &str) -> Option<usize> {
+    let name = key.rsplit('/').next()?;
+    name.strip_prefix(PREFIX)?.strip_prefix('t')?.parse().ok()
+}
+
+/// What a letter or mark is to a double click: a word goes on over letters and digits, and over
+/// an apostrophe, point or comma between two of them.
+fn word_at(text: &str, at: usize) -> Range<usize> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let letter = |i: usize| {
+        chars
+            .get(i)
+            .is_some_and(|c| c.1.is_alphanumeric() || c.1 == '_')
+    };
+    let inside = |i: usize| {
+        letter(i)
+            || chars.get(i).is_some_and(|c| {
+                let number = |j: usize| chars.get(j).is_some_and(|c| c.1.is_numeric());
+                let between = i > 0 && letter(i - 1) && letter(i + 1);
+                between
+                    && (matches!(c.1, '\'' | '’' | '.' | ':')
+                        || (c.1 == ',' && number(i - 1) && number(i + 1)))
+            })
+    };
+    let space = |i: usize| chars.get(i).is_some_and(|c| c.1.is_whitespace());
+    let Some(i) = chars
+        .iter()
+        .position(|c| c.0 >= at)
+        .or(chars.len().checked_sub(1))
+    else {
+        return 0..0;
+    };
+    let same: &dyn Fn(usize) -> bool = if inside(i) {
+        &inside
+    } else if space(i) {
+        &space
+    } else {
+        &|j| j == i
+    };
+    let (mut from, mut to) = (i, i + 1);
+    while from > 0 && same(from - 1) {
+        from -= 1;
+    }
+    while to < chars.len() && same(to) {
+        to += 1;
+    }
+    chars[from].0..chars.get(to).map_or(text.len(), |c| c.0)
+}
+
+fn pointer<S: 'static>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mut Tx) {
+    if drag.phase == Phase::Up {
+        if let Some(f) = (target.field)(state) {
+            f.drag = None;
+        }
+        return;
+    }
+    let down = drag.phase == Phase::Down;
+    let shift = tx.mods().shift;
+    let [x, y] = drag.window_point();
+    let Some(f) = (target.field)(state) else {
+        return;
+    };
+    // Counted here: Rune's own count starts again after any frame between the presses.
+    if down {
+        let at = now();
+        let (when, [lx, ly], count) = f.pressed;
+        let again = at - when <= tx.double_click_interval() && (x - lx).hypot(y - ly) < 4.;
+        f.pressed = (at, [x, y], if again { count + 1 } else { 1 });
+    }
+    f.drag = Some([x, y]);
+    tx.wake_after(DRAG_TICK);
+    select_to(tx, target, x, y, down.then_some(shift));
+}
+
+/// Takes the selection to a point: the start of a drag says whether Shift was held.
+fn select_to<S: 'static>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
+    point(tx, x, y, move |s: &mut S, hit, tx| {
+        let Some((f, (block, offset))) = (target.field)(s).zip(hit) else {
+            return;
+        };
+        let clicks = f.pressed.2;
+        f.editor.set_time(now());
+        let at = f.place(block, offset);
+        f.goal = None;
+        f.blink = now();
+        let (from, to) = match clicks {
+            1 => (at, at),
+            2 => {
+                let word = word_at(&f.text(block), at.offset);
+                (Pos::new(block, word.start), Pos::new(block, word.end))
+            }
+            _ => (Pos::new(block, 0), Pos::new(block, f.len(block))),
+        };
+        if let Some(shift) = down {
+            f.from = if shift {
+                let anchor = f.editor.selection().anchor;
+                (anchor, anchor)
+            } else {
+                (from, to)
+            };
+        }
+        // A drag goes on by what the press took: letters, words or paragraphs.
+        let (anchor, head) = if from < f.from.0 {
+            (f.from.1, from)
+        } else {
+            (f.from.0, to.max(f.from.1))
+        };
+        f.editor.select(anchor, head);
+        follow(tx, target, false);
+    });
+}
+
+/// A drag held past the page's top or foot scrolls it on: Rune only does inside the window.
+fn drag_on<S: 'static>(tx: &mut Tx, target: Target<S>, [x, y]: [f32; 2]) {
+    with_caret(tx, target, move |_, caret, tx| {
+        let top = caret.window[1] - caret.viewport[1];
+        let foot = top + caret.height;
+        let step = if y < top {
+            -DRAG_STEP
+        } else if y > foot {
+            DRAG_STEP
+        } else {
+            return;
+        };
+        let to = (caret.scroll + step).clamp(0., caret.max);
+        tx.scroll_to_instant(page::SCROLL, 0., to);
+        after_layout(tx, move |_: &mut S, _, tx| {
+            select_to(tx, target, x, y.clamp(top + 1., foot - 1.), None);
+        });
+    });
+}
+
+#[cfg(test)]
+#[path = "field_tests.rs"]
+mod tests;

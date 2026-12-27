@@ -1089,18 +1089,20 @@ pub(crate) mod tests {
         )
     }
 
-    /// Polls until `done`; the page's reads run on their own threads.
+    /// Polls until `done`; the page's reads run on their own threads. However long they take,
+    /// one second passes in the window, for what moves to come to rest.
     pub(crate) fn until(live: &mut Live, done: impl Fn(&Live) -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             live.work();
-            live.poll();
+            live.poll_after(0.);
             if done(live) {
                 break;
             }
             assert!(Instant::now() < end, "never happened: {:?}", live.shown());
             std::thread::sleep(Duration::from_millis(5));
         }
+        live.poll();
     }
 
     pub(crate) fn read_http(stream: &mut std::net::TcpStream) -> String {

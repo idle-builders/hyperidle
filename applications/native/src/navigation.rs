@@ -1,4 +1,3 @@
-use crate::design::page;
 use crate::{
     State,
     app::{Command, Session, Status},
@@ -174,6 +173,8 @@ fn screen_of(page: &Page, me: &str) -> Destination {
 
 #[derive(Default)]
 pub struct Navigation {
+    /// The document field with focus, which takes the input method and blinks.
+    pub(crate) writing: Option<crate::field::Target<crate::State>>,
     #[cfg(target_os = "macos")]
     pub(crate) finder: Option<(std::path::PathBuf, crate::local::WindowLock)>,
     #[cfg(target_os = "macos")]
@@ -223,7 +224,7 @@ impl State {
     pub(crate) fn open_destination(
         &mut self,
         destination: Destination,
-        focus: &'static str,
+        focus: impl Into<Option<&'static str>>,
         tx: &mut Tx,
     ) -> bool {
         let Ok(session) = &self.status else {
@@ -239,7 +240,9 @@ impl State {
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
         tx.clear_text_selection();
-        tx.focus(focus, false);
+        if let Some(focus) = focus.into() {
+            tx.focus(focus, false);
+        }
         true
     }
 
@@ -587,8 +590,7 @@ impl State {
             Page::Person { .. } => self.open_follows(tx),
             Page::Team { .. } => self.open_people(tx),
             Page::Task { id, part } => {
-                if left != Destination::Work
-                    && !self.open_destination(Destination::Work, page::SCROLL, tx)
+                if left != Destination::Work && !self.open_destination(Destination::Work, None, tx)
                 {
                     return;
                 }
@@ -598,12 +600,12 @@ impl State {
                 if left == Destination::Knowledge {
                     self.close_knowledge_panel(tx);
                 } else {
-                    self.open_destination(Destination::Knowledge, page::SCROLL, tx);
+                    self.open_destination(Destination::Knowledge, None, tx);
                 }
             }
             Page::Document { id, .. } => {
                 if left != Destination::Knowledge
-                    && !self.open_destination(Destination::Knowledge, page::SCROLL, tx)
+                    && !self.open_destination(Destination::Knowledge, None, tx)
                 {
                     return;
                 }
@@ -868,9 +870,13 @@ pub(crate) mod refresh_tests {
         }
         // The app's own poll hook, then a drawn frame.
         pub(crate) fn poll(&mut self) -> bool {
+            self.poll_after(1.)
+        }
+        /// [`Self::poll`] with `seconds` of the window's time gone by.
+        pub(crate) fn poll_after(&mut self, seconds: f64) -> bool {
             let mut changed = false;
             self.rt.update(|s, tx| changed = crate::poll(s, 0., tx));
-            self.rt.frame(1.);
+            self.rt.frame(seconds);
             changed
         }
         // Answer every queued request without polling, as the worker thread does.
@@ -908,6 +914,16 @@ pub(crate) mod refresh_tests {
                 self.poll();
             }
         }
+        /// Types `words` where the caret is, a key at a time.
+        pub(crate) fn write(&mut self, words: &str) {
+            for c in words.chars() {
+                self.rt.key(rune::KeyEvent {
+                    key: rune::Key::Text(c.to_string()),
+                    mods: rune::Mods::default(),
+                });
+            }
+        }
+
         pub(crate) fn click(&mut self, key: &str) {
             let (x, y) = self.rt.find(key).expect(key);
             self.rt.pointer_down(x, y);

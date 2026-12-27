@@ -2654,5 +2654,633 @@
    ]
   ],
   "out": "- \n\n  ---"
+ },
+ {
+  "name": "paragraph on paragraph",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha **beta** gamma"
+ },
+ {
+  "name": "numbered on paragraph",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "1. alpha **beta** gamma"
+ },
+ {
+  "name": "list on paragraph",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- alpha **beta** gamma"
+ },
+ {
+  "name": "heading on paragraph",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## alpha **beta** gamma"
+ },
+ {
+  "name": "paragraph on bullets",
+  "in": "- alpha\n- beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha\n\n- beta"
+ },
+ {
+  "name": "numbered on bullets",
+  "in": "- alpha\n- beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "1. alpha\n2. beta"
+ },
+ {
+  "name": "list on bullets",
+  "in": "- alpha\n- beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "alpha\n\n- beta"
+ },
+ {
+  "name": "heading on bullets",
+  "in": "- alpha\n- beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## alpha\n\n- beta"
+ },
+ {
+  "name": "paragraph on numbers",
+  "in": "1. alpha\n2. beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha\n\n1. beta"
+ },
+ {
+  "name": "numbered on numbers",
+  "in": "1. alpha\n2. beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "alpha\n\n1. beta"
+ },
+ {
+  "name": "list on numbers",
+  "in": "1. alpha\n2. beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- alpha\n- beta"
+ },
+ {
+  "name": "heading on numbers",
+  "in": "1. alpha\n2. beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## alpha\n\n1. beta"
+ },
+ {
+  "name": "paragraph on heading",
+  "in": "## alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha"
+ },
+ {
+  "name": "numbered on heading",
+  "in": "## alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "1. alpha"
+ },
+ {
+  "name": "list on heading",
+  "in": "## alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- alpha"
+ },
+ {
+  "name": "heading on heading",
+  "in": "## alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "alpha"
+ },
+ {
+  "name": "paragraph on quote",
+  "in": "> alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha"
+ },
+ {
+  "name": "numbered on quote",
+  "in": "> alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "> 1. alpha"
+ },
+ {
+  "name": "list on quote",
+  "in": "> alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - alpha"
+ },
+ {
+  "name": "heading on quote",
+  "in": "> alpha",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "> ## alpha"
+ },
+ {
+  "name": "paragraph on code",
+  "in": "```\nalpha\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha"
+ },
+ {
+  "name": "numbered on code",
+  "in": "```\nalpha\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "1. alpha"
+ },
+ {
+  "name": "list on code",
+  "in": "```\nalpha\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- alpha"
+ },
+ {
+  "name": "heading on code",
+  "in": "```\nalpha\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## alpha"
+ },
+ {
+  "name": "paragraph on tasks",
+  "in": "- [ ] alpha\n- [x] beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "paragraph"
+   ]
+  ],
+  "out": "alpha\n\n- [x] beta"
+ },
+ {
+  "name": "numbered on tasks",
+  "in": "- [ ] alpha\n- [x] beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "numbered"
+   ]
+  ],
+  "out": "1. alpha\n\n- [x] beta"
+ },
+ {
+  "name": "list on tasks",
+  "in": "- [ ] alpha\n- [x] beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- alpha\n\n- [x] beta"
+ },
+ {
+  "name": "heading on tasks",
+  "in": "- [ ] alpha\n- [x] beta",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## alpha\n\n- [x] beta"
+ },
+ {
+  "name": "strike over a mix",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "strike"
+   ]
+  ],
+  "out": "al~~pha~~ **~~bet~~a** gamma"
+ },
+ {
+  "name": "strike twice",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "strike"
+   ],
+   [
+    "format",
+    "strike"
+   ]
+  ],
+  "out": "alpha **beta** gamma"
+ },
+ {
+  "name": "strike then typing",
+  "in": "alpha gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "format",
+    "strike"
+   ],
+   [
+    "type",
+    "beta "
+   ]
+  ],
+  "out": "alpha ~~beta~~ gamma"
+ },
+ {
+  "name": "inline code over a mix",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "inline code"
+   ]
+  ],
+  "out": "al`pha bet`**a** gamma"
+ },
+ {
+  "name": "inline code twice",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "inline code"
+   ],
+   [
+    "format",
+    "inline code"
+   ]
+  ],
+  "out": "alpha bet**a** gamma"
+ },
+ {
+  "name": "inline code then typing",
+  "in": "alpha gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "format",
+    "inline code"
+   ],
+   [
+    "type",
+    "beta "
+   ]
+  ],
+  "out": "alpha `beta `gamma"
+ },
+ {
+  "name": "bold over a mix",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "al**pha beta** gamma"
+ },
+ {
+  "name": "bold twice",
+  "in": "alpha **beta** gamma",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    9
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "alpha bet**a** gamma"
+ },
+ {
+  "name": "bold then typing",
+  "in": "alpha gamma",
+  "steps": [
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "type",
+    "beta "
+   ]
+  ],
+  "out": "alpha **beta** gamma"
  }
 ]

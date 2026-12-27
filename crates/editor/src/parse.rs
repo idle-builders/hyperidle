@@ -4,13 +4,18 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::{Block, Frame, Kind, ListKind, Marks, Run};
+use crate::{Align, Block, Frame, Kind, ListKind, Marks, Run};
 
-/// Stands in for `<` so that no HTML is recognised, while still counting as punctuation for
-/// CommonMark delimiter flanking rules (Unicode General Category `Po`).
+/// Stand-ins for characters the reader must take as ordinary punctuation, so that they still
+/// count as punctuation for CommonMark's delimiter flanking rules (Unicode `Po` and `Pd`): a
+/// `<` so that no HTML is recognised, one `~` so that it strikes nothing, and the `(` or `[`
+/// that would open a link to an address markdown-it refuses.
 const LT: char = '\u{2e3c}';
+const TILDE: char = '\u{2e3d}';
+const LPAREN: char = '\u{2e3e}';
+const LBRACK: char = '\u{2e3f}';
 
 #[derive(Default)]
 struct Reader<'a> {
@@ -31,10 +36,13 @@ struct Reader<'a> {
     /// List items whose opening paragraph began with `[ ] ` or `[x] `.
     task_items: Vec<(u32, bool)>,
     header: bool,
+    /// The column alignments of the table being read, and the column of the next cell.
+    aligns: Vec<Alignment>,
+    column: usize,
 }
 
 pub(crate) fn parse(markdown: &str) -> (Vec<Block>, u32) {
-    let source = hide_html(&markdown.replace("\r\n", "\n").replace('\r', "\n"));
+    let source = hide(&markdown.replace("\r\n", "\n").replace('\r', "\n"));
     let events: Vec<(Event, Range<usize>)> = Parser::new_ext(
         &source,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH,
@@ -56,45 +64,125 @@ pub(crate) fn parse(markdown: &str) -> (Vec<Block>, u32) {
     (r.out, r.next_id)
 }
 
-fn hide_html(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut backslashes = 0usize;
-    for (i, c) in source.char_indices() {
-        if c == '\\' {
-            backslashes += 1;
-            out.push(c);
-            continue;
-        }
-        let escaped = backslashes % 2 == 1;
-        backslashes = 0;
-        let keep = c != '<' || escaped || source[..i].ends_with("](") || autolink(&source[i + 1..]);
-        out.push(if keep { c } else { LT });
-    }
-    out
-}
-
-/// Whether what follows a `<` is an address in angle brackets.
-fn autolink(rest: &str) -> bool {
-    let Some(end) = rest.find('>') else {
+/// Protocols markdown-it rejects in links, leaving the Markdown syntax as plain text.
+fn refused(raw: &str) -> bool {
+    let url = raw.trim_start().trim_start_matches('<').trim_start();
+    let Some((scheme, rest)) = url.split_once(':') else {
         return false;
     };
-    let inside = &rest[..end];
-    if inside.contains([' ', '<', '\n']) {
+    match scheme.to_ascii_lowercase().as_str() {
+        "javascript" | "vbscript" | "file" => true,
+        "data" => {
+            let rest = rest.to_ascii_lowercase();
+            !["image/gif;", "image/png;", "image/jpeg;", "image/webp;"]
+                .iter()
+                .any(|ok| rest.starts_with(ok))
+        }
+        _ => false,
+    }
+}
+
+/// Whether what follows a `<` is an address in angle brackets, `<http://…>` or `<name@host>`.
+fn autolink(after: &str) -> bool {
+    let Some((inside, _)) = after.split_once('>') else {
+        return false;
+    };
+    if inside.is_empty() || inside.contains(|c: char| c.is_whitespace() || c == '<') {
+        return false;
+    }
+    if refused(inside) {
         return false;
     }
     let scheme = inside.split_once(':').is_some_and(|(s, _)| {
-        s.len() > 1
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+        (2..=32).contains(&s.len())
+            && s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
     });
     scheme
         || inside
             .split_once('@')
-            .is_some_and(|(a, b)| !a.is_empty() && b.contains('.'))
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+}
+
+/// Whether a `<` after `before` opens a link's address.
+fn angle_address(before: &str) -> bool {
+    let trimmed = before.trim_end_matches([' ', '\t']);
+    if trimmed.ends_with("](") {
+        return true;
+    }
+    let line = trimmed.rsplit_once('\n').map_or(trimmed, |(_, tail)| tail);
+    line.trim_start_matches(' ').starts_with('[') && line.ends_with("]:")
+}
+
+/// Whether a `[` opens a definition of a refused address.
+fn refused_definition(before: &str, after: &str) -> bool {
+    let line_before = before.rsplit_once('\n').map_or(before, |(_, tail)| tail);
+    if line_before.len() > 3 || !line_before.bytes().all(|b| b == b' ') {
+        return false;
+    }
+    let line_after = after.split_once('\n').map_or(after, |(head, _)| head);
+    let Some((label, rest)) = line_after.split_once("]:") else {
+        return false;
+    };
+    if label.is_empty() || label.contains(['[', ']']) {
+        return false;
+    }
+    let dest = if rest.trim().is_empty() {
+        after.split_once('\n').map_or("", |(_, next)| next)
+    } else {
+        rest
+    };
+    refused(dest)
+}
+
+/// HTML is shown as the text it is, one `~` strikes nothing, and a refused address stays as
+/// plain text.
+fn hide(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut backslashes = 0usize;
+    for (i, c) in source.char_indices() {
+        let escaped = backslashes % 2 == 1;
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        let before = &source[..i];
+        let rest = &source[i + c.len_utf8()..];
+        out.push(match c {
+            '<' if !escaped && !autolink(rest) && !angle_address(before) => LT,
+            '~' if !escaped && !rest.starts_with('~') && !before.ends_with('~') => TILDE,
+            '(' if !escaped && before.ends_with(']') && refused(rest) => LPAREN,
+            '[' if !escaped && refused_definition(before, rest) => LBRACK,
+            c => c,
+        });
+    }
+    out
 }
 
 fn show(text: &str) -> String {
     text.replace(LT, "<")
+        .replace(TILDE, "~")
+        .replace(LPAREN, "(")
+        .replace(LBRACK, "[")
+}
+
+/// TipTap's `Link` `isAllowedUri`: no link mark for an address that is empty or has a scheme
+/// outside its list. The words stay.
+fn allowed(href: &str) -> bool {
+    let clean: String = href.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.is_empty() {
+        return false;
+    }
+    let lower = clean.to_ascii_lowercase();
+    let schemes = [
+        "http:", "https:", "ftp:", "ftps:", "mailto:", "tel:", "callto:", "sms:", "cid:", "xmpp:",
+    ];
+    if schemes.iter().any(|scheme| lower.starts_with(scheme)) {
+        return true;
+    }
+    let after = clean
+        .bytes()
+        .position(|b| !(b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
+    !(clean.as_bytes()[0].is_ascii_alphabetic()
+        && after.is_some_and(|i| clean.as_bytes()[i] == b':'))
 }
 
 /// An address as markdown-it keeps it: unsafe characters percent-encoded.
@@ -324,12 +412,14 @@ impl Reader<'_> {
                 let id = self.id();
                 self.push(Frame::Item { id, checked: false });
             }
-            Tag::Table(_) => {
+            Tag::Table(aligns) => {
+                self.aligns = aligns.clone();
                 let id = self.id();
                 self.push(Frame::Table(id));
             }
             Tag::TableHead | Tag::TableRow => {
                 self.header = matches!(tag, Tag::TableHead);
+                self.column = 0;
                 let id = self.id();
                 self.push(Frame::Row(id));
             }
@@ -338,7 +428,13 @@ impl Reader<'_> {
                 self.push(Frame::Cell {
                     id,
                     header: self.header,
+                    align: match self.aligns.get(self.column) {
+                        Some(Alignment::Center) => Align::Center,
+                        Some(Alignment::Right) => Align::End,
+                        _ => Align::Start,
+                    },
                 });
+                self.column += 1;
                 self.textblock();
             }
             Tag::Emphasis => {
@@ -369,7 +465,10 @@ impl Reader<'_> {
                     } else {
                         ""
                     };
-                    self.marks.link = Some((format!("{mail}{}", address(dest_url)), show(title)));
+                    let href = format!("{mail}{}", address(dest_url));
+                    if allowed(&href) {
+                        self.marks.link = Some((href, show(title)));
+                    }
                 }
             }
             Tag::Image { .. } => {
@@ -478,10 +577,10 @@ impl Reader<'_> {
                     kind: ListKind::Task,
                     tight: false,
                 },
-                // The old reader makes these lists itself, and a list it makes is tight.
+                // The old reader makes these lists itself: bulleted, and tight.
                 None => Frame::List {
                     id,
-                    kind,
+                    kind: ListKind::Bullet,
                     tight: true,
                 },
             };

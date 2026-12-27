@@ -5,8 +5,8 @@
 use super::controls::pressable;
 use super::{Theme, icons, theme};
 use rune::{
-    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, Tx, col, el, rich,
-    row, text,
+    Align, Current, Cursor, Cx, DragAutoScroll, El, ScrollSpec, Span, SpanStyle, TextDecoration,
+    Tx, col, el, rich, row, text,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -63,6 +63,8 @@ fn framed(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        // A drag held past an edge scrolls on, as a text selection does on a web page.
+        .scroll_drag_auto_scroll(DragAutoScroll::default().on_pointer_drag(true))
         .children(body);
     col()
         .key("detail")

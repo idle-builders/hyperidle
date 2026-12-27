@@ -1,0 +1,823 @@
+//! The field on a page of its own, through Rune's headless driver: real pointer, key and input
+//! method events, and a clipboard of its own, never the person's.
+
+use super::*;
+use crate::design::{self, Look};
+use rune::clipboard::MemoryClipboard;
+use rune::{App, AppSpec, Cx, Env, Runtime};
+
+struct Page {
+    field: Field,
+    writing: Option<Target<Page>>,
+    changes: u32,
+}
+
+impl Writes for Page {
+    fn writing(&mut self) -> &mut Option<Target<Self>> {
+        &mut self.writing
+    }
+}
+
+fn the_field(page: &mut Page) -> Option<&mut Field> {
+    Some(&mut page.field)
+}
+
+fn changed(page: &mut Page, _: &mut Tx) {
+    page.changes += 1;
+}
+
+fn page_view(page: &Page, cx: &mut Cx<Page>) -> El {
+    let theme = design::apply(Look::Light, false, false);
+    design::controls::defaults(cx, theme);
+    page::detail(
+        None,
+        [page::doc_page([
+            el().key("elsewhere")
+                .h(20.)
+                .focusable(true)
+                .child(rune::text("Title")),
+            view(&page.field, the_field, changed),
+        ])],
+    )
+}
+
+fn app(markdown: &str) -> App<Page> {
+    let mut field = Field::default();
+    field.set_text(markdown);
+    App::new(AppSpec {
+        fonts: design::FONTS,
+        families: (design::FONT_UI, design::FONT_MONO),
+        ..AppSpec::without_init("Field", (900., 600.), page_view)
+    })
+    .with_state(Page {
+        field,
+        writing: None,
+        changes: 0,
+    })
+    .on_ime(ime)
+}
+
+struct Window {
+    rt: Runtime<Page>,
+    board: MemoryClipboard,
+    clock: f64,
+}
+
+impl Window {
+    fn open(markdown: &str) -> Window {
+        let mut rt = app(markdown).headless_runtime((900., 600.), Env::new(false, 1.));
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        let mut window = Window {
+            rt,
+            board,
+            clock: 0.,
+        };
+        window.settle();
+        window
+    }
+
+    /// Draws frames so what waits for layout has run: a move that scrolls takes seven.
+    fn settle(&mut self) {
+        for _ in 0..10 {
+            self.clock += 0.05;
+            self.rt.frame(self.clock);
+        }
+    }
+
+    fn key_with(&mut self, key: Key, mods: Mods) {
+        self.rt.key(KeyEvent { key, mods });
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key) {
+        self.key_with(key, Mods::default());
+    }
+
+    fn command(&mut self, c: char) {
+        self.key_with(Key::Command(c), cmd());
+    }
+
+    fn control(&mut self, c: char) {
+        self.key_with(Key::Text(c.to_string()), ctrl());
+    }
+
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(Key::Text(c.to_string()));
+        }
+    }
+
+    fn editor(&self) -> &Editor {
+        &self.rt.state.field.editor
+    }
+
+    fn block(&self, text: &str) -> usize {
+        let found = self.editor().blocks().iter().position(|b| b.text() == text);
+        found.unwrap_or_else(|| panic!("no block {text:?}"))
+    }
+
+    /// Where a drawn block is.
+    fn rect(&self, block: usize) -> [f32; 4] {
+        let key = format!("{PREFIX}t{block}");
+        let found = self.rt.elements().into_iter().find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.rsplit('/').next() == Some(&key))
+        });
+        found
+            .unwrap_or_else(|| panic!("{key} is not on screen"))
+            .rect
+    }
+
+    fn middle(&self, text: &str) -> (f32, f32) {
+        let [x, y, w, h] = self.rect(self.block(text));
+        (x + w / 2., y + h / 2.)
+    }
+
+    /// A point at the start of a block's first line.
+    fn left_of(&self, text: &str) -> (f32, f32) {
+        let [x, y, _, _] = self.rect(self.block(text));
+        (x + 1., y + 12.)
+    }
+
+    fn press(&mut self, (x, y): (f32, f32)) {
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.settle();
+    }
+
+    fn click(&mut self, at: (f32, f32)) {
+        // The press before is forgotten, so this is not its double click.
+        self.rt.state.field.pressed.0 = -100.;
+        self.press(at);
+    }
+
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.rt.state.field.pressed.0 = -100.;
+        self.rt.pointer_down(from.0, from.1);
+        self.settle();
+        self.rt.pointer_move(to.0, to.1);
+        self.settle();
+        self.rt.pointer_up(to.0, to.1);
+        self.settle();
+    }
+
+    /// Puts the caret at the start of the block holding `text`.
+    fn start_of(&mut self, text: &str) {
+        let at = self.left_of(text);
+        self.click(at);
+        self.key_with(Key::Left, cmd());
+    }
+
+    fn head(&self) -> (String, usize) {
+        let head = self.editor().selection().head;
+        (self.editor().blocks()[head.block].text(), head.offset)
+    }
+
+    fn selected(&self) -> (usize, usize) {
+        let sel = self.editor().selection();
+        (sel.start().offset, sel.end().offset)
+    }
+
+    fn saved(&self) -> String {
+        self.rt.state.field.markdown()
+    }
+
+    fn scrolled(&self) -> f32 {
+        self.rt
+            .scroll_offset_f64(page::SCROLL)
+            .map_or(0., |o| o.1 as f32)
+    }
+}
+
+const DOC: &str =
+    "Alpha beta\n\n- one\n  - nested\n\n| Name | Owner |\n|---|---|\n| Editor | Finn |\n\nomega";
+
+fn shift() -> Mods {
+    Mods {
+        shift: true,
+        ..Mods::default()
+    }
+}
+
+fn alt() -> Mods {
+    Mods {
+        alt: true,
+        ..Mods::default()
+    }
+}
+
+fn cmd() -> Mods {
+    Mods {
+        cmd: true,
+        ..Mods::default()
+    }
+}
+
+fn ctrl() -> Mods {
+    Mods {
+        ctrl: true,
+        ..Mods::default()
+    }
+}
+
+#[test]
+fn dragging_and_typing_replace_across_blocks() {
+    let mut w = Window::open(DOC);
+    let (from, to) = (w.left_of("Alpha beta"), w.middle("nested"));
+    w.drag(from, to);
+    assert_eq!(w.editor().selection().start(), Pos::new(0, 0));
+    assert_eq!(w.head().0, "nested");
+    let rest = "nested"[w.head().1..].to_owned();
+    w.write("X");
+    assert!(
+        w.saved().starts_with(&format!("X{rest}\n")),
+        "{}",
+        w.saved()
+    );
+    assert_eq!(w.rt.state.changes, 1);
+}
+
+#[test]
+fn shift_arrows_cross_into_and_out_of_a_table_and_a_list() {
+    let mut w = Window::open(DOC);
+    w.start_of("nested");
+    for _ in 0.."nested".len() + 3 {
+        w.key_with(Key::Right, shift());
+    }
+    assert_eq!(w.head(), ("Name".into(), 2));
+    for _ in 0..3 {
+        w.key_with(Key::Left, shift());
+    }
+    assert_eq!(w.head(), ("nested".into(), 6));
+    w.start_of("Finn");
+    for _ in 0..6 {
+        w.key_with(Key::Right, shift());
+    }
+    assert_eq!(w.head(), ("omega".into(), 1));
+    w.write("y");
+    // As in the old editor, what is left of the paragraph joins the cell.
+    assert!(w.saved().contains("| Editor | ymega |"), "{}", w.saved());
+}
+
+#[test]
+fn up_down_and_word_line_and_paragraph_moves() {
+    let long = "word ".repeat(40);
+    let mut w = Window::open(&format!(
+        "short\n\n{long}\n\n| A | B |\n|---|---|\n| c | d |\n\nlast"
+    ));
+    let long = long.trim_end();
+    w.start_of("short");
+    w.key(Key::Down);
+    assert_eq!(w.head(), (long.into(), 0));
+    w.key_with(Key::Right, cmd());
+    let first_line = w.head().1;
+    assert!(
+        first_line > 20 && first_line < long.len() - 20,
+        "{first_line}"
+    );
+    w.key_with(Key::Left, cmd());
+    assert_eq!(w.head().1, 0);
+    w.key_with(Key::Right, alt());
+    assert_eq!(w.head().1, 4);
+    w.key_with(Key::Right, alt());
+    assert_eq!(w.head().1, 9);
+    w.key_with(Key::Left, alt());
+    assert_eq!(w.head().1, 5);
+    // Option+Up and Down go to the ends of the paragraph, and Down then on to the next one.
+    w.key_with(Key::Up, alt());
+    assert_eq!(w.head().1, 0);
+    w.key_with(Key::Up, alt());
+    assert_eq!(w.head(), (long.into(), 0));
+    w.key_with(Key::Down, alt());
+    assert_eq!(w.head().1, long.len());
+    w.key_with(Key::Down, alt());
+    assert_eq!(w.head(), ("A".into(), 1));
+    w.start_of("short");
+    w.key(Key::Down);
+    w.key(Key::Down);
+    assert_eq!(w.head().0, long);
+    // The long paragraph is four lines.
+    w.key(Key::Down);
+    w.key(Key::Down);
+    w.key(Key::Down);
+    assert_eq!(w.head().0, "A");
+    w.key(Key::Down);
+    assert_eq!(w.head().0, "c");
+    w.key(Key::Down);
+    assert_eq!(w.head().0, "last");
+    w.key(Key::Up);
+    assert_eq!(w.head().0, "c");
+    w.key_with(Key::Up, cmd());
+    assert_eq!(w.head(), ("short".into(), 0));
+    w.key_with(Key::Down, cmd());
+    assert_eq!(w.head(), ("last".into(), 4));
+    w.key_with(Key::Backspace, alt());
+    assert_eq!(w.head(), ("".into(), 0));
+    // With Shift as well, a paragraph at the same place across.
+    w.start_of("short");
+    w.key_with(
+        Key::Down,
+        Mods {
+            shift: true,
+            ..alt()
+        },
+    );
+    assert_eq!(w.head().0, long);
+    assert_eq!(w.editor().selection().anchor, Pos::new(0, 0));
+    assert_eq!(w.rt.state.changes, 1);
+}
+
+#[test]
+fn command_backspace_deletes_to_the_start_of_the_drawn_line() {
+    let long = "word ".repeat(40);
+    let mut w = Window::open(&long);
+    let block = long.trim_end();
+    w.start_of(block);
+    w.key(Key::Down);
+    w.key_with(Key::Right, cmd());
+    let end = w.head().1;
+    w.key_with(Key::Left, cmd());
+    let start = w.head().1;
+    w.key_with(Key::Right, cmd());
+    w.key_with(Key::Backspace, cmd());
+    assert!(start > 0);
+    assert_eq!(w.head().1, start);
+    assert_eq!(w.head().0.len(), block.len() - (end - start));
+    // ⌘ with forward delete does nothing.
+    w.key_with(Key::Delete, cmd());
+    assert_eq!(w.head().0.len(), block.len() - (end - start));
+}
+
+#[test]
+fn the_macs_control_keys_move_and_delete() {
+    let mut w = Window::open("alpha beta\n\ngamma");
+    w.start_of("alpha beta");
+    w.control('e');
+    assert_eq!(w.head().1, 10);
+    w.control('a');
+    assert_eq!(w.head().1, 0);
+    w.control('f');
+    w.control('f');
+    w.control('b');
+    assert_eq!(w.head().1, 1);
+    w.control('n');
+    assert_eq!(w.head().0, "gamma");
+    w.control('p');
+    assert_eq!(w.head().0, "alpha beta");
+    w.control('d');
+    w.control('h');
+    assert_eq!(w.saved(), "pha beta\n\ngamma");
+    w.key_with(Key::Delete, alt());
+    assert_eq!(w.saved(), " beta\n\ngamma");
+    // Control+K is left to the app, whose Find it opens.
+    let before = w.saved();
+    w.control('k');
+    assert_eq!(w.saved(), before);
+}
+
+#[test]
+fn page_keys_scroll_and_with_shift_or_option_take_the_caret() {
+    let doc: String = (0..200).map(|n| format!("line {n}\n\n")).collect();
+    let mut w = Window::open(&doc);
+    w.start_of("line 0");
+    w.key(Key::End);
+    w.settle();
+    assert!(w.scrolled() > 1000.);
+    w.key(Key::Home);
+    w.settle();
+    assert_eq!(w.scrolled(), 0.);
+    w.key(Key::PageDown);
+    w.settle();
+    assert!(w.scrolled() > 300.);
+    assert_eq!(w.head().0, "line 0");
+    w.key(Key::PageUp);
+    w.settle();
+    w.key_with(Key::PageDown, alt());
+    w.settle();
+    let down = w.editor().selection().head.block;
+    assert!(down > 8, "{down}");
+    assert!(w.editor().selection().is_empty());
+    w.key_with(Key::PageUp, shift());
+    w.settle();
+    assert!(w.editor().selection().head.block < down);
+    assert_eq!(w.editor().selection().anchor.block, down);
+    w.key_with(Key::End, shift());
+    assert_eq!(w.editor().selection().head.block, 199);
+    w.key_with(Key::Home, shift());
+    assert_eq!(w.editor().selection().head, Pos::new(0, 0));
+}
+
+#[test]
+fn a_double_click_takes_the_word_and_a_third_the_paragraph() {
+    let mut w = Window::open("don't stop 3,5 hi-there\n\nnext words");
+    w.start_of("next words");
+    let [x, y, _, h] = w.rt.state.field.caret;
+    let at = (x + 4., y + h / 2.);
+    w.click(at);
+    w.press(at);
+    assert_eq!(w.selected(), (0, 4));
+    w.press(at);
+    assert_eq!(w.selected(), (0, 10));
+    // A double click held and dragged goes on by words.
+    w.click(at);
+    w.rt.pointer_down(at.0, at.1);
+    w.settle();
+    w.rt.pointer_move(at.0 + 60., at.1);
+    w.settle();
+    w.rt.pointer_up(at.0 + 60., at.1);
+    w.settle();
+    assert_eq!(w.selected(), (0, 10));
+    assert_eq!(word_at("don't stop", 1), 0..5);
+    assert_eq!(word_at("a 3,5.2 b", 4), 2..7);
+    assert_eq!(word_at("hi-there", 2), 2..3);
+    assert_eq!(word_at("a  b", 1), 1..3);
+}
+
+#[test]
+fn shift_click_extends_and_a_click_on_a_link_only_places_the_caret() {
+    let mut w = Window::open("see [the link](https://example.com) here\n\nbelow");
+    w.start_of("see the link here");
+    let [x, y, _, h] = w.rt.state.field.caret;
+    w.click((x + 50., y + h / 2.));
+    let at = w.head().1;
+    assert!(at > 4 && at < 12, "{at}");
+    assert!(w.editor().selection().is_empty());
+    let below = w.left_of("below");
+    // Shift held down, as the window hears it.
+    w.rt.physical_input(rune::PhysicalInput::Modifiers(shift()));
+    w.click(below);
+    assert_eq!(w.editor().selection().anchor, Pos::new(0, at));
+    assert_eq!(w.head(), ("below".into(), 0));
+}
+
+#[test]
+fn a_press_ticks_a_box_and_tab_moves_in_lists_and_tables() {
+    let mut w = Window::open("- [ ] first\n- [ ] second\n\n| A | B |\n|---|---|\n| c | d |");
+    let (x, y) = w.rt.find(&format!("{PREFIX}check1")).expect("a box");
+    w.click((x, y));
+    assert!(
+        w.saved().contains("- [ ] first\n\n- [x] second"),
+        "{}",
+        w.saved()
+    );
+    assert_eq!(w.rt.state.changes, 1);
+    assert!(w.rt.state.field.focused);
+    w.start_of("second");
+    w.key(Key::Tab);
+    assert!(w.saved().contains("\n  - [x] second"), "{}", w.saved());
+    w.key_with(Key::Tab, shift());
+    assert!(w.saved().contains("\n- [x] second"), "{}", w.saved());
+    w.start_of("B");
+    w.key(Key::Tab);
+    assert_eq!(w.head(), ("c".into(), 1));
+    w.write("x");
+    w.key_with(Key::Tab, shift());
+    w.write("y");
+    assert!(
+        w.saved().contains("| A | y |\n| --- | --- |\n| x | d |"),
+        "{}",
+        w.saved()
+    );
+}
+
+#[test]
+fn converting_block_above_a_checklist_keeps_checkbox_indices_in_sync() {
+    let mut w = Window::open("first\n\nmiddle\n\n- [ ] second");
+    w.start_of("first");
+    w.key_with(
+        Key::Command('9'),
+        Mods {
+            shift: true,
+            ..cmd()
+        },
+    );
+    assert_eq!(w.saved(), "- [ ] first\n\nmiddle\n\n- [ ] second");
+    let (x, y) =
+        w.rt.find(&format!("{PREFIX}check1"))
+            .expect("second checkbox");
+    w.click((x, y));
+    assert_eq!(w.saved(), "- [ ] first\n\nmiddle\n\n- [x] second");
+}
+
+#[test]
+fn copy_cut_paste_undo_and_redo() {
+    let mut w = Window::open("## Head\n\n- **one**\n- two\n\nend");
+    w.start_of("Head");
+    for _ in 0.."Head one two".len() {
+        w.key_with(Key::Right, shift());
+    }
+    w.command('c');
+    assert_eq!(
+        w.board.text().as_deref().map(String::as_str),
+        Some("Head\n\none\n\ntwo")
+    );
+    w.start_of("end");
+    w.key_with(Key::Right, cmd());
+    w.command('v');
+    assert!(
+        w.saved().ends_with("endHead\n\n- **one**\n- two"),
+        "{}",
+        w.saved()
+    );
+    let pasted = w.saved();
+    w.command('z');
+    assert!(w.saved().ends_with("\n\nend"), "{}", w.saved());
+    w.key_with(
+        Key::Command('z'),
+        Mods {
+            shift: true,
+            ..cmd()
+        },
+    );
+    assert_eq!(w.saved(), pasted);
+    w.command('a');
+    w.command('x');
+    // Select all then cut leaves an empty plain paragraph, as in the old editor.
+    assert_eq!(w.saved(), "");
+    w.board.set_text("from elsewhere");
+    w.command('v');
+    assert_eq!(w.saved(), "from elsewhere");
+}
+
+#[test]
+fn typing_shortcuts_and_the_command_shortcuts_make_blocks() {
+    let mut w = Window::open("");
+    let start = w.middle("");
+    w.click(start);
+    w.write("# Title");
+    w.key(Key::Enter);
+    w.write("- a **b** c");
+    w.key(Key::Enter);
+    w.key(Key::Enter);
+    w.write("[ ] do");
+    w.key(Key::Enter);
+    w.key(Key::Enter);
+    w.write("> said");
+    assert_eq!(w.saved(), "# Title\n\n- a **b** c\n\n- [ ] do\n\n> said");
+    let mut w = Window::open("word");
+    w.start_of("word");
+    let with = |w: &mut Window, c, alt: bool| {
+        let mods = Mods {
+            shift: !alt,
+            alt,
+            ..cmd()
+        };
+        w.key_with(Key::Command(c), mods);
+        w.saved()
+    };
+    assert_eq!(with(&mut w, '3', true), "### word");
+    assert_eq!(with(&mut w, '3', true), "word");
+    assert_eq!(with(&mut w, '8', false), "- word");
+    assert_eq!(with(&mut w, '7', false), "1. word");
+    assert_eq!(with(&mut w, '9', false), "- [ ] word");
+    assert_eq!(with(&mut w, '0', true), "word");
+    assert_eq!(with(&mut w, 'b', false), "> word");
+    assert_eq!(with(&mut w, 'b', false), "word");
+    assert_eq!(with(&mut w, 'c', true), "```\nword\n```");
+    assert_eq!(with(&mut w, 'c', true), "word");
+    w.command('a');
+    w.command('e');
+    assert_eq!(w.saved(), "`word`");
+    w.command('e');
+    assert_eq!(with(&mut w, 's', false), "~~word~~");
+    w.command('b');
+    assert_eq!(w.saved(), "**~~word~~**");
+}
+
+#[test]
+fn composing_text_stays_out_of_the_document_until_committed() {
+    let mut w = Window::open("a **bold** end\n\n| A |\n|---|\n| cell |");
+    for block in ["a bold end", "cell"] {
+        w.start_of(block);
+        w.key(Key::Right);
+        w.key(Key::Right);
+        w.key(Key::Right);
+        let before = w.saved();
+        let caret = w.rt.state.field.caret;
+        w.rt.ime(Ime::Preedit("´".into(), Some((2, 2)), Vec::new()));
+        w.settle();
+        assert_eq!(w.saved(), before);
+        // The candidate window is at the caret, past the composed mark.
+        let area = w.rt.ime_area().expect("the input method is on");
+        assert!(
+            area[0] > caret[0] && area[0] < caret[0] + 30.,
+            "{area:?} {caret:?}"
+        );
+        assert!((area[1] - caret[1]).abs() < 2., "{area:?} {caret:?}");
+        w.rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+        w.rt.ime(Ime::Commit("é".into()));
+        w.settle();
+        for part in ["n", "ni", "nih"] {
+            w.rt.ime(Ime::Preedit(
+                part.into(),
+                Some((part.len(), part.len())),
+                Vec::new(),
+            ));
+            w.settle();
+        }
+        w.rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+        w.rt.ime(Ime::Commit("你好".into()));
+        w.settle();
+    }
+    assert!(
+        w.saved().starts_with("a **bé你好old** end"),
+        "{}",
+        w.saved()
+    );
+    assert!(w.saved().contains("| celé你好l |"), "{}", w.saved());
+}
+
+#[test]
+fn focus_takes_and_gives_keys_and_the_input_method() {
+    let mut w = Window::open("some text");
+    // Nothing is typed, composed or blinking before the field has focus.
+    w.write("x");
+    assert_eq!(w.saved(), "some text");
+    assert!(w.rt.ime_area().is_none());
+    w.rt.update(|s, tx| s.field.focus(tx));
+    w.settle();
+    assert_eq!(w.head(), ("some text".into(), 0));
+    assert!(w.rt.ime_area().is_some());
+    w.write("x");
+    assert_eq!(w.saved(), "xsome text");
+    // Moving the caret is not a change.
+    w.key(Key::Right);
+    assert_eq!(w.rt.state.changes, 1);
+    let (x, y) = w.rt.find("elsewhere").expect("the other element");
+    w.click((x, y));
+    assert!(!w.rt.state.field.focused);
+    w.write("y");
+    assert_eq!(w.saved(), "xsome text");
+    assert!(w.rt.ime_area().is_none());
+    // The app's own shortcuts are not taken.
+    w.rt.update(|s, tx| s.field.focus(tx));
+    w.settle();
+    let mut tx = Tx::default();
+    for c in ['k', '[', ']', ',', '1', 'r', 'u'] {
+        let event = KeyEvent {
+            key: Key::Command(c),
+            mods: cmd(),
+        };
+        let target = Target {
+            field: the_field,
+            changed,
+        };
+        assert!(!key(&mut w.rt.state, target, &event, &mut tx), "{c}");
+    }
+}
+
+#[test]
+fn a_caret_in_a_part_not_drawn_is_brought_into_view() {
+    let doc: String = (0..600).map(|n| format!("line {n}\n\n")).collect();
+    let mut w = Window::open(&doc);
+    w.start_of("line 0");
+    w.key_with(Key::Down, cmd());
+    assert_eq!(w.head().0, "line 599");
+    let [_, y, _, h] = w.rect(599);
+    assert!(y > 0. && y + h <= 600., "{y}");
+    // Scrolled far away, typing comes back to the caret.
+    w.key(Key::Home);
+    assert_eq!(w.scrolled(), 0.);
+    w.write("!");
+    assert_eq!(w.head().0, "line 599!");
+    let [_, y, _, h] = w.rect(599);
+    assert!(y > 0. && y + h <= 600., "{y}");
+}
+
+#[test]
+fn a_click_outside_the_text_leaves_it_alone() {
+    let mut w = Window::open("one\n\ntwo");
+    w.start_of("one");
+    w.click((500., 560.));
+    assert_eq!(w.saved(), "one\n\ntwo");
+    assert!(!w.rt.state.field.focused);
+}
+
+#[test]
+fn dragging_past_the_edge_scrolls_and_the_caret_stays_in_sight() {
+    let doc: String = (0..200).map(|n| format!("line {n}\n\n")).collect();
+    let mut w = Window::open(&doc);
+    let from = w.left_of("line 0");
+    w.rt.pointer_down(from.0, from.1);
+    w.settle();
+    // Past the foot of the window, held still.
+    w.rt.pointer_move(from.0, 700.);
+    for _ in 0..200 {
+        w.rt.update(|s, tx| {
+            tick(s, tx);
+        });
+        w.settle();
+        if w.editor().selection().head.block > 40 {
+            break;
+        }
+    }
+    let head = w.editor().selection().head.block;
+    assert!(head > 40, "scrolled only to block {head}");
+    w.rt.pointer_up(from.0, 700.);
+    w.settle();
+    // Keys bring the caret back and keep it on screen.
+    w.command('a');
+    w.key(Key::Left);
+    for _ in 0..40 {
+        w.key(Key::Down);
+    }
+    let caret = w.rt.state.field.caret;
+    assert_eq!(w.editor().selection().head.block, 40);
+    assert!(caret[1] >= 0. && caret[1] + caret[3] <= 600., "{caret:?}");
+}
+
+#[test]
+fn a_screen_reader_sees_one_text_field_with_text_and_selection() {
+    let mut w = Window::open("Hello **world**\n\n- [ ] item");
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    link.service(&mut w.rt, "Window");
+    w.start_of("Hello world");
+    w.key_with(Key::Right, alt());
+    w.key_with(Key::Right, shift());
+    link.service(&mut w.rt, "Window");
+    let tree = w.rt.accessibility_tree();
+    let fields: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == rune::a11y::Role::MultilineTextInput)
+        .collect();
+    assert_eq!(fields.len(), 1);
+    let (id, field) = fields[0];
+    assert_eq!(field.value(), Some("Hello world\nitem\n"));
+    assert!(tree.focus == *id);
+    let selection = field.text_selection().expect("a selection");
+    assert_eq!(
+        selection.anchor.character_index + 1,
+        selection.focus.character_index
+    );
+    // What the screen reader asks for comes back to the editor.
+    let target = Target {
+        field: the_field,
+        changed,
+    };
+    assert!(assist(
+        &mut w.rt.state,
+        target,
+        A11yTextAction::SetTextSelection {
+            anchor: 12,
+            focus: 16
+        },
+        &mut Tx::default(),
+    ));
+    assert_eq!(w.head(), ("item".into(), 4));
+}
+
+/// The time of one key press in a long document: the key, the view, layout and the draw list,
+/// but not the graphics card.
+///
+///     cargo test -p hyperidle-native -- --ignored --nocapture a_key_press_in_a_long_document
+#[test]
+#[ignore = "a measurement, not a check"]
+fn a_key_press_in_a_long_document() {
+    const PART: &str = "## A heading\n\nA paragraph with **bold**, *italic*, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page.\n\n- first\n  - nested\n- [ ] a task\n\n| A | B | C |\n|---|---|---|\n| one | two | three |\n\n> a quote\n\n```\nlet x = 1;\n```\n\n";
+    let mut long = String::new();
+    while long.lines().count() < 5000 {
+        long.push_str(PART);
+    }
+    let row = "| cell | another cell | and a third |\n";
+    let table = format!("| A | B | C |\n|---|---|---|\n{}", row.repeat(200));
+    for (name, document) in [("long document", long), ("200 row table", table)] {
+        let start = Instant::now();
+        let mut w = Window::open(&document);
+        let blocks = w.editor().blocks().len();
+        println!(
+            "{name}: {} lines, {blocks} blocks, open {:.1} ms",
+            document.lines().count(),
+            start.elapsed().as_secs_f64() * 1000.
+        );
+        w.rt.update(|s, tx| s.field.focus(tx));
+        w.settle();
+        for (place, block) in [("start", 0), ("middle", blocks / 2), ("end", blocks - 2)] {
+            let at = Pos::new(block, 0);
+            w.rt.state.field.editor.select(at, at);
+            w.key(Key::Right);
+            let mut times: Vec<f64> = (0..60)
+                .map(|n| {
+                    let typed = if n % 6 == 5 { " " } else { "a" };
+                    let start = Instant::now();
+                    w.rt.key(KeyEvent {
+                        key: Key::Text(typed.into()),
+                        mods: Mods::default(),
+                    });
+                    w.clock += 1. / 60.;
+                    w.rt.frame(w.clock);
+                    start.elapsed().as_secs_f64() * 1000.
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!(
+                "  key press at the {place}: median {:.2} ms, 95th {:.2} ms, worst {:.2} ms",
+                times[30], times[57], times[59]
+            );
+            assert!(times[30] < 8., "{name} at the {place}: {:.2} ms", times[30]);
+        }
+    }
+}

@@ -398,7 +398,7 @@ fn while_you_write_the_conversations_hold_still() {
     // Looking at the editor is not yet writing.
     assert!(!live.rt.state.writing());
     live.focus("document-text");
-    live.rt.paste(" more");
+    live.write(" more");
     live.poll();
     assert!(live.rt.state.writing());
     live.click("spine-conversations");
@@ -744,7 +744,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     live.click("spine-knowledge");
     live.write_in("d1");
     live.focus("document-text");
-    live.rt.paste(" unsent-doc-text");
+    live.write(" unsent-doc-text");
     live.poll();
     assert!(live.rt.state.writing());
     live.click("open-find");
@@ -815,7 +815,7 @@ fn cmd_k_and_ctrl_k_respect_first_start_and_do_not_edit_text_when_signed_in() {
     live.click("spine-knowledge");
     live.write_in("d1");
     live.focus("document-text");
-    live.rt.paste("keep-this-line");
+    live.write("keep-this-line");
     live.rt.frame(1.);
     assert!(live.shown().iter().any(|t| t.contains("keep-this-line")));
     live.rt.update(|s, tx| assert!(keys(s, &ctrl_k, tx)));
@@ -1500,7 +1500,7 @@ fn while_you_write_the_held_rows_are_archived_and_folded() {
     live.click("spine-knowledge");
     live.write_in("d1");
     live.focus("document-text");
-    live.rt.paste(" more");
+    live.write(" more");
     live.poll();
     live.click("spine-conversations");
     let moved = demo_threads().replace(

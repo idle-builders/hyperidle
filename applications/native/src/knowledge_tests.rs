@@ -82,7 +82,7 @@ pub(super) fn loaded(live: &mut Live) {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         live.work();
-        live.poll();
+        live.poll_after(0.);
         let mut loading = false;
         live.rt
             .update(|s, _| loading = s.navigation.knowledge.loading());

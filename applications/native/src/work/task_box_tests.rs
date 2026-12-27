@@ -937,7 +937,14 @@ fn keyboard_tab_order_return_space_and_accessible_states_match_old_box() {
     let mut live = attached();
     live.answer("open_thread", &thread("2029-12-01T00:00:00Z", "[]"));
     live.rt.update(|s, _| s.changed("thread:th-t"));
-    says(&mut live, &["Came from"]);
+    says(
+        &mut live,
+        &[
+            "Came from",
+            "The new page",
+            "Show 1 more, made while working on its parts",
+        ],
+    );
 
     let hit = |live: &mut Live, key: Key| {
         let event = KeyEvent {

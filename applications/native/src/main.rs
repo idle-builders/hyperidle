@@ -12,6 +12,7 @@ mod discussion;
 mod draft;
 #[cfg(target_os = "macos")]
 mod failure;
+mod field;
 mod find;
 mod follows;
 #[cfg(target_os = "macos")]
@@ -186,7 +187,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if state.navigation.welcome.is_some() {
         return onboarding::poll(state, tx);
     }
-    let mut changed = false;
+    let mut changed = field::tick(state, tx);
     while let Some((status, notice, finished, first)) = state
         .updates
         .as_ref()
@@ -611,6 +612,7 @@ fn launch() -> Result<(), &'static str> {
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
     .on_key_capture(sidebar::keys)
+    .on_ime(field::ime)
     // main.ts: titleBarStyle "hiddenInset".
     .titlebar(Titlebar::new(window_state::DRAG_TOP).traffic_lights(12., 11.))
     .on_placement(|_: &mut State, placement, tx| {

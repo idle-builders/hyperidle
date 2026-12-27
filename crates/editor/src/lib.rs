@@ -12,14 +12,23 @@ use std::rc::Rc;
 
 pub use edit::Format;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ListKind {
     Bullet,
     Ordered(u64),
     Task,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Where a table column's words stand. Read and drawn; the old editor never saved it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Frame {
     Quote(u32),
     List {
@@ -36,6 +45,7 @@ pub enum Frame {
     Cell {
         id: u32,
         header: bool,
+        align: Align,
     },
 }
 
@@ -55,7 +65,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
     Paragraph,
     Heading(u8),
@@ -64,7 +74,7 @@ pub enum Kind {
     Rule,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default, Hash)]
 pub struct Marks {
     pub bold: bool,
     pub italic: bool,
@@ -75,13 +85,13 @@ pub struct Marks {
 }
 
 /// Text with one set of marks. A `\n` outside a code block is a hard line break.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct Run {
     pub text: String,
     pub marks: Marks,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct Block {
     pub path: Vec<Frame>,
     pub kind: Kind,

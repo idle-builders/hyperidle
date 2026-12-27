@@ -1,9 +1,10 @@
 //! Think.tsx while a document is written: its title, its text or an app's page, and how they save
 //! themselves.
 
-use super::body_field::{self, Field};
 use super::*;
+use crate::field::{self, Field};
 use rune::{TextEdit, text_input};
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What is written saves itself this long after typing stops, in seconds.
@@ -92,11 +93,11 @@ impl Editor {
     }
 
     /// The text, or an app's page, as it stands.
-    fn body(&self) -> &str {
+    fn body(&self) -> Cow<'_, str> {
         if self.app {
-            &self.source.text
+            Cow::Borrowed(&self.source.text)
         } else {
-            self.text.markdown()
+            Cow::Owned(self.text.markdown())
         }
     }
 
@@ -110,7 +111,7 @@ impl Editor {
             .dirty
             .then(|| self.body())
             .filter(|b| *b != body)
-            .map(str::to_owned);
+            .map(Cow::into_owned);
         (next_title, next_body)
     }
 
@@ -204,7 +205,7 @@ fn editor_title(s: &mut State) -> Option<&mut TextEdit> {
 
 /// The text as it is written.
 pub(super) fn body(editor: &Editor) -> El {
-    body_field::view(
+    field::view(
         &editor.text,
         |s| writing(s).map(|e| &mut e.text),
         |s, tx| {

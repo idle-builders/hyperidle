@@ -167,8 +167,9 @@ fn it_shows_the_blocks_and_events_and_nothing_else() {
     ];
     let (mut live, _profile) = page(&rows);
     open(&mut live, "/work/t");
-    says(&mut live, &["First words"]);
-    for shown in [
+    // The names come with the people, on a read of their own.
+    let all = [
+        "First words",
         "Maya Lin",
         "Second words",
         "Claude for Finn",
@@ -178,9 +179,8 @@ fn it_shows_the_blocks_and_events_and_nothing_else() {
         "My words",
         "This message was removed.",
         "chosen by Maya Lin",
-    ] {
-        assert!(live.shows(shown), "{shown}: {:?}", live.shown());
-    }
+    ];
+    says(&mut live, &all);
     for gone in [
         "Said in the huddle",
         "Nothing said here yet.",
@@ -260,6 +260,24 @@ fn a_question_is_answered_in_place() {
             r#"send_message {"threadId":"th-t","answer":{"resolvesMessageId":"q","option":"Beta"}}"#,
         ]
     );
+}
+
+#[test]
+fn opening_a_task_leaves_the_focus_where_it_was() {
+    let (mut live, _profile) = page(&[]);
+    let route = crate::route::Route::parse("/work/t");
+    live.rt.update(|s, tx| {
+        s.go(route, tx);
+        // The answer is here before the page is first drawn.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !s.poll_work(tx) {
+            assert!(std::time::Instant::now() < end, "never read");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    live.rt.frame(1.);
+    assert!(live.rt.find("work-part-a").is_some());
+    assert_eq!(live.focused(), None);
 }
 
 #[test]

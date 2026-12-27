@@ -1,8 +1,6 @@
 //! THINK (Think.tsx): a document's page. Its header says what it is and how it stands, its text is
 //! read formatted, and an app runs where the text would be.
 
-#[path = "body_field.rs"]
-mod body_field;
 #[path = "writing.rs"]
 mod writing;
 use crate::design::controls::Css;
@@ -517,9 +515,9 @@ impl Panel {
     }
 
     #[cfg(test)]
-    pub(crate) fn edit_body_text_for_test(&self) -> &str {
+    pub(crate) fn edit_body_text_for_test(&self) -> String {
         let editor = self.open.as_ref().and_then(|o| o.editor.as_ref());
-        editor.map_or("", |e| e.text.markdown())
+        editor.map_or_else(String::new, |e| e.text.markdown())
     }
 }
 
@@ -634,7 +632,6 @@ impl State {
         p.open = None;
         p.open = link.map(|link| Open::new(id, &link, wake));
         tx.clear_text_selection();
-        tx.focus(page::SCROLL, false);
     }
 
     /// Leaves the document, on the same screen.

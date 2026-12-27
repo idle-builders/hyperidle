@@ -8,11 +8,4 @@ publish.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
-# The same Rune features as applications/native, so that Rune is built once.
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "png", "text-edit", "uber-shaders", "macos-standard-menus", "woff2", "layer-effects", "virtual-list"] }
 serde_json = "1"
-
-# The window has its tests beside it.
-[[example]]
-name = "editor"
-test = true

@@ -9,6 +9,7 @@ base64="0.22"
 percent-encoding="2"
 pulldown-cmark={version="0.13",default-features=false}
 hyperidle-domain={path="../../crates/domain"}
+hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}
 hyperidle-connect={path="../../crates/connect"}
 icu_collator = "2.4.1"

@@ -49,7 +49,11 @@ fn press(editor: &mut Editor, key: &str) -> bool {
 
 fn format(name: &str) -> Format {
     match name {
-        "heading" => Format::Heading,
+        "heading" => Format::Heading(2),
+        "paragraph" => Format::Paragraph,
+        "strike" => Format::Strike,
+        "inline code" => Format::InlineCode,
+        "numbered" => Format::Numbered,
         "list" => Format::List,
         "checklist" => Format::Checklist,
         "table" => Format::Table,

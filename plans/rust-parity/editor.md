@@ -1,30 +1,25 @@
-# Editing documents in place (try-out T-qra4ep)
+# Editing documents in place (T-qra4ep, T-5pf74p)
 
 ## State
 
-Our own editor surface on Rune's text pieces works. `crates/editor` holds the document model,
-Markdown load/save, editing rules, and compressed slice-diff undo (no Rune dependency).
-`crates/editor/examples/editor.rs` is the try-out window (not the finished surface).
+The surface is mounted on the document page (`applications/native/src/writing.rs` and
+`knowledge.rs`), replacing `body_field.rs`. `applications/native/src/field.rs` owns the editing
+surface, `crates/editor` holds the model, Markdown load/save, editing rules and undo, and
+`design/doc.rs` draws the same blocks for reading and writing.
+
+Use: `Field::default()`, `set_text(&str)`, `markdown() -> String` (written at each call, only on
+save/leave — never per keypress or frame), `focus(&mut Tx)`, `view(&field, find, changed)`.
+`changed` hears text changes, not caret moves. `main.rs` wires `on_ime` and the blink/drag tick.
 
 ```
-cargo run -p hyperidle-editor --example editor -- [file.md]    # Cmd+S saves
-cargo run -p hyperidle-editor --example editor -- --bench file.md
+cargo test -p hyperidle-native -- field::
+cargo test -p hyperidle-native -- a_key_press_in --ignored --nocapture
+cargo test -p hyperidle-native -- real_page_speed_in_long_document_and_large_table --ignored --nocapture
 ```
 
-Verified in Rune's headless driver (12 window tests) and in the real window via `--inspect-socket`
-(background, private clipboard):
-
-- Drawn: headings, bold, italic, struck, code, links, nested bullet/numbered/check lists, table,
-  quote, code block, hard break, rule, comment highlight.
-- Click, drag, Shift+arrows, Up/Down, Home/End, Option/Command word and line moves, double/triple
-  click, checkbox ticks, Tab/Shift+Tab, copy/cut/paste, undo/redo, typing shortcuts, select-all.
-- Real window: opening, drawing, click, typing, Cmd+A/C/X/V/Z/Shift+Z, and IME preedit/commit.
-- Mac Edit menu: Rune installs nil-target Undo/Redo/Cut/Copy/Paste/Select All and `RuneView`
-  forwards them through `keyDown:` as `Key::Command(...)`; `crates/menu/src/app_menu.rs` keeps
-  them intact. Inside `applications/native`, the editor must be a focusable element using
-  `.on_key(...)` (not `App::on_key_capture`, which collides with `sidebar::keys` and steals keys
-  from Title, Find, Composer, Comment, and Link fields) and only show `.ime_cursor()` / take
-  `App::on_ime` when the document surface holds focus.
+Keys are the Mac's in the old window: Home/End/Page scroll the page (with Shift they select, with
+Shift or Option pages take the caret), Option+Up/Down by paragraph, the Control keys, and TipTap's
+shortcuts. Control+K stays the app's Find, as before.
 
 ## Screen readers and input methods
 
@@ -40,16 +35,15 @@ Verified in Rune's headless driver (12 window tests) and in the real window via 
 
 ## Speed and memory
 
-Debug build, optimised dependencies (`examples/editor.rs --bench`):
+Debug build, a key press with its frame (no graphics card):
 
-| Document | Keystroke median | Worst | With screen reader on |
-|---|---|---|---|
-| 5,012 lines, 3,444 blocks | 1.1 to 6.4 ms | 16 ms | 6.4 to 10.4 ms |
-| 200-row table | 1.3 to 7.0 ms | 15 ms | 2.8 to 8.9 ms |
+| Document | Bare field (median / worst) | Real page (open / median / worst) |
+|---|---|---|
+| 5,004 lines, 3,893 blocks | 2.8 to 3.1 ms / 6.6 ms | 266 ms / 4.4 ms / 23.4 ms |
+| 200-row table | 5.8 to 5.9 ms / 6.9 ms | 21 ms / 6.5 ms / 10.2 ms |
 
-Undo stores only the changed block slice (`UndoDiff`) using `Rc::ptr_eq` prefix/suffix stripping:
-1,000 steps in a 5,040-line (3,248-block) document add ~1.3 MB RSS (down from ~27 MB when copying
-the whole block spine per step).
+Only the pieces near the window are built (`virtual_rows`); building all of them took 28 ms. A
+table is one piece. Undo stores only the changed block slice.
 
 ## Pick: our own surface
 
@@ -68,12 +62,12 @@ editing rules, undo, caret moves, click selection, and table layout.
 Tested against the real old editor in Chromium:
 
 - **Load + save:** 111 of 111 repo `.md` files (`docs/` and `plans/`) match byte-for-byte on both
-  passes; 65 of 66 regression cases in `tests/data/docs.json` match (remaining 1: empty list item
+  passes; 70 of 71 regression cases in `tests/data/docs.json` match (remaining 1: empty list item
   + blank line ends a list in `markdown-it` but continues in `pulldown-cmark`). Across 2,200
   random torture docs: 93.8% exact on first save, 97.5% on second; rare leftovers are `~~~~`
   strikethrough/flanking edge cases, 1-column table vs setext H2, autolink at end of paragraph,
   and 4 cases where the old JS `shiftDelim` splits surrogate pairs (`🇺🇸`).
-- **Editing:** 143 of 144 cases in `tests/data/steps.json` match (remaining 1: undo past your own
+- **Editing:** 180 of 181 cases in `tests/data/steps.json` match (remaining 1: undo past your own
   edits empties the doc in old TipTap, ours stops). Across 1,050 generated multi-step sessions
   (5,136 steps): 835/1,050 exact Markdown; leftovers are bold mark-paste rules (`**x**`),
   ProseMirror `CellSelection` / cross-cell Delete, 500 ms paste+Enter undo grouping, and nested
@@ -97,36 +91,35 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
   word); (2) Rune's async macOS path (`crates/rune-spell/src/macos.rs`) uses a single global
   `LATEST_REQUEST`, so checking multiple blocks in one frame drops redraw wakes for earlier
   blocks. Fixing spelling needs per-block async `requestCheckingOfString:` with a wake per reply.
-- **Not built yet:** reusable surface widget, Option+Up/Down, Page Up/Down, drag-scroll past the
-  window edge, HTML paste, rich copy, exact looks (including top-level table outer border),
-  autosave 1.2 s, Done, focus mode, title Enter, placeholder, append line, format bar, link box,
-  `/` menu, `@` mention, comment highlights/grips, spelling underlines, accurate screen-reader
-  letter bounds.
+- **Not built yet:** HTML paste, rich copy, placeholder, append line, format bar, link box, `/`
+  menu, `@` mention, comment grips, spelling underlines, screen-reader letter places.
+- **Differs while writing (8.12 where it can be the same):** a press on a rule does not select it (old TipTap gives `NodeSelection`,
+  and Backspace deletes it); no cursor beside a rule or table (old TipTap gives `GapCursor` before
+  a rule or table); Control+T does nothing (old Chrome on Mac transposes the two characters around
+  the caret) and Control+Y does nothing (old Chrome on Mac yanks from the kill-ring, though
+  Control+K is intercepted by Find in HyperIdle; Control+O also does nothing in old Chrome/TipTap);
+  holding an arrow at the window's edge moves slower (a move that scrolls takes about 7 frames);
+  a selection stops at each line's last glyph rather than extending a few px past the end of wrapped
+  lines (Rune's `TextHighlight` has only symmetric horizontal padding). (Note: the `⠿` hover handle
+  does not drag in the old app either — it is a CSS `::before` pseudo-element — and `Cmd+Y` redoes
+  in both old TipTap and native.)
 
 ## Next packages, in order (each sized for one agent)
 
-1. **Reusable editor surface + navigation keys** (~450 lines): move `examples/editor.rs` into a
-   reusable focusable Rune component (`.focusable(true).on_key(...)`, focus-gated IME), add
-   **Option+Up/Down**, **Page Up/Down**, and **drag past the edge** (continue edge auto-scroll
-   while pointer is outside the window).
-2. **Exact Paper looks** (~350 lines): match `app.css` typography, spacing, list/quote/code
-   styles, and top-level table outer 1 px border; fix checkbox focusability and 24×24 hit target.
-3. **Knowledge screen wiring** (~400 lines): mount the surface in Knowledge, wire **autosave 1.2 s**
-   after typing stops, **Done** button, **title Enter** (moves focus/caret to start of body),
-   **focus mode** (distraction-free width/chrome), and "someone else saved" conflict handling.
-4. **Format bar, link box, placeholder, and the line under the text** (~450 lines): floating/top
+1. **Format bar, link box, placeholder, and the line under the text** (8.7, ~450 lines): floating/top
    **format bar**, **link box** (calls `Editor::set_link`), empty-doc **placeholder**, and **the
    line under the text** (click below content to focus/append a paragraph).
-5. **Slash menu and @ mention** (~450 lines): **`/` slash menu** (block picker with keyboard
+2. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
    navigation) and **`@` mention** picker (people/agents) anchored to the caret.
-6. **Comment highlights and grips** (~550 lines): map comment ranges between saved Markdown and
-   `Editor::marked()`, draw **comment highlights and grips** (drag handles to adjust range).
-7. **HTML paste and rich copy** (~400 lines): parse clipboard HTML (`content.html()`) into blocks
-   (**HTML paste**, including headings, lists, checklists, tables, links) and write HTML on copy
-   (`copy_rich`).
-8. **Spelling underlines** (~250 lines): async per-block macOS `NSSpellChecker`
+3. **Comment highlights and grips** (8.5–8.6, ~550 lines): map comment ranges between saved Markdown
+   and `Editor::marked()`, draw **comment highlights and grips** (drag handles to adjust range).
+4. **HTML paste and rich copy** (8.9, ~400 lines): parse clipboard HTML (`content.html()`) into
+   blocks (**HTML paste**, including headings, lists, checklists, tables, links) and write HTML on
+   copy (`copy_rich`).
+5. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
    (`requestCheckingOfString:`) without blocking `view()` or dropping wakes across blocks, wavy
    red underline (matching old app: no right-click suggestions needed for parity).
-9. **Screen reader letter positions + VoiceOver/IME hand test** (~350 lines): supply real drawn
-   `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden `text_input`),
-   then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in `applications/native`.
+6. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
+   drawn `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden
+   `text_input`), then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in
+   `applications/native`.

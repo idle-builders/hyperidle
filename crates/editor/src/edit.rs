@@ -4,11 +4,18 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::parse::merge;
-use crate::{Block, Editor, Frame, Kind, ListKind, Marks, Pos, Run, Selection};
+use crate::{Align, Block, Editor, Frame, Kind, ListKind, Marks, Pos, Run, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
-    Heading,
+    /// A heading of this level; again takes it away.
+    Heading(u8),
+    /// Plain text: a heading or code block becomes a paragraph, and a paragraph leaves its
+    /// lists and quotes.
+    Paragraph,
+    Strike,
+    InlineCode,
+    Numbered,
     List,
     Checklist,
     Table,
@@ -938,6 +945,7 @@ impl Editor {
             path.push(Frame::Cell {
                 id: self.id(),
                 header: false,
+                align: Align::default(),
             });
             self.insert(at + k, Block::new(path, Kind::Paragraph));
         }
@@ -1092,7 +1100,10 @@ impl Editor {
 
     /// A format bar button or a picked block, on the selection.
     pub fn format(&mut self, format: Format) {
-        if matches!(format, Format::Bold | Format::Italic) {
+        if matches!(
+            format,
+            Format::Bold | Format::Italic | Format::Strike | Format::InlineCode
+        ) {
             return self.toggle_mark(format);
         }
         self.record_step();
@@ -1103,11 +1114,26 @@ impl Editor {
             _ => None,
         });
         match format {
-            Format::Heading | Format::Code => {
-                let kind = if format == Format::Code {
-                    Kind::Code(String::new())
+            Format::Paragraph => {
+                if (a..=b).all(|i| self.blocks[i].kind == Kind::Paragraph) {
+                    for i in a..=b {
+                        while self.blocks[i].item().is_some() {
+                            self.lift_item(i);
+                        }
+                        self.block(i).path.retain(|f| !matches!(f, Frame::Quote(_)));
+                    }
                 } else {
-                    Kind::Heading(2)
+                    for i in a..=b {
+                        if self.blocks[i].kind != Kind::Rule {
+                            self.block(i).kind = Kind::Paragraph;
+                        }
+                    }
+                }
+            }
+            Format::Heading(_) | Format::Code => {
+                let kind = match format {
+                    Format::Heading(level) => Kind::Heading(level),
+                    _ => Kind::Code(String::new()),
                 };
                 let off = std::mem::discriminant(&block.kind) == std::mem::discriminant(&kind)
                     && (format == Format::Code || block.kind == kind);
@@ -1152,17 +1178,29 @@ impl Editor {
                     self.wrap_quote(a, b);
                 }
             }
-            Format::List | Format::Checklist => {
-                let want = if format == Format::List {
-                    ListKind::Bullet
-                } else {
-                    ListKind::Task
+            Format::List | Format::Numbered | Format::Checklist => {
+                let want = match format {
+                    Format::List => ListKind::Bullet,
+                    Format::Numbered => ListKind::Ordered(1),
+                    _ => ListKind::Task,
                 };
+                let same =
+                    |kind: ListKind| std::mem::discriminant(&kind) == std::mem::discriminant(&want);
                 match list {
-                    Some((_, kind)) if kind == want => {
+                    Some((_, kind)) if same(kind) => {
                         for i in a..=b {
                             if self.opens_item(i) {
                                 self.lift_item(i);
+                            }
+                        }
+                    }
+                    // Bulleted and numbered lists have the same items: the whole list turns.
+                    Some((id, kind)) if kind != ListKind::Task && want != ListKind::Task => {
+                        for i in 0..self.blocks.len() {
+                            if let Some(d) = self.blocks[i].path.iter().position(|f| f.id() == id)
+                                && let Frame::List { kind, .. } = &mut self.block(i).path[d]
+                            {
+                                *kind = want;
                             }
                         }
                     }
@@ -1220,7 +1258,9 @@ impl Editor {
                 }
             }
             Format::Table => self.insert_table(),
-            Format::Bold | Format::Italic => unreachable!("handled above"),
+            Format::Bold | Format::Italic | Format::Strike | Format::InlineCode => {
+                unreachable!("handled above")
+            }
         }
         self.grouping = false;
         self.finish();
@@ -1311,6 +1351,7 @@ impl Editor {
                     Frame::Cell {
                         id: self.id(),
                         header: row == 0,
+                        align: Align::default(),
                     },
                 ]);
                 let at = i + row * 3 + column;
@@ -1322,19 +1363,25 @@ impl Editor {
     }
 
     fn toggle_mark(&mut self, format: Format) {
-        let set = |m: &mut Marks, on: bool| {
-            if format == Format::Bold {
-                m.bold = on
-            } else {
-                m.italic = on
+        // Code takes no other mark, and nothing else marks code.
+        let code = format == Format::InlineCode;
+        let set = |m: &mut Marks, on: bool| match format {
+            Format::Bold => m.bold = on,
+            Format::Italic => m.italic = on,
+            Format::Strike => m.strike = on,
+            _ if on => {
+                *m = Marks {
+                    code: true,
+                    ..Marks::default()
+                }
             }
+            _ => m.code = false,
         };
-        let get = |m: &Marks| {
-            if format == Format::Bold {
-                m.bold
-            } else {
-                m.italic
-            }
+        let get = |m: &Marks| match format {
+            Format::Bold => m.bold,
+            Format::Italic => m.italic,
+            Format::Strike => m.strike,
+            _ => m.code,
         };
         if self.sel.is_empty() {
             let mut marks = self
@@ -1351,7 +1398,7 @@ impl Editor {
             self.blocks[i].is_code()
                 || slice(&self.blocks[i].runs, from, to)
                     .iter()
-                    .all(|r| r.marks.code || get(&r.marks))
+                    .all(|r| (!code && r.marks.code) || get(&r.marks))
         });
         self.record_step();
         for (i, from, to) in ranges {
@@ -1360,7 +1407,7 @@ impl Editor {
             }
             let mut runs = slice(&self.blocks[i].runs, from, to);
             for r in &mut runs {
-                if !r.marks.code {
+                if code || !r.marks.code {
                     set(&mut r.marks, !has);
                 }
             }

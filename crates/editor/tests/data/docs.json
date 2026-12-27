@@ -394,5 +394,35 @@
   "in": "**é** *日本語* ~~😀~~",
   "out": "**é** *日本語* ~~😀~~",
   "again": "**é** *日本語* ~~😀~~"
+ },
+ {
+  "name": "refused_addresses",
+  "in": "[js](javascript:alert(1)) [**b**](file:///a) <vbscript:1>\n\n[j][1]\n\n[1]: javascript:alert(1)",
+  "out": "\\[js\\](javascript:alert(1)) \\[**b**\\](file:///a) &lt;vbscript:1&gt;\n\n\\[j\\]\\[1\\]\n\n\\[1\\]: javascript:alert(1)",
+  "again": "\\[js\\](javascript:alert(1)) \\[**b**\\](file:///a) &lt;vbscript:1&gt;\n\n\\[j\\]\\[1\\]\n\n\\[1\\]: javascript:alert(1)"
+ },
+ {
+  "name": "dropped_links",
+  "in": "[custom](custom:foo) [empty]() [img](data:image/png;base64,AA) [rel](foo/bar) [a](/think/x)",
+  "out": "custom empty img [rel](foo/bar) [a](/think/x)",
+  "again": "custom empty img [rel](foo/bar) [a](/think/x)"
+ },
+ {
+  "name": "one_tilde",
+  "in": "~one~ a~b~c ~~two~~",
+  "out": "\\~one\\~ a\\~b\\~c ~~two~~",
+  "again": "\\~one\\~ a\\~b\\~c ~~two~~"
+ },
+ {
+  "name": "angle_addresses",
+  "in": "<https://a.com/x> <a@b> <x:y> [s](<https://a.com/a b>) [r][1]\n\n[1]: <https://a.com/c d>",
+  "out": "<https://a.com/x> [a@b](mailto:a@b) &lt;x:y&gt; [s](https://a.com/a%20b) [r](https://a.com/c%20d)",
+  "again": "<https://a.com/x> [a@b](mailto:a@b) &lt;x:y&gt; [s](https://a.com/a%20b) [r](https://a.com/c%20d)"
+ },
+ {
+  "name": "ordered_tasks",
+  "in": "3. [ ] a\n4. plain",
+  "out": "3. \n\n- [ ] a\n\n- plain",
+  "again": "3. \n\n- [ ] a\n\n- plain"
  }
 ]

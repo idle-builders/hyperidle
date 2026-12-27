@@ -238,13 +238,6 @@ impl Line {
         start..self.body.len()
     }
 
-    /// A `<br>`: what is typed next starts a line.
-    pub(super) fn hard_break(&mut self) {
-        let kept = self.body.trim_end_matches(' ').len();
-        self.body.truncate(kept);
-        self.body.push('\n');
-    }
-
     /// A piece in `code`, app.css `code`.
     pub(super) fn code(&mut self, words: &str, t: Theme) {
         let range = self.push(words);

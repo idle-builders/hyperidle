@@ -43,12 +43,12 @@ fn type_in(live: &mut Live, key: &'static str, words: &str) {
     if live.focused().as_deref() != Some(key) {
         live.focus(key);
     }
-    paste(live, words);
+    type_on(live, words);
 }
 
 /// Types `words` where the caret is.
-fn paste(live: &mut Live, words: &str) {
-    live.rt.paste(words);
+fn type_on(live: &mut Live, words: &str) {
+    live.write(words);
     live.rt.frame(0.);
 }
 
@@ -81,7 +81,7 @@ fn writing(live: &Live) -> bool {
     live.rt.state.writing()
 }
 
-fn text(live: &Live) -> &str {
+fn text(live: &Live) -> String {
     live.rt.state.navigation.knowledge.edit_body_text_for_test()
 }
 
@@ -177,7 +177,7 @@ fn what_is_typed_saves_itself_after_typing_stops_and_only_what_changed() {
     pass(&mut live, 1.0);
     assert_eq!(live.work(), 0, "not yet");
     // Typing again starts the wait over.
-    paste(&mut live, "And ");
+    type_on(&mut live, "And ");
     pass(&mut live, 1.0);
     assert_eq!(live.work(), 0, "not yet");
     pass(&mut live, 0.3);
@@ -204,7 +204,8 @@ fn done_without_a_change_sends_nothing_and_keeps_the_newlines() {
         "/knowledge/d1?edit",
         &with(&[("body", "Line one.\nLine two.")]),
     );
-    assert_eq!(text(&live), "Line one.\nLine two.");
+    // The editor reads a plain newline as a space, so it must not be written back.
+    assert_eq!(text(&live), "Line one. Line two.");
     live.click("document-done");
     live.poll();
     assert!(!has(&live, "document-done") && has(&live, "document-edit"));
@@ -301,7 +302,8 @@ fn publish_saves_first_and_a_failed_save_publishes_nothing() {
     assert_eq!(word(&all[1], "body"), Some("Ready. Trials run 14 days."));
     assert_eq!(word(&all[1], "status"), None);
     assert_eq!(word(&all[2], "status"), Some("active"));
-    assert_eq!(version(&all[2]), Some(2));
+    // The version the save made, or the one read again since.
+    assert!(matches!(version(&all[2]), Some(2 | 3)));
     assert!(!live.shows("Not allowed here."));
 }
 
@@ -374,7 +376,7 @@ fn typing_while_a_save_is_out_loses_nothing_and_does_not_conflict() {
         type_in(&mut live, "document-text", "One. ");
         pass(&mut live, 1.3);
         // The save is queued, not yet run.
-        paste(&mut live, "Two. ");
+        type_on(&mut live, "Two. ");
         if end {
             live.click("document-done");
         } else {
@@ -392,7 +394,7 @@ fn typing_while_a_save_is_out_loses_nothing_and_does_not_conflict() {
     let mut live = editing();
     type_in(&mut live, "document-text", "One. ");
     pass(&mut live, 1.3);
-    paste(&mut live, "Two. ");
+    type_on(&mut live, "Two. ");
     go(&mut live, "/work/t1");
     let all = saves(&mut live);
     assert_eq!(all.len(), 2);
@@ -411,7 +413,7 @@ fn done_that_is_overtaken_by_typing_saves_that_too_before_it_ends() {
     type_in(&mut live, "document-text", "One. ");
     live.click("document-done");
     live.focus("document-text");
-    paste(&mut live, "Two. ");
+    type_on(&mut live, "Two. ");
     live.work();
     live.poll();
     let all = saves(&mut live);
@@ -554,7 +556,7 @@ fn double_done_while_saving_sends_each_change_once_and_partial_publish_keeps_sav
     type_in(&mut live, "document-text", "One. ");
     live.click("document-done");
     live.focus("document-text");
-    paste(&mut live, "Two. ");
+    type_on(&mut live, "Two. ");
     live.click("document-done");
     let all = saves(&mut live);
     assert_eq!(all.len(), 2);
@@ -681,7 +683,11 @@ fn title_tab_undo_and_live_updates_behave_as_old() {
             .as_ref()
             .is_some_and(|d| d.version == 3)
     });
-    assert!(live.shows("Pricing mine") && !live.shows("Theirs"));
+    let shown = live.shown();
+    assert!(
+        live.shows("Pricing mine") && !live.shows("Theirs"),
+        "{shown:?}"
+    );
 }
 
 #[test]
@@ -811,4 +817,500 @@ fn app_source_unchanged_live_updates_long_typing_and_scroll_caret() {
         caret[1] >= vp[1] - 1. && caret[1] + caret[3] <= vp[1] + vp[3] + 1.,
         "caret {caret:?} outside viewport {vp:?}"
     );
+}
+
+fn settle_frames(live: &mut Live) {
+    for _ in 0..10 {
+        live.rt.frame(0.05);
+    }
+}
+
+#[test]
+fn navigation_writing_clears_when_field_is_gone_and_other_fields_keep_ime() {
+    // 1. Done (changing to reading, both immediately and after an in-flight save) clears navigation.writing.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    live.click("document-done");
+    live.poll();
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "Done must clear navigation.writing"
+    );
+
+    let mut live = editing();
+    type_in(&mut live, "document-text", "Saved. ");
+    live.click("document-done");
+    // Regain focus in document-text while the save is still in flight; finishing Done unmounts it.
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    saves(&mut live);
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "async Done completing while field has focus must clear navigation.writing"
+    );
+
+    // 2. Publish (changing to reading after save) clears navigation.writing.
+    let mut live = draft();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    live.click("document-publish");
+    saves(&mut live);
+    live.poll();
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "Publish must clear navigation.writing"
+    );
+
+    // 3. Closing the document panel (/knowledge) clears navigation.writing.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    go(&mut live, "/knowledge");
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "closing document panel must clear navigation.writing"
+    );
+
+    // 4. Switching to another document clears navigation.writing.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    live.answer(
+        "open_document",
+        &with(&[("id", "d2"), ("title", "Second"), ("body", "Two.")]),
+    );
+    go(&mut live, "/knowledge/d2");
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "switching documents must clear navigation.writing"
+    );
+
+    // 5. Leaving to another screen clears navigation.writing.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    go(&mut live, "/work/t1");
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "leaving to another screen must clear navigation.writing"
+    );
+
+    // 6. Signing out (suspend_screens) clears navigation.writing.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    live.rt.update(|s, _| s.suspend_screens());
+    live.rt.frame(0.);
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "sign out must clear navigation.writing"
+    );
+
+    // 7. Opening Find clears navigation.writing and Find still takes IME text;
+    //    and field::ime never hijacks IME meant for Find or a conversation box.
+    let mut live = editing();
+    live.focus("document-text");
+    assert!(live.rt.state.navigation.writing.is_some());
+    live.rt.update(|s, tx| s.show_find(tx));
+    live.poll();
+    assert!(
+        live.rt.state.navigation.writing.is_none(),
+        "opening Find must clear navigation.writing"
+    );
+    assert_eq!(live.focused().as_deref(), Some("find-query"));
+    live.rt.update(|s, tx| {
+        assert!(
+            !crate::field::ime(s, &rune::Ime::Commit("abc".into()), tx),
+            "field::ime must not consume IME when Find has focus"
+        );
+    });
+    live.rt
+        .ime(rune::Ime::Preedit("nih".into(), Some((3, 3)), Vec::new()));
+    live.rt.frame(0.);
+    assert!(live.rt.state.find.preediting());
+    live.rt.ime(rune::Ime::Commit("你好".into()));
+    live.rt.frame(0.);
+    assert!(live.shows("你好"), "{:?}", live.shown());
+    assert_eq!(text(&live), "Trials run 14 days.");
+
+    // 8. Conversation box still takes IME text after leaving an edited document.
+    live.rt.update(|s, tx| s.close_find(tx));
+    live.poll();
+    live.focus("document-text");
+    live.answer(
+        "open_thread",
+        r#"{"thread":{"id":"th","title":"Chat","kind":"general","resolved":false,"pinned":false},"messages":[],"members":[],"tasks":[]}"#,
+    );
+    go(&mut live, "/conversations/th");
+    until(&mut live, |live| has(live, "message-draft"));
+    assert!(live.rt.state.navigation.writing.is_none());
+    live.focus("message-draft");
+    live.rt.update(|s, tx| {
+        assert!(
+            !crate::field::ime(s, &rune::Ime::Commit("hi".into()), tx),
+            "field::ime must not consume IME in conversation box"
+        );
+    });
+    live.rt
+        .ime(rune::Ime::Preedit("a".into(), Some((1, 1)), Vec::new()));
+    live.rt.frame(0.);
+    live.rt.ime(rune::Ime::Commit("あ".into()));
+    live.rt.frame(0.);
+    assert!(live.shows("あ"), "{:?}", live.shown());
+}
+
+#[test]
+fn edit_document_body_matches_old_editor_across_block_types_and_reverts() {
+    // 1. Canonical doc: type then Backspace, or type then Undo -> sends nothing.
+    for undo in [false, true] {
+        let mut live = editing();
+        type_in(&mut live, "document-text", "x");
+        if undo {
+            live.rt.key(KeyEvent {
+                key: Key::Command('z'),
+                mods: Mods {
+                    cmd: true,
+                    ..Mods::default()
+                },
+            });
+        } else {
+            live.rt.key(KeyEvent {
+                key: Key::Backspace,
+                mods: Mods::default(),
+            });
+        }
+        live.rt.frame(0.);
+        pass(&mut live, 1.3);
+        assert!(
+            saves(&mut live).is_empty(),
+            "canonical revert (undo={undo}) must send nothing"
+        );
+        live.click("document-done");
+        assert!(saves(&mut live).is_empty());
+    }
+
+    // 2. Non-canonical docs (bare newlines, images): untouched Done sends nothing,
+    //    but typing then undoing/deleting marks dirty and sends normalized old TipTap Markdown.
+    for (initial, normalized) in [
+        ("Line one.\nLine two.", "Line one. Line two."),
+        (
+            "Before ![alt](https://example.com/a.png) after",
+            "Before after",
+        ),
+    ] {
+        // Untouched Done sends nothing.
+        let mut live = written("/knowledge/d1?edit", &with(&[("body", initial)]));
+        live.click("document-done");
+        live.poll();
+        assert!(saves(&mut live).is_empty(), "untouched {initial:?}");
+
+        // Typed then Backspace -> sends normalized bytes, matching old TipTap + Think.tsx.
+        let mut live = written("/knowledge/d1?edit", &with(&[("body", initial)]));
+        type_in(&mut live, "document-text", "x");
+        live.rt.key(KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::default(),
+        });
+        live.rt.frame(0.);
+        pass(&mut live, 1.3);
+        let all = saves(&mut live);
+        assert_eq!(all.len(), 1, "reverted dirty {initial:?}");
+        assert_eq!(word(&all[0], "body"), Some(normalized));
+    }
+
+    // 3. Block types (tables, checklists, code, nested lists, links, empty) match old TipTap byte-for-byte.
+    for (initial, typed, expected) in [
+        (
+            "| A | B |\n|---|---|\n| 1 | 2 |",
+            "X",
+            "| XA | B |\n| --- | --- |\n| 1 | 2 |\n",
+        ),
+        ("- [ ] todo\n  - [x] sub", "X", "- [ ] Xtodo\n\n  - [x] sub"),
+        (
+            "```rs\nfn main() {}\n```",
+            "// ",
+            "```rs\n// fn main() {}\n```",
+        ),
+        ("- a\n  - b\n    1. c", "X", "- Xa\n  - b\n    1. c"),
+        (
+            "[x](https://example.com) and https://example.org",
+            "See ",
+            "[See x](https://example.com) and https://example.org",
+        ),
+        ("", "Hello", "Hello"),
+    ] {
+        let mut live = written("/knowledge/d1?edit", &with(&[("body", initial)]));
+        type_in(&mut live, "document-text", typed);
+        pass(&mut live, 1.3);
+        let all = saves(&mut live);
+        assert_eq!(all.len(), 1, "{initial:?}");
+        assert_eq!(word(&all[0], "body"), Some(expected), "{initial:?}");
+    }
+}
+
+#[test]
+fn focus_caret_live_update_long_scroll_with_header_and_two_documents() {
+    // 1. Caret survives a live update while editing (both before and after typing).
+    let mut live = editing();
+    live.focus("document-text");
+    for _ in 0..6 {
+        live.rt.key(KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        });
+    }
+    live.rt.frame(0.);
+    live.answer(
+        "open_document",
+        &with(&[("title", "Updated title"), ("body", "Other body.")])
+            .replace(r#""version":1"#, r#""version":2"#),
+    );
+    live.rt.update(|s, _| s.changed("document:d1"));
+    until(&mut live, |live| {
+        live.rt
+            .state
+            .navigation
+            .knowledge
+            .opened
+            .as_ref()
+            .is_some_and(|d| d.version == 2)
+    });
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+    type_on(&mut live, "!");
+    assert_eq!(text(&live), "Trials! run 14 days.");
+
+    // 2. Switching focus between title, text, header button, and Find.
+    live.focus("document-title");
+    assert_eq!(live.focused().as_deref(), Some("document-title"));
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    live.poll();
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+    live.click("document-for");
+    assert!(has(&live, "for-everyone"));
+    live.focus("document-text");
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+
+    // 3. Long document scrolling to caret inside real document page with detail-head above it.
+    let long: String = (0..220)
+        .map(|n| format!("Paragraph line {n}\n\n"))
+        .collect();
+    let mut live = written("/knowledge/d1?edit", &with(&[("body", &long)]));
+    live.focus("document-text");
+    settle_frames(&mut live);
+    live.rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle_frames(&mut live);
+    let els = live.rt.elements();
+    let head = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("detail-head"))
+        .expect("detail-head")
+        .rect;
+    let scroll = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some(crate::design::page::SCROLL))
+        .expect("detail-scroll")
+        .rect;
+    let caret = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("caret"))
+        .expect("caret highlight")
+        .rect;
+    assert!(
+        head[3] > 30.,
+        "header must be present above scroll: {head:?}"
+    );
+    assert!(
+        scroll[1] >= head[1] + head[3] - 1.,
+        "scroll must start below header: head={head:?} scroll={scroll:?}"
+    );
+    assert!(
+        caret[1] >= scroll[1] && caret[1] + caret[3] <= scroll[1] + scroll[3],
+        "caret {caret:?} must sit inside viewport {scroll:?} below header {head:?}"
+    );
+    // Scroll back up to top with Cmd+Up and verify caret is below header, not covered by it.
+    live.rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    });
+    settle_frames(&mut live);
+    let els = live.rt.elements();
+    let caret_top = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("caret"))
+        .expect("caret top")
+        .rect;
+    assert!(
+        caret_top[1] >= scroll[1] && caret_top[1] + caret_top[3] <= scroll[1] + scroll[3],
+        "top caret {caret_top:?} must sit inside viewport {scroll:?}"
+    );
+
+    // 4. Two documents opened one after another keep separate edits and saves.
+    let mut live = draft();
+    type_in(&mut live, "document-text", "First edit. ");
+    live.answer(
+        "open_document",
+        &with(&[
+            ("id", "d2"),
+            ("title", "Second Doc"),
+            ("body", "Second body."),
+            ("status", "proposed"),
+        ]),
+    );
+    go(&mut live, "/knowledge/d2");
+    until(&mut live, |live| live.shows("Second body."));
+    type_in(&mut live, "document-text", "Second edit. ");
+    live.click("document-done");
+    let all = saves(&mut live);
+    assert_eq!(all.len(), 2);
+    assert_eq!(word(&all[0], "id"), Some("d1"));
+    assert_eq!(
+        word(&all[0], "body"),
+        Some("First edit. Trials run 14 days.")
+    );
+    assert_eq!(word(&all[1], "id"), Some("d2"));
+    assert_eq!(word(&all[1], "body"), Some("Second edit. Second body."));
+}
+
+#[test]
+fn app_keys_while_text_has_focus_match_old_app() {
+    // Open from another page so Back history exists, then test Escape, Cmd+Enter, Cmd+Z,
+    // Cmd+B, Cmd+I, arrows, Tab/Shift+Tab.
+    let mut live = app(&with(&[("status", "proposed"), ("body", "Hello world")]));
+    live.answer("edit_document", MADE);
+    go(&mut live, "/work/t1");
+    go(&mut live, "/knowledge/d1");
+    until(&mut live, |live| has(live, "document-done"));
+    loaded(&mut live);
+
+    live.focus("document-text");
+    // Escape does not leave document or exit edit mode, even with Back history.
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    live.poll();
+    assert!(has(&live, "document-done"));
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+
+    // Arrows + Cmd+B / Cmd+I + Cmd+Z / Cmd+Shift+Z.
+    let cmd = Mods {
+        cmd: true,
+        ..Mods::default()
+    };
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    for _ in 0..5 {
+        live.rt.key(KeyEvent {
+            key: Key::Right,
+            mods: shift,
+        });
+    }
+    live.rt.key(KeyEvent {
+        key: Key::Command('b'),
+        mods: cmd,
+    });
+    live.rt.frame(0.);
+    assert_eq!(text(&live), "**Hello** world");
+    live.rt.key(KeyEvent {
+        key: Key::Command('i'),
+        mods: cmd,
+    });
+    live.rt.frame(0.);
+    assert_eq!(text(&live), "***Hello*** world");
+    live.rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: cmd,
+    });
+    live.rt.frame(0.);
+    assert_eq!(text(&live), "**Hello** world");
+    live.rt.key(KeyEvent {
+        key: Key::Command('y'),
+        mods: cmd,
+    });
+    live.rt.frame(0.);
+    assert_eq!(text(&live), "***Hello*** world");
+
+    // Cmd+Enter inserts a hard break (TipTap Mod-Enter).
+    live.rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    });
+    live.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: cmd,
+    });
+    live.rt.frame(0.);
+    assert_eq!(text(&live), "***Hello***\\\n world");
+
+    // Shift+Tab in plain paragraph moves focus back to document-title.
+    live.rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: shift,
+    });
+    live.rt.frame(0.);
+    assert_eq!(live.focused().as_deref(), Some("document-title"));
+    // Tab back to document-text.
+    live.rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    live.rt.frame(0.);
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn real_page_speed_in_long_document_and_large_table() {
+    const PART: &str = "## A heading\n\nA paragraph with **bold**, *italic*, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page.\n\n- first\n  - nested\n- [ ] a task\n\n| A | B | C |\n|---|---|---|\n| one | two | three |\n\n> a quote\n\n```\nlet x = 1;\n```\n\n";
+    let mut long = String::new();
+    while long.lines().count() < 5000 {
+        long.push_str(PART);
+    }
+    let row = "| cell | another cell | and a third |\n";
+    let table = format!("| A | B | C |\n|---|---|---|\n{}", row.repeat(200));
+
+    for (name, doc_body) in [("long document", long), ("200 row table", table)] {
+        let payload = with(&[("status", "proposed"), ("body", &doc_body)]);
+        let t0 = std::time::Instant::now();
+        let mut live = written("/knowledge/d1", &payload);
+        let open_ms = t0.elapsed().as_secs_f64() * 1000.;
+        live.focus("document-text");
+        settle_frames(&mut live);
+        let mut times: Vec<f64> = (0..60)
+            .map(|n| {
+                let typed = if n % 6 == 5 { " " } else { "a" };
+                let start = std::time::Instant::now();
+                live.rt.key(KeyEvent {
+                    key: Key::Text(typed.into()),
+                    mods: Mods::default(),
+                });
+                live.rt.frame(1. / 60.);
+                start.elapsed().as_secs_f64() * 1000.
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "real page {name}: {} lines, open {:.1} ms, key median {:.2} ms, 95th {:.2} ms, worst {:.2} ms",
+            doc_body.lines().count(),
+            open_ms,
+            times[30],
+            times[57],
+            times[59]
+        );
+    }
 }

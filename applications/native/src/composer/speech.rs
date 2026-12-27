@@ -848,11 +848,15 @@ cat >/dev/null"#,
                 heard.recv_timeout(Duration::from_secs(20)),
                 Err(mpsc::RecvTimeoutError::Disconnected)
             );
-            s.process_speech();
+            // It is gone, and reaped, a moment after its pipe closes.
+            while process_alive(pid) {
+                assert!(Instant::now() < limit);
+                s.process_speech();
+                std::thread::sleep(Duration::from_millis(5));
+            }
             assert!(s.composer.capture.is_some() && !s.can_send());
             assert_eq!(s.composer.speech_problem, None);
             assert_eq!(s.composer.edit.text, "so far");
-            assert!(!process_alive(pid), "exited helper should be reaped");
 
             // Leaving the conversation while waiting clears the stopping state so Record returns.
             s.open_composer("other-thread");
