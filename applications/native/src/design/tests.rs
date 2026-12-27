@@ -2,7 +2,7 @@ use super::icons::{self, Format};
 use super::marks::{self, Chip, Face, Need, Node, NodeMark, Sender, sender_looks};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, gallery, theme};
 use rune::a11y::{Role, Toggled};
-use rune::{Color, ColorScheme, Env, Runtime, Shadow, TextStyle};
+use rune::{Color, Env, Runtime, Shadow, TextStyle};
 use std::collections::{BTreeMap, HashMap};
 
 fn colour(c: Color) -> String {
@@ -153,10 +153,7 @@ fn the_look_is_kept_in_the_profile() {
         look.save(&profile);
         assert_eq!(Look::load(&profile), look);
     }
-    assert_eq!(Look::Light.scheme(), ColorScheme::Light);
-    assert_eq!(Look::Dark.scheme(), ColorScheme::Dark);
-    assert_eq!(Look::System.scheme(), ColorScheme::System);
-    // The gallery's buttons change the look, save it, and update the window scheme.
+    // The gallery's buttons change the look and save it.
     Look::System.save(&profile);
     let state = gallery::Gallery {
         look: Look::System,
@@ -179,14 +176,13 @@ fn the_look_is_kept_in_the_profile() {
     rt.frame(3. / 60.);
     assert_eq!(colour(theme().canvas), colour(Theme::light().canvas));
     assert!(theme().glass_blur.is_some());
-    // Choosing Dark overrides the system and requests Dark window chrome.
+    // Choosing Dark overrides the computer. The window itself keeps following the computer, as the old one.
     let (x, y) = rt.find("Dark").unwrap();
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(4. / 60.);
     assert_eq!(Look::load(&profile), Look::Dark);
     assert_eq!(colour(theme().canvas), colour(Theme::dark().canvas));
-    assert_eq!(rt.host.window_color_scheme, Some(ColorScheme::Dark));
     std::fs::remove_dir_all(&profile).unwrap();
 }
 

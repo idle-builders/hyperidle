@@ -4,12 +4,12 @@ use super::wait;
 
 #[path = "links_tests.rs"]
 mod links;
-use crate::{Event, Page, Pointed, Pointing, Preview, Rect, Window, still_address};
+use crate::{Event, Page, Pointed, Pointing, Preview, Rect, still_address};
 use core::cell::Cell;
 use core::ffi::c_void;
 use objc2::{
     ClassType, Encoding, MainThreadMarker, MainThreadOnly, RefEncode, define_class, msg_send,
-    rc::{Retained, Weak, autoreleasepool},
+    rc::{Retained, Weak},
     runtime::AnyObject,
 };
 use objc2_app_kit::{
@@ -783,7 +783,67 @@ fn modes(window: &NSWindow, host: &NSView) {
     click();
     wait("click back in Use it", || got().contains("click"));
     drop(view);
+
+    // The wheel goes on to what holds the page when the page cannot go further, as a
+    // browser's frame hands it on: at once for a short page, at the end of a long one.
+    let short = Preview::open(handle(host), Page::Html("<p>short</p>")).unwrap();
+    next(&short, "short height", |e| {
+        matches!(e, Event::Height(_)).then_some(())
+    });
+    SCROLLS.with(|s| s.borrow_mut().clear());
+    wait("a short page kept the wheel", || {
+        scroll(-40);
+        spin(0.05);
+        !SCROLLS.with(|s| s.borrow().is_empty())
+    });
+    drop(short);
+    // What it handed on arrives when it arrives.
+    spin(0.5);
+    let long = Preview::open(handle(host), Page::Html(page)).unwrap();
+    next(&long, "long height", |e| {
+        matches!(e, Event::Height(_)).then_some(())
+    });
+    SCROLLS.with(|s| s.borrow_mut().clear());
+    wait("scroll the long page", || {
+        scroll(-200);
+        point(&long, Pointing::Hover, 5., 5.).rect.top < -50.
+    });
+    // A wheel that came before the page could scroll was handed on; in its middle none is.
+    spin(0.5);
+    SCROLLS.with(|s| s.borrow_mut().clear());
+    scroll(-200);
+    spin(0.5);
+    assert!(SCROLLS.with(|s| s.take()).is_empty());
+    wait("the end of a long page kept the wheel", || {
+        scroll(-2000);
+        spin(0.05);
+        !SCROLLS.with(|s| s.borrow().is_empty())
+    });
+    drop(long);
     println!("Use it vs Comment: mouse, keys, focus, and scrolling match");
+}
+
+/// A page that no view has sized yet says nothing; [`Preview::size`] lays it out.
+fn sizing(mtm: MainThreadMarker) {
+    let empty = objc2_app_kit::NSView::initWithFrame(
+        objc2_app_kit::NSView::alloc(mtm),
+        NSRect::new(NSPoint::ZERO, NSSize::ZERO),
+    );
+    let words = "<body style='margin:0'><div style='font:20px/20px serif'>\
+        one two three four five six seven eight nine ten eleven twelve</div>";
+    let view = Preview::open(handle(&empty), Page::Html(words)).unwrap();
+    spin(0.5);
+    assert!(
+        view.drain().iter().all(|e| !matches!(e, Event::Height(_))),
+        "a page with no width told its height"
+    );
+    view.size(2000., 480.);
+    let height = next(&view, "height once sized", |e| match e {
+        Event::Height(h) => Some(h),
+        _ => None,
+    });
+    assert_eq!(height, 120.);
+    println!("A page is measured once it has a width");
 }
 
 fn drops(mtm: MainThreadMarker, host: &NSView) {
@@ -863,33 +923,13 @@ fn drops(mtm: MainThreadMarker, host: &NSView) {
         "Preview leaked"
     );
 
-    for (name, make) in [
-        (
-            "open",
-            (|| Window::open("<p id=a>hi</p>").unwrap()) as fn() -> Window,
-        ),
-        ("pick", || Window::pick("<p id=a>hi</p>").unwrap()),
-        ("follow", || Window::follow("<p id=a>hi</p>", "#a").unwrap()),
-    ] {
-        let weak = autoreleasepool(|_| {
-            let w = make();
-            spin(0.2);
-            let weak = Weak::from_retained(&w.web);
-            drop(w);
-            weak
-        });
-        wait(&format!("Window::{name} Web leaked"), || {
-            weak.load().is_none()
-        });
-    }
-
     let (temp_win, temp_host) = make_window(mtm, 400., 300.);
     let orphan = Preview::open(handle(&temp_host), Page::Html("<p>bye</p>")).unwrap();
     temp_win.close();
     drop(orphan);
 
     let mut weaks = Vec::new();
-    for i in 0..30 {
+    for i in 0..50 {
         let v = Preview::open(handle(host), Page::Html(&format!("<p>{i}</p>"))).unwrap();
         weaks.push(Weak::from_retained(&v.web));
         drop(v);
@@ -898,7 +938,7 @@ fn drops(mtm: MainThreadMarker, host: &NSView) {
     assert_eq!(host.subviews().count(), 0);
     assert!(
         weaks.iter().all(|w| w.load().is_none()),
-        "leaked in 30 cycles"
+        "leaked in 50 cycles"
     );
     println!("Dropping previews in every state frees processes and objects cleanly");
 }
@@ -1046,7 +1086,7 @@ fn make_window(mtm: MainThreadMarker, w: f64, h: f64) -> (Retained<NSWindow>, Re
     }
 }
 
-/// Verifies `set_page_zoom` updates open and new `Embedded`, `Preview`, and `Window` views
+/// Verifies `set_page_zoom` updates open and new `Embedded` and `Preview` views
 /// together, leaves `Still` unzoomed (Rune scales its bitmap), and keeps `Preview::point`,
 /// `watch`, and `Event::Height` coordinates in view points across 50%, 100%, 200%, and 500%.
 fn zooming(mtm: MainThreadMarker, host: &HostView) {
@@ -1054,17 +1094,14 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
     crate::set_page_zoom(1.0);
     let embedded = crate::Embedded::open(handle(host), page).unwrap();
     let preview = Preview::open(handle(host), Page::Html(page)).unwrap();
-    let popup = Window::open(page).unwrap();
     let zoom_of = |web: &WKWebView| unsafe { web.pageZoom() };
     assert_eq!(zoom_of(&embedded.web), 1.0);
     assert_eq!(zoom_of(&preview.web), 1.0);
-    assert_eq!(zoom_of(&popup.web), 1.0);
 
     // Updating page zoom reaches every already-open interactive view at once.
     crate::set_page_zoom(2.0);
     assert_eq!(zoom_of(&embedded.web), 2.0);
     assert_eq!(zoom_of(&preview.web), 2.0);
-    assert_eq!(zoom_of(&popup.web), 2.0);
 
     // Newly opened views inherit the current zoom.
     let preview2 = Preview::open(handle(host), Page::Html(page)).unwrap();
@@ -1129,14 +1166,13 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
         );
     }
 
-    drop(popup);
     drop(preview);
     drop(embedded);
     host.setFrameSize(NSSize::new(880., 620.));
     crate::set_page_zoom(1.0);
     let _ = mtm;
     println!(
-        "Live zoom updates Embedded/Preview/Window, keeps Still 1.0, and preserves Preview coordinates"
+        "Live zoom updates Embedded/Preview, keeps Still 1.0, and preserves Preview coordinates"
     );
 }
 
@@ -1146,6 +1182,24 @@ pub(super) fn verify(mtm: MainThreadMarker) {
     pointing(&host);
     hostile(&host);
     modes(&window, &host);
+    sizing(mtm);
+    let pages: Vec<_> = (0..10)
+        .map(|_| {
+            let view = Preview::open(
+                handle(&host),
+                Page::Html(r#"<body style="margin:0;height:100vh">"#),
+            )
+            .unwrap();
+            view.size(880., 480.);
+            view
+        })
+        .collect();
+    for view in &pages {
+        next(view, "viewport height", |e| {
+            matches!(e, Event::Height(480.)).then_some(())
+        });
+    }
+    drop(pages);
     live_pages(&host);
     links::verify(mtm);
     pictures();

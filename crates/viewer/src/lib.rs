@@ -6,11 +6,11 @@ mod live;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{Embedded, Window, set_page_zoom};
+pub use mac::{Embedded, set_page_zoom};
 #[cfg(target_os = "macos")]
 mod preview;
 #[cfg(target_os = "macos")]
-pub use preview::{Event, Page, Point, Pointed, Pointing, Preview, Rect};
+pub use preview::{Event, Page, Pointed, Pointing, Preview, Rect};
 #[cfg(target_os = "macos")]
 mod still;
 #[cfg(target_os = "macos")]

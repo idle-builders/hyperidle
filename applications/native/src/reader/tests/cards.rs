@@ -708,8 +708,12 @@ thread_local! {
 
 /// Previews whose pictures the test makes itself.
 fn thumbs_by_hand() -> std::rc::Rc<thumbs::Thumbs> {
-    std::rc::Rc::new(thumbs::Thumbs::new(|html, width, done| {
-        ASKED.with(|asked| asked.borrow_mut().push((html, width, done)));
+    std::rc::Rc::new(thumbs::Thumbs::new(|shot, width, done| {
+        let what = match shot {
+            thumbs::Shot::Sealed(html) => html,
+            thumbs::Shot::Address { url, ours } => format!("{url} for {ours}"),
+        };
+        ASKED.with(|asked| asked.borrow_mut().push((what, width, done)));
     }))
 }
 
@@ -731,9 +735,14 @@ fn preview(id: &str, words: &str) -> (String, String) {
 fn a_preview_is_pictured_once_a_width_and_only_its_own_page_lands_in_it() {
     let thumbs = thumbs_by_hand();
     let none = || ASKED.with(|asked| asked.borrow().is_empty());
-    // A web address gives no picture.
-    thumbs.want(&("r".into(), "https://example.com".into()), 500);
+    // A web address is pictured too, told which server is the workspace's; other addresses not.
+    thumbs.want(&("r".into(), "ftp://example.com".into()), 500);
+    thumbs.want(&("r".into(), "data:text/plain,no".into()), 500);
     assert!(none());
+    let _ = thumbs.thumb("w", "HTTPS://example.com", "http://127.0.0.1:1/");
+    thumbs.want(&("w".into(), "HTTPS://example.com".into()), 500);
+    let (what, _) = make_picture(false);
+    assert_eq!(what, "HTTPS://example.com for http://127.0.0.1:1/");
     let one = preview("r", "one");
     thumbs.want(&one, 500);
     thumbs.want(&one, 500);

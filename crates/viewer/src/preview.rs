@@ -8,7 +8,9 @@ use objc2::{
     rc::autoreleasepool, runtime::AnyObject, runtime::ProtocolObject,
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_foundation::{
+    NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+};
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
     WKWebView,
@@ -88,24 +90,22 @@ impl Event {
     }
 }
 
-/// The separate window's pick: what was clicked and a few words for it.
-pub struct Point {
-    pub selector: String,
-    pub label: String,
-}
-
 enum Told {
     Ready,
     News(Event),
-    Picked(Point),
 }
 
 fn within(text: &str, max: usize) -> bool {
     text.encode_utf16().count() <= max
 }
 
+// Rune lays out in f32. A finite JSON number can still overflow on the way there.
+fn pixels(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|n| (*n as f32).is_finite())
+}
+
 fn rect(v: &Value) -> Option<Rect> {
-    let n = |key| v.get(key)?.as_f64().filter(|n| n.is_finite());
+    let n = |key| pixels(v.get(key)?);
     Some(Rect {
         top: n("top")?,
         left: n("left")?,
@@ -120,7 +120,7 @@ fn read(message: &str) -> Option<Told> {
     let text = |key, max| m.get(key)?.as_str().filter(|s| within(s, max));
     Some(match m.get("told")?.as_str()? {
         "ready" => Told::Ready,
-        "size" => Told::News(Event::Height(m.get("height")?.as_f64()?.max(120.))),
+        "size" => Told::News(Event::Height(pixels(m.get("height")?)?.max(120.))),
         "where" => Told::News(Event::Places(
             m.get("at")?
                 .as_object()?
@@ -139,15 +139,6 @@ fn read(message: &str) -> Option<Told> {
             match m.get("for")?.as_str()? {
                 "hover" => Told::News(Event::Point(Pointing::Hover, pointed)),
                 "click" => Told::News(Event::Point(Pointing::Click, pointed)),
-                // The window's `follow` takes no longer selector.
-                "pick" if within(&pointed.selector, 512) => Told::Picked(Point {
-                    label: if pointed.words.is_empty() {
-                        pointed.element
-                    } else {
-                        pointed.words
-                    },
-                    selector: pointed.selector,
-                }),
                 _ => return None,
             }
         }
@@ -162,7 +153,6 @@ pub(crate) struct Ears {
     /// The sealed page's own frame, once its script runs.
     frame: RefCell<Option<Retained<WKFrameInfo>>>,
     watching: RefCell<Vec<String>>,
-    pub(crate) picked: RefCell<Option<Point>>,
 }
 
 define_class!(
@@ -192,9 +182,6 @@ define_class!(
                     }
                 }
                 Some(Told::News(event)) => self.hear(event),
-                Some(Told::Picked(point)) => {
-                    self.ivars().picked.replace(Some(point));
-                }
                 None => {}
             }
         }
@@ -319,8 +306,15 @@ impl Preview {
         html: &str,
     ) -> Option<(Retained<Web>, Retained<Delegate>, Option<Retained<Heard>>)> {
         let heard = Heard::new(mtm);
-        let (web, delegate) = sealed(mtm, host.bounds(), html, Some((&heard, "")), false)?;
+        let (web, delegate) = sealed(mtm, host.bounds(), html, Some(&heard))?;
         Some((web, delegate, Some(heard)))
+    }
+
+    /// Lays the page out in a box of this size, also before the view around it is drawn: a page
+    /// far out of sight still tells how tall it is at its width.
+    pub fn size(&self, width: f64, height: f64) {
+        self.web
+            .setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(width, height)));
     }
 
     /// Calls `wake` on the main thread when there is news to [`drain`](Self::drain), and at once if
@@ -426,12 +420,12 @@ pub(crate) fn verify() {
         "not json".to_owned(),
         r#"{"told":"size","height":"9"}"#.into(),
         r#"{"told":"size","height":1e999}"#.into(),
+        r#"{"told":"size","height":1e300}"#.into(),
         r#"{"told":"nothing"}"#.into(),
         point(&long(2001), "w", "p", "click"),
         point("p", &long(201), "p", "click"),
         point("p", "w", &long(41), "hover"),
         point("p", "w", "p", "press"),
-        point(&long(513), "w", "p", "pick"),
         point("p", "w", "p", "hover").replace("\"top\":1", "\"top\":null"),
     ] {
         assert!(read(&bad).is_none(), "expected reject for {bad}");

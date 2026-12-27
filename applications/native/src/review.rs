@@ -2,13 +2,15 @@
 //! (`/conversations/<thread>?review=<id>`). Its rounds, what was decided, what it rests on, its
 //! parts and a comment on the whole thing.
 
+#[cfg(target_os = "macos")]
+mod live;
 mod parts;
 mod pins;
 mod rounds;
 mod spots;
 
 use crate::composer::Place;
-use crate::design::controls::{Css, accent, button, pressable};
+use crate::design::controls::{Css, accent, button, pressable, tool};
 use crate::design::marks::{list_bullet, tight_col};
 use crate::design::{compose, content, marks, page, surfaces, theme};
 use crate::load::Load;
@@ -22,6 +24,9 @@ use rune_json::Value;
 
 const NOT_THERE: &str = "It is not in this conversation.";
 const NOT_SENT: &str = "It did not send.";
+
+/// ReviewPart.tsx `DEVICES`.
+const DEVICES: [(&str, f32); 3] = [("Desktop", 1280.), ("Tablet", 834.), ("Phone", 390.)];
 
 /// Composer.tsx as Judge.tsx sets it up.
 const OVERALL: Place = Place {
@@ -45,6 +50,10 @@ pub(crate) struct Open {
     /// Counts changes to `messages` or `people` (memo key for the questions list).
     pins_rev: u64,
     shown: parts::Shown,
+    /// The part that has the whole window, by slot.
+    wide: Option<String>,
+    /// The width a page is shown at there.
+    device: f32,
     pub(crate) point: pins::Pointing,
     /// `Try again` has been pressed.
     tried: bool,
@@ -177,6 +186,8 @@ impl State {
             pins_rev: 0,
             shown: parts::Shown::new(wake),
             point: pins::Pointing::default(),
+            wide: None,
+            device: DEVICES[0].1,
             tried: false,
             rejecting: false,
             reason: TextEdit::default(),
@@ -187,8 +198,12 @@ impl State {
     }
 
     pub(crate) fn poll_review(&mut self) -> bool {
+        #[cfg(target_os = "macos")]
+        let heard = self.poll_pages();
+        #[cfg(not(target_os = "macos"))]
+        let heard = false;
         let (Ok(session), Some(open)) = (&self.status, &mut self.navigation.review) else {
-            return false;
+            return heard;
         };
         for load in [
             Some(&mut open.view),
@@ -200,7 +215,7 @@ impl State {
         {
             load.reconnect(&session.link);
         }
-        let mut changed = open.people.poll();
+        let mut changed = open.people.poll() || heard;
         if changed {
             open.pins_rev += 1;
         }
@@ -238,6 +253,16 @@ impl State {
             return true;
         };
         open.shown.read(list(payload(round), "parts"));
+        if open.wide.is_some() && wide_part(open).is_none() {
+            self.less_space();
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        open.shown.run_pages(
+            list(payload(round), "parts"),
+            open.wide.as_deref(),
+            &session.link.endpoint.to_string(),
+        );
         open.keep_box();
         let Some(round) = rounds_of(&open.messages, &open.review).pop() else {
             return true;
@@ -265,6 +290,45 @@ impl State {
             self.open_review_composer(&thread, &review, OVERALL);
         }
         true
+    }
+
+    /// Judge.tsx `More space`: one part takes the whole window.
+    fn more_space(&mut self, slot: String) {
+        let Some(open) = self.navigation.review.as_deref_mut() else {
+            return;
+        };
+        open.wide = Some(slot);
+        open.point.close();
+        self.restart_pages();
+        // The box for the whole review goes with its page, and what was not sent with it.
+        if self.composer.is_any_review() {
+            self.suspend_composer();
+        }
+    }
+
+    /// `Done` there.
+    fn less_space(&mut self) {
+        let Some(open) = self.navigation.review.as_deref_mut() else {
+            return;
+        };
+        open.wide = None;
+        let (thread, review) = (open.thread.clone(), open.review.clone());
+        self.restart_pages();
+        self.open_review_composer(&thread, &review, OVERALL);
+    }
+
+    /// The old page is built anew on the way in and out, so its pages start afresh.
+    fn restart_pages(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let (Ok(session), Some(open)) = (&self.status, &mut self.navigation.review) {
+            open.shown.stop_pages();
+            if let Some(round) = rounds_of(&open.messages, &open.review).pop() {
+                let parts = list(payload(round), "parts");
+                let ours = session.link.endpoint.to_string();
+                open.shown.run_pages(parts, open.wide.as_deref(), &ours);
+            }
+            open.keep_box();
+        }
     }
 
     fn send_verdict(&mut self, rejects: bool) {
@@ -774,6 +838,123 @@ fn overall_view(state: &State, open: &Open) -> Option<El> {
     )
 }
 
+fn names_of<'a>(open: &'a Open, you: &'a str) -> Names<'a> {
+    let people = open.people.data().and_then(Value::as_array);
+    Names {
+        you,
+        people: reader::people_of(people.unwrap_or_default()),
+    }
+}
+
+/// The part that has the whole window, while the review still has it.
+fn wide_part(open: &Open) -> Option<(usize, String, &Value)> {
+    let wide = open.wide.as_deref()?;
+    let parts = list(payload(open.round()?), "parts");
+    parts::slots(parts)
+        .enumerate()
+        .find(|(_, (slot, _))| slot == wide)
+        .map(|(index, (slot, part))| (index, slot, part))
+}
+
+/// app.css `.wide`: one part over the whole window.
+pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
+    let t = theme();
+    let (Ok(session), Some(open)) = (&state.status, &state.navigation.review) else {
+        return None;
+    };
+    if open.view.problem().is_some() {
+        return None;
+    }
+    let (index, slot, part) = wide_part(open)?;
+    let round = open.round()?;
+    let preview = string(part, "kind") == Some("preview");
+    let names = names_of(open, &session.user);
+    let pins = open.pins();
+    let layer = pins::Layer {
+        cx,
+        open,
+        pins: &pins,
+        names: &names,
+    };
+
+    let of = |field| string(part, field).unwrap_or_default();
+    let mut bar = row()
+        .key("wide-bar")
+        .w_full()
+        .items_center()
+        .gap(t.sp_3)
+        .px(t.sp_5)
+        .py(t.sp_3)
+        .border_sides([0., 0., t.line_w, 0.], t.line)
+        .border_layout()
+        .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
+        .child(line(&parts::title(part), t.t_meta, t.ink_3));
+    #[cfg(target_os = "macos")]
+    {
+        // The desktop window's own buttons are in this corner, and the bar moves the window.
+        bar = bar.pl(crate::window_state::BUTTONS_END).window_drag();
+    }
+    if preview {
+        let tools = DEVICES.iter().map(|&(name, width)| {
+            tool(format!("review-device-{name}"), name, open.device == width).on_press(
+                move |s: &mut State| {
+                    if let Some(open) = self::open(s) {
+                        open.device = width;
+                    }
+                },
+            )
+        });
+        bar = bar.child(row().grow(1.)).child(
+            row()
+                .items_center()
+                .gap(t.sp_1)
+                .no_window_drag()
+                .children(tools),
+        );
+    }
+    let bar = bar.child(row().grow(1.)).child(
+        row()
+            .no_window_drag()
+            .child(button("review-done", "Done").on_press(|s: &mut State| s.less_space())),
+    );
+
+    let shown = col()
+        .key(format!("wide-part-{slot}"))
+        .radius(t.r)
+        .border(t.line_w, t.line)
+        .border_layout()
+        .fill(t.surface)
+        .box_shadow(t.sh_1[0])
+        .child(open.shown.body(id(round), index, &slot, part, &layer, true));
+    let shown = if preview {
+        shown.w(open.device + 2. * t.line_w).max_w_full()
+    } else {
+        shown.w_full()
+    };
+    Some(
+        col()
+            .key("review-wide")
+            .pin(Some(0.), Some(0.), Some(0.), Some(0.))
+            .fill(t.canvas)
+            .on_background_press(|_: &mut State| {})
+            .child(bar)
+            .child(
+                col()
+                    .key("wide-body")
+                    .w_full()
+                    .grow(1.)
+                    .min_h(0.)
+                    .padding(t.sp_5)
+                    .items_center()
+                    .fill(t.sunk)
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(shown),
+            ),
+    )
+}
+
 pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let t = theme();
     let (Ok(session), Some(open)) = (&state.status, &state.navigation.review) else {
@@ -805,15 +986,11 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
         }
     };
 
-    let names = Names {
-        you: &session.user,
-        people: reader::people_of(
-            open.people
-                .data()
-                .and_then(Value::as_array)
-                .unwrap_or_default(),
-        ),
-    };
+    // Judge.tsx: the wide view replaces the whole page.
+    if wide_part(open).is_some() {
+        return base.child(page);
+    }
+    let names = names_of(open, &session.user);
     let review = payload(round);
     let round_id = id(round);
     let from = sender(round);

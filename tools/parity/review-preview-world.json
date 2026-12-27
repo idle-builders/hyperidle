@@ -1,0 +1,81 @@
+{
+ "threads": [
+  {
+   "id": "parity-thread-pages",
+   "pinned": false,
+   "participants": "[\"demo-founder\", \"demo-human-maya\", \"demo-agent-builder\"]",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "host_kind": "team",
+   "host_id": "demo-team-support",
+   "initiator_id": "demo-founder",
+   "resolved_at": null,
+   "last_active_at": "2030-01-07T09:30:00.000Z",
+   "direct_key": null,
+   "title": "Pages to look at",
+   "deleted_at": null,
+   "position": 0
+  }
+ ],
+ "messages": [
+  {
+   "id": "parity-rev-pages",
+   "sender_id": "demo-agent-builder",
+   "thread_id": "parity-thread-pages",
+   "created_at": "2030-01-07T08:00:00.000Z",
+   "type": "review",
+   "payload": "{\"title\": \"Two pages\", \"reasoning\": [\"Try both.\"], \"reviewer\": \"demo-founder\", \"parts\": [{\"id\": \"page\", \"kind\": \"preview\", \"label\": \"Page\", \"title\": \"The notice\", \"url\": \"data:text/html;charset=utf-8,%3C%21doctype%20html%3E%3Cmeta%20charset%3Dutf-8%3E%3Cmeta%20name%3Dcolor-scheme%20content%3D%22light%20dark%22%3E%3Cstyle%3E%3Aroot%7Bcolor-scheme%3Alight%20dark%7Dbody%7Bfont%3A16px%2F1.5%20-apple-system%2Csans-serif%3Bmargin%3A24px%7Dh1%7Bfont-size%3A24px%3Bmargin%3A0%200%208px%7Dbutton%7Bfont%3Ainherit%3Bpadding%3A8px%2016px%7Dsection%7Bborder%3A1px%20solid%3Bborder-radius%3A8px%3Bpadding%3A16px%3Bmargin-top%3A16px%7D%3C%2Fstyle%3E%3Ch1%20id%3Dstart%3EYour%20trial%20ends%20Friday%3C%2Fh1%3E%3Cp%3EKeep%20your%20work%3A%20add%20a%20card%20before%20then.%3C%2Fp%3E%3Cbutton%3EAdd%20a%20card%3C%2Fbutton%3E%3Csection%3E%3Cb%3EWhat%20stays%3C%2Fb%3E%3Cp%3EEvery%20task%2C%20document%20and%20thread.%3C%2Fp%3E%3C%2Fsection%3E\"}, {\"id\": \"site\", \"kind\": \"preview\", \"label\": \"Site\", \"title\": \"The help page\", \"url\": \"http://127.0.0.1:47611/\"}]}",
+   "client_key": "parity-rev-pages-ck",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-pin-element",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-pages",
+   "created_at": "2030-01-07T08:10:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Which day?\", \"anchor\": {\"id\": \"pin-element\", \"part\": \"page\", \"label\": \"\\u201cYour trial ends Friday\\u201d\", \"review\": \"parity-rev-pages\", \"spot\": {\"kind\": \"element\", \"selector\": \"#start\"}}}",
+   "client_key": "parity-pin-element-ck",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-pin-lost",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-pages",
+   "created_at": "2030-01-07T08:11:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Where did it go?\", \"anchor\": {\"id\": \"pin-lost\", \"part\": \"page\", \"label\": \"\\u201cOld words\\u201d\", \"review\": \"parity-rev-pages\", \"spot\": {\"kind\": \"element\", \"selector\": \"#gone\"}}}",
+   "client_key": "parity-pin-lost-ck",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-pin-site",
+   "sender_id": "demo-founder",
+   "thread_id": "parity-thread-pages",
+   "created_at": "2030-01-07T08:12:00.000Z",
+   "type": "plain",
+   "payload": "{\"text\": \"Is this current?\", \"anchor\": {\"id\": \"pin-site\", \"part\": \"site\", \"label\": \"the page\", \"review\": \"parity-rev-pages\"}}",
+   "client_key": "parity-pin-site-ck",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  },
+  {
+   "id": "parity-rev-site",
+   "sender_id": "demo-agent-builder",
+   "thread_id": "parity-thread-pages",
+   "created_at": "2030-01-07T08:20:00.000Z",
+   "type": "review",
+   "payload": "{\"title\": \"One site\", \"reasoning\": [\"Its card shows the site.\"], \"reviewer\": \"demo-founder\", \"parts\": [{\"id\": \"site\", \"kind\": \"preview\", \"label\": \"Site\", \"title\": \"The help page\", \"url\": \"http://127.0.0.1:47611/\"}]}",
+   "client_key": "parity-rev-site-ck",
+   "deleted_at": null,
+   "redacted_at": null,
+   "resolved_at": null
+  }
+ ]
+}

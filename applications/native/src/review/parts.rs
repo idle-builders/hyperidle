@@ -4,7 +4,7 @@ use super::pins::{self, Layer};
 use super::{line, list, spots, strong, words};
 use crate::State;
 use crate::design::{
-    controls::{button, pressable},
+    controls::{pressable, tool_button},
     doc,
     marks::tight_col,
     theme,
@@ -32,7 +32,7 @@ use std::{
 static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(target_os = "macos")]
-const PREVIEW_ERROR: &str = "Couldn’t open preview.";
+pub(super) const PREVIEW_ERROR: &str = "Couldn’t open preview.";
 
 const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -93,9 +93,9 @@ pub(super) struct Shown {
     codes: Vec<Option<Vec<CodeRow>>>,
     /// Counts the readings of `parts` and finished image decodes.
     version: u64,
-    /// The sealed window of a preview, closed with the page.
+    /// The pages running in preview parts, by slot.
     #[cfg(target_os = "macos")]
-    preview: Option<hyperidle_viewer::Window>,
+    pub(super) pages: HashMap<String, super::live::Running>,
 }
 
 impl Shown {
@@ -109,7 +109,7 @@ impl Shown {
             codes: Vec::new(),
             version: NEXT_VERSION.fetch_add(1, Ordering::Relaxed),
             #[cfg(target_os = "macos")]
-            preview: None,
+            pages: HashMap::new(),
         }
     }
 
@@ -318,25 +318,14 @@ impl Shown {
 
     /// app.css `.art`, one for each part.
     pub(super) fn view(&self, round: &str, parts: &[Value], layer: &Layer) -> Vec<El> {
-        let mut seen = HashSet::with_capacity(parts.len());
-        parts
-            .iter()
+        slots(parts)
             .enumerate()
-            .map(|(index, part)| {
-                let raw_id = string(part, "id").unwrap_or_default();
-                let slot = if !raw_id.is_empty() && seen.insert(raw_id) {
-                    raw_id.to_owned()
-                } else {
-                    format!("{raw_id}#{index}")
-                };
-                self.frame(round, index, &slot, part, layer)
-            })
+            .map(|(index, (slot, part))| self.frame(round, index, &slot, part, layer))
             .collect()
     }
 
     fn frame(&self, round: &str, index: usize, slot: &str, part: &Value, layer: &Layer) -> El {
         let t = theme();
-        let look = t.accent.r.to_bits();
         let of = |field| string(part, field).unwrap_or_default();
         let bar = row()
             .key(format!("art-bar-{slot}"))
@@ -351,6 +340,40 @@ impl Shown {
             .clip_corners([t.r, t.r, 0., 0.])
             .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
             .child(line(&title(part), t.t_meta, t.ink_3));
+        let bar = if matches!(of("kind"), "preview" | "code" | "image") {
+            let of = slot.to_owned();
+            bar.child(row().grow(1.)).child(
+                tool_button(format!("review-wide-{slot}"), "More space")
+                    .on_press(move |s: &mut State| s.more_space(of.clone())),
+            )
+        } else {
+            bar
+        };
+        col()
+            .key(format!("art-{slot}"))
+            .w_full()
+            .radius(t.r)
+            .border(t.line_w, t.line)
+            .border_layout()
+            .fill(t.surface)
+            .box_shadow(t.sh_1[0])
+            .child(bar)
+            .child(self.body(round, index, slot, part, layer, false))
+    }
+
+    /// ReviewPart.tsx `PartBody`: what the part shows, its pins and the open one's thread.
+    pub(super) fn body(
+        &self,
+        round: &str,
+        index: usize,
+        slot: &str,
+        part: &Value,
+        layer: &Layer,
+        wide: bool,
+    ) -> El {
+        let t = theme();
+        let look = t.accent.r.to_bits();
+        let of = |field| string(part, field).unwrap_or_default();
         let kind = of("kind");
         let marks = self.marks(index, slot, of("id"), layer);
         let carried = layer.view(index, slot, part);
@@ -363,7 +386,7 @@ impl Shown {
             };
             match kind {
                 "code" => content.children(self.code(slot, index, look)),
-                "preview" => content.children(self.preview(slot, part)),
+                "preview" => content.children(self.preview(slot, wide)),
                 _ => content.padding(t.sp_6).children(match kind {
                     "text" => self.mail(slot, index, part, &marks),
                     "numbers" => Some(numbers(slot, part)),
@@ -378,28 +401,18 @@ impl Shown {
             .get(index)
             .and_then(Option::as_deref)
             .is_some_and(|rows| rows.len() > VIRTUAL_CODE_LINES);
-        let content = if virtual_code {
+        // A page changes with every word from its web view.
+        let content = if virtual_code || kind == "preview" {
             content(true)
         } else {
             let version = (round, self.version, look, slot, marks.at.clone());
             rune::memo(format!("art-content-{slot}"), version, || content(false))
         };
         col()
-            .key(format!("art-{slot}"))
+            .key(pins::body_key(slot))
             .w_full()
-            .radius(t.r)
-            .border(t.line_w, t.line)
-            .border_layout()
-            .fill(t.surface)
-            .box_shadow(t.sh_1[0])
-            .child(bar)
-            .child(
-                col()
-                    .key(pins::body_key(slot))
-                    .w_full()
-                    .child(content)
-                    .children(carried),
-            )
+            .child(content)
+            .children(carried)
     }
 
     /// An agent's words as a document reads, under who they are for.
@@ -507,28 +520,14 @@ impl Shown {
         )
     }
 
-    /// A page is only seen in a sealed window of its own, until it shows here.
-    fn preview(&self, slot: &str, part: &Value) -> Option<El> {
-        let t = theme();
-        #[cfg(target_os = "macos")]
-        {
-            let url = string(part, "url")?;
-            if !url.get(..5)?.eq_ignore_ascii_case("data:") {
-                return None;
-            }
-            let part_id = string(part, "id").unwrap_or_default().to_owned();
-            Some(
-                row().w_full().justify_end().px(t.sp_4).py(t.sp_2).child(
-                    button(format!("review-preview-{slot}"), "Open preview")
-                        .on_press(move |s: &mut State| s.open_preview(&part_id)),
-                ),
-            )
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = (slot, part, t);
-            None
-        }
+    #[cfg(target_os = "macos")]
+    fn preview(&self, slot: &str, wide: bool) -> Vec<El> {
+        self.page(slot, wide)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn preview(&self, _: &str, _: bool) -> Vec<El> {
+        Vec::new()
     }
 
     /// app.css `.code-line`, file by file. Large diffs mount only the lines in view.
@@ -607,30 +606,22 @@ impl State {
         let gone = if removed { " (removed)" } else { "" };
         let label = format!("{name}:{}{gone}", js_line(at.as_ref()));
         let (id, spot) = (id.to_owned(), spots::line(file, at.as_ref(), removed));
-        self.point_at(&id, spot, label);
+        self.point_at(&id, Some(spot), label);
     }
+}
 
-    #[cfg(target_os = "macos")]
-    fn open_preview(&mut self, part: &str) {
-        let Some(open) = &mut self.navigation.review else {
-            return;
+/// Each part and the name it is known by on the page: its id, told apart when two share one.
+pub(super) fn slots(parts: &[Value]) -> impl Iterator<Item = (String, &Value)> {
+    let mut seen = HashSet::with_capacity(parts.len());
+    parts.iter().enumerate().map(move |(index, part)| {
+        let id = string(part, "id").unwrap_or_default();
+        let slot = if !id.is_empty() && seen.insert(id) {
+            id.to_owned()
+        } else {
+            format!("{id}#{index}")
         };
-        let html = open
-            .round()
-            .and_then(|round| {
-                list(super::payload(round), "parts")
-                    .iter()
-                    .find(|p| string(p, "id") == Some(part))
-            })
-            .and_then(|p| crate::inline_page::page("preview", string(p, "url")?));
-        open.shown.preview = None;
-        open.shown.preview = html.and_then(|html| hyperidle_viewer::Window::open(&html));
-        open.problem = open
-            .shown
-            .preview
-            .is_none()
-            .then(|| PREVIEW_ERROR.to_owned());
-    }
+        (slot, part)
+    })
 }
 
 /// Turns a single newline outside fenced code blocks into a Markdown hard break (`  \n`),
@@ -679,7 +670,7 @@ pub(super) fn soft_breaks(body: &str) -> String {
 }
 
 /// The words in the part's bar, after its kind: its title, and for code how much changed.
-fn title(part: &Value) -> String {
+pub(super) fn title(part: &Value) -> String {
     let title = string(part, "title").unwrap_or_default();
     if string(part, "kind") != Some("code") {
         return title.to_owned();
@@ -877,7 +868,11 @@ fn numbers(slot: &str, part: &Value) -> El {
                 .focusable(true)
                 .press_on_return()
                 .on_press(move |s: &mut State| {
-                    s.point_at(&part, spots::figure(&figure_label), figure_label.clone())
+                    s.point_at(
+                        &part,
+                        Some(spots::figure(&figure_label)),
+                        figure_label.clone(),
+                    )
                 })
                 .min_w(0.)
                 .justify_center()
@@ -915,7 +910,7 @@ fn items(slot: &str, part: &Value) -> El {
             .label(name)
             .focusable(true)
             .press_on_return()
-            .on_press(move |s: &mut State| s.point_at(&part, spots::item(&id), title.clone()))
+            .on_press(move |s: &mut State| s.point_at(&part, Some(spots::item(&id)), title.clone()))
             .w_full()
             .gap(t.sp_1)
             .px(t.sp_4)

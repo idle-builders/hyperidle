@@ -857,10 +857,9 @@ fn choice(t: Theme, look: Look, chosen: bool) -> El {
         .border_layout()
         .fill(fill)
         .child(text(look.label()).font(t.t_label))
-        .on_press(move |s: &mut Gallery, tx: &mut Tx| {
+        .on_press(move |s: &mut Gallery| {
             s.look = look;
             look.save(&s.profile);
-            tx.set_color_scheme(look.scheme());
         })
 }
 

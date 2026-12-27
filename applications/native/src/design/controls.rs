@@ -204,8 +204,24 @@ pub fn tool(key: impl Into<String>, label: &str, on: bool) -> El {
     } else {
         (t.surface, t.ink_2, t.line)
     };
+    tool_face(key, label, fill, ink, edge).checked(on)
+}
+
+/// app.css `.tool`: a tool that is pressed and keeps no state.
+pub fn tool_button(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    tool_face(key, label, t.surface, t.ink_2, t.line)
+}
+
+fn tool_face(
+    key: impl Into<String>,
+    label: &str,
+    fill: rune::Color,
+    ink: rune::Color,
+    edge: rune::Color,
+) -> El {
+    let t = theme();
     pressable(key, label)
-        .checked(on)
         .min_h(26.) // app.css .tool
         .px(t.sp_3)
         .radius(t.r_sm)

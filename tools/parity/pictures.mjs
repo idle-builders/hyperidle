@@ -1,6 +1,7 @@
 // The work of tools/parity/pictures.sh, which builds the programs and then starts this.
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -150,6 +151,17 @@ async function profile(name, empty, inbox = "", rows = "") {
 		);
 	}
 	return dir;
+}
+
+/** The web address review-preview-world.json names, served while the pictures are taken. */
+async function site() {
+	const server = http.createServer((_, res) => {
+		res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+		res.end(`<!doctype html><style>body{font:16px/1.5 -apple-system,sans-serif;margin:24px;background:#fff;color:#111}</style>
+<h1>Help: trials</h1><p>A trial lasts fourteen days.</p><p>Add a card any time to keep your work.</p>`);
+	});
+	await new Promise((done) => server.listen(47611, "127.0.0.1", done));
+	closers.push(() => new Promise((done) => server.close(done)));
 }
 
 /* The old app: the built web app, in front of its server. */
@@ -617,12 +629,19 @@ try {
 		channel: "chrome",
 		// Drawn on the processor with one raster thread: the graphics card rounds corners and
 		// blurs a little differently from run to run.
-		args: ["--disable-gpu", "--num-raster-threads=1", "--disable-partial-raster"],
+		// A sandboxed frame in a process of its own is pictured at half its size in headless Chrome.
+		args: [
+			"--disable-gpu",
+			"--num-raster-threads=1",
+			"--disable-partial-raster",
+			"--disable-features=IsolateSandboxedIframes",
+		],
 		handleSIGINT: false,
 		handleSIGTERM: false,
 		handleSIGHUP: false,
 	});
 	closers.push(() => browser.close());
+	await site();
 	await profile("full", false);
 	const sides = await Promise.allSettled([oldSide(browser), nativeSide()]);
 	for (const side of sides) if (side.status === "rejected") fail("a side", side.reason.stack);

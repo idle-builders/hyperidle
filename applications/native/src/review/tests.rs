@@ -4,6 +4,9 @@ use crate::navigation::refresh_tests::Live;
 use crate::route::Route;
 use crate::work::tests::until;
 
+#[cfg(target_os = "macos")]
+#[path = "live_tests.rs"]
+mod live_pages;
 #[path = "pins_tests.rs"]
 mod pins;
 

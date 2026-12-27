@@ -380,7 +380,11 @@ impl<'a> Cards<'a> {
         }
         let preview = of_kind("preview").next().and_then(|p| string(p, "url"));
         if let Some(url) = preview.filter(|u| !u.is_empty()) {
-            let page = self.state.reader.thumbs.thumb(id, url);
+            let ours = self
+                .session()
+                .map(|s| s.link.endpoint.to_string())
+                .unwrap_or_default();
+            let page = self.state.reader.thumbs.thumb(id, url, &ours);
             parts.push(content::review_thumb(page).key(format!("thumb-{id}")));
         }
         let key = format!("open-request-{id}");

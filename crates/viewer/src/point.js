@@ -2,7 +2,6 @@
 // `sel`, `words`, the size and the answers are the old app's page-pointer.ts: pins made there
 // must be found again.
 (() => {
-  const PICK = __PICK__, MARK = __MARK__, TRUSTED = __TRUSTED__;
   if (window === top || parent === top || parent.parent !== top) return;
   const send = (m) => webkit.messageHandlers.pin.postMessage(JSON.stringify(m));
   const box = (r) => ({ top: r.top, left: r.left, width: r.width, height: r.height });
@@ -55,6 +54,8 @@
     tell({ told: "where", at });
   };
   const size = () => {
+    // A page not laid out yet would tell the height of a column of single letters.
+    if (!innerWidth) return;
     const b = document.body, s = getComputedStyle(b);
     tell({ told: "size", height: Math.ceil(b.offsetHeight + parseFloat(s.marginTop) + parseFloat(s.marginBottom)) });
   };
@@ -102,45 +103,5 @@
   if (document.readyState !== "loading") start();
   else addEventListener("DOMContentLoaded", start, { once: true });
 
-  // The separate window marks what it is given, or takes the next click.
-  let marked, before;
-  const mark = (el) => {
-    el.style.setProperty("outline", "3px solid #c15121", "important");
-    el.style.setProperty("outline-offset", "2px", "important");
-    el.scrollIntoView({ block: "center", inline: "nearest" });
-  };
-  if (MARK) {
-    const run = () => {
-      try {
-        const el = document.querySelector(MARK);
-        if (el) mark(el);
-      } catch {}
-    };
-    if (document.readyState === "complete") run();
-    else addEventListener("load", run, { once: true });
-  }
-  if (PICK) {
-    const names = ["outline", "outline-offset"];
-    addEventListener("click", (e) => {
-      if (TRUSTED && !e.isTrusted) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      const el = e.target;
-      if (!(el instanceof Element)) return;
-      const named = (el.getAttribute("aria-label") || el.textContent || "")
-        .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
-        .replace(/\s+/g, " ")
-        .trim()
-        .toWellFormed();
-      send({ ...pointed(el, "pick"), words: [...named].slice(0, 64).join("") });
-      if (marked)
-        for (const [name, value, priority] of before)
-          if (value) marked.style.setProperty(name, value, priority);
-          else marked.style.removeProperty(name);
-      marked = el;
-      before = names.map((n) => [n, el.style.getPropertyValue(n), el.style.getPropertyPriority(n)]);
-      mark(el);
-    }, true);
-  }
   send({ told: "ready" });
 })();

@@ -3,7 +3,7 @@
 //! its document went blank, and a live page moved inside its frame.
 
 use super::{Server, handle, make_window, reply, spin, wait};
-use crate::{Embedded, Page, Preview, Window};
+use crate::{Embedded, Page, Preview};
 use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSString};
@@ -458,7 +458,7 @@ fn run(
 }
 
 /// Every sealed page opens zero TCP connections, including SVG links, shadow roots, detached links,
-/// resource hints, nested iframes, `<area>`, `ping`, post-blanking handlers, and picking windows.
+/// resource hints, nested iframes, `<area>`, `ping` and post-blanking handlers.
 fn sealed_connections(window: &NSWindow, host: &NSView) {
     let (addr, conns) = make_conn_counter();
     let at = "style='position:fixed;left:0;top:0;width:200px;height:100px;display:block'";
@@ -649,33 +649,7 @@ fn sealed_connections(window: &NSWindow, host: &NSView) {
         drop(view);
     }
 
-    // Picking window: real mouse click selects a `_blank` link with highlight and zero connections,
-    // and script-driven detached `_blank` clicks open zero connections too.
-    let pick_html = format!(
-        "{bg}<a id=lnk {at} href='http://{addr}/pick' target='_blank'>PickMe</a>\
-         <script>addEventListener('load',()=>{{const a=document.createElement('a');a.href='http://{addr}/pick2';a.target='_blank';a.click();parent.parent.postMessage({{width:'ready'}},'*');}})</script>"
-    );
-    let pick = Window::pick(&pick_html).unwrap();
-    wait("pick: never ready", || {
-        unsafe { pick.web.title() }.is_some_and(|t| t.to_string() == "ready") && green(&pick.web)
-    });
-    press(&pick.window, Act::Click);
-    wait("pick: real click on _blank link missed", || {
-        pick.point().is_some()
-    });
-    let point = pick.point().unwrap();
-    assert_eq!(
-        (point.selector.as_str(), point.label.as_str()),
-        ("#lnk", "PickMe")
-    );
-    assert!(green(&pick.web), "pick window blanked on link click");
-    assert_eq!(
-        conns.load(Ordering::SeqCst),
-        0,
-        "pick window opened a TCP connection"
-    );
-    drop(pick);
-    println!("Sealed previews and picking windows open zero connections");
+    println!("Sealed previews open zero connections");
 }
 
 /// Live `RULES`: broken download address (`http://[`), SVG download links (`href` and `xlink:href`),
@@ -782,7 +756,9 @@ fn live_rules(servers: &Servers, window: &NSWindow, host: &NSView) {
     let attach = servers.far.url("/attach");
     let attr_html = format!(
         "{head}<a id=a {at} href='{attach}' download='foo.txt' \
-         onclick=\"say('during_'+this.getAttribute('download'));setTimeout(()=>say('after_'+this.getAttribute('download')),20)\">go</a>"
+         onclick=\"const during=this.getAttribute('download');const observer=new MutationObserver(()=>{{\
+         if(this.hasAttribute('download')){{observer.disconnect();parent.postMessage(during+'/'+this.getAttribute('download'),'*')}}}});\
+         observer.observe(this,{{attributes:true,attributeFilter:['download']}})\">go</a>"
     );
     servers
         .pages
@@ -800,15 +776,17 @@ fn live_rules(servers: &Servers, window: &NSWindow, host: &NSView) {
     wait("r_attr ready", || {
         !servers.other.asked("/saw/ready").is_empty() && green(&view.web)
     });
+    // Image requests can be cancelled by the link navigation. Report both values together
+    // to the enclosing frame when WebKit has actually restored the attribute.
+    super::ask_shell(&view.web, "onmessage=e=>document.title='attr:'+e.data");
     press(window, Act::Click);
-    wait("r_attr after", || {
-        !servers.other.asked("/saw/after_foo.txt").is_empty()
-            && !servers.far.asked("/attach").is_empty()
+    wait("r_attr attachment", || {
+        !servers.far.asked("/attach").is_empty()
     });
-    assert!(
-        !servers.other.asked("/saw/during_foo.txt").is_empty(),
-        "download attribute was missing during click handler"
-    );
+    // SAFETY: the test reads its own WebKit view on the main thread.
+    let title = || unsafe { view.web.title() }.unwrap().to_string();
+    wait("r_attr restored", || title().starts_with("attr:"));
+    assert_eq!(title(), "attr:foo.txt/foo.txt");
     assert!(green(&view.web), "attachment download did not stay on page");
     assert!(servers.other.asked("/saw/err_").is_empty());
     drop(view);

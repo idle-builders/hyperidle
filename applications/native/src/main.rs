@@ -339,6 +339,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             base
         }
     };
+    let find_key = |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
+        if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
+            if s.find.active {
+                tx.focus("find-query", false);
+            } else {
+                s.show_find(tx);
+            }
+            return true;
+        }
+        false
+    };
     let screen = match &state.status {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
@@ -355,17 +366,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             // review's.
             let review = state.navigation.review.is_some();
             let edge = review || state.reader.thread.is_some() || state.on_new_page();
-            let page = make_base(edge).on_key_preview(|s: &mut State, event, tx| {
-                if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
-                    if s.find.active {
-                        tx.focus("find-query", false);
-                    } else {
-                        s.show_find(tx);
-                    }
-                    return true;
-                }
-                false
-            });
+            let page = make_base(edge).on_key_preview(find_key);
             if review {
                 review::view(state, cx, page)
             } else {
@@ -444,6 +445,24 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     } else {
         screen
     };
+    // One part of a review may lie over the whole window.
+    let screen = match review::wide(state, cx) {
+        Some(wide) if state.signed_in() && !state.find.active && !state.you.open => col()
+            .w_full()
+            .h_full()
+            .child(screen.hidden(true))
+            .child(wide)
+            .on_key_preview(find_key),
+        _ => screen,
+    };
+    // ReviewPart.tsx also hears Escape when a field or overlay handles it.
+    #[cfg(target_os = "macos")]
+    let screen = screen.chain_on_key_preview(|s: &mut State, event, _| {
+        if event.key == rune::Key::Escape {
+            s.use_pages();
+        }
+        false
+    });
     // The old window walks its history on the mouse's side buttons, and on nothing else.
     screen
         .on_window_focus(|s: &mut State, focused, tx| {
@@ -601,7 +620,6 @@ fn launch() -> Result<(), &'static str> {
         }
         _ => return Err(local::PROFILE),
     };
-    let scheme = state.look.scheme();
     rune::set_labels(menus::name);
     // One window is remembered per folder it was opened for: the Mac's own through the
     // workspaces screen, as the old app's one window was.
@@ -620,7 +638,6 @@ fn launch() -> Result<(), &'static str> {
     }
     .with_state(state)
     .font_smoothing(design::SMOOTHING)
-    .color_scheme(scheme)
     .on_visibility(|s: &mut State, visible, _| s.visibility(visible))
     .on_power(power)
     .on_key_capture(sidebar::keys)

@@ -1,5 +1,5 @@
-//! The small look at a review's page (Thread.tsx `Thumb`): one still picture taken in the
-//! sealed web view. Each lands in its own `Pixels`, so the list is not drawn again for it.
+//! The small look at a review's page (Thread.tsx `Thumb`): one still picture taken in a web
+//! view that lets a sealed page fetch nothing and gives a web address no origin. Each lands in its own `Pixels`, so the list is not drawn again for it.
 use crate::inline_page;
 use rune::{El, Pixels, el};
 use std::{
@@ -17,6 +17,16 @@ const SHOWN: f32 = 100.;
 const NEAR: (f32, f32) = (-1000., 2000.);
 /// How many pictures are kept, about 1 MB each. One dropped is taken again when it comes near.
 const KEPT: usize = 24;
+
+/// What a picture is taken of.
+pub(super) enum Shot {
+    /// A page carried in the review itself.
+    Sealed(String),
+    Address {
+        url: String,
+        ours: String,
+    },
+}
 
 pub(super) type Taken = Option<(u32, u32, Vec<u8>)>;
 type Done = Box<dyn FnOnce(Taken)>;
@@ -40,8 +50,10 @@ pub struct Thumbs {
     /// How often they were let go of. A preview says where it is only once unless it moves, so one
     /// that comes back is a new element that says it again.
     cleared: Cell<u32>,
+    /// The workspace's server.
+    ours: RefCell<String>,
     /// Pictures a page at a width.
-    take: fn(String, u32, Done),
+    take: fn(Shot, u32, Done),
 }
 
 impl Default for Thumbs {
@@ -57,11 +69,12 @@ impl Drop for Thumbs {
 }
 
 impl Thumbs {
-    pub(super) fn new(take: fn(String, u32, Done)) -> Self {
+    pub(super) fn new(take: fn(Shot, u32, Done)) -> Self {
         Self {
             slots: Default::default(),
             kept: Default::default(),
             cleared: Default::default(),
+            ours: Default::default(),
             take,
         }
     }
@@ -81,7 +94,10 @@ impl Thumbs {
     }
 
     /// The preview of the review `id`, as wide as its card.
-    pub fn thumb(self: &Rc<Self>, id: &str, url: &str) -> El {
+    pub fn thumb(self: &Rc<Self>, id: &str, url: &str, ours: &str) -> El {
+        if *self.ours.borrow() != ours {
+            ours.clone_into(&mut self.ours.borrow_mut());
+        }
         let key = (id.to_owned(), url.to_owned());
         let picture = self.picture(&key);
         let thumbs = Rc::downgrade(self);
@@ -118,9 +134,18 @@ impl Thumbs {
             slot.asked = width;
             slot.taking = true;
         }
-        // Only a page carried in the review itself is shown: the seal lets nothing be fetched.
-        let Some(html) = inline_page::page("preview", &key.1) else {
-            return self.taken(key, None);
+        let url = &key.1;
+        let web = ["http:", "https:"].iter().any(|scheme| {
+            url.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        });
+        let shot = match inline_page::page("preview", url) {
+            Some(html) => Shot::Sealed(html),
+            None if web => Shot::Address {
+                url: url.clone(),
+                ours: self.ours.borrow().clone(),
+            },
+            None => return self.taken(key, None),
         };
         let (thumbs, key) = (Rc::downgrade(self), key.clone());
         let done = move |picture| {
@@ -128,7 +153,7 @@ impl Thumbs {
                 thumbs.taken(&key, picture);
             }
         };
-        (self.take)(html, width, Box::new(done));
+        (self.take)(shot, width, Box::new(done));
     }
 
     fn taken(self: &Rc<Self>, key: &Key, picture: Taken) {
@@ -172,11 +197,16 @@ fn blank(slots: &mut HashMap<Key, Slot>, key: &Key) {
 }
 
 #[cfg(target_os = "macos")]
-fn take(html: String, width: u32, done: Done) {
+fn take(shot: Shot, width: u32, done: Done) {
     let size = (f64::from(width), PAGE_HEIGHT);
-    hyperidle_viewer::still(html, size, f64::from(SHOWN), |picture| {
+    let top = f64::from(SHOWN);
+    let done = |picture: Option<hyperidle_viewer::Picture>| {
         done(picture.map(|p| (p.width, p.height, p.rgba)))
-    });
+    };
+    match shot {
+        Shot::Sealed(html) => hyperidle_viewer::still(html, size, top, done),
+        Shot::Address { url, ours } => hyperidle_viewer::still_address(url, ours, size, top, done),
+    }
     // A run without a window has no loop that would take the picture.
     if rune::is_headless() {
         hyperidle_viewer::finish_stills();
@@ -184,6 +214,6 @@ fn take(html: String, width: u32, done: Done) {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn take(_: String, _: u32, done: Done) {
+fn take(_: Shot, _: u32, done: Done) {
     done(None)
 }

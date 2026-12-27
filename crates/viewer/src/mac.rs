@@ -8,13 +8,10 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
     sel,
 };
-use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSMenu, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask as Style,
-};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSEvent, NSMenu, NSView};
 use objc2_foundation::{
-    NSArray, NSDate, NSError, NSHTTPURLResponse, NSNotification, NSObject, NSObjectProtocol,
-    NSPoint, NSRect, NSRunLoop, NSSize, NSString,
+    NSArray, NSDate, NSError, NSHTTPURLResponse, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSRunLoop, NSString,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKContentWorld,
@@ -109,15 +106,10 @@ fn frame(page: &str) -> String {
         r#"<iframe sandbox="allow-scripts" allow="microphone 'none'; camera 'none'; geolocation 'none'" srcdoc="{safe}" style="display:block;width:100%;height:100%;border:none"></iframe>"#
     )
 }
-fn page(html: &str, picking: bool) -> String {
+fn page(html: &str) -> String {
     let shell =
         format!("{HEAD}<style>html,body{{margin:0;height:100%;overflow:hidden}}</style><body>");
-    let style = if picking {
-        "<style>*{cursor:crosshair!important}</style>"
-    } else {
-        ""
-    };
-    let inner = frame(&format!("{HEAD}{BODY_STYLE}{style}{html}"));
+    let inner = frame(&format!("{HEAD}{BODY_STYLE}{html}"));
     let outer = frame(&format!("{shell}{GONE}{inner}"));
     let page = format!("{shell}{outer}");
     #[cfg(test)]
@@ -366,7 +358,6 @@ pub(super) fn teardown_web(web: &WKWebView) {
 }
 
 pub(super) struct DelegateIvars {
-    closed: Cell<bool>,
     live: bool,
     main_loads: Cell<u8>,
     srcdoc_loads: Cell<u8>,
@@ -422,23 +413,6 @@ define_class!(
     pub(super) struct Delegate;
 
     unsafe impl NSObjectProtocol for Delegate {}
-
-    unsafe impl NSWindowDelegate for Delegate {
-        #[unsafe(method(windowWillClose:))]
-        fn window_will_close(&self, notification: &NSNotification) {
-            self.ivars().closed.set(true);
-            if let Some(obj) = notification.object()
-                && let Ok(window) = obj.downcast::<NSWindow>()
-            {
-                if let Some(view) = window.contentView()
-                    && let Ok(web) = view.downcast::<WKWebView>()
-                {
-                    teardown_web(&web);
-                }
-                window.setContentView(None);
-            }
-        }
-    }
 
     unsafe impl WKNavigationDelegate for Delegate {}
 
@@ -502,6 +476,16 @@ define_class!(
             }
         }
 
+        /// A page that cannot scroll further hands the wheel to what holds it, as a browser's
+        /// frame does. WebKit's own, private, news of that.
+        #[unsafe(method(_webView:didNotHandleWheelEvent:))]
+        fn not_handled(&self, web_view: &WKWebView, event: &NSEvent) {
+            // SAFETY: the view around a live one, read on the main thread.
+            if let Some(around) = unsafe { web_view.superview() } {
+                around.scrollWheel(event);
+            }
+        }
+
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: *mut AnyObject) {
             crate::still::loaded(web_view);
@@ -557,7 +541,6 @@ define_class!(
 impl Delegate {
     fn new(mtm: MainThreadMarker, live: bool) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
-            closed: Cell::new(false),
             live,
             main_loads: Cell::new(0),
             srcdoc_loads: Cell::new(0),
@@ -746,15 +729,13 @@ pub(super) fn live(
     }
 }
 
-/// The one sealed web view, loaded with `html`: the window, the embedded view, the preview and
-/// the still picture all show it. `pointing` is who hears its pointing script and what that
-/// script marks; `picking` takes clicks.
+/// The one sealed web view, loaded with `html`: the embedded view, the preview and the still
+/// picture all show it. `heard` hears its pointing script.
 pub(super) fn sealed(
     mtm: MainThreadMarker,
     rect: NSRect,
     html: &str,
-    pointing: Option<(&Heard, &str)>,
-    picking: bool,
+    heard: Option<&Heard>,
 ) -> Option<(Retained<Web>, Retained<Delegate>)> {
     // SAFETY: main-thread WebKit objects with retained ownership throughout.
     unsafe {
@@ -768,14 +749,9 @@ pub(super) fn sealed(
         prefs.setJavaScriptCanOpenWindowsAutomatically(false);
         prefs.setFraudulentWebsiteWarningEnabled(false);
         let ucc = config.userContentController();
-        if let Some((heard, mark)) = pointing {
+        if let Some(heard) = heard {
             heard.listen(&ucc);
-            // Added before the guard, so that a picked link is heard before the guard stops it.
-            let script = include_str!("point.js")
-                .replace("__PICK__", if picking { "true" } else { "false" })
-                .replace("__TRUSTED__", if cfg!(test) { "false" } else { "true" })
-                .replace("__MARK__", &serde_json::json!(mark).to_string());
-            add_script(mtm, &config, &script, true);
+            add_script(mtm, &config, include_str!("point.js"), true);
         }
         add_script(mtm, &config, GUARD_JS, false);
         add_script(mtm, &config, LINKS_JS, false);
@@ -786,7 +762,7 @@ pub(super) fn sealed(
         let delegate = Delegate::new(mtm, false);
         let web = Web::make(mtm, rect, &config, &delegate);
         if web
-            .loadHTMLString_baseURL(&NSString::from_str(&page(html, picking)), None)
+            .loadHTMLString_baseURL(&NSString::from_str(&page(html)), None)
             .is_none()
         {
             teardown_web(&web);
@@ -829,8 +805,7 @@ pub(crate) fn follow_zoom(web: &Retained<Web>) {
     });
 }
 
-/// An app running inside another view, which sizes it: the sealed view of [`Window`] without a
-/// window of its own. Dropping it takes the web view away.
+/// An app running inside another view, which sizes it, in the sealed view. Dropping it takes the web view away.
 pub struct Embedded {
     pub(super) web: Retained<Web>,
     _delegate: Retained<Delegate>,
@@ -842,7 +817,7 @@ impl Embedded {
     pub fn open(host: WindowHandle<'_>, html: &str) -> Option<Self> {
         let mtm = MainThreadMarker::new()?;
         let host = host_view(&host)?;
-        let (web, delegate) = sealed(mtm, host.bounds(), html, None, false)?;
+        let (web, delegate) = sealed(mtm, host.bounds(), html, None)?;
         web.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -860,90 +835,5 @@ impl Drop for Embedded {
     fn drop(&mut self) {
         teardown_web(&self.web);
         self.web.removeFromSuperview();
-    }
-}
-
-pub struct Window {
-    pub(super) window: Retained<NSWindow>,
-    pub(super) web: Retained<Web>,
-    delegate: Retained<Delegate>,
-    /// Hears the click, while the window is for picking.
-    picking: Option<Retained<Heard>>,
-}
-impl Window {
-    pub fn open(html: &str) -> Option<Self> {
-        Self::show(html, None)
-    }
-    pub fn pick(html: &str) -> Option<Self> {
-        Self::show(html, Some(""))
-    }
-    pub fn follow(html: &str, selector: &str) -> Option<Self> {
-        let valid = !selector.trim().is_empty()
-            && !selector.chars().any(char::is_control)
-            && selector.encode_utf16().count() <= 512;
-        if !valid {
-            return None;
-        }
-        Self::show(html, Some(selector))
-    }
-    pub fn point(&self) -> Option<crate::Point> {
-        let picked = self.picking.as_ref()?.ivars().picked.borrow();
-        picked.as_ref().map(|point| crate::Point {
-            selector: point.selector.clone(),
-            label: point.label.clone(),
-        })
-    }
-    fn show(html: &str, target: Option<&str>) -> Option<Self> {
-        let mtm = MainThreadMarker::new()?;
-        objc2::rc::autoreleasepool(|_| {
-            let rect = NSRect::new(NSPoint::ZERO, NSSize::new(880., 620.));
-            let picking = target == Some("");
-            let heard = target.map(|_| Heard::new(mtm));
-            let pointing = heard.as_deref().zip(target);
-            let (web, delegate) = sealed(mtm, rect, html, pointing, picking)?;
-            // SAFETY: main-thread AppKit objects with retained ownership throughout.
-            // Disable release-on-close before showing the window so Drop owns teardown.
-            unsafe {
-                let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    rect,
-                    Style::Titled | Style::Closable | Style::Resizable | Style::Miniaturizable,
-                    NSBackingStoreType::Buffered,
-                    false,
-                );
-                window.setReleasedWhenClosed(false);
-                window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-                window.setTitle(&NSString::from_str(if picking {
-                    "Click an element, then close to comment"
-                } else {
-                    "HyperIdle · App preview"
-                }));
-                follow_zoom(&web);
-                window.setContentView(Some(&web));
-                window.center();
-                window.makeKeyAndOrderFront(None);
-                Some(Self {
-                    window,
-                    web,
-                    delegate,
-                    picking: heard.filter(|_| picking),
-                })
-            }
-        })
-    }
-    pub fn closed(&self) -> bool {
-        self.delegate.ivars().closed.get()
-    }
-}
-impl Drop for Window {
-    fn drop(&mut self) {
-        objc2::rc::autoreleasepool(|_| {
-            self.window.setDelegate(None);
-            teardown_web(&self.web);
-            self.window.setContentView(None);
-            if !self.closed() {
-                self.window.close();
-            }
-        });
     }
 }

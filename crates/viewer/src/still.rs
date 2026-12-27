@@ -129,7 +129,7 @@ fn next() {
         };
         let rect = NSRect::new(NSPoint::ZERO, NSSize::new(job.size.0, job.size.1));
         let made = match &job.source {
-            Source::Sealed(html) => sealed(mtm, rect, html, None, false),
+            Source::Sealed(html) => sealed(mtm, rect, html, None),
             Source::Live { url, ours } => live(mtm, rect, url, ours, false),
         };
         let Some((web, delegate)) = made else {

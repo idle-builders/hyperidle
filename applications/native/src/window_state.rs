@@ -10,6 +10,8 @@ use std::{
 /// app.css `.nav-top`: the strip at the top of the window that clears the window buttons and
 /// moves the window.
 pub const DRAG_TOP: f32 = 36.;
+/// app.css `.desktop .wide-bar`: how far a bar starts from the left to clear the window buttons.
+pub const BUTTONS_END: f32 = 84.;
 
 /// How long a window must rest after a move or a resize before it is saved.
 const REST: Duration = Duration::from_millis(500);

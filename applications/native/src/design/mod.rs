@@ -38,7 +38,7 @@ mod tokens;
 
 pub use tokens::{FONT_MONO, FONT_UI, Theme};
 
-use rune::{ColorScheme, FontSmoothing};
+use rune::FontSmoothing;
 use std::{cell::Cell, fs, path::Path};
 
 /// The old app's font files. Weights 550 and 600 have none: as the browser, Rune draws them
@@ -95,15 +95,6 @@ impl Look {
             Look::Light => "Light",
             Look::Dark => "Dark",
             Look::System => "Like this computer",
-        }
-    }
-
-    /// The window's own chrome in this look.
-    pub fn scheme(self) -> ColorScheme {
-        match self {
-            Look::Light => ColorScheme::Light,
-            Look::Dark => ColorScheme::Dark,
-            Look::System => ColorScheme::System,
         }
     }
 

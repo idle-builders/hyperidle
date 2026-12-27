@@ -26,7 +26,8 @@ pub(crate) enum Opened {
 /// A new pin not sent yet.
 struct Draft {
     part: String,
-    spot: Value,
+    /// None for a comment on a whole page.
+    spot: Option<Value>,
     label: String,
 }
 
@@ -60,12 +61,18 @@ impl Pointing {
             .map(|(_, drag)| *drag)
     }
 
+    /// Nothing is pointed at and no thread is open.
+    pub(super) fn close(&mut self) {
+        self.open = None;
+        self.draft = None;
+    }
+
     /// The draft's spot, when the draft is on `part`.
     pub(super) fn draft_spot(&self, part: &str) -> Option<&Value> {
         self.draft
             .as_ref()
             .filter(|d| d.part == part)
-            .map(|d| &d.spot)
+            .and_then(|d| d.spot.as_ref())
     }
 }
 
@@ -109,6 +116,8 @@ impl Open {
 
     /// Keeps the reply box while it stays where it is, and starts another when it does not.
     pub(super) fn keep_box(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.watch_pins();
         let now = self.box_of();
         if now == self.point.say_of {
             return;
@@ -119,6 +128,33 @@ impl Open {
         point.say = TextEdit::default();
         point.say_no += 1;
         point.saying = false;
+    }
+
+    /// Has each running page tell where the elements stand that pins are on.
+    #[cfg(target_os = "macos")]
+    fn watch_pins(&mut self) {
+        if self.shown.pages.is_empty() {
+            return;
+        }
+        let pins = self.pins();
+        let spots: Vec<(String, String)> = pins
+            .iter()
+            .filter_map(|p| Some((p.part, spot(p)?)))
+            .chain(
+                self.point
+                    .draft
+                    .iter()
+                    .filter_map(|d| Some((d.part.as_str(), d.spot.as_ref()?))),
+            )
+            .filter(|(_, spot)| string(spot, "kind") == Some("element"))
+            .filter_map(|(part, spot)| {
+                Some((part.to_owned(), string(spot, "selector")?.to_owned()))
+            })
+            .collect();
+        for running in self.shown.pages.values_mut() {
+            let of = spots.iter().filter(|(part, _)| *part == running.part);
+            running.watch(of.map(|(_, selector)| selector.clone()).collect());
+        }
     }
 
     fn open_thread_of(&mut self, opened: Option<Opened>) {
@@ -180,7 +216,7 @@ impl State {
     }
 
     /// Something in part `part` was pointed at.
-    pub(super) fn point_at(&mut self, part: &str, spot: Value, label: String) {
+    pub(super) fn point_at(&mut self, part: &str, spot: Option<Value>, label: String) {
         if let Some(open) = self.open_review() {
             open.point.draft = Some(Draft {
                 part: part.to_owned(),
@@ -230,13 +266,14 @@ impl State {
                 .find(|p| p.id == key)
                 .map(|p| anchor_of(p.from, review)),
             Some((_, Opened::Draft)) => open.point.draft.as_ref().and_then(|d| {
-                Some(object([
-                    ("id", draft::new_key().ok()?.into()),
-                    ("part", d.part.as_str().into()),
-                    ("label", d.label.as_str().into()),
-                    ("review", review.into()),
-                    ("spot", d.spot.clone()),
-                ]))
+                let mut anchor = vec![
+                    ("id".into(), draft::new_key().ok()?.into()),
+                    ("part".into(), d.part.as_str().into()),
+                    ("label".into(), d.label.as_str().into()),
+                    ("review".into(), review.into()),
+                ];
+                anchor.extend(d.spot.clone().map(|spot| ("spot".into(), spot)));
+                Some(Value::Object(anchor))
             }),
             None => None,
         };
@@ -275,7 +312,7 @@ impl State {
                 if let Some(area) = open.point.drag_of(part) {
                     open.point.drag = None;
                     let spot = super::spots::region(area);
-                    self.point_at(part, spot, "a region of the image".into());
+                    self.point_at(part, Some(spot), "a region of the image".into());
                 }
             }
             _ => {}
@@ -323,7 +360,7 @@ impl State {
         };
         let label = super::spots::quote(selection.text());
         tx.clear_text_selection();
-        self.point_at(&part, spot, label);
+        self.point_at(&part, Some(spot), label);
     }
 }
 
@@ -420,6 +457,16 @@ impl Body<'_, '_> {
                     left: bx + bw - x - PIN - 8.,
                 })
             }
+            #[cfg(target_os = "macos")]
+            "element" => {
+                let running = self.layer.open.shown.pages.get(self.slot)?;
+                let [ex, ey, ew, _] = running.place(of("selector")?)?;
+                let [px, py, _, _] = cx.layout(&super::live::page_key(self.slot))?;
+                Some(At {
+                    top: py - y + ey - 8.,
+                    left: px - x + ex + ew + 4.,
+                })
+            }
             "range" => {
                 let [rx, ry, rw, _] = cx.layout(&range_key(self.slot, pin))?;
                 Some(At {
@@ -428,6 +475,24 @@ impl Body<'_, '_> {
                 })
             }
             _ => None,
+        }
+    }
+
+    /// Where pins go that point at nothing found: the corner of the page or of the part.
+    fn home(&self) -> At {
+        let [x, y, width, _] = self.rect;
+        #[cfg(target_os = "macos")]
+        if self.layer.open.shown.pages.contains_key(self.slot)
+            && let Some([px, py, pw, _]) = self.layer.cx.layout(&super::live::page_key(self.slot))
+        {
+            return At {
+                top: py - y + 6.,
+                left: px - x + pw - PIN - 8.,
+            };
+        }
+        At {
+            top: 8.,
+            left: width - PIN - 8.,
         }
     }
 }
@@ -490,10 +555,7 @@ impl Layer<'_, '_> {
             part,
             rect,
         };
-        let home = At {
-            top: 8.,
-            left: width - PIN - 8.,
-        };
+        let home = body.home();
         let mut stacked = 0.;
         let mut put = |key: &str, spot: Option<&Value>| {
             let found = spot.and_then(|spot| body.locate(key, spot));
@@ -538,7 +600,7 @@ impl Layer<'_, '_> {
             );
         }
         if let Some(draft) = draft {
-            let at = put(DRAFT, Some(&draft.spot));
+            let at = put(DRAFT, draft.spot.as_ref());
             if point.open == Some(Opened::Draft) {
                 open_at = Some((at, None));
             }
@@ -551,7 +613,14 @@ impl Layer<'_, '_> {
         if let Some((at, pin)) = open_at {
             let label = pin.map(|p| p.label).or(draft.map(|d| d.label.as_str()));
             let left = at.left.min(width - POP - 4.).max(4.);
-            layer.push(self.pop(left, at.top + PIN + 8., label.unwrap_or_default(), pin));
+            let pop = self.pop(left, at.top + PIN + 8., label.unwrap_or_default(), pin);
+            // A page's own web view is under what Rune draws, so its words would show sharp
+            // through the glass, where the old box blurred them away.
+            layer.push(if string(part, "kind") == Some("preview") {
+                pop.fill(t.surface)
+            } else {
+                pop
+            });
         }
         layer
     }
