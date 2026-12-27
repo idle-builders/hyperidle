@@ -5,7 +5,7 @@
 use super::controls::Css;
 use super::tokens::{self, checkbox as browser};
 use super::{Theme, theme};
-use hyperidle_editor::{Align as Column, Editor, Frame, Kind, ListKind, Selection};
+use hyperidle_editor::{Align as Column, Editor, Frame, Kind, ListKind, Pos, Selection};
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, Link, LinkPaint, Span, SpanBox, TextDecoration,
     TextHighlight, TextStyle, Tx, col, el, row, text,
@@ -40,6 +40,8 @@ pub(crate) struct Writing {
     /// What an input method is composing, drawn at the caret, and its own cursor in it.
     pub preedit: String,
     pub preedit_at: usize,
+    /// Where a `/word` or `@name` being typed begins: the menu for it stands there.
+    pub menu: Option<Pos>,
     /// A screen reader reads the field's hidden text instead of these.
     pub hidden: bool,
     /// Makes the `n`th checklist box one to tick.
@@ -57,6 +59,8 @@ pub struct Marks {
 
 /// The key of the highlight that stands where the caret is.
 pub(crate) const CARET: &str = "caret";
+/// The key of the highlight that stands where the menu belongs.
+pub(crate) const MENU_AT: &str = "menu-at";
 
 enum Mode<'a, S> {
     Read(Press<S>, Option<&'a Marks>),
@@ -295,6 +299,13 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         // Kept, all but unseen, when it does not show: moves and scrolling find it.
         let ink = t.accent.alpha(if shown { 1. } else { 0.001 }); // app.css caret-color
         highlights.push(TextHighlight::caret(at, ink).caret_width(1.).key(CARET));
+    }
+    if let Some(from) = write.menu.filter(|from| from.block == i) {
+        // What is composed is not yet in the block: past the caret it counts byte for byte.
+        let head = write.selection.head.offset;
+        let at = shown_offset(block, from.offset.min(head)) + from.offset.saturating_sub(head);
+        let mark = TextHighlight::caret(at, Color::TRANSPARENT);
+        highlights.push(mark.caret_width(1.).key(MENU_AT));
     }
     let words = words
         .key(format!("{}t{i}", write.prefix))
@@ -803,6 +814,7 @@ pub(crate) fn written<S: 'static>(
             if (from..to).contains(&sel.head.block) {
                 (sel.head.block, sel.head.offset, sel.is_empty()).hash(&mut hasher);
                 (write.focused, write.caret, &write.preedit, write.preedit_at).hash(&mut hasher);
+                write.menu.map(|at| at.offset).hash(&mut hasher);
             }
             let version = (hasher.finish(), look.ink.r.to_bits(), write.hidden);
             let id = row_key("written", n);

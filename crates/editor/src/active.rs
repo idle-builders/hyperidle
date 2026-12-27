@@ -145,6 +145,12 @@ fn has(marks: &Marks, mark: Active) -> bool {
 }
 
 impl Editor {
+    /// Position in the old editor, including container boundaries and UTF-16 text.
+    pub fn document_position(&self, at: crate::Pos) -> usize {
+        layout(&self.blocks[..=at.block]).text[at.block]
+            + units_to(&self.blocks[at.block], at.offset)
+    }
+
     /// The button shown pressed for the selection, or for what would be typed at the caret.
     pub fn active(&self) -> Option<Active> {
         let (layout, from, to) = self.measure();

@@ -342,9 +342,10 @@ function groupsOf(list) {
 		const setup = setupOf(screen);
 		const inbox = screen.inbox ?? "";
 		const rows = screen.rows ?? "";
-		// A "fresh" screen's steps finish the first start, so no other screen can share its folder.
+		// A "fresh" screen's steps finish the first start, and a "writes" one saves what it types:
+		// no other screen can share either's folder.
 		const empty = Boolean(screen.empty || screen.fresh);
-		const fresh = screen.fresh ? screen.name : "";
+		const fresh = screen.fresh || screen.writes ? screen.name : "";
 		const key = JSON.stringify({ empty, setup, inbox, rows, fresh });
 		let group = groups.get(key);
 		if (!group) {
@@ -559,7 +560,7 @@ async function nativeSide() {
 	for (const group of groupsOf(screens.filter(hasNative))) {
 		const dir = group.empty
 			? await profile(group.fresh ? `native-fresh-${setupN++}` : "new", true)
-			: group.setup || group.inbox || group.rows
+			: group.setup || group.inbox || group.rows || group.fresh
 				? await profile(`native-setup-${setupN++}`, false, group.inbox, group.rows)
 				: path.join(TEMP, "full");
 		await host(dir);

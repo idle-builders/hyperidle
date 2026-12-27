@@ -232,15 +232,21 @@ impl Composer {
 impl State {
     /// Who the picker offers now; none while it is closed.
     fn mention_options(&self) -> Vec<Mentionable> {
-        let (Some(query), Ok(session), Some(sidebar)) =
-            (self.composer.query(), &self.status, &self.sidebar)
-        else {
+        match self.composer.query() {
+            Some(query) => mention::matching(self.mentionables(), query),
+            None => Vec::new(),
+        }
+    }
+
+    /// Everyone who can be @mentioned, and the agent programs.
+    pub(crate) fn mentionables(&self) -> Vec<Mentionable> {
+        let (Ok(session), Some(sidebar)) = (&self.status, &self.sidebar) else {
             return Vec::new();
         };
         let Some(people) = sidebar.data.people() else {
             return Vec::new();
         };
-        mention::matching(mention::mentionables(people, &session.user), query)
+        mention::mentionables(people, &session.user)
     }
 
     fn pick_mention(&mut self, name: &str, tx: &mut Tx) {

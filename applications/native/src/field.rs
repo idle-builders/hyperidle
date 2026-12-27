@@ -2,7 +2,10 @@
 //! DocEditor.tsx): the model is `hyperidle_editor`, the drawing is `design::doc`, and the caret,
 //! keys, pointer and input methods are here. A page owns a [`Field`] and shows it with [`view`].
 
+pub(crate) mod menu;
+
 use crate::State;
+use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
 use hyperidle_editor::{Active, Editor, Format, Kind, Pos};
 use rune::a11y::Action;
@@ -56,6 +59,9 @@ pub(crate) struct Field {
     assisted: bool,
     /// When the caret last began to show.
     blink: f64,
+    /// The block menu and the mention picker.
+    pub(crate) menu_choice: menu::Choice,
+    menu: menu::State,
 }
 
 impl Default for Field {
@@ -72,6 +78,8 @@ impl Default for Field {
             focused: false,
             assisted: false,
             blink: 0.,
+            menu_choice: Default::default(),
+            menu: Default::default(),
         }
     }
 }
@@ -168,11 +176,20 @@ impl Field {
 /// The state of an app that holds fields: the one with focus takes the input method and blinks.
 pub(crate) trait Writes: Sized + 'static {
     fn writing(&mut self) -> &mut Option<Target<Self>>;
+
+    /// Who the mention picker offers.
+    fn people(&self) -> Vec<Mentionable> {
+        Vec::new()
+    }
 }
 
 impl Writes for State {
     fn writing(&mut self) -> &mut Option<Target<Self>> {
         &mut self.navigation.writing
+    }
+
+    fn people(&self) -> Vec<Mentionable> {
+        self.mentionables()
     }
 }
 
@@ -234,12 +251,14 @@ pub(crate) fn apply<S: 'static>(
 }
 
 /// The field, drawn as [`doc::body`] draws the text. `field` finds it in the state; `changed`
-/// hears every change of its text, not of the caret.
+/// hears every change of its text, not of the caret. The second result is the minimum page
+/// height needed to scroll to the bottom of a visible menu.
 pub(crate) fn view<S: Writes>(
+    state: &S,
     of: &Field,
     field: fn(&mut S) -> Option<&mut Field>,
     changed: fn(&mut S, &mut Tx),
-) -> El {
+) -> (El, f32) {
     let target = Target { field, changed };
     let blocks = of.editor.blocks();
     let tick = move |mark: El, n: usize| {
@@ -260,6 +279,7 @@ pub(crate) fn view<S: Writes>(
         preedit: of.preedit.clone(),
         preedit_at: of.preedit_at,
         hidden: of.assisted,
+        menu: of.typed_from(),
         tick: Box::new(tick),
     };
     let input = of.focused.then(|| {
@@ -271,7 +291,7 @@ pub(crate) fn view<S: Writes>(
             .anchored_flip(false)
             .anchored_shift(false)
     });
-    col()
+    let text = col()
         .key(KEY)
         .w_full()
         .focusable(true)
@@ -287,7 +307,10 @@ pub(crate) fn view<S: Writes>(
             write,
         ))
         .children(input)
-        .children(of.assisted.then(|| hidden(of, target)))
+        .children(of.assisted.then(|| hidden(of, target)));
+    let menu = menu::view(of, target, || state.people());
+    let reach = if menu.is_some() { of.menu.reach } else { 0. };
+    (col().w_full().child(text).children(menu), reach)
 }
 
 /// The whole document as one editable text field for assistive programs. It is not seen.
@@ -483,6 +506,7 @@ struct Caret {
 
 /// Looks where the caret is, and with `reveal` scrolls the page just enough to show it.
 fn follow<S: 'static>(tx: &mut Tx, target: Target<S>, reveal: bool) {
+    place_menu(tx, target);
     if !reveal {
         // Only the place of a drawn caret is wanted: nothing moves.
         return after_layout(tx, move |s: &mut S, batch, tx| {
@@ -510,6 +534,20 @@ fn follow<S: 'static>(tx: &mut Tx, target: Target<S>, reveal: bool) {
     });
 }
 
+/// Once what was just changed is laid out, where the menu for what is being typed stands.
+fn place_menu<S: 'static>(tx: &mut Tx, target: Target<S>) {
+    tx.read_layout(KEY, move |_: &mut S, field, tx| {
+        tx.read_layout(menu::AT, move |s: &mut S, at, _| {
+            let (Some(field), Some(at), Some(f)) = (field, at, (target.field)(s)) else {
+                return;
+            };
+            if let Some(from) = f.typed_from() {
+                f.menu_placed(from, [at[0] - field[0], at[1] + at[3] - field[1]]);
+            }
+        });
+    });
+}
+
 /// What a key does when it is not typed text.
 enum Act {
     /// Nothing of ours: the app, the page or the focus order takes it.
@@ -520,11 +558,25 @@ enum Act {
     Later,
 }
 
-fn key<S: 'static>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> bool {
+fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let menu = (target.field)(state)
+        .filter(|f| f.preedit.is_empty() && f.typed_from().is_some())
+        .is_some()
+        .then(|| state.people());
     let assisted = tx.assistive_technology();
     let mut taken = true;
     edit(state, target, tx, |f, tx| {
         f.assisted = assisted;
+        let offered = menu.and_then(|people| f.menu(|| people));
+        if let Some(menu) = offered
+            && let Some(took) = menu::key(f, menu, &event.key)
+        {
+            f.blink = now();
+            if took {
+                follow(tx, target, true);
+            }
+            return;
+        }
         match act(f, target, event, tx) {
             Act::Pass => taken = false,
             Act::Done => {

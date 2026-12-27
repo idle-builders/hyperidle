@@ -5,7 +5,7 @@ use super::*;
 use crate::design::content::js_space;
 use crate::design::{compose, icons, page};
 use crate::field::{self, Field};
-use hyperidle_editor::{Active, Format};
+use hyperidle_editor::Active;
 use rune::{TextEdit, text_input};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -211,8 +211,8 @@ fn editor_title(s: &mut State) -> Option<&mut TextEdit> {
 }
 
 /// The text as it is written.
-pub(super) fn body(editor: &Editor) -> El {
-    field::view(&editor.text, text_field, text_changed)
+pub(super) fn body(state: &State, editor: &Editor) -> (El, f32) {
+    field::view(state, &editor.text, text_field, text_changed)
 }
 
 fn text_field(s: &mut State) -> Option<&mut Field> {
@@ -252,26 +252,16 @@ pub(super) fn tools(editor: &Editor) -> impl Iterator<Item = El> {
 
 /// DocEditor.tsx `addFormat`, and the Link button, which only asks for the address.
 fn add_format(s: &mut State, kind: icons::Format, tx: &mut Tx) {
-    let format = match kind {
-        icons::Format::Heading => Some(Format::Heading(2)),
-        icons::Format::List => Some(Format::List),
-        icons::Format::Checklist => Some(Format::Checklist),
-        icons::Format::Table => Some(Format::Table),
-        icons::Format::Quote => Some(Format::Quote),
-        icons::Format::Code => Some(Format::Code),
-        icons::Format::Bold => Some(Format::Bold),
-        icons::Format::Italic => Some(Format::Italic),
-        icons::Format::Mention => None,
-        icons::Format::Link => {
-            if let Some(editor) = writing(s)
-                && editor.link.is_none()
-            {
-                editor.link = Some(TextEdit::default());
-                tx.focus_when_shown(LINK, false);
-            }
-            return;
+    if kind == icons::Format::Link {
+        if let Some(editor) = writing(s)
+            && editor.link.is_none()
+        {
+            editor.link = Some(TextEdit::default());
+            tx.focus_when_shown(LINK, false);
         }
-    };
+        return;
+    }
+    let format = field::menu::format_of(kind);
     close_link(s);
     field::apply(s, text_field, text_changed, tx, |e| match format {
         Some(format) => e.format(format),

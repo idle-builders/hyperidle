@@ -12,6 +12,8 @@ use std::{cell::Cell, rc::Rc};
 
 /// The key of the part of a page that scrolls. Its width is what the old container query read.
 pub const SCROLL: &str = "detail-scroll";
+/// The key of a document's page inside it.
+pub const DOC: &str = "doc-page";
 /// app.css `@container (max-width: 760px)`: one column.
 const STACK_AT: f32 = 760.;
 /// app.css `@container (max-width: 480px)`: the workflow rows collapse.
@@ -426,6 +428,7 @@ pub fn page(main: El, side: El) -> El {
 pub fn doc_page(parts: impl IntoIterator<Item = El>) -> El {
     let t = theme();
     col()
+        .key(DOC)
         .w_full()
         .max_w(1040.) // app.css .page
         .self_center()

@@ -1,7 +1,7 @@
 // Records in the real old editor what the format bar, the link box and the line under the text do
 // to a document, and which button then shows pressed, into crates/editor/tests/data/steps.json:
 //   node tools/parity/record-editor.mjs <old checkout>
-// Cases named "bar: …" are made anew; the rest of the file is left as it is.
+// Cases named "bar: …" and "menu: …" are made anew; the rest of the file is left as it is.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { open, withOldEditor } from "./old-editor.mjs";
@@ -128,6 +128,56 @@ for (const doc of ["empty", "word", "blocks", "list", "nested", "quote", "code",
 add("line under an emptied end", "word", [["at", 0, 11], ["key", "Enter"], ["line"], ["type", "z"]]);
 add("line undone", "word", [["line"], ["key", "Meta+z"], ["type", "z"]]);
 
+// What the `/` menu and the `@` picker write. `pick` presses a row; a `wait` ends the undo step.
+const menu = (name, doc, steps) =>
+	cases.push({ name: `menu: ${name}`, in: DOCS[doc][0], steps: [...at(doc), ...steps] });
+const BLOCKS = BUTTONS.slice(0, 6);
+const UNDO = ["key", "Meta+z"];
+const WAIT = ["wait", 700];
+const slash = (block) => [["type", `/${block.slice(0, 2)}`], ["pick", block]];
+DOCS.before = ["hello", [0, 0]];
+DOCS.cell = ["| A | B |\n| --- | --- |\n| c | d |", [2, 0]];
+DOCS.second = ["ab\n\ncd", [1, 0]];
+for (const block of BLOCKS) {
+	for (const doc of ["empty", "before", "cell", "second"]) menu(`${block} in ${doc}`, doc, slash(block));
+	menu(`${block} undone at once`, "empty", [...slash(block), UNDO]);
+	menu(`${block} undone in steps`, "empty", [["type", `/${block}`], WAIT, ["pick", block], UNDO]);
+	menu(`${block} undone twice`, "second", [["type", `/${block}`], WAIT, ["pick", block], UNDO, UNDO]);
+	menu(`${block} then typed`, "before", [...slash(block), ["type", "x"]]);
+}
+for (const [doc, block] of [
+	["heading", "heading"],
+	["heading", "list"],
+	["list", "list"],
+	["list", "checklist"],
+	["list", "heading"],
+	["task", "checklist"],
+	["quote", "quote"],
+	["quote", "list"],
+	["code", "code"],
+	["code", "heading"],
+	["nested", "quote"],
+	["table", "table"],
+]) {
+	menu(`${block} in ${doc} at its start`, doc, [["at", 0, 0], ...slash(block)]);
+	menu(`${block} in ${doc} at its start, undone`, doc, [["at", 0, 0], ["type", `/${block}`], WAIT, ["pick", block], UNDO]);
+}
+const name = (who) => [["type", "@"], ["pick", `@${who}`]];
+for (const doc of ["empty", "heading", "list", "cell", "quote", "code", "bold"]) {
+	menu(`a name in ${doc}`, doc, [["at", 0, 0], ...name("Builder")]);
+}
+menu("a name after a word", "end", [["type", " @may"], ["pick", "@Maya Chen"]]);
+menu("a name of two words", "end", [["type", " @Maya Ch"], ["pick", "@Maya Chen"]]);
+menu("a name inside bold", "bold", [["at", 0, 6], ["type", " @bu"], ["pick", "@Builder"]]);
+menu("a name after a link", "link", [["at", 0, 9], ["type", " @bu"], ["pick", "@Builder"]]);
+menu("a name in inline code", "inline", [["at", 0, 5], ["type", " @bu"], ["pick", "@Builder"]]);
+menu("a name in code on its own line", "code", [["at", 0, 2], ["key", "Enter"], ["type", "@bu"], ["pick", "@Builder"]]);
+menu("a name then typed", "empty", [...name("Designer"), ["type", "look"]]);
+menu("a name undone at once", "end", [["type", " @bu"], ["pick", "@Builder"], UNDO]);
+menu("a name undone", "end", [["type", " "], WAIT, ["type", "@bu"], WAIT, ["pick", "@Builder"], UNDO]);
+menu("a name undone twice", "end", [["type", " "], WAIT, ["type", "@bu"], WAIT, ["pick", "@Builder"], UNDO, UNDO]);
+menu("a name in the middle", "word", [["at", 0, 6], ["type", "@gr"], ["pick", "@Growth"]]);
+
 const frames = (page) =>
 	page.evaluate(
 		() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
@@ -176,6 +226,11 @@ async function run(page, [verb, ...args]) {
 		await named("link").click();
 		await page.locator(".doc-link-box").fill(args[0]);
 		await page.locator(".doc-link-box").press("Enter");
+	} else if (verb === "wait") await page.waitForTimeout(args[0]);
+	else if (verb === "pick") {
+		const rows = page.locator(".doc-menu [role=option]");
+		const label = args[0].startsWith("@") ? args[0].slice(1) : args[0][0].toUpperCase() + args[0].slice(1);
+		await rows.filter({ has: page.locator(".picker-name", { hasText: new RegExp(`^${label}$`) }) }).click();
 	} else if (verb === "line") await page.locator(".blk-empty").click();
 	else throw new Error(verb);
 	await frames(page);
@@ -197,6 +252,6 @@ await withOldEditor(old, async (page) => {
 	}
 });
 
-const kept = JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !c.name.startsWith("bar: "));
+const kept = JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !/^(bar|menu): /.test(c.name));
 fs.writeFileSync(file, `${JSON.stringify([...kept, ...cases], null, 1)}\n`);
 console.log(`${cases.length} cases`);

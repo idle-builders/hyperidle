@@ -99,7 +99,7 @@ pub fn format_bar<S: 'static>(
     if !floating {
         return bar.min_w(0.).shrink();
     }
-    let surface = bar.max_w_full().justify_center().padding(t.sp_1).raise();
+    let surface = bar.max_w_full().justify_center().padding(t.sp_1);
     col()
         .key("format-float")
         .left_frac(0.)

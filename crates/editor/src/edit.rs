@@ -1188,6 +1188,52 @@ impl Editor {
             return self.toggle_mark(format);
         }
         self.record_step();
+        self.apply(format);
+    }
+
+    /// A row of the `/` menu: what was typed goes from the start of the block to the caret,
+    /// then the button's work. A wrap in a list or quote, a lift out of one, or a table put
+    /// before words is a step of its own to undo, as in the old editor's history.
+    pub fn take_block(&mut self, format: Format) {
+        let at = self.sel.head;
+        self.record();
+        self.replace(at.block, 0, at.offset, Vec::new());
+        self.caret(Pos::new(at.block, 0));
+        self.finish();
+        let block = &self.blocks[at.block];
+        let list = block.path.iter().rev().find_map(|f| match *f {
+            Frame::List { kind, .. } => Some(kind),
+            _ => None,
+        });
+        let converts = block.kind != Kind::Paragraph;
+        let own_step = match format {
+            Format::Quote => true,
+            Format::Table => !block.is_empty(),
+            Format::List => !converts && matches!(list, None | Some(ListKind::Bullet)),
+            Format::Checklist => !converts && matches!(list, None | Some(ListKind::Task)),
+            _ => false,
+        };
+        if own_step {
+            self.format(format);
+        } else {
+            self.apply(format);
+        }
+    }
+
+    /// A name from the `@` picker takes the place of what was typed from byte `from` of the
+    /// caret's block to the caret, in the marks that stood there.
+    pub fn take_mention(&mut self, from: usize, name: &str) {
+        let at = self.sel.head;
+        let marks = self.marks_at(Pos::new(at.block, from + 1));
+        let text = format!("@{name} ");
+        self.record();
+        self.replace(at.block, from, at.offset, run(&text, marks));
+        self.caret(Pos::new(at.block, from + text.len()));
+        self.finish();
+    }
+
+    /// What [`Editor::format`] does once the step to undo is open.
+    fn apply(&mut self, format: Format) {
         let (a, b) = (self.sel.start().block, self.sel.end().block);
         let block = self.blocks[a].clone();
         let list = block.path.iter().rev().find_map(|f| match *f {

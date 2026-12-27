@@ -85,7 +85,7 @@ fn pressed_name(active: Active) -> &'static str {
     }
 }
 
-fn apply(editor: &mut Editor, step: &Value) -> bool {
+fn apply(editor: &mut Editor, step: &Value, clock: &mut f64) -> bool {
     match step[0].as_str().unwrap() {
         "at" => {
             let at = pos(editor, &step[1], &step[2]);
@@ -111,6 +111,19 @@ fn apply(editor: &mut Editor, step: &Value) -> bool {
         // The link box trims what is typed and closes on nothing.
         "link" => editor.set_link(step[1].as_str().unwrap().trim()),
         "line" => editor.append_line(),
+        "wait" => *clock += step[1].as_f64().unwrap() / 1000.,
+        // A row of the `/` menu, or with an `@` a name in the picker.
+        "pick" => {
+            let name = step[1].as_str().unwrap();
+            match name.strip_prefix('@') {
+                Some(name) => {
+                    let head = editor.selection().head;
+                    let text = editor.blocks()[head.block].text();
+                    editor.take_mention(text[..head.offset].rfind('@').unwrap(), name);
+                }
+                None => editor.take_block(format(name)),
+            }
+        }
         other => panic!("step {other}"),
     }
     true
@@ -124,8 +137,10 @@ fn editing_saves_what_the_old_editor_saves() {
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let mut editor = Editor::load(case["in"].as_str().unwrap());
+        let mut clock = 0.;
         for step in case["steps"].as_array().unwrap() {
-            if !apply(&mut editor, step) {
+            editor.set_time(clock);
+            if !apply(&mut editor, step, &mut clock) {
                 break;
             }
         }

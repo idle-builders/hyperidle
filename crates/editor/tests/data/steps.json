@@ -3284,6 +3284,508 @@
   "out": "alpha **beta** gamma"
  },
  {
+  "name": "list across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n\n  ---\n- two",
+  "pressed": "list"
+ },
+ {
+  "name": "checklist across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n  ---\n\n- [ ] two",
+  "pressed": "checklist"
+ },
+ {
+  "name": "heading twice across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n---\n\n## two",
+  "pressed": null
+ },
+ {
+  "name": "code twice across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n---\n\n```\ntwo\n```",
+  "pressed": null
+ },
+ {
+  "name": "select all list across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n\n  ---\n- two",
+  "pressed": null
+ },
+ {
+  "name": "checklist lifted inside ordered list",
+  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "1. a\n\n   b\n   - [x] c\n2. d",
+  "pressed": null
+ },
+ {
+  "name": "list lifted inside task list",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- [ ] a\n\n  b\n\n  - c\n\n- [x] d",
+  "pressed": "checklist"
+ },
+ {
+  "name": "heading on task inside ordered list",
+  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "1. a\n\n## b\n\n- [x] c\n\n1. d",
+  "pressed": "heading"
+ },
+ {
+  "name": "code on bullet inside task list",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- [ ] a\n\n```\nb\n```\n\n- c\n\n- [x] d",
+  "pressed": "code"
+ },
+ {
+  "name": "list on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\nsecond\n\n- b",
+  "pressed": null
+ },
+ {
+  "name": "checklist on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n  - [ ] second\n\n- b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "checklist twice on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n  second\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "checklist across two paragraphs of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] second\n\n- b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "list on code block inside list",
+  "in": "- a\n\n  ```\n  x\n  ```",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\n```\nx\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "checklist on code block inside list",
+  "in": "- a\n\n  ```\n  x\n  ```",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n- [ ] x",
+  "pressed": "checklist"
+ },
+ {
+  "name": "quote on task list selection in quote",
+  "in": "> - [ ] a\n> - [x] b",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> - [ ] a\n>\n> - [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "select all quote on nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> outer\n>\n> > inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "checklist across task and nested bullet",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "a\n\n- b\n- c\n\n- [x] d",
+  "pressed": null
+ },
+ {
+  "name": "list across bullet and nested ordered",
+  "in": "- a\n  1. b\n  2. c\n- d",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\n1. b\n2. c\n\n- d",
+  "pressed": null
+ },
+ {
+  "name": "quote in nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "at",
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> outer\n>\n> inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "heading twice on h3",
+  "in": "### Three",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "Three",
+  "pressed": null
+ },
+ {
+  "name": "heading on two h2s",
+  "in": "## one\n\n## two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "one\n\ntwo",
+  "pressed": null
+ },
+ {
+  "name": "heading on h1 and h2",
+  "in": "# one\n\n## two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two",
+  "pressed": "heading"
+ },
+ {
+  "name": "bold over bold, code and italic",
+  "in": "a **b** `c` *d* [e](https://x.com) f",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    11
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a **b** `c` ***d* [e](https://x.com) f**",
+  "pressed": "bold"
+ },
+ {
+  "name": "link across plain and existing link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    8
+   ],
+   [
+    "link",
+    "https://example.com"
+   ]
+  ],
+  "out": "[a link b](https://example.com)",
+  "pressed": "link"
+ },
+ {
+  "name": "table from paragraph into table",
+  "in": "before\n\n| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "be\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n|  | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "pressed on select all nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "> outer\n>\n> > inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "pressed on select all deep list",
+  "in": "- a\n  - b\n    - c\n- d",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "- a\n  - b\n    - c\n- d",
+  "pressed": "list"
+ },
+ {
   "name": "bar: pressed in empty",
   "in": "",
   "steps": [
@@ -13855,505 +14357,2385 @@
   "pressed": null
  },
  {
-  "name": "list across a rule",
-  "in": "one\n\n---\n\ntwo",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "- one\n\n  ---\n- two",
-  "pressed": "list"
- },
- {
-  "name": "checklist across a rule",
-  "in": "one\n\n---\n\ntwo",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "- [ ] one\n\n  ---\n\n- [ ] two",
-  "pressed": "checklist"
- },
- {
-  "name": "heading twice across a rule",
-  "in": "one\n\n---\n\ntwo",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "heading"
-   ],
-   [
-    "format",
-    "heading"
-   ]
-  ],
-  "out": "## one\n\n---\n\n## two",
-  "pressed": null
- },
- {
-  "name": "code twice across a rule",
-  "in": "one\n\n---\n\ntwo",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "code"
-   ],
-   [
-    "format",
-    "code"
-   ]
-  ],
-  "out": "```\none\n```\n\n---\n\n```\ntwo\n```",
-  "pressed": null
- },
- {
-  "name": "select all list across a rule",
-  "in": "one\n\n---\n\ntwo",
-  "steps": [
-   [
-    "select_all"
-   ],
-   [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "- one\n\n  ---\n- two",
-  "pressed": null
- },
- {
-  "name": "checklist lifted inside ordered list",
-  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
+  "name": "menu: heading in empty",
+  "in": "",
   "steps": [
    [
     "at",
-    1,
-    1
+    0,
+    0
    ],
    [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "1. a\n\n   b\n   - [x] c\n2. d",
-  "pressed": null
- },
- {
-  "name": "list lifted inside task list",
-  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
-  "steps": [
-   [
-    "at",
-    1,
-    1
+    "type",
+    "/he"
    ],
    [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "- [ ] a\n\n  b\n\n  - c\n\n- [x] d",
-  "pressed": "checklist"
- },
- {
-  "name": "heading on task inside ordered list",
-  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
-  "steps": [
-   [
-    "at",
-    1,
-    1
-   ],
-   [
-    "format",
+    "pick",
     "heading"
    ]
   ],
-  "out": "1. a\n\n## b\n\n- [x] c\n\n1. d",
+  "out": "## ",
   "pressed": "heading"
  },
  {
-  "name": "code on bullet inside task list",
-  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
-  "steps": [
-   [
-    "at",
-    1,
-    1
-   ],
-   [
-    "format",
-    "code"
-   ]
-  ],
-  "out": "- [ ] a\n\n```\nb\n```\n\n- c\n\n- [x] d",
-  "pressed": "code"
- },
- {
-  "name": "list on second paragraph of item",
-  "in": "- a\n\n  second\n\n- b",
-  "steps": [
-   [
-    "at",
-    1,
-    3
-   ],
-   [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "a\n\nsecond\n\n- b",
-  "pressed": null
- },
- {
-  "name": "checklist on second paragraph of item",
-  "in": "- a\n\n  second\n\n- b",
-  "steps": [
-   [
-    "at",
-    1,
-    3
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "- a\n\n  - [ ] second\n\n- b",
-  "pressed": "checklist"
- },
- {
-  "name": "checklist twice on second paragraph of item",
-  "in": "- a\n\n  second\n\n- b",
-  "steps": [
-   [
-    "at",
-    1,
-    3
-   ],
-   [
-    "format",
-    "checklist"
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "- a\n\n  second\n\n- b",
-  "pressed": "list"
- },
- {
-  "name": "checklist across two paragraphs of item",
-  "in": "- a\n\n  second\n\n- b",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    3
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "- [ ] a\n\n- [ ] second\n\n- b",
-  "pressed": "checklist"
- },
- {
-  "name": "list on code block inside list",
-  "in": "- a\n\n  ```\n  x\n  ```",
-  "steps": [
-   [
-    "at",
-    1,
-    1
-   ],
-   [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "a\n\n```\nx\n```",
-  "pressed": "code"
- },
- {
-  "name": "checklist on code block inside list",
-  "in": "- a\n\n  ```\n  x\n  ```",
-  "steps": [
-   [
-    "at",
-    1,
-    1
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "- a\n\n- [ ] x",
-  "pressed": "checklist"
- },
- {
-  "name": "quote on task list selection in quote",
-  "in": "> - [ ] a\n> - [x] b",
-  "steps": [
-   [
-    "sel",
-    0,
-    0,
-    1,
-    1
-   ],
-   [
-    "format",
-    "quote"
-   ]
-  ],
-  "out": "> - [ ] a\n>\n> - [x] b",
-  "pressed": "checklist"
- },
- {
-  "name": "select all quote on nested quote",
-  "in": "> outer\n>\n> > inner\n>\n> tail",
-  "steps": [
-   [
-    "select_all"
-   ],
-   [
-    "format",
-    "quote"
-   ]
-  ],
-  "out": "> outer\n>\n> > inner\n>\n> tail",
-  "pressed": "quote"
- },
- {
-  "name": "checklist across task and nested bullet",
-  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
-  "steps": [
-   [
-    "sel",
-    0,
-    0,
-    1,
-    1
-   ],
-   [
-    "format",
-    "checklist"
-   ]
-  ],
-  "out": "a\n\n- b\n- c\n\n- [x] d",
-  "pressed": null
- },
- {
-  "name": "list across bullet and nested ordered",
-  "in": "- a\n  1. b\n  2. c\n- d",
-  "steps": [
-   [
-    "sel",
-    0,
-    0,
-    1,
-    1
-   ],
-   [
-    "format",
-    "list"
-   ]
-  ],
-  "out": "a\n\n1. b\n2. c\n\n- d",
-  "pressed": null
- },
- {
-  "name": "quote in nested quote",
-  "in": "> outer\n>\n> > inner\n>\n> tail",
-  "steps": [
-   [
-    "at",
-    1,
-    2
-   ],
-   [
-    "format",
-    "quote"
-   ]
-  ],
-  "out": "> outer\n>\n> inner\n>\n> tail",
-  "pressed": "quote"
- },
- {
-  "name": "heading twice on h3",
-  "in": "### Three",
+  "name": "menu: heading in before",
+  "in": "hello",
   "steps": [
    [
     "at",
     0,
-    2
+    0
    ],
    [
-    "format",
-    "heading"
+    "type",
+    "/he"
    ],
    [
-    "format",
+    "pick",
     "heading"
    ]
   ],
-  "out": "Three",
-  "pressed": null
- },
- {
-  "name": "heading on two h2s",
-  "in": "## one\n\n## two",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "heading"
-   ]
-  ],
-  "out": "one\n\ntwo",
-  "pressed": null
- },
- {
-  "name": "heading on h1 and h2",
-  "in": "# one\n\n## two",
-  "steps": [
-   [
-    "sel",
-    0,
-    1,
-    1,
-    2
-   ],
-   [
-    "format",
-    "heading"
-   ]
-  ],
-  "out": "## one\n\n## two",
+  "out": "## hello",
   "pressed": "heading"
  },
  {
-  "name": "bold over bold, code and italic",
-  "in": "a **b** `c` *d* [e](https://x.com) f",
+  "name": "menu: heading in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
   "steps": [
    [
-    "sel",
-    0,
+    "at",
     2,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: heading in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "out": "ab\n\n## cd",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: heading undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: heading undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/heading"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "/heading",
+  "pressed": null
+ },
+ {
+  "name": "menu: heading undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/heading"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\ncd",
+  "pressed": null
+ },
+ {
+  "name": "menu: heading then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "## xhello",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: list in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "- ",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: list in before",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "- hello",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: list in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: list in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "ab\n\n- cd",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: list undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: list undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/list"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: list undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/list"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\n/listcd",
+  "pressed": null
+ },
+ {
+  "name": "menu: list then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- xhello",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: checklist in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] ",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: checklist in before",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: checklist in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| [ ] c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: checklist in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "ab\n\n- [ ] cd",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: checklist undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: checklist undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/checklist"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: checklist undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/checklist"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\n/checklistcd",
+  "pressed": null
+ },
+ {
+  "name": "menu: checklist then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- [ ] xhello",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: table in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: table in before",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nhello",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: table in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ]
+  ],
+  "out": "[table]",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: table in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ]
+  ],
+  "out": "ab\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\ncd",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: table undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: table undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/table"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "table"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "/table",
+  "pressed": null
+ },
+ {
+  "name": "menu: table undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/table"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "table"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\n/tablecd",
+  "pressed": null
+ },
+ {
+  "name": "menu: table then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| x |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nhello",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: quote in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "> ",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: quote in before",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "> hello",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: quote in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: quote in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "ab\n\n> cd",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: quote undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: quote undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/quote"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: quote undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/quote"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\n/quotecd",
+  "pressed": null
+ },
+ {
+  "name": "menu: quote then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "> xhello",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: code in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ]
+  ],
+  "out": "```\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: code in before",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ]
+  ],
+  "out": "```\nhello\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: code in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: code in second",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ]
+  ],
+  "out": "ab\n\n```\ncd\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: code undone at once",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "menu: code undone in steps",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/code"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "/code",
+  "pressed": null
+ },
+ {
+  "name": "menu: code undone twice",
+  "in": "ab\n\ncd",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "/code"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "ab\n\ncd",
+  "pressed": null
+ },
+ {
+  "name": "menu: code then typed",
+  "in": "hello",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```\nxhello\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: heading in heading at its start",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "out": "Title",
+  "pressed": null
+ },
+ {
+  "name": "menu: heading in heading at its start, undone",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/heading"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "## /headingTitle",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: list in heading at its start",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "- Title",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: list in heading at its start, undone",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/list"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "## /listTitle",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: list in list at its start",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "a\n\n- b\n- c",
+  "pressed": null
+ },
+ {
+  "name": "menu: list in list at its start, undone",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/list"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: checklist in list at its start",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- b\n- c",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: checklist in list at its start, undone",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/checklist"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- /checklista\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: heading in list at its start",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "out": "## a\n\n- b\n- c",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: heading in list at its start, undone",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/heading"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- /headinga\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: checklist in task at its start",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ch"
+   ],
+   [
+    "pick",
+    "checklist"
+   ]
+  ],
+  "out": "a\n\n- [x] b",
+  "pressed": null
+ },
+ {
+  "name": "menu: checklist in task at its start, undone",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/checklist"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "menu: quote in quote at its start",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "q\n\n> r\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "menu: quote in quote at its start, undone",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/quote"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: list in quote at its start",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/li"
+   ],
+   [
+    "pick",
+    "list"
+   ]
+  ],
+  "out": "> - q\n>\n> r\n\nafter",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: list in quote at its start, undone",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/list"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: code in code at its start",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/co"
+   ],
+   [
+    "pick",
+    "code"
+   ]
+  ],
+  "out": "ab",
+  "pressed": null
+ },
+ {
+  "name": "menu: code in code at its start, undone",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/code"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "```\n/codeab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: heading in code at its start",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "out": "## ab",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: heading in code at its start, undone",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/heading"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "```\n/headingab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: quote in nested at its start",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/qu"
+   ],
+   [
+    "pick",
+    "quote"
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: quote in nested at its start, undone",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/quote"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- /quotea\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: table in table at its start",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/ta"
+   ],
+   [
+    "pick",
+    "table"
+   ]
+  ],
+  "out": "[table]",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: table in table at its start, undone",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "/table"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "table"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: a name in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "@Builder ",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "## @Builder Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "menu: a name in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "- @Builder a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "menu: a name in cell",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "| @Builder A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "menu: a name in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "> @Builder q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "menu: a name in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "```\n@Builder ab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "menu: a name in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "@Builder a **bold** b",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name after a word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
     0,
     11
    ],
    [
-    "format",
-    "bold"
+    "type",
+    " @may"
+   ],
+   [
+    "pick",
+    "@Maya Chen"
    ]
   ],
-  "out": "a **b** `c` ***d* [e](https://x.com) f**",
+  "out": "hello world @Maya Chen ",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name of two words",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "type",
+    " @Maya Ch"
+   ],
+   [
+    "pick",
+    "@Maya Chen"
+   ]
+  ],
+  "out": "hello world @Maya Chen ",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name inside bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "type",
+    " @bu"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "a **bold @Builder**  b",
   "pressed": "bold"
  },
  {
-  "name": "link across plain and existing link",
+  "name": "menu: a name after a link",
   "in": "a [link](https://x.com) b",
   "steps": [
    [
-    "sel",
+    "at",
     0,
-    0,
-    0,
-    8
+    4
    ],
    [
-    "link",
-    "https://example.com"
+    "at",
+    0,
+    9
+   ],
+   [
+    "type",
+    " @bu"
+   ],
+   [
+    "pick",
+    "@Builder"
    ]
   ],
-  "out": "[a link b](https://example.com)",
-  "pressed": "link"
+  "out": "a [link](https://x.com) b @Builder ",
+  "pressed": null
  },
  {
-  "name": "table from paragraph into table",
-  "in": "before\n\n| A | B |\n| --- | --- |\n| c | d |",
+  "name": "menu: a name in inline code",
+  "in": "a `code` b",
   "steps": [
    [
-    "sel",
+    "at",
     0,
-    2,
-    1,
+    4
+   ],
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "type",
+    " @bu"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "out": "a `cod @Builder e` b",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name in code on its own line",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
     1
    ],
    [
-    "format",
-    "table"
+    "at",
+    0,
+    2
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "@bu"
+   ],
+   [
+    "pick",
+    "@Builder"
    ]
   ],
-  "out": "be\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n|  | B |\n| --- | --- |\n| c | d |\n",
-  "pressed": "table"
+  "out": "```\nab\n@Builder \n```",
+  "pressed": "code"
  },
  {
-  "name": "pressed on select all nested quote",
-  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "name": "menu: a name then typed",
+  "in": "",
   "steps": [
    [
-    "select_all"
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "@"
+   ],
+   [
+    "pick",
+    "@Designer"
+   ],
+   [
+    "type",
+    "look"
    ]
   ],
-  "out": "> outer\n>\n> > inner\n>\n> tail",
-  "pressed": "quote"
+  "out": "@Designer look",
+  "pressed": null
  },
  {
-  "name": "pressed on select all deep list",
-  "in": "- a\n  - b\n    - c\n- d",
+  "name": "menu: a name undone at once",
+  "in": "hello world",
   "steps": [
    [
-    "select_all"
+    "at",
+    0,
+    11
+   ],
+   [
+    "type",
+    " @bu"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ],
+   [
+    "key",
+    "Meta+z"
    ]
   ],
-  "out": "- a\n  - b\n    - c\n- d",
-  "pressed": "list"
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name undone",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "type",
+    " "
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "type",
+    "@bu"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "@Builder"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world @bu",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name undone twice",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "type",
+    " "
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "type",
+    "@bu"
+   ],
+   [
+    "wait",
+    700
+   ],
+   [
+    "pick",
+    "@Builder"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world ",
+  "pressed": null
+ },
+ {
+  "name": "menu: a name in the middle",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "type",
+    "@gr"
+   ],
+   [
+    "pick",
+    "@Growth"
+   ]
+  ],
+  "out": "hello @Growth world",
+  "pressed": null
  }
 ]

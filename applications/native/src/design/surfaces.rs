@@ -331,6 +331,27 @@ pub fn picker(
     keys: Option<(&str, &str)>,
     inline: bool,
 ) -> El {
+    framed_picker(
+        head,
+        Some("agents and people, same list"),
+        rows,
+        keys,
+        inline,
+    )
+}
+
+/// The picker of the `/` menu: the blocks to add.
+pub fn block_picker(rows: impl IntoIterator<Item = El>) -> El {
+    framed_picker("Add a block", None, rows, None, false)
+}
+
+fn framed_picker(
+    head: &str,
+    aside: Option<&str>,
+    rows: impl IntoIterator<Item = El>,
+    keys: Option<(&str, &str)>,
+    inline: bool,
+) -> El {
     let t = theme();
     let label = |said: &str| text(said.to_owned()).font(t.t_label).color(t.ink_3);
     let top = ruled(row(), [0., 0., t.line_w, 0.])
@@ -339,7 +360,7 @@ pub fn picker(
         .px(t.sp_3)
         .py(t.sp_2)
         .child(label(head))
-        .child(label("agents and people, same list"));
+        .children(aside.map(label));
     let foot = keys.map(|(enter, escape)| {
         ruled(row(), [t.line_w, 0., 0., 0.])
             .gap(t.sp_3)
@@ -376,8 +397,35 @@ pub fn picker_row(
     load: &str,
 ) -> El {
     let t = theme();
+    option_row(key, selected)
+        .child(mark)
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .child(words(name, picker_name(), t.ink))
+                .child(words(what, t.t_meta, t.ink_3)),
+        )
+        .child(text(load.to_owned()).font(t.t_meta).color(t.ink_3))
+}
+
+/// app.css `.picker-row--block`: a block of the `/` menu, its icon and its name.
+pub fn block_row(key: impl Into<String>, selected: bool, icon: El, name: &str) -> El {
+    option_row(key, selected)
+        .child(icon)
+        .child(words(name, theme().t_strong, theme().ink_2))
+}
+
+/// app.css `.picker-name`, inside body text.
+fn picker_name() -> rune::TextStyle {
+    let t = theme();
     let mut strong = t.t_strong;
-    strong.line_height = t.t_body.line_height; // app.css .picker-name, inside body text
+    strong.line_height = t.t_body.line_height;
+    strong
+}
+
+fn option_row(key: impl Into<String>, selected: bool) -> El {
+    let t = theme();
     let entry = row()
         .key(key.into())
         .role("option")
@@ -389,16 +437,7 @@ pub fn picker_row(
         .gap(t.sp_3)
         .px(t.sp_3)
         .py(t.sp_2)
-        .focus_ring_radius(t.r_sm + 4.) // app.css :focus-visible, its offset and width outside the corner
-        .child(mark)
-        .child(
-            col()
-                .grow(1.)
-                .shrink()
-                .child(words(name, strong, t.ink))
-                .child(words(what, t.t_meta, t.ink_3)),
-        )
-        .child(text(load.to_owned()).font(t.t_meta).color(t.ink_3));
+        .focus_ring_radius(t.r_sm + 4.); // app.css :focus-visible, its offset and width outside the corner
     if selected {
         entry.fill(t.accent_soft)
     } else {

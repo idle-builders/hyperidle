@@ -194,6 +194,8 @@ struct Open {
     tried: bool,
     /// The page while it is written.
     editor: Option<writing::Editor>,
+    /// What the menus remember from one writing to the next: DocEditor.tsx stays across Done and Edit.
+    menu: crate::field::menu::Choice,
     /// Whether it opens written was decided, when its document first came.
     decided: bool,
     /// Something was typed in the text since the page was opened.
@@ -231,6 +233,7 @@ impl Open {
             problem: None,
             tried: false,
             editor: None,
+            menu: Default::default(),
             decided: false,
             typed: false,
             version: Arc::new(AtomicU64::new(0)),
@@ -711,7 +714,9 @@ impl State {
         if open.editor.is_some() {
             return;
         }
-        open.editor = Some(writing::Editor::new(doc));
+        let mut editor = writing::Editor::new(doc);
+        editor.text.menu_choice = std::mem::take(&mut open.menu);
+        open.editor = Some(editor);
         if !doc.app && writing::untitled(doc) {
             writing::focus_title(tx);
         }
@@ -774,7 +779,9 @@ impl State {
                 }
             }
             if open.after == Some(After::Done) {
-                open.editor = None;
+                if let Some(editor) = open.editor.take() {
+                    open.menu = editor.text.menu_choice;
+                }
                 open.after = None;
                 p.sync_frame();
             }
@@ -1049,8 +1056,9 @@ fn problem(said: &str) -> El {
 }
 
 /// The page of the document `id`.
-fn detail(panel: &Panel, id: &str) -> El {
+fn detail(state: &State, id: &str) -> El {
     let t = theme();
+    let panel = &state.navigation.knowledge;
     let open = panel.open.as_ref().filter(|o| o.id == id);
     let editor = open.and_then(|o| o.editor.as_ref());
     if let Some(open) = open
@@ -1136,10 +1144,13 @@ fn detail(panel: &Panel, id: &str) -> El {
             .children(problem)
             .child(app);
     }
+    let mut reach = 0.;
     let mut parts = if let Some(editor) = editor {
+        let (body, height) = writing::body(state, editor);
+        reach = height;
         vec![
             writing::title(editor, doc.icon.as_deref()),
-            writing::body(editor),
+            body,
             writing::append_line(),
         ]
     } else {
@@ -1158,7 +1169,8 @@ fn detail(panel: &Panel, id: &str) -> El {
         ]
     };
     parts.push(crate::discussion::document(&panel.discussion, &doc.id));
-    let page = page::detail(None, [page::doc_page(parts).selection_group(true)]);
+    let page = page::doc_page(parts).selection_group(true).min_h(reach);
+    let page = page::detail(None, [page]);
     col()
         .w_full()
         .h_full()
@@ -1188,7 +1200,7 @@ pub fn view(state: &State, base: El) -> El {
             .w_full()
             .h_full()
             .min_h(0.)
-            .child(detail(panel, id)),
+            .child(detail(state, id)),
     )
 }
 

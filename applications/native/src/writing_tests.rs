@@ -822,6 +822,9 @@ fn app_source_unchanged_live_updates_long_typing_and_scroll_caret() {
 #[path = "writing_tools_tests.rs"]
 mod tools;
 
+#[path = "writing_menu_tests.rs"]
+mod menu;
+
 fn settle_frames(live: &mut Live) {
     for _ in 0..10 {
         live.rt.frame(0.05);
