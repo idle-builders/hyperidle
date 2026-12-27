@@ -1,0 +1,217 @@
+//! The comments beside a document (app.css `.mg`, `.sum`, `.tv`, `.fld`, `.cm-*`): a waiting
+//! comment as one faded summary, the open one as a card, and the box a reply is written in. A
+//! button is returned without its `.on_press`.
+
+use super::controls::{self, pressable};
+use super::{theme, tokens};
+use rune::{Align, El, TextDecoration, col, el, row, text};
+
+/// app.css `.mg`: a card stands this much above its line's box (the old page took 6 from the top
+/// of the letters, which stand 3 into it), and this far under the one before.
+pub const ABOVE: f32 = 3.;
+pub const APART: f32 = 8.;
+
+/// app.css `.mg`.
+pub const WIDTH: f32 = 272.;
+
+/// app.css `.mg`: where a card stands, `top` down the right of the page.
+fn slot(key: impl Into<String>, top: f32) -> El {
+    col()
+        .instant_changes()
+        .key(key.into())
+        .pin(None, Some(top), Some(0.), None)
+        .w(WIDTH)
+}
+
+/// Keep cards in flow so a growing reply pushes its neighbours down on
+/// the very first frame, before the page learns its new height.
+pub fn column(cards: Vec<El>) -> El {
+    slot("comment-column", 0.).children(cards)
+}
+
+pub fn card(key: String, gap: f32) -> El {
+    col().key(key).w_full().mt(gap)
+}
+
+/// app.css `.mg--on`: the open comment's card.
+pub fn open_card(slot: El) -> El {
+    let t = theme();
+    let card = t.sh_2.iter().fold(slot, |card, &s| card.box_shadow(s));
+    card.padding(t.sp_3)
+        .gap(t.sp_3)
+        .radius(t.r)
+        .fill(t.surface)
+        .border(t.line_w, t.line)
+        .border_layout()
+}
+
+fn words(said: impl Into<String>, font: rune::TextStyle, ink: rune::Color) -> El {
+    text(said.into()).font(font).color(ink)
+}
+
+/// app.css `.sum` in the margin: who is in it, how many, and the latest on up to two lines.
+pub fn summary(key: String, avatars: Vec<El>, count: &str, last: Option<String>) -> El {
+    let t = theme();
+    let label = match &last {
+        Some(last) => format!("{count} {last}"),
+        None => count.to_owned(),
+    };
+    let head = row()
+        .items_center()
+        .gap(t.sp_2)
+        .child(row().gap(3.).children(avatars)) // app.css .sum-avs
+        .child(words(count, t.t_label, t.ink_2));
+    let inside = col()
+        .w_full()
+        .gap(t.sp_2)
+        .padding(t.sp_2)
+        .child(head)
+        .children(last.map(|last| words(last, t.t_meta, t.ink_3).wrap().max_lines(2).w_full()))
+        .group_opacity(0.75, 1.); // app.css .mg .sum
+    pressable(key, &label)
+        .justify_start()
+        .w_full()
+        .radius(t.r_sm)
+        .hover_fill(t.sunk)
+        .hover_group()
+        .hover_motion(controls::tap(t), controls::tap(t))
+        .child(inside)
+}
+
+/// app.css `.tv-head`: where the thread also is, then what can be done with the comment.
+pub fn head(also: El, resolve: El, close: El) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .gap(t.sp_1)
+        .child(el().grow(1.).min_w(0.).child(also))
+        .child(resolve)
+        .child(close)
+}
+
+/// app.css `.tv-where`.
+pub fn also(key: &str, label: &str) -> El {
+    let t = theme();
+    let underline = TextDecoration::underline(0..label.len());
+    pressable(key, label)
+        .justify_start()
+        .self_start()
+        .max_w_full()
+        .hover_group_pointer()
+        .child(
+            words(label, t.t_meta, t.ink_3)
+                .truncate()
+                .min_w(0.)
+                .shrink()
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+                .text_decoration(underline.color(rune::Color::TRANSPARENT)),
+        )
+}
+
+/// app.css `.tv-btn`.
+pub fn head_button(key: &str, label: &str, said: &str) -> El {
+    let t = theme();
+    pressable(key, said)
+        .min_h(26.) // app.css .tv-btn
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .hover_fill(t.sunk)
+        .hover_group()
+        .child(
+            words(label, t.t_label, t.ink_2)
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+        )
+}
+
+/// app.css `.tv-msg`: an avatar, then who, when and the words.
+pub fn message(avatar: El, who: &str, at: &str, body: Option<El>) -> El {
+    let t = theme();
+    let mut name = t.t_label;
+    name.weight = 600.; // app.css .tv-who b
+    let line = row()
+        .items_baseline()
+        .gap(t.sp_2)
+        .child(words(who, name, t.ink))
+        .child(words(at, t.t_meta, t.ink_3));
+    row().items_start().gap(t.sp_2).child(avatar).child(
+        col()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .child(line)
+            .children(body.map(|body| el().mt(2.).child(body))), // app.css .tv-text
+    )
+}
+
+/// app.css `.cm-task`: a task handed off from the comment.
+pub fn task(key: String, title: &str, who: &str) -> El {
+    let t = theme();
+    let underline = TextDecoration::underline(0..title.len())
+        .offset(3.) // app.css .cm-task-t
+        .color(t.line_strong);
+    pressable(key, &format!("Task {title} {who}"))
+        .flex_wrap()
+        .justify_start()
+        .items_baseline()
+        .gaps(0., t.sp_2)
+        .ml(30.) // app.css .cm-task
+        .child(words("Task", t.t_meta, t.ink_3))
+        .child(
+            words(title, t.t_label, t.ink)
+                .wrap()
+                .text_decoration(underline),
+        )
+        .child(words(who, t.t_meta, t.ink_3).wrap())
+}
+
+/// app.css `.fld`: the box, and its hint and buttons once it is in use.
+pub fn field(input: El, acts: Option<El>) -> El {
+    col().w_full().gap(theme().sp_2).child(input).children(acts)
+}
+
+/// app.css `.fld-acts`.
+pub fn field_acts(post: El) -> El {
+    let t = theme();
+    row()
+        .items_center()
+        .gap(t.sp_2)
+        .child(words("⌘↵ to send", t.t_meta, t.ink_3).grow(1.))
+        .child(post)
+}
+
+/// app.css `.cm-receipt` as `.mg-receipt`: beside the top of the text once a comment is resolved.
+pub fn receipt(top: f32, undo: El) -> El {
+    let t = theme();
+    slot("comment-receipt", top)
+        .mt(t.sp_1)
+        .child(
+            words(
+                "Resolved. The thread stays in Conversations.",
+                t.t_meta,
+                t.ink_3,
+            )
+            .wrap(),
+        )
+        .child(undo.self_start())
+}
+
+/// The `Undo` of a receipt.
+pub fn undo() -> El {
+    let t = theme();
+    let label = "Undo";
+    pressable("comment-undo", label).justify_start().child(
+        words(label, t.t_meta, t.ink_2).text_decoration(TextDecoration::underline(0..label.len())),
+    )
+}
+
+/// An element of no size that the layout finds, at the top left of what holds it.
+pub fn marker(name: &str) -> El {
+    el().pin(Some(0.), Some(0.), None, None).child(
+        words("\u{200b}", theme().t_meta, tokens::placeholder())
+            .align(Align::Start)
+            .text_highlight(rune::TextHighlight::caret(0, rune::Color::TRANSPARENT).key(name))
+            .a11y_hidden(),
+    )
+}

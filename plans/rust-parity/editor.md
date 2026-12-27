@@ -101,6 +101,9 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
   blocks. Fixing spelling needs per-block async `requestCheckingOfString:` with a wake per reply.
 - **Not built yet:** HTML paste, rich copy, `/`
   menu, `@` mention, comment grips, spelling underlines, screen-reader letter places.
+- **Differs in reading and writing:** the old text counts the space at a line's end as room taken
+  (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
+  earlier there. Rune's text layout has no such setting.
 - **Differs while writing (8.12 where it can be the same):** a press on a rule does not select it (old TipTap gives `NodeSelection`,
   and Backspace deletes it); no cursor beside a rule or table (old TipTap gives `GapCursor` before
   a rule or table); Control+T does nothing (old Chrome on Mac transposes the two characters around

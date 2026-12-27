@@ -1,0 +1,1003 @@
+//! Think.tsx's comments: the document's thread and the tasks handed off from it, the words each
+//! comment is about, and the cards in the margin, level with the first line they are about.
+
+use super::*;
+use crate::comments::{self, Comment, Segments, Task};
+use crate::design::controls::{self, Kind, Size};
+use crate::design::{margin as look, marks, page, theme};
+use crate::route::Route;
+use crate::sidebar_data::task_state;
+use crate::sidebar_lists::state_words;
+use crate::{app::Session, design::content, timeline};
+use hyperidle_editor::{Block, Editor, Pos};
+use rune::col;
+use rune::{PointerEvent, TextEdit};
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+const REPLY: &str = "comment-reply";
+const PAGE_AT: &str = "comment-page";
+const BODY_AT: &str = "comment-body";
+const NOT_STARTED: &str = "The comment could not start.";
+const NOT_SENT: &str = "It did not send.";
+
+/// What the server answers: the data, or why it refused.
+type Answered = Result<Value, Option<String>>;
+
+struct Call(&'static str, Value);
+impl Request for Call {
+    type Output = Answered;
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Answered> {
+        crate::reader::ask(
+            client,
+            &session.link,
+            &format!("actions/{}", self.0),
+            &self.1,
+        )
+    }
+}
+
+/// A comment's message, with its thread made first when the document has none.
+struct Send {
+    save: Option<Pending<Answer>>,
+    thread: Option<String>,
+    document: String,
+    title: String,
+    words: String,
+    anchor: Value,
+    comment: String,
+}
+
+impl Request for Send {
+    /// The thread it went to, or why it did not.
+    type Output = Result<(String, String), String>;
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(mut self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
+        // On leaving, the screen can no longer poll the save. The worker runs
+        // these writes in order, so its answer is ready when the reply runs.
+        if self.save.is_some()
+            && !matches!(
+                Pending::poll(&mut self.save, navigation::UNSENT),
+                Some(Ok(Some(Ok(_))))
+            )
+        {
+            return Err(navigation::UNSENT);
+        }
+        let refused = |why: Option<String>, or: &str| why.unwrap_or_else(|| or.to_owned());
+        let thread = match self.thread {
+            Some(thread) => thread,
+            None => {
+                let host = object([
+                    ("kind", "document".into()),
+                    ("id", self.document.as_str().into()),
+                ]);
+                let body = object([("host", host), ("title", self.title.as_str().into())]);
+                let made = Call("adjust_thread", body).run(client, session)?;
+                match made {
+                    Ok(data) => data
+                        .get("thread")
+                        .and_then(|t| string(t, "id"))
+                        .ok_or(NOT_STARTED)?
+                        .to_owned(),
+                    Err(why) => return Ok(Err(refused(why, NOT_STARTED))),
+                }
+            }
+        };
+        let body = object([
+            ("threadId", thread.as_str().into()),
+            ("text", self.words.as_str().into()),
+            ("anchor", self.anchor),
+        ]);
+        Ok(match Call("send_message", body).run(client, session)? {
+            Ok(_) => Ok((thread, self.comment)),
+            Err(why) => Err(refused(why, NOT_SENT)),
+        })
+    }
+}
+
+/// A comment waiting for the document to be saved before it is sent.
+struct Posting {
+    comment: String,
+    words: String,
+}
+
+/// One block's words that comment `0` is about, as bytes of the drawn text.
+type Words = (usize, Range<usize>);
+
+/// Where a comment's text is.
+#[derive(Default)]
+struct Place {
+    /// Bytes of the Markdown.
+    range: Option<Range<usize>>,
+    words: Vec<Words>,
+}
+
+/// The document's thread, read with its tasks.
+struct Thread {
+    id: String,
+    page: Load,
+    tasks: Load,
+}
+
+pub(super) struct Margin {
+    document: String,
+    link: Connection,
+    wake: rune::Waker,
+    /// `search_threads`: which thread is the document's.
+    found: Load,
+    thread: Option<Thread>,
+    comments: Vec<Comment>,
+    tasks: Vec<Task>,
+    /// Beside each comment.
+    places: Vec<Place>,
+    /// The Markdown the places are in.
+    spelled: String,
+    /// The reading revision `spelled` was made from, so reading does not spell again.
+    spelled_rev: Option<u64>,
+    pub(super) hidden: bool,
+    /// The open comment.
+    front: Option<String>,
+    /// The comment whose resolving can be undone.
+    resolved: Option<String>,
+    /// The comment the pointer is on.
+    hover: Option<String>,
+    say: TextEdit,
+    post: Option<Posting>,
+    sending: Option<Pending<<Send as Request>::Output>>,
+    /// The comment being resolved, or brought back, and the server's answer to come.
+    resolving: Option<(String, bool)>,
+    answering: Option<Pending<Answered>>,
+    /// Where the layout last found things, from the page's top left: each comment's lines, the
+    /// height of its card, how far down its card would like to be, and the top of the text.
+    lines: HashMap<String, Vec<[f32; 4]>>,
+    heights: HashMap<String, f32>,
+    tops: HashMap<String, f32>,
+    body_top: f32,
+    body_layout: ([f32; 3], bool),
+}
+
+fn read(
+    link: &Connection,
+    action: &'static str,
+    input: Value,
+    topics: &[&str],
+    wake: rune::Waker,
+) -> Load {
+    Load::new(link, action, input.to_string(), topics, wake)
+}
+
+impl Margin {
+    pub(super) fn new(document: &str, link: &Connection, wake: rune::Waker) -> Self {
+        let host = object([("kind", "document".into()), ("id", document.into())]);
+        let found = read(
+            link,
+            "search_threads",
+            object([("host", host)]),
+            &["conversations"],
+            wake.clone(),
+        );
+        Self {
+            document: document.to_owned(),
+            link: link.clone(),
+            wake,
+            found,
+            thread: None,
+            comments: Vec::new(),
+            tasks: Vec::new(),
+            places: Vec::new(),
+            spelled: String::new(),
+            spelled_rev: None,
+            hidden: false,
+            front: None,
+            resolved: None,
+            hover: None,
+            say: TextEdit::default(),
+            post: None,
+            sending: None,
+            resolving: None,
+            answering: None,
+            lines: HashMap::new(),
+            heights: HashMap::new(),
+            tops: HashMap::new(),
+            body_top: 0.,
+            body_layout: Default::default(),
+        }
+    }
+
+    pub(super) fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
+        let thread = self.thread.iter_mut();
+        std::iter::once(&mut self.found).chain(thread.flat_map(|t| [&mut t.page, &mut t.tasks]))
+    }
+
+    pub(super) fn topics(&self) -> impl Iterator<Item = String> + '_ {
+        let thread = self.thread.iter();
+        std::iter::once(&self.found)
+            .chain(thread.flat_map(|t| [&t.page, &t.tasks]))
+            .flat_map(|load| load.topics().to_vec())
+    }
+
+    fn open_thread(&mut self, id: &str) {
+        if self.thread.as_ref().is_some_and(|t| t.id == id) {
+            return;
+        }
+        let topic = format!("thread:{id}");
+        let topics = [topic.as_str(), "tasks"];
+        let link = &self.link;
+        self.thread = Some(Thread {
+            id: id.to_owned(),
+            page: read(
+                link,
+                "open_thread",
+                object([("id", id.into())]),
+                &topics,
+                self.wake.clone(),
+            ),
+            tasks: read(
+                link,
+                "search_tasks",
+                object([("threadId", id.into())]),
+                &topics,
+                self.wake.clone(),
+            ),
+        });
+    }
+
+    /// Takes in what has been read and answered.
+    pub(super) fn poll(&mut self) -> Polled {
+        let mut polled = Polled::default();
+        if self.found.poll() {
+            polled.changed = true;
+            let id = self
+                .found
+                .data()
+                .and_then(Value::as_array)
+                .and_then(|rows| string(rows.first()?, "id"))
+                .map(str::to_owned);
+            if let Some(id) = id {
+                self.open_thread(&id);
+            }
+        }
+        if let Some(thread) = &mut self.thread {
+            if thread.page.poll() {
+                polled.changed = true;
+                polled.moved = true;
+                let messages = thread
+                    .page
+                    .data()
+                    .and_then(|d| d.get("messages")?.as_array())
+                    .unwrap_or_default();
+                self.comments = comments::comments_of(messages, &self.document);
+                if !self
+                    .comments
+                    .iter()
+                    .any(|c| !c.resolved && Some(&c.id) == self.front.as_ref())
+                {
+                    self.say = TextEdit::default();
+                }
+                // Places are beside the comments: they are found again before they are read.
+                self.places.clear();
+                self.spelled_rev = None;
+            }
+            if thread.tasks.poll() {
+                polled.changed = true;
+                self.tasks = thread
+                    .tasks
+                    .data()
+                    .and_then(Value::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|t| matches!(t.get("parentTaskId"), None | Some(Value::Null)))
+                    .filter_map(task)
+                    .collect();
+            }
+        }
+        if let Some(answer) = Pending::poll(&mut self.answering, navigation::UNSENT)
+            && let Some((comment, resolved)) = self.resolving.take()
+        {
+            polled.changed = true;
+            // The old `call` throws when nothing answers, and then nothing changes.
+            if answer.is_ok() {
+                self.resolved = resolved.then_some(comment);
+                if resolved {
+                    self.front = None;
+                }
+                self.reread();
+                polled.moved = true;
+            }
+        }
+        if let Some(answer) = Pending::poll(&mut self.sending, navigation::UNSENT) {
+            polled.changed = true;
+            match answer {
+                Ok(Ok((thread, comment))) => {
+                    if self.front.as_ref() == Some(&comment) {
+                        self.say.clear();
+                    } else {
+                        self.open(comment);
+                    }
+                    self.open_thread(&thread);
+                    self.found.reload();
+                    self.reread();
+                    polled.sent = Some(Ok(()));
+                }
+                Ok(Err(why)) => polled.sent = Some(Err(why)),
+                Err(unsent) => polled.sent = Some(Err(unsent.into())),
+            }
+        }
+        polled
+    }
+
+    fn reread(&mut self) {
+        if let Some(thread) = &mut self.thread {
+            thread.page.reload();
+            thread.tasks.reload();
+        }
+    }
+
+    /// A save the post was waiting for did not go through: the words stay in the box.
+    pub(super) fn save_failed(&mut self) {
+        self.post = None;
+    }
+
+    pub(super) fn waits_for_save(&self) -> bool {
+        self.post.is_some()
+    }
+
+    fn busy(&self) -> bool {
+        self.post.is_some() || self.sending.is_some()
+    }
+
+    /// The comments drawn: none while they are hidden, never a resolved one.
+    fn shown(&self) -> impl Iterator<Item = usize> + '_ {
+        let hidden = self.hidden;
+        (0..self.comments.len()).filter(move |&i| !hidden && !self.comments[i].resolved)
+    }
+
+    /// Finds every comment's words in `blocks`, whose Markdown is `self.spelled`.
+    fn find<B: Borrow<Block>>(&mut self, blocks: &[B]) {
+        let segments = Segments::of(blocks, &self.spelled);
+        let spelled = &self.spelled;
+        self.places = comments::locate(spelled, &self.comments)
+            .into_iter()
+            .map(|range| {
+                let words = range
+                    .as_ref()
+                    .and_then(|r| segments.range(r))
+                    .map_or_else(Vec::new, |(from, to)| words_between(blocks, from, to));
+                Place { range, words }
+            })
+            .collect();
+    }
+
+    /// Takes the text as it is written, or as it reads when nothing is written.
+    pub(super) fn follow_written(&mut self, field: &crate::field::Field) {
+        if self.comments.is_empty() {
+            return;
+        }
+        self.spelled = field.markdown();
+        self.spelled_rev = None;
+        self.find(field.blocks());
+    }
+
+    pub(super) fn follow_read(&mut self, body: &str, rev: u64, blocks: &[doc::Block]) {
+        if self.comments.is_empty() || self.spelled_rev == Some(rev) {
+            return;
+        }
+        // The old page points at the editor's own spelling of the Markdown.
+        self.spelled = Editor::load(body).save();
+        self.spelled_rev = Some(rev);
+        self.find(blocks);
+    }
+
+    /// The editor's spelling of the text the places are in.
+    pub(super) fn spelled(&self) -> &str {
+        &self.spelled
+    }
+
+    /// The words to underline and highlight.
+    pub(super) fn marks(&self) -> Rc<[doc::Comment]> {
+        let mut marks: Vec<doc::Comment> = self
+            .shown()
+            .flat_map(|i| {
+                let id = &self.comments[i].id;
+                let open = self.front.as_ref() == Some(id);
+                let hover = !open && self.hover.as_ref() == Some(id);
+                let words = self.places.get(i).map_or(&[][..], |p| &p.words);
+                words.iter().map(move |(block, range)| doc::Comment {
+                    block: *block,
+                    range: range.clone(),
+                    key: mark_key(id, *block),
+                    open,
+                    hover,
+                })
+            })
+            .collect();
+        marks.sort_by_key(|c| c.block);
+        marks.into()
+    }
+
+    /// Where each card stands: level with its first line, never on top of another. A comment
+    /// whose text is gone stands at the top.
+    fn cards(&self) -> Vec<(usize, f32)> {
+        let mut cards: Vec<(usize, f32)> = self
+            .shown()
+            .filter_map(|i| {
+                let id = &self.comments[i].id;
+                let gone = self.places.get(i).is_none_or(|p| p.words.is_empty());
+                let top = if gone {
+                    self.body_top
+                } else {
+                    *self.tops.get(id)?
+                };
+                Some((i, top))
+            })
+            .collect();
+        cards.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut floor = f32::MIN;
+        for (i, top) in &mut cards {
+            *top = top.max(floor);
+            let height = self.heights.get(&self.comments[*i].id).copied();
+            floor = *top + height.unwrap_or(0.) + look::APART;
+        }
+        cards
+    }
+
+    fn open(&mut self, id: String) {
+        self.front = Some(id);
+        self.hover = None;
+        self.say = TextEdit::default();
+    }
+
+    /// The comment whose words are at (`x`, `y`) of the page.
+    fn word_at(&self, x: f32, y: f32) -> Option<&str> {
+        // ProseMirror orders inline decorations by start, then end. The last
+        // decoration supplies data-comment where several cover the same word.
+        self.shown()
+            .filter(|&i| {
+                self.places.get(i).is_some_and(|p| !p.words.is_empty())
+                    && self.lines.get(&self.comments[i].id).is_some_and(|lines| {
+                        lines
+                            .iter()
+                            .any(|[lx, ly, w, h]| x >= *lx && x < lx + w && y >= *ly && y < ly + h)
+                    })
+            })
+            .max_by_key(|&i| self.places.get(i)?.range.as_ref().map(|r| (r.start, r.end)))
+            .map(|i| self.comments[i].id.as_str())
+    }
+
+    /// A press on the page: on underlined words it opens their comment, outside the open
+    /// comment's card it sends that back.
+    fn pressed(&mut self, at: PointerEvent) -> bool {
+        if at.x < 0. || at.y < 0. || at.x > at.w || at.y > at.h {
+            return false;
+        }
+        let on_card = at.x >= at.w - look::WIDTH
+            && self.cards().iter().any(|&(i, top)| {
+                let height = self.heights.get(&self.comments[i].id);
+                at.y >= top && at.y < top + height.copied().unwrap_or(0.)
+            });
+        if on_card {
+            return false;
+        }
+        match self.word_at(at.x, at.y).map(str::to_owned) {
+            Some(id) if self.front.as_ref() != Some(&id) => self.open(id),
+            Some(_) => return false,
+            None if self.front.is_some() => self.front = None,
+            None => return false,
+        }
+        true
+    }
+
+    fn pointed(&mut self, on: Option<(f32, f32)>) -> bool {
+        let hover = on.and_then(|(x, y)| self.word_at(x, y)).map(str::to_owned);
+        let changed = hover != self.hover;
+        self.hover = hover;
+        changed
+    }
+}
+
+/// What changed when the margin was polled.
+#[derive(Default)]
+pub(super) struct Polled {
+    pub(super) changed: bool,
+    /// The comments changed: their words are to be found and measured again.
+    pub(super) moved: bool,
+    /// What a post came to: sent, or why not.
+    pub(super) sent: Option<Result<(), String>>,
+}
+
+fn mark_key(id: &str, block: usize) -> String {
+    format!("cm:{id}:{block}")
+}
+
+/// The drawn bytes of each block between `from` and `to`.
+fn words_between<B: Borrow<Block>>(blocks: &[B], from: Pos, to: Pos) -> Vec<Words> {
+    (from.block..=to.block)
+        .filter_map(|i| {
+            let block: &Block = blocks[i].borrow();
+            let start = if i == from.block { from.offset } else { 0 };
+            let end = if i == to.block {
+                to.offset
+            } else {
+                block.len()
+            };
+            let drawn = |at| doc::shown_offset(block, at);
+            (start < end).then(|| (i, drawn(start)..drawn(end)))
+        })
+        .collect()
+}
+
+fn task(row: &Value) -> Option<Task> {
+    let field = |key| string(row, key).unwrap_or_default().to_owned();
+    Some(Task {
+        id: string(row, "id")?.to_owned(),
+        title: field("title"),
+        owner: field("ownerAgentId"),
+        state: task_state(row).map_or("", state_words).to_owned(),
+        created: field("createdAt"),
+    })
+}
+
+#[cfg(test)]
+#[path = "margin_tests.rs"]
+mod tests;
+
+fn margin(s: &mut State) -> Option<&mut Margin> {
+    s.navigation.knowledge.open.as_mut().map(|o| &mut o.margin)
+}
+
+/// Asks the layout where the underlined words and the top of the text are, once they are drawn.
+pub(super) fn measure(state: &State, tx: &mut Tx) {
+    let Some(open) = &state.navigation.knowledge.open else {
+        return;
+    };
+    let m = &open.margin;
+    if m.comments.is_empty() {
+        return;
+    }
+    let mut keys = vec![PAGE_AT.to_owned(), BODY_AT.to_owned()];
+    let found: Vec<(String, usize)> = m
+        .shown()
+        .filter_map(|i| {
+            let id = &m.comments[i].id;
+            let words = &m.places.get(i)?.words;
+            keys.extend(words.iter().map(|(block, _)| mark_key(id, *block)));
+            Some((id.clone(), words.len()))
+        })
+        .collect();
+    tx.read_highlights_after_layout(
+        page::SCROLL,
+        keys,
+        move |s: &mut State, batch, tx: &mut Tx| {
+            let Some(m) = margin(s) else {
+                return;
+            };
+            let (Some(view), Some(Some(at)), Some(Some(text))) = (
+                batch.viewport_rect,
+                batch.highlights.first(),
+                batch.highlights.get(1),
+            ) else {
+                return tx.live_only();
+            };
+            let [left, top, ..] = at.window_rect;
+            let body_top = text.window_rect[1] - top;
+            let mut rest = batch.highlights[2..].iter();
+            let mut changed = std::mem::replace(&mut m.body_top, body_top) != body_top;
+            for (id, count) in found {
+                let words: Vec<_> = rest.by_ref().take(count).collect();
+                let lines: Vec<[f32; 4]> = words
+                    .iter()
+                    .flat_map(|w| w.iter().flat_map(|w| &w.lines))
+                    .map(|[x, y, w, h]| [x + view[0] - left, y + view[1] - top, *w, *h])
+                    .collect();
+                // Its first words may be scrolled out of what is drawn: the card stays.
+                if let Some(Some(first)) = words.first()
+                    && let Some(line) = first.lines.first()
+                {
+                    let level = line[1] + view[1] - top - look::ABOVE;
+                    changed |= m.tops.insert(id.clone(), level) != Some(level);
+                }
+                if m.lines.get(&id).map_or(&[][..], Vec::as_slice) != lines {
+                    m.lines.insert(id, lines);
+                    changed = true;
+                }
+            }
+            if !changed {
+                tx.live_only();
+            }
+        },
+    );
+}
+
+/// The page's handlers: a press and the pointer find the underlined words.
+pub(super) fn watch(page: El) -> El {
+    page.on_any_press(|s: &mut State, _, at, tx: &mut Tx| {
+        if margin(s).is_some_and(|m| m.pressed(at)) {
+            measure(s, tx);
+        }
+    })
+    .on_pointer_move_local(|s: &mut State, at, tx: &mut Tx| {
+        if margin(s).is_none_or(|m| !m.pointed(Some((at.x, at.y)))) {
+            tx.live_only();
+        }
+    })
+}
+
+/// A marker at the top of the page, and one at the top of the text for where the text starts.
+pub(super) fn page_marker() -> El {
+    look::marker(PAGE_AT)
+}
+
+/// Read the places again when the text changes size or scale.
+pub(super) fn body(text: El) -> El {
+    col()
+        .key("document-comment-body")
+        .w_full()
+        .child(look::marker(BODY_AT))
+        .child(text)
+        .on_layout_tx(|s: &mut State, [_, _, w, h], tx: &mut Tx| {
+            // Scrolling moves both the text and the margin by the same amount.
+            // The title wraps only while reading, so changing mode can move
+            // the text without changing its size.
+            let Some(open) = &mut s.navigation.knowledge.open else {
+                return tx.live_only();
+            };
+            let layout = ([w, h, tx.scale()], open.editor.is_some());
+            if open.margin.body_layout != layout {
+                open.margin.body_layout = layout;
+                measure(s, tx);
+            } else {
+                tx.live_only();
+            }
+        })
+}
+
+/// `Hide comments` and `Show comments`, once there is one.
+pub(super) fn toggle(m: &Margin) -> Option<El> {
+    if m.comments.is_empty() && !m.hidden {
+        return None;
+    }
+    let label = if m.hidden {
+        "Show comments"
+    } else {
+        "Hide comments"
+    };
+    let button = controls::tool_with("document-comments", crate::design::icons::bubble(), label);
+    Some(button.on_press(|s: &mut State, tx: &mut Tx| {
+        if let Some(m) = margin(s) {
+            m.hidden = !m.hidden;
+            m.say = TextEdit::default();
+            m.hover = None;
+        }
+        measure(s, tx);
+    }))
+}
+
+/// Who is who in the margin.
+struct People<'a> {
+    you: &'a str,
+    users: HashMap<&'a str, &'a Value>,
+}
+
+impl People<'_> {
+    fn name(&self, id: &str) -> &str {
+        if id == self.you {
+            return "You";
+        }
+        let name = self.users.get(id).and_then(|u| string(u, "name"));
+        name.map_or("Someone", |name| name.split(' ').next().unwrap_or(name))
+    }
+
+    fn avatar(&self, id: &str) -> El {
+        let user = self.users.get(id);
+        let name = user.and_then(|u| string(u, "name")).unwrap_or_default();
+        let face = if user.and_then(|u| string(u, "kind")) == Some("human") {
+            marks::Face::Person
+        } else {
+            marks::Face::Other
+        };
+        marks::avatar(face, &marks::initials(name), marks::AvatarSize::Small)
+    }
+}
+
+/// The cards down the margin, the receipt of a resolved one, and how far down they reach.
+pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
+    let m = &open.margin;
+    fn rows(load: &Load) -> HashMap<&str, &Value> {
+        load.data()
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|u| Some((string(u, "id")?, u)))
+            .collect()
+    }
+    let you = open
+        .me
+        .data()
+        .and_then(|me| me.get("user"))
+        .and_then(|u| string(u, "id"))
+        .unwrap_or_default();
+    let people = People {
+        you,
+        users: rows(&open.users),
+    };
+    let handed = comments::tasks_in(&m.comments, &m.tasks);
+    let mut reach = 0f32;
+    let slots: Vec<El> = m
+        .cards()
+        .into_iter()
+        .map(|(i, top)| {
+            let comment = &m.comments[i];
+            let id = comment.id.clone();
+            let slot = look::card(format!("comment-{id}"), top - reach);
+            reach = top + m.heights.get(&id).copied().unwrap_or(0.);
+            let slot = if m.front.as_ref() == Some(&id) {
+                let tasks = handed.get(&id).map_or(&[][..], Vec::as_slice);
+                look::open_card(slot).children(thread_view(state, m, comment, tasks, &people))
+            } else {
+                slot.child(summary(comment, &people))
+            };
+            slot.on_layout_tx(move |s: &mut State, [_, _, _, h], tx: &mut Tx| {
+                if let Some(m) = margin(s)
+                    && m.heights.get(&id) != Some(&h)
+                {
+                    m.heights.insert(id.clone(), h);
+                } else {
+                    tx.live_only();
+                }
+            })
+        })
+        .collect();
+    let mut cards = Vec::new();
+    if !slots.is_empty() {
+        cards.push(look::column(slots));
+    }
+    if m.resolved.is_some() {
+        let undo = look::undo().on_press(|s: &mut State, tx: &mut Tx| {
+            let comment = margin(s).and_then(|m| m.resolved.clone());
+            if let Some(comment) = comment {
+                resolve(s, &comment, false, tx);
+            }
+        });
+        cards.push(look::receipt(m.body_top, undo));
+    }
+    (cards, reach)
+}
+
+fn summary(comment: &Comment, people: &People) -> El {
+    let mut who: Vec<&str> = Vec::new();
+    for said in &comment.messages {
+        if !who.contains(&said.sender.as_str()) {
+            who.push(&said.sender);
+        }
+    }
+    let count = comment.messages.len();
+    let count = format!(
+        "{count} {}",
+        if count == 1 { "comment" } else { "comments" }
+    );
+    let last = comment.messages.last().map(|said| {
+        let words = if said.text.is_empty() {
+            "proposed a change"
+        } else {
+            &said.text
+        };
+        format!("{}: {words}", people.name(&said.sender))
+    });
+    let avatars = who.iter().map(|id| people.avatar(id)).collect();
+    let id = comment.id.clone();
+    look::summary(format!("open-comment-{id}"), avatars, &count, last).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            if let Some(m) = margin(s) {
+                m.open(id.clone());
+            }
+            measure(s, tx);
+        },
+    )
+}
+
+/// An open comment: who said what, then a reply box.
+fn thread_view(
+    state: &State,
+    m: &Margin,
+    comment: &Comment,
+    tasks: &[&Task],
+    people: &People,
+) -> Vec<El> {
+    let t = theme();
+    let clock = state.clock();
+    let id = comment.id.clone();
+    let also = look::also("comment-also", "Also in Conversations").on_press(
+        |s: &mut State, tx: &mut Tx| {
+            let thread = margin(s).and_then(|m| Some(m.thread.as_ref()?.id.clone()));
+            if let Some(thread) = thread {
+                s.go(Route::conversation(thread), tx);
+            }
+        },
+    );
+    let resolve_it = look::head_button("comment-resolve", "✓ Resolve", "✓ Resolve")
+        .on_press(move |s: &mut State, tx: &mut Tx| resolve(s, &id, true, tx));
+    let close = look::head_button("comment-close", "×", "Close comment").on_press(
+        |s: &mut State, tx: &mut Tx| {
+            if let Some(m) = margin(s) {
+                m.front = None;
+            }
+            measure(s, tx);
+        },
+    );
+    let mut parts = vec![look::head(also, resolve_it, close)];
+    parts.extend(comment.messages.iter().map(|said| {
+        let body = (!said.text.is_empty()).then(|| {
+            let mentions: Vec<&str> = said.mentions.iter().map(String::as_str).collect();
+            let key = format!("comment-text-{}", said.id);
+            content::prose(content::rich_text(
+                &key,
+                &said.text,
+                &mentions,
+                t.t_body,
+                t.ink,
+                crate::reader::follow,
+            ))
+        });
+        look::message(
+            people.avatar(&said.sender),
+            people.name(&said.sender),
+            &timeline::clock(&said.at, clock.now_ms, clock.utc_offset_secs),
+            body,
+        )
+        .key(format!("comment-message-{}", said.id))
+    }));
+    parts.extend(tasks.iter().map(|task| {
+        let who = people.name(&task.owner).to_owned();
+        let id = task.id.clone();
+        look::task(
+            format!("comment-task-{id}"),
+            &task.title,
+            &format!("{who} · {}", task.state),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| s.follow(&format!("/work/{id}"), tx))
+    }));
+    parts.push(reply(&m.say, m.busy()).key("comment-field"));
+    parts
+}
+
+/// The box a reply is written in: one line until it is used.
+fn reply(say: &TextEdit, busy: bool) -> El {
+    let used = say.focused || !say.text.is_empty();
+    let ready = !say.text.trim_matches(content::js_space).is_empty() && !busy;
+    let input = controls::growing(say, REPLY, "Reply…", !used, |field| {
+        field.on_edit_opt(|s: &mut State| margin(s).map(|m| &mut m.say))
+    });
+    let acts = used.then(|| {
+        let post = controls::btn(Kind::Accent, Size::Small, "comment-send", "Reply")
+            .off(!ready)
+            .keeps_text_selection()
+            .on_press(|s: &mut State, tx: &mut Tx| s.post_comment(tx));
+        look::field_acts(post)
+    });
+    look::field(input, acts).on_key_preview(|s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
+        match event.key {
+            rune::Key::Enter if event.mods.cmd || event.mods.ctrl => {
+                s.post_comment(tx);
+                true
+            }
+            // A textarea ignores Escape: the words and the keyboard stay.
+            rune::Key::Escape => true,
+            _ => false,
+        }
+    })
+}
+
+fn resolve(s: &mut State, id: &str, resolved: bool, tx: &mut Tx) {
+    let Some(m) = margin(s) else {
+        return;
+    };
+    let (Some(thread), Some(comment)) = (&m.thread, m.comments.iter().find(|c| c.id == id)) else {
+        return;
+    };
+    if m.answering.is_some() {
+        return;
+    }
+    let message = object([
+        ("id", comment.messages[0].id.as_str().into()),
+        ("resolved", resolved.into()),
+    ]);
+    let body = object([("id", thread.id.as_str().into()), ("message", message)]);
+    let id = id.to_owned();
+    let pending = s.dispatch_call(Call("adjust_thread", body));
+    if let Some(m) = margin(s) {
+        m.resolving = Some((id, resolved));
+        m.answering = pending;
+    }
+    measure(s, tx);
+}
+
+impl State {
+    fn dispatch_call<R: Request>(&self, call: R) -> Option<Pending<R::Output>> {
+        match (&self.status, &self.commands) {
+            (Ok(session), Some(commands)) => navigation::dispatch(commands, session, call),
+            _ => None,
+        }
+    }
+
+    /// `⌘↵` or `Reply`: the document is saved first, then the message goes.
+    fn post_comment(&mut self, tx: &mut Tx) {
+        let Some(m) = margin(self) else {
+            return;
+        };
+        let words = m.say.text.trim_matches(content::js_space).to_owned();
+        let (Some(comment), false) = (m.front.clone(), m.busy() || words.is_empty()) else {
+            return;
+        };
+        m.post = Some(Posting { comment, words });
+        self.step_save();
+        measure(self, tx);
+    }
+
+    /// Send after saving, carrying the pending save along if the page is closing.
+    pub(super) fn send_comment(&mut self, save: Option<Pending<Answer>>) {
+        let Some(open) = &mut self.navigation.knowledge.open else {
+            return;
+        };
+        let Some(doc) = &self.navigation.knowledge.opened else {
+            return;
+        };
+        let m = &mut open.margin;
+        let Some(post) = m.post.take() else {
+            return;
+        };
+        let range = m
+            .comments
+            .iter()
+            .position(|c| c.id == post.comment)
+            .and_then(|i| m.places.get(i)?.range.clone());
+        // Its text is gone: nothing goes and the words stay.
+        let Some(range) = range else {
+            return;
+        };
+        let start = comments::utf16(&m.spelled[..range.start]);
+        let covered = &m.spelled[range.clone()];
+        let mut units = 0;
+        let label: String = covered
+            .chars()
+            .take_while(|c| {
+                units += c.len_utf16();
+                units <= 128
+            })
+            .collect();
+        let end = start + comments::utf16(covered);
+        let spot = object([
+            ("kind", "range".into()),
+            ("start", (start as u64).into()),
+            ("end", (end as u64).into()),
+        ]);
+        let anchor = object([
+            ("id", post.comment.as_str().into()),
+            ("part", m.document.as_str().into()),
+            ("label", label.into()),
+            ("spot", spot),
+        ]);
+        let send = Send {
+            save,
+            thread: m.thread.as_ref().map(|t| t.id.clone()),
+            document: m.document.clone(),
+            title: doc.title.clone(),
+            words: post.words,
+            anchor,
+            comment: post.comment,
+        };
+        let pending = self.dispatch_call(send);
+        if let Some(open) = &mut self.navigation.knowledge.open {
+            if pending.is_none() {
+                open.problem = Some(navigation::UNSENT.into());
+            }
+            open.margin.sending = pending;
+        }
+    }
+}

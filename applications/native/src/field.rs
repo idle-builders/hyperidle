@@ -97,6 +97,10 @@ impl Field {
         self.editor.save()
     }
 
+    pub(crate) fn blocks(&self) -> &[Rc<hyperidle_editor::Block>] {
+        self.editor.blocks()
+    }
+
     /// The format bar button that shows pressed.
     pub(crate) fn active(&self) -> Option<Active> {
         self.editor.active()
@@ -258,6 +262,7 @@ pub(crate) fn view<S: Writes>(
     of: &Field,
     field: fn(&mut S) -> Option<&mut Field>,
     changed: fn(&mut S, &mut Tx),
+    comments: Rc<[doc::Comment]>,
 ) -> (El, f32) {
     let target = Target { field, changed };
     let blocks = of.editor.blocks();
@@ -279,6 +284,7 @@ pub(crate) fn view<S: Writes>(
         preedit: of.preedit.clone(),
         preedit_at: of.preedit_at,
         hidden: of.assisted,
+        comments,
         menu: of.typed_from(),
         tick: Box::new(tick),
     };

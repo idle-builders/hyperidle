@@ -736,13 +736,12 @@ fn other_screens_and_overlays_never_lose_their_box_to_work() {
     assert_eq!(draft(&live), "Hello @cl");
     assert!(live.rt.state.navigation.work.reply_thread().is_none());
 
-    // 2. Document discussion (`reader.document_discussion = true`) keeps its own thread box.
+    // 2. A document's conversation keeps its own thread box.
     live.answer(
         "open_thread",
         r#"{"thread":{"id":"doc-th","computedTitle":"Doc thread","hostKind":"document","hostId":"d1"},"messages":[]}"#,
     );
     go(&mut live, "/conversations/doc-th");
-    live.rt.update(|s, _| s.reader.document_discussion = true);
     until(&mut live, |live| live.rt.state.reader.can_compose());
     type_in(&mut live, "Doc note");
     assert_eq!(

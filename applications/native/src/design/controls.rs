@@ -204,22 +204,27 @@ pub fn tool(key: impl Into<String>, label: &str, on: bool) -> El {
     } else {
         (t.surface, t.ink_2, t.line)
     };
-    tool_face(key, label, fill, ink, edge).checked(on)
+    tool_face(key, label, fill, edge)
+        .checked(on)
+        .child(words(label, t.t_label, ink))
 }
 
 /// app.css `.tool`: a tool that is pressed and keeps no state.
 pub fn tool_button(key: impl Into<String>, label: &str) -> El {
     let t = theme();
-    tool_face(key, label, t.surface, t.ink_2, t.line)
+    tool_face(key, label, t.surface, t.line).child(words(label, t.t_label, t.ink_2))
 }
 
-fn tool_face(
-    key: impl Into<String>,
-    label: &str,
-    fill: rune::Color,
-    ink: rune::Color,
-    edge: rune::Color,
-) -> El {
+/// [`tool_button`] with a small picture before its words.
+pub fn tool_with(key: impl Into<String>, lead: El, label: &str) -> El {
+    let t = theme();
+    tool_face(key, label, t.surface, t.line)
+        .gap(t.sp_1)
+        .child(lead)
+        .child(words(label, t.t_label, t.ink_2))
+}
+
+fn tool_face(key: impl Into<String>, label: &str, fill: rune::Color, edge: rune::Color) -> El {
     let t = theme();
     pressable(key, label)
         .min_h(26.) // app.css .tool
@@ -228,7 +233,6 @@ fn tool_face(
         .border(t.line_w, edge)
         .border_layout()
         .fill(fill)
-        .child(words(label, t.t_label, ink))
 }
 
 /// The tray of a segmented control; its children are [`seg_button`]s.

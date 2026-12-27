@@ -44,6 +44,8 @@ pub(crate) struct Writing {
     pub menu: Option<Pos>,
     /// A screen reader reads the field's hidden text instead of these.
     pub hidden: bool,
+    /// The comments' words, by block.
+    pub comments: Rc<[Comment]>,
     /// Makes the `n`th checklist box one to tick.
     pub tick: Box<dyn Fn(El, usize) -> El>,
 }
@@ -57,13 +59,33 @@ pub struct Marks {
     pub at: Vec<(usize, Range<usize>, String)>,
 }
 
+/// Words of one block that a comment is about.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Comment {
+    pub block: usize,
+    /// Bytes of the block's drawn text.
+    pub range: Range<usize>,
+    /// The layout finds it by this.
+    pub key: String,
+    /// The open comment is highlighted, a waiting one underlined.
+    pub open: bool,
+    /// The pointer is on it.
+    pub hover: bool,
+}
+
+/// Those of `comments`, sorted by block, that are in the blocks `from..to`.
+fn in_blocks(comments: &[Comment], from: usize, to: usize) -> &[Comment] {
+    let start = comments.partition_point(|c| c.block < from);
+    &comments[start..comments.partition_point(|c| c.block < to).max(start)]
+}
+
 /// The key of the highlight that stands where the caret is.
 pub(crate) const CARET: &str = "caret";
 /// The key of the highlight that stands where the menu belongs.
 pub(crate) const MENU_AT: &str = "menu-at";
 
 enum Mode<'a, S> {
-    Read(Press<S>, Option<&'a Marks>),
+    Read(Press<S>, Option<&'a Marks>, &'a [Comment]),
     Write(&'a Writing, &'a HashMap<u32, usize>),
 }
 
@@ -134,6 +156,14 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         Mode::Write(write, _) => Some(*write),
         Mode::Read(..) => None,
     };
+    let comments = in_blocks(
+        match look.mode {
+            Mode::Read(_, _, comments) => comments,
+            Mode::Write(write, _) => &write.comments,
+        },
+        i,
+        i + 1,
+    );
     let mut content = String::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut chips: Vec<Range<usize>> = Vec::new();
@@ -238,6 +268,32 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     if let Some(c) = &composing {
         lines.push(TextDecoration::underline(c.clone()));
     }
+    let mut marked = Vec::new();
+    for c in comments {
+        let range = shift(c.range.start.min(len)..c.range.end.min(len));
+        let mut mark = TextHighlight::new(range.clone(), t.unseen())
+            .pad(0.)
+            .radius(0.)
+            .vpad(0.);
+        if c.open {
+            // app.css .anc--on
+            mark = TextHighlight::new(range, t.mark)
+                .pad(0.)
+                .radius(3.) // app.css .anc--on
+                .vpad(0.);
+        } else {
+            // app.css .anc--bg: 1.5px dashed, a little under the words
+            let ink = if c.hover { t.ink_3 } else { t.line_strong };
+            lines.push(
+                TextDecoration::underline(range)
+                    .dashed()
+                    .thickness(1.) // Chrome draws 1.5px as 1px
+                    .offset(4.)
+                    .color(ink),
+            );
+        }
+        marked.push(mark.key(c.key.as_str()));
+    }
 
     let mut words = text(content)
         .font(look.style)
@@ -245,6 +301,9 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         .wrap()
         .spans(spans)
         .text_decorations(lines);
+    if comments.iter().any(|c| c.hover) {
+        words = words.cursor(Cursor::Pointer); // app.css .anc--bg
+    }
     for range in chips {
         let chip = SpanBox::new()
             .bg(t.sunk)
@@ -260,7 +319,8 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
             let focus = LinkPaint::new().ring(t.accent, 2.); // app.css :focus-visible
             words = words.link(Link::new(range, href.to_owned()).focused(focus));
         }
-        if let Mode::Read(_, Some(marks)) = look.mode {
+        words = words.text_highlights(marked);
+        if let Mode::Read(_, Some(marks), _) = look.mode {
             let found = marks.at.iter().filter(|(block, ..)| *block == i);
             words = words
                 .key(format!("{}t{i}", marks.prefix))
@@ -273,12 +333,12 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
                 }));
         }
         return match look.mode {
-            Mode::Read(press, _) if linked => words.on_link(*press),
+            Mode::Read(press, ..) if linked => words.on_link(*press),
             _ => words,
         };
     };
 
-    let mut highlights = Vec::new();
+    let mut highlights = marked;
     if let Some(range) = sel_range {
         // Chrome's: square, from glyph to glyph and the whole height of the line.
         let TextStyle {
@@ -740,12 +800,36 @@ pub fn marked<S: 'static>(
     press: Press<S>,
     marks: Option<&Marks>,
 ) -> El {
-    let mode = Mode::Read(press, marks);
+    read(key, rev, blocks, press, marks, &[])
+}
+
+/// [`body`] with the words the comments are about.
+pub fn commented<S: 'static>(
+    key: &str,
+    rev: u64,
+    blocks: &[Block],
+    press: Press<S>,
+    comments: &[Comment],
+) -> El {
+    read(key, rev, blocks, press, None, comments)
+}
+
+fn read<S: 'static>(
+    key: &str,
+    rev: impl Hash + Copy,
+    blocks: &[Block],
+    press: Press<S>,
+    marks: Option<&Marks>,
+    comments: &[Comment],
+) -> El {
+    let mode = Mode::Read(press, marks, comments);
     let look = look(&mode);
-    // The ink stands for light or dark.
-    let version = (rev, look.ink.r.to_bits());
     frame(key).children(tops(blocks).enumerate().map(|(n, (from, to))| {
         let id = format!("{key}-{n}");
+        let mut about = DefaultHasher::new();
+        in_blocks(comments, from, to).hash(&mut about);
+        // The ink stands for light or dark.
+        let version = (rev, look.ink.r.to_bits(), about.finish());
         rune::memo(id.clone(), version, || {
             top(blocks, from, to, look).key(id.clone())
         })
@@ -803,6 +887,7 @@ pub(crate) fn written<S: 'static>(
             let mut hasher = DefaultHasher::new();
             (from, &blocks[from..to]).hash(&mut hasher);
             // What a box is counted as depends on the blocks above.
+            in_blocks(&write.comments, from, to).hash(&mut hasher);
             first_task(&blocks[from..to])
                 .map(|id| boxes[&id])
                 .hash(&mut hasher);

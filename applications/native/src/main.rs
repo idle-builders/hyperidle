@@ -3,6 +3,7 @@ mod api;
 mod app;
 mod ask;
 mod asks;
+mod comments;
 mod composer;
 mod conversation;
 mod decision;

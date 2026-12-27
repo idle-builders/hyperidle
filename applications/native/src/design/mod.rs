@@ -19,6 +19,7 @@ mod gallery_page;
 pub mod graph;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod icons;
+pub mod margin;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod marks;
 #[cfg_attr(not(test), allow(dead_code))]

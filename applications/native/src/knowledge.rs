@@ -1,6 +1,8 @@
 //! THINK (Think.tsx): a document's page. Its header says what it is and how it stands, its text is
 //! read formatted, and an app runs where the text would be.
 
+#[path = "margin.rs"]
+mod margin;
 #[path = "writing.rs"]
 mod writing;
 use crate::design::controls::Css;
@@ -208,6 +210,8 @@ struct Open {
     writes: Vec<HeaderWrite>,
     #[cfg(target_os = "macos")]
     frame: Option<crate::pane::Frame>,
+    /// The comments beside the text.
+    margin: margin::Margin,
 }
 
 impl Open {
@@ -217,6 +221,7 @@ impl Open {
         };
         let topic = format!("document:{id}");
         Self {
+            margin: margin::Margin::new(&id, link, wake.clone()),
             view: read(
                 "open_document",
                 object([("id", id.as_str().into())]),
@@ -246,13 +251,15 @@ impl Open {
         }
     }
 
-    fn loads(&mut self) -> [&mut Load; 4] {
+    fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
         [
             &mut self.view,
             &mut self.me,
             &mut self.users,
             &mut self.tree,
         ]
+        .into_iter()
+        .chain(self.margin.loads())
     }
 
     /// doc-page.ts `disciplinesOf`: everyone's and every document's, once each, in order.
@@ -281,7 +288,6 @@ impl Open {
 
 #[derive(Default)]
 pub struct Panel {
-    pub(crate) discussion: crate::discussion::Panel,
     pub(crate) selected: Option<String>,
     pub(crate) opened: Option<DocumentView>,
     open: Option<Open>,
@@ -306,10 +312,6 @@ impl Panel {
         self.selected.as_deref() == Some(id) && self.open.is_some()
     }
 
-    pub(crate) fn opened_id(&self) -> Option<&str> {
-        self.opened.as_ref().map(|doc| doc.id.as_str())
-    }
-
     pub(crate) fn topics(&self) -> Vec<String> {
         let Some(open) = &self.open else {
             return Vec::new();
@@ -317,6 +319,7 @@ impl Panel {
         [&open.view, &open.users, &open.tree]
             .iter()
             .flat_map(|load| load.topics().to_vec())
+            .chain(open.margin.topics())
             .collect()
     }
 
@@ -330,16 +333,6 @@ impl Panel {
         for load in self.open.iter_mut().flat_map(Open::loads) {
             load.reload();
         }
-    }
-
-    /// The server says the document is gone: what is written stays, and the page reads again.
-    pub(crate) fn drop_denied_document(&mut self, id: &str) {
-        self.discussion = Default::default();
-        self.opened = None;
-        if let Some(open) = self.open.as_mut().filter(|o| o.id == id) {
-            open.view.reload();
-        }
-        self.sync_frame();
     }
 
     /// Runs the app the open document holds, unless it is being written. The same page keeps
@@ -417,16 +410,21 @@ impl Panel {
                     if saving.publishing && open.after == Some(After::Publish) {
                         open.after = Some(After::Done);
                     }
-                    step = open.after.is_some();
+                    step = open.after.is_some() || open.margin.waits_for_save();
                 }
                 Ok(Some(Err(why))) => {
                     open.problem = Some(why);
                     open.after = None;
+                    open.margin.save_failed();
                 }
-                Ok(None) => open.after = None,
+                Ok(None) => {
+                    open.after = None;
+                    open.margin.save_failed();
+                }
                 Err(unsent) => {
                     open.problem = Some(unsent.into());
                     open.after = None;
+                    open.margin.save_failed();
                 }
             }
         }
@@ -440,6 +438,13 @@ impl Panel {
             load.reconnect(link);
         }
         changed |= open.me.poll() | open.users.poll() | open.tree.poll();
+        let comments = open.margin.poll();
+        changed |= comments.changed;
+        match comments.sent {
+            Some(Ok(())) => open.problem = None,
+            Some(Err(why)) => open.problem = Some(why),
+            None => {}
+        }
         if open.view.poll() {
             changed = true;
             if open.view.problem().is_some() {
@@ -469,27 +474,6 @@ impl Panel {
         }
         self.sync_frame();
         (changed, step)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_test_opened(&mut self, id: &str) {
-        self.selected = Some(id.into());
-        if self.open.as_ref().is_some_and(|o| o.id != id) {
-            self.open = None;
-        }
-        self.opened = Some(DocumentView {
-            id: id.into(),
-            title: "Doc".into(),
-            body: "Body".into(),
-            app: false,
-            version: 1,
-            discipline: None,
-            status: Some("active".into()),
-            icon: None,
-            followers: 0,
-            blocks: doc::parse("Body").into(),
-            rev: crate::work::next_rev(),
-        });
     }
 
     #[cfg(test)]
@@ -570,16 +554,13 @@ impl State {
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
             return;
         };
-        let p = &self.navigation.knowledge;
-        let (Some(open), Some(doc)) = (&p.open, &p.opened) else {
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
             return;
         };
         if doc.app {
             return;
         }
-        let Some(editor) = &open.editor else {
-            return;
-        };
         let expected_title = open
             .saving
             .as_ref()
@@ -590,7 +571,11 @@ impl State {
             .as_ref()
             .and_then(|s| s.body.as_deref())
             .unwrap_or(&doc.body);
-        let (title, body) = editor.diff(expected_title, expected_body);
+        let (title, body) = open
+            .editor
+            .as_ref()
+            .map(|editor| editor.diff(expected_title, expected_body))
+            .unwrap_or_default();
         let mut fields = Vec::new();
         if let Some(t) = title {
             fields.push(("title", Value::from(t)));
@@ -603,15 +588,19 @@ impl State {
         if open.after == Some(After::Publish) && !published {
             fields.push(("status", "active".into()));
         }
-        if fields.is_empty() {
-            return;
-        }
-        let edit = writing::Edit {
-            base: Arc::clone(&open.version),
-            id: open.id.clone(),
-            fields,
+        let save = if fields.is_empty() {
+            open.saving.as_mut().and_then(|s| s.pending.take())
+        } else {
+            let edit = writing::Edit {
+                base: Arc::clone(&open.version),
+                id: open.id.clone(),
+                fields,
+            };
+            navigation::dispatch(commands, session, edit)
         };
-        navigation::dispatch(commands, session, edit);
+        if open.margin.waits_for_save() && save.is_some() {
+            self.send_comment(save);
+        }
     }
 
     pub fn open_knowledge_document(&mut self, id: String, tx: &mut Tx) {
@@ -628,7 +617,6 @@ impl State {
         let wake = wake.unwrap_or_else(|| Arc::new(|| {}));
         let link = self.status.as_ref().ok().map(|s| s.link.clone());
         let p = &mut self.navigation.knowledge;
-        p.discussion.leave();
         p.opened = None;
         p.selected = Some(id.clone());
         // The old web view goes before the new one comes.
@@ -645,17 +633,9 @@ impl State {
         self.leave_knowledge();
         let p = &mut self.navigation.knowledge;
         p.selected = None;
-        p.discussion.leave();
         p.opened = None;
         p.open = None;
         tx.clear_text_selection();
-    }
-
-    pub(crate) fn deny_knowledge_document(&mut self, id: &str) {
-        let p = &mut self.navigation.knowledge;
-        if p.selected.as_deref() == Some(id) || p.opened_id() == Some(id) {
-            p.drop_denied_document(id);
-        }
     }
 
     pub fn poll_knowledge(&mut self, tx: &mut Tx) -> bool {
@@ -667,17 +647,35 @@ impl State {
             tx.clear_text_selection();
             return true;
         }
-        let changed = self.poll_discussion(tx);
         let Ok(session) = &self.status else {
-            return changed;
+            return false;
         };
         let (read, step) = self.navigation.knowledge.poll_open(&session.link);
+        if read {
+            self.place_comments(tx);
+        }
         if step {
             self.step_save();
         }
         self.decide_writing(tx);
         self.save_when_due(tx);
-        changed | read
+        read
+    }
+
+    /// Finds the comments' words in the text as it stands, then where they are drawn.
+    pub(super) fn place_comments(&mut self, tx: &mut Tx) {
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
+            return;
+        };
+        if doc.app {
+            return;
+        }
+        match &open.editor {
+            Some(editor) => open.margin.follow_written(&editor.text),
+            None => open.margin.follow_read(&doc.body, doc.rev, &doc.blocks),
+        }
+        margin::measure(self, tx);
     }
 
     /// Drafts open written, published documents read, unless the address asks to write. Decided
@@ -753,10 +751,14 @@ impl State {
         if open.saving.is_some() {
             return;
         }
-        let (title, body) = open
+        let (title, mut body) = open
             .editor
             .as_ref()
             .map_or((None, None), |e| e.diff(&doc.title, &doc.body));
+        // A comment covers what it covers in the editor's own spelling of the text.
+        if open.margin.waits_for_save() && body.is_none() && open.margin.spelled() != doc.body {
+            body = Some(open.margin.spelled().to_owned());
+        }
         // An app's Publish sends its page and its state in one change; a Markdown document saves
         // its text first and sets status only if that succeeds.
         let publish_now =
@@ -785,6 +787,7 @@ impl State {
                 open.after = None;
                 p.sync_frame();
             }
+            self.send_comment(None);
             return;
         }
         if let Some(editor) = &mut open.editor {
@@ -813,6 +816,7 @@ impl State {
             None => {
                 open.problem = Some(navigation::UNSENT.into());
                 open.after = None;
+                open.margin.save_failed();
             }
         }
     }
@@ -971,9 +975,13 @@ fn for_pick(open: &Open, doc: &DocumentView) -> El {
 }
 
 /// app.css `.doc-act`: what can be done with the document, at the end of the header.
-fn actions(panel: &Panel, me: Option<&Value>, doc: &DocumentView) -> El {
+fn actions(panel: &Panel, open: Option<&Open>, doc: &DocumentView) -> El {
     let t = theme();
-    let mut actions = row().grow(1.).justify_end().items_center().gap(t.sp_3);
+    let me = open.and_then(|o| o.me.data());
+    let mut actions = row().items_center().gap(t.sp_3);
+    if !doc.app {
+        actions = actions.children(open.and_then(|o| margin::toggle(&o.margin)));
+    }
     let editing = panel.open.as_ref().is_some_and(|o| o.editor.is_some());
     if editing {
         let mode = if doc.app {
@@ -1006,7 +1014,8 @@ fn actions(panel: &Panel, me: Option<&Value>, doc: &DocumentView) -> El {
             controls::accent("document-publish", "Publish").on_press(State::publish_document),
         );
     }
-    actions
+    // With too little room they run off the window's right edge, not over what is before them.
+    row().grow(1.).child(el().grow(1.)).child(actions)
 }
 
 fn follow_button(me: &Value, doc: &DocumentView) -> El {
@@ -1107,7 +1116,7 @@ fn detail(state: &State, id: &str) -> El {
     {
         head.push(for_pick(open, doc));
     }
-    head.push(actions(panel, open.and_then(|o| o.me.data()), doc));
+    head.push(actions(panel, open, doc));
     let head = page::detail_head(head);
     if doc.app {
         let app = if let Some(editor) = editor {
@@ -1145,13 +1154,13 @@ fn detail(state: &State, id: &str) -> El {
             .child(app);
     }
     let mut reach = 0.;
+    let marks = open.map_or_else(Default::default, |o| o.margin.marks());
     let mut parts = if let Some(editor) = editor {
-        let (body, height) = writing::body(state, editor);
+        let (body, height) = writing::body(state, editor, marks);
         reach = height;
         vec![
             writing::title(editor, doc.icon.as_deref()),
-            body,
-            writing::append_line(),
+            margin::body(body),
         ]
     } else {
         let title = match &doc.icon {
@@ -1160,16 +1169,25 @@ fn detail(state: &State, id: &str) -> El {
         };
         vec![
             page::page_title(&title).key("knowledge-doc-title"),
-            doc::body(
+            margin::body(doc::commented(
                 &format!("document-body-{}", doc.id),
                 doc.rev,
                 &doc.blocks,
                 open_link,
-            ),
+                &marks,
+            )),
         ]
     };
-    parts.push(crate::discussion::document(&panel.discussion, &doc.id));
-    let page = page::doc_page(parts).selection_group(true).min_h(reach);
+    if editor.is_some() {
+        parts.push(writing::append_line());
+    }
+    if let Some(open) = open {
+        let (cards, below) = margin::view(state, open);
+        reach = reach.max(below);
+        parts.push(margin::page_marker());
+        parts.extend(cards);
+    }
+    let page = margin::watch(page::doc_page(parts).selection_group(true).min_h(reach));
     let page = page::detail(None, [page]);
     col()
         .w_full()

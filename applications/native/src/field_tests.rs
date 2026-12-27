@@ -36,7 +36,7 @@ fn page_view(page: &Page, cx: &mut Cx<Page>) -> El {
                 .h(20.)
                 .focusable(true)
                 .child(rune::text("Title")),
-            view(page, &page.field, the_field, changed).0,
+            view(page, &page.field, the_field, changed, Default::default()).0,
         ])],
     )
 }

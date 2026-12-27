@@ -542,7 +542,7 @@ fn topics_per_screen_match_what_each_screen_shows() {
     state.open_knowledge_document("doc-1".into(), &mut Default::default());
     assert_eq!(
         state.topics(),
-        topics(&["documents", "document:doc-1", "users"])
+        topics(&["documents", "document:doc-1", "users", "conversations"])
     );
 }
 
@@ -565,7 +565,6 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
     state.commands = Some(cmd_tx);
     state.updates = Some(upd_rx);
     state.reader.thread = Some("ada-private-thread".into());
-    state.reader.document_discussion = true;
     state.find.active = true;
     state.find.set_test_query("secret query");
     let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));

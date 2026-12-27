@@ -8,6 +8,7 @@ use crate::field::{self, Field};
 use hyperidle_editor::Active;
 use rune::{TextEdit, text_input};
 use std::borrow::Cow;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What is written saves itself this long after typing stops, in seconds.
@@ -211,8 +212,8 @@ fn editor_title(s: &mut State) -> Option<&mut TextEdit> {
 }
 
 /// The text as it is written.
-pub(super) fn body(state: &State, editor: &Editor) -> (El, f32) {
-    field::view(state, &editor.text, text_field, text_changed)
+pub(super) fn body(state: &State, editor: &Editor, comments: Rc<[doc::Comment]>) -> (El, f32) {
+    field::view(state, &editor.text, text_field, text_changed, comments)
 }
 
 fn text_field(s: &mut State) -> Option<&mut Field> {
@@ -224,6 +225,7 @@ fn text_changed(s: &mut State, tx: &mut Tx) {
     if let Some(open) = &mut s.navigation.knowledge.open {
         open.typed = true;
     }
+    s.place_comments(tx);
 }
 
 /// The line under the text: a press starts a new one at its end.

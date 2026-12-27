@@ -418,7 +418,6 @@ pub struct Reader {
     pub(crate) call_problem: Option<String>,
     /// The live huddle you are in, once its fold has been opened for you.
     in_live: Option<String>,
-    pub(crate) document_discussion: bool,
     pub(crate) comment: crate::discussion::CommentPanel,
     folds: BTreeSet<String>,
     pub(crate) thread: Option<String>,
@@ -987,7 +986,6 @@ fn log(state: &State, page: &Page) -> El {
         // The accent stands for light or dark.
         t.accent.r.to_bits(),
         session,
-        state.reader.document_discussion,
         state.reader.comment.version(),
         page.number,
         &state.reader.folds,
