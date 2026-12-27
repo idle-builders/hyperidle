@@ -1,0 +1,2658 @@
+[
+ {
+  "name": "type in the middle",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "type",
+    " there"
+   ]
+  ],
+  "out": "hello there world"
+ },
+ {
+  "name": "enter splits a paragraph",
+  "in": "helloworld",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "new "
+   ]
+  ],
+  "out": "hello\n\nnew world"
+ },
+ {
+  "name": "enter after a heading",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "body"
+   ]
+  ],
+  "out": "# Title\n\nbody"
+ },
+ {
+  "name": "enter inside a heading",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "# Ti\n\n# tle"
+ },
+ {
+  "name": "enter at a heading start",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "\n## Title"
+ },
+ {
+  "name": "enter in a list",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "mid"
+   ]
+  ],
+  "out": "- a\n- mid\n- b"
+ },
+ {
+  "name": "enter twice leaves a list",
+  "in": "- a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "out"
+   ]
+  ],
+  "out": "- a\n\nout"
+ },
+ {
+  "name": "enter on an empty nested item lifts it",
+  "in": "- a\n  - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "up"
+   ]
+  ],
+  "out": "- a\n  - b\n- up"
+ },
+ {
+  "name": "enter in a checklist",
+  "in": "- [x] done",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "next"
+   ]
+  ],
+  "out": "- [x] done\n\n- [ ] next"
+ },
+ {
+  "name": "enter in a quote twice leaves it",
+  "in": "> q",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "out"
+   ]
+  ],
+  "out": "> q\n\nout"
+ },
+ {
+  "name": "enter in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```\na\nxb\n```"
+ },
+ {
+  "name": "three enters leave code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "out"
+   ]
+  ],
+  "out": "```\nab\n```\n\nout"
+ },
+ {
+  "name": "shift enter breaks a line",
+  "in": "ab",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ]
+  ],
+  "out": "a\\\nb"
+ },
+ {
+  "name": "backspace joins paragraphs",
+  "in": "one\n\ntwo",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "-"
+   ]
+  ],
+  "out": "one-two"
+ },
+ {
+  "name": "backspace at a heading start",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "# Title"
+ },
+ {
+  "name": "backspace at a list item start",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- a\n\nxb\n\n- c"
+ },
+ {
+  "name": "backspace at the first item",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "a\n\n- b"
+ },
+ {
+  "name": "backspace at a nested item",
+  "in": "- a\n  - b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- a\n- xb"
+ },
+ {
+  "name": "backspace after a list",
+  "in": "- a\n\nafter",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- axafter"
+ },
+ {
+  "name": "backspace at a quote start",
+  "in": "> q",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "q"
+ },
+ {
+  "name": "tab nests an item",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ]
+  ],
+  "out": "- a\n  - b\n- c"
+ },
+ {
+  "name": "shift tab lifts an item",
+  "in": "- a\n  - b\n  - c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ]
+  ],
+  "out": "- a\n- b\n  - c"
+ },
+ {
+  "name": "tab on the first item does nothing",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- a\n- b"
+ },
+ {
+  "name": "tab nests a checklist item",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ]
+  ],
+  "out": "- [ ] a\n\n  - [x] b"
+ },
+ {
+  "name": "tab moves between cells",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A | x |\n| --- | --- |\n| 1 | 2 |\n"
+ },
+ {
+  "name": "tab past the last cell adds a row",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    3,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| 1 | 2 |\n| new |  |\n"
+ },
+ {
+  "name": "enter in a cell",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "[table]"
+ },
+ {
+  "name": "type a heading",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "## Hi"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "there"
+   ]
+  ],
+  "out": "## Hi\n\nthere"
+ },
+ {
+  "name": "type a list",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "- one"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "two"
+   ]
+  ],
+  "out": "- one\n- two"
+ },
+ {
+  "name": "type a numbered list",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "1. one"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "two"
+   ]
+  ],
+  "out": "1. one\n2. two"
+ },
+ {
+  "name": "type a checklist",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "[ ] one"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "two"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two"
+ },
+ {
+  "name": "type a ticked item",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "[x] one"
+   ]
+  ],
+  "out": "- [x] one"
+ },
+ {
+  "name": "type a quote",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "> said"
+   ]
+  ],
+  "out": "> said"
+ },
+ {
+  "name": "type a code block",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "```"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x = 1"
+   ]
+  ],
+  "out": "```\nx = 1\n```"
+ },
+ {
+  "name": "type a code block with a language",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "```js "
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```js\nx\n```"
+ },
+ {
+  "name": "type a rule",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "---"
+   ],
+   [
+    "type",
+    "after"
+   ]
+  ],
+  "out": "---\n\nafter"
+ },
+ {
+  "name": "type bold",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "a **big** deal"
+   ]
+  ],
+  "out": "a **big** deal"
+ },
+ {
+  "name": "type italic",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "a *small* one"
+   ]
+  ],
+  "out": "a *small* one"
+ },
+ {
+  "name": "type strike",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "a ~~bad~~ one"
+   ]
+  ],
+  "out": "a ~~bad~~ one"
+ },
+ {
+  "name": "type code",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "a `b` c"
+   ]
+  ],
+  "out": "a `b` c"
+ },
+ {
+  "name": "type a checkbox in a list",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "- [ ] x"
+   ]
+  ],
+  "out": "- \\[ \\] x"
+ },
+ {
+  "name": "tick a box",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "check",
+    0
+   ],
+   [
+    "check",
+    1
+   ]
+  ],
+  "out": "- [x] a\n\n- [ ] b"
+ },
+ {
+  "name": "insert a table",
+  "in": "before",
+  "steps": [
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "type",
+    "h"
+   ]
+  ],
+  "out": "before\n\n| h |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n"
+ },
+ {
+  "name": "heading button",
+  "in": "a\n\nb",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a\n\nb"
+ },
+ {
+  "name": "list button over two",
+  "in": "a\n\nb",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n- b"
+ },
+ {
+  "name": "list button off",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\n- b"
+ },
+ {
+  "name": "checklist button on a list",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] b"
+ },
+ {
+  "name": "quote button",
+  "in": "a\n\nb",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> a\n>\n> b"
+ },
+ {
+  "name": "code button",
+  "in": "a\n\nb",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "a\n\n```\nb\n```"
+ },
+ {
+  "name": "bold button",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**hello** world"
+ },
+ {
+  "name": "italic off",
+  "in": "*hello* world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world"
+ },
+ {
+  "name": "select across blocks and type",
+  "in": "# Head\n\npara\n\n- item one",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    2,
+    4
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "# HeX one"
+ },
+ {
+  "name": "select across list and delete",
+  "in": "- aaa\n- bbb\n- ccc\n\nend",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "- acc\n\nend"
+ },
+ {
+  "name": "select into a quote and delete",
+  "in": "start\n\n> quoted",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    3
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "stted"
+ },
+ {
+  "name": "undo typing",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "type",
+    "bc"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "a"
+ },
+ {
+  "name": "undo then redo",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+Shift+z"
+   ]
+  ],
+  "out": "a"
+ },
+ {
+  "name": "undo a shortcut",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "# "
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "\\# "
+ },
+ {
+  "name": "p before heading bs",
+  "in": "a\n\n# T",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "aT"
+ },
+ {
+  "name": "p before heading bs empty",
+  "in": "a\n\n# ",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "ax"
+ },
+ {
+  "name": "heading before p bs",
+  "in": "# a\n\np",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "# ap"
+ },
+ {
+  "name": "bs after code",
+  "in": "```\nc\n```\n\np",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```\ncxp\n```"
+ },
+ {
+  "name": "bs code start",
+  "in": "a\n\n```\nc\n```",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "axc"
+ },
+ {
+  "name": "bs empty code",
+  "in": "a\n\n```\n```",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "a\n\nx"
+ },
+ {
+  "name": "bs after rule",
+  "in": "a\n\n---\n\nb",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "a\n\nxb"
+ },
+ {
+  "name": "bs after table",
+  "in": "| A |\n|---|\n| 1 |\n\np",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "|  |\n| --- |\n| x |\n\np"
+ },
+ {
+  "name": "bs cell start",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    3,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| 1 | x2 |\n"
+ },
+ {
+  "name": "bs after quote",
+  "in": "> q\n\np",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "> qpx"
+ },
+ {
+  "name": "bs quote second",
+  "in": "> a\n>\n> b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "> a\n\nxb"
+ },
+ {
+  "name": "bs item second para",
+  "in": "- a\n\n  b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- axb"
+ },
+ {
+  "name": "bs task start",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- [ ] a\n\nxb"
+ },
+ {
+  "name": "bs nested task",
+  "in": "- [ ] a\n  - [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] xb"
+ },
+ {
+  "name": "bs item after para",
+  "in": "p\n\n- a\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "p\n\nxa\n\n- b"
+ },
+ {
+  "name": "delete at end",
+  "in": "one\n\ntwo",
+  "steps": [
+   [
+    "at",
+    0,
+    3
+   ],
+   [
+    "key",
+    "Delete"
+   ],
+   [
+    "type",
+    "-"
+   ]
+  ],
+  "out": "one-two"
+ },
+ {
+  "name": "delete at item end",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Delete"
+   ],
+   [
+    "type",
+    "-"
+   ]
+  ],
+  "out": "- a-b"
+ },
+ {
+  "name": "enter mid item",
+  "in": "- ab\n- c",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "- a\n- b\n- c"
+ },
+ {
+  "name": "enter item start",
+  "in": "- ab",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "- \n- ab"
+ },
+ {
+  "name": "enter parent with sub",
+  "in": "- a\n  - b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "n"
+   ]
+  ],
+  "out": "- a\n- n\n  - b"
+ },
+ {
+  "name": "enter empty middle item",
+  "in": "- a\n- \n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- a\n\nx\n\n- c"
+ },
+ {
+  "name": "enter ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "c"
+   ]
+  ],
+  "out": "1. a\n2. b\n3. c"
+ },
+ {
+  "name": "enter empty para in quote middle",
+  "in": "> a\n>\n> b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "> a\n\n> x\n>\n> b"
+ },
+ {
+  "name": "enter empty heading",
+  "in": "## ",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "## \n\nx"
+ },
+ {
+  "name": "enter task mid",
+  "in": "- [x] ab",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "- [x] a\n\n- [ ] b"
+ },
+ {
+  "name": "shift tab top item",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ]
+  ],
+  "out": "- a\n\nb\n\n- c"
+ },
+ {
+  "name": "shift tab top with sub",
+  "in": "- a\n  - b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ]
+  ],
+  "out": "a\n\n- b"
+ },
+ {
+  "name": "tab into existing sub",
+  "in": "- a\n  - x\n- b",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ]
+  ],
+  "out": "- a\n  - x\n  - b"
+ },
+ {
+  "name": "tab with sub",
+  "in": "- a\n- b\n  - c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ]
+  ],
+  "out": "- a\n  - b\n    - c"
+ },
+ {
+  "name": "shift tab in cell",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A | x |\n| --- | --- |\n| 1 | 2 |\n"
+ },
+ {
+  "name": "tab selects cell",
+  "in": "| A | B |\n|---|---|\n| 1 | 2 |",
+  "steps": [
+   [
+    "at",
+    2,
+    0
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| 1 | x |\n"
+ },
+ {
+  "name": "tab in para",
+  "in": "ab",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "ab"
+ },
+ {
+  "name": "tab in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```\nab\n```"
+ },
+ {
+  "name": "sel two cells delete",
+  "in": "| A | B |\n|---|---|\n| 11 | 22 |",
+  "steps": [
+   [
+    "sel",
+    2,
+    1,
+    3,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| 1x2 |  |\n"
+ },
+ {
+  "name": "sel out of table delete",
+  "in": "| A |\n|---|\n| 11 |\n\npara",
+  "steps": [
+   [
+    "sel",
+    1,
+    1,
+    2,
+    2
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "| A |\n| --- |\n| 1xra |\n"
+ },
+ {
+  "name": "sel into table delete",
+  "in": "para\n\n| A |\n|---|\n| 11 |",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "pax1"
+ },
+ {
+  "name": "sel over table delete",
+  "in": "aa\n\n| A |\n|---|\n| 1 |\n\nbb",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    3,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "axb"
+ },
+ {
+  "name": "sel all blocks delete",
+  "in": "# aa\n\n- b\n\n> c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "# x"
+ },
+ {
+  "name": "sel code into para",
+  "in": "```\nabc\n```\n\n**bold** tail",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "```\naX\n```\n\n**ld** tail"
+ },
+ {
+  "name": "sel para into code",
+  "in": "**bold**\n\n```\nabc\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "**boX**bc"
+ },
+ {
+  "name": "sel enter",
+  "in": "abc\n\ndef",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "a\n\nf"
+ },
+ {
+  "name": "sel nested delete",
+  "in": "- a\n  - bb\n    - cc\n- d",
+  "steps": [
+   [
+    "sel",
+    1,
+    1,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "- a\n  - bc\n- d"
+ },
+ {
+  "name": "sel parent across sub",
+  "in": "- aa\n  - bb\n- cc\n  - dd",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "- ac\n  - dd"
+ },
+ {
+  "name": "type in bold end",
+  "in": "**ab** c",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "**abX** c"
+ },
+ {
+  "name": "type at link end",
+  "in": "[ab](u) c",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "[abX](u) c"
+ },
+ {
+  "name": "type at code end",
+  "in": "`ab` c",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "`abX` c"
+ },
+ {
+  "name": "type at bold start",
+  "in": "x **ab**",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    "X"
+   ]
+  ],
+  "out": "x X**ab**"
+ },
+ {
+  "name": "bold caret then type",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "type",
+    "b"
+   ]
+  ],
+  "out": "a**b**"
+ },
+ {
+  "name": "bold over mixed",
+  "in": "a **b** c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**a b c**"
+ },
+ {
+  "name": "bold over code",
+  "in": "a `b` c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**a** `b` **c**"
+ },
+ {
+  "name": "list button in quote",
+  "in": "> a",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - a"
+ },
+ {
+  "name": "quote button in list",
+  "in": "- a\n- b",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n- b"
+ },
+ {
+  "name": "quote off",
+  "in": "> a\n>\n> b",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "a\n\n> b"
+ },
+ {
+  "name": "code off",
+  "in": "```\na\n\nb\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "a\\\n\\\nb"
+ },
+ {
+  "name": "heading off",
+  "in": "## a",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "a"
+ },
+ {
+  "name": "heading in list",
+  "in": "- a",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a"
+ },
+ {
+  "name": "list to ordered type",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "2. "
+   ]
+  ],
+  "out": "2. a"
+ },
+ {
+  "name": "shortcut mid text",
+  "in": "ab",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    " # x"
+   ]
+  ],
+  "out": "ab # x"
+ },
+ {
+  "name": "shortcut in item",
+  "in": "- ",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "- x"
+   ]
+  ],
+  "out": "- \\- x"
+ },
+ {
+  "name": "shortcut on existing text",
+  "in": "abc",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "# "
+   ]
+  ],
+  "out": "# abc"
+ },
+ {
+  "name": "bs after shortcut",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "- "
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": ""
+ },
+ {
+  "name": "bs after bold rule",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "**x**"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": "\\*\\*x\\*\\*"
+ },
+ {
+  "name": "undo once",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "type",
+    "bc"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "a"
+ },
+ {
+  "name": "undo twice",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "type",
+    "bc"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": ""
+ },
+ {
+  "name": "undo enter and typing",
+  "in": "a",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "bb"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "a"
+ },
+ {
+  "name": "undo bold rule",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "**x**"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "\\*\\*x\\*\\*"
+ },
+ {
+  "name": "undo selection delete",
+  "in": "# H\n\n- i",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "# H\n\n- i"
+ },
+ {
+  "name": "type url",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "see http://a.io now"
+   ]
+  ],
+  "out": "see <http://a.io> now"
+ },
+ {
+  "name": "ordered after ordered",
+  "in": "1. a\n\nb",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "2. "
+   ]
+  ],
+  "out": "1. a\n2. b"
+ },
+ {
+  "name": "list after list",
+  "in": "- a\n\nb",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "type",
+    "- "
+   ]
+  ],
+  "out": "- a\n- b"
+ },
+ {
+  "name": "check in nested",
+  "in": "- [ ] a\n  - [ ] b",
+  "steps": [
+   [
+    "check",
+    1
+   ]
+  ],
+  "out": "- [ ] a\n\n  - [x] b"
+ },
+ {
+  "name": "select all delete heading",
+  "in": "# Title\n\nbody",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "out": ""
+ },
+ {
+  "name": "select all type replaces list",
+  "in": "- one\n- two",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "type",
+    "hi"
+   ]
+  ],
+  "out": "hi"
+ },
+ {
+  "name": "select all enter is noop",
+  "in": "# Title\n\nbody",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "# Title\n\nbody"
+ },
+ {
+  "name": "shift enter exits code block",
+  "in": "```\na\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "after"
+   ]
+  ],
+  "out": "```\na\n```\n\nafter"
+ },
+ {
+  "name": "paste multiline into heading",
+  "in": "# Head",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "paste",
+    "x\n\ny"
+   ]
+  ],
+  "out": "# Hex\n\nyad"
+ },
+ {
+  "name": "paste multiline into bullet",
+  "in": "- one",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "paste",
+    "a\n\nb"
+   ]
+  ],
+  "out": "- oa\n\n  bne"
+ },
+ {
+  "name": "format list merges following list",
+  "in": "## Head\n\n- a",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- Head\n- a"
+ },
+ {
+  "name": "format checklist splits bullet list",
+  "in": "- one\n- two",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- two"
+ },
+ {
+  "name": "format heading skips nested list item",
+  "in": "- one\n  - nested",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- one\n  - nested"
+ },
+ {
+  "name": "enter at start of checked task",
+  "in": "- [x] done",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Enter"
+   ]
+  ],
+  "out": "- [ ] \n\n- [x] done"
+ },
+ {
+  "name": "set link on empty selection",
+  "in": "hi ",
+  "steps": [
+   [
+    "at",
+    0,
+    3
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "hi<https://a.com>"
+ },
+ {
+  "name": "set link on selection",
+  "in": "click here now",
+  "steps": [
+   [
+    "sel",
+    0,
+    6,
+    0,
+    10
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "click [here](https://a.com) now"
+ },
+ {
+  "name": "space after link is unlinked",
+  "in": "[a](https://a.com)",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "type",
+    " x"
+   ]
+  ],
+  "out": "[a](https://a.com) x"
+ },
+ {
+  "name": "star space after hard break stays text",
+  "in": "a\\\nb",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "type",
+    "* "
+   ]
+  ],
+  "out": "a\\\n\\* b"
+ },
+ {
+  "name": "quote shortcut on heading",
+  "in": "## ",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "> "
+   ]
+  ],
+  "out": "> ## "
+ },
+ {
+  "name": "rule shortcut inside list item",
+  "in": "- ",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "---"
+   ]
+  ],
+  "out": "- \n\n  ---"
+ }
+]

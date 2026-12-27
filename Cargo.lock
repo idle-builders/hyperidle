@@ -989,6 +989,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-editor"
+version = "0.1.0"
+dependencies = [
+ "pulldown-cmark",
+ "rune",
+ "serde_json",
+]
+
+[[package]]
 name = "hyperidle-host"
 version = "0.1.0"
 dependencies = [
