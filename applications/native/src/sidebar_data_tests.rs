@@ -236,6 +236,7 @@ fn parsed_rows_handle_every_field_null_missing_and_unknown_states() {
             let _ = send.send(());
         }),
     );
+    assert_eq!(data.you(), "u-me");
     for _ in 0..5 {
         woken.recv_timeout(LIMIT).expect("answer");
     }

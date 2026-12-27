@@ -4,7 +4,7 @@
 
 use crate::State;
 use crate::design::{doc, page, theme};
-use hyperidle_editor::{Editor, Format, Kind, Pos};
+use hyperidle_editor::{Active, Editor, Format, Kind, Pos};
 use rune::a11y::Action;
 use rune::{
     A11yTextAction, Align, Color, Cursor, Drag, El, HighlightLayoutBatch, Ime, Key, KeyEvent, Mods,
@@ -87,6 +87,11 @@ impl Field {
     /// The text as the old editor saves it. Written anew at every call: ask when it is needed.
     pub(crate) fn markdown(&self) -> String {
         self.editor.save()
+    }
+
+    /// The format bar button that shows pressed.
+    pub(crate) fn active(&self) -> Option<Active> {
+        self.editor.active()
     }
 
     /// Puts the caret at the start of the text and focuses the field.
@@ -207,6 +212,25 @@ fn edit<S: 'static>(
     if !same {
         (target.changed)(state, tx);
     }
+}
+
+/// What a button beside the field does to its text: the field takes the focus and shows its
+/// caret.
+pub(crate) fn apply<S: 'static>(
+    state: &mut S,
+    field: fn(&mut S) -> Option<&mut Field>,
+    changed: fn(&mut S, &mut Tx),
+    tx: &mut Tx,
+    act: impl FnOnce(&mut Editor),
+) {
+    let target = Target { field, changed };
+    edit(state, target, tx, |f, tx| {
+        act(&mut f.editor);
+        f.goal = None;
+        f.blink = now();
+        tx.focus(KEY, false);
+        follow(tx, target, true);
+    });
 }
 
 /// The field, drawn as [`doc::body`] draws the text. `field` finds it in the state; `changed`

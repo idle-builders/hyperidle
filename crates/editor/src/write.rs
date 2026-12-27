@@ -35,6 +35,13 @@ fn tree(blocks: &[Rc<Block>], depth: usize) -> Vec<Node<'_>> {
     out
 }
 
+fn has_words(node: &Node) -> bool {
+    match node {
+        Node::Leaf(b) => b.runs.iter().any(|r| !r.text.trim().is_empty()),
+        Node::Branch(_, children) => children.iter().any(has_words),
+    }
+}
+
 pub(crate) fn write(blocks: &[Rc<Block>]) -> String {
     let mut w = Writer::default();
     w.content(&tree(blocks, 0));
@@ -301,10 +308,8 @@ impl Writer {
                 let Node::Branch(_, content) = cell else {
                     continue;
                 };
-                if let Some(Node::Leaf(b)) = content.first()
-                    && b.runs.iter().any(|r| !r.text.trim().is_empty())
-                {
-                    self.line(&inlines(b), true);
+                if let Some(first) = content.first().filter(|n| has_words(n)) {
+                    self.cell(first);
                 }
             }
             self.put(" |");
@@ -316,6 +321,28 @@ impl Writer {
         }
         self.close();
         self.in_table = false;
+    }
+
+    /// What a cell holds, as if it were its line: a list or quote made in a cell is written
+    /// without its marker.
+    fn cell(&mut self, first: &Node) {
+        match first {
+            Node::Leaf(b) => self.line(&inlines(b), true),
+            Node::Branch(Frame::List { kind, .. }, items) => {
+                for item in items {
+                    let Node::Branch(frame, children) = item else {
+                        continue;
+                    };
+                    if *kind == ListKind::Task {
+                        let checked = matches!(frame, Frame::Item { checked: true, .. });
+                        self.put(if checked { "[x] " } else { "[ ] " });
+                    }
+                    self.content(children);
+                    self.close();
+                }
+            }
+            Node::Branch(_, children) => self.content(children),
+        }
     }
 
     fn line(&mut self, nodes: &[Inline], from_block_start: bool) {

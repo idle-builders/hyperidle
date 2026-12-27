@@ -24,7 +24,7 @@ use std::{
     },
     time::Duration,
 };
-pub(crate) use writing::UNTITLED;
+pub(crate) use writing::{UNTITLED, window_blur};
 
 const UNEXPECTED: &str = "Unexpected knowledge response.";
 /// Think.tsx `write`: what a change on an older version says.
@@ -1140,6 +1140,7 @@ fn detail(panel: &Panel, id: &str) -> El {
         vec![
             writing::title(editor, doc.icon.as_deref()),
             writing::body(editor),
+            writing::append_line(),
         ]
     } else {
         let title = match &doc.icon {
@@ -1172,6 +1173,7 @@ fn detail(panel: &Panel, id: &str) -> El {
                 .min_h(0.)
                 .child(page),
         )
+        .children(editor.into_iter().flat_map(writing::tools))
 }
 
 pub fn view(state: &State, base: El) -> El {

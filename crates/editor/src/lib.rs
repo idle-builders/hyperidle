@@ -4,12 +4,14 @@
 //! The document is a flat list of blocks. Each block says which containers it sits in (quote,
 //! list and item, table, row and cell); neighbours with the same container id are in the same one.
 
+mod active;
 mod edit;
 mod parse;
 mod write;
 
 use std::rc::Rc;
 
+pub use active::Active;
 pub use edit::Format;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -355,14 +357,15 @@ impl Editor {
     }
 
     fn push_diff(&mut self, before: Snapshot) {
+        let same = |a: &Rc<Block>, b: &Rc<Block>| Rc::ptr_eq(a, b) || a == b;
         let mut p = 0;
         let min = before.blocks.len().min(self.blocks.len());
-        while p < min && Rc::ptr_eq(&before.blocks[p], &self.blocks[p]) {
+        while p < min && same(&before.blocks[p], &self.blocks[p]) {
             p += 1;
         }
         let mut s = 0;
         while p + s < min
-            && Rc::ptr_eq(
+            && same(
                 &before.blocks[before.blocks.len() - 1 - s],
                 &self.blocks[self.blocks.len() - 1 - s],
             )

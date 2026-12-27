@@ -445,17 +445,23 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         screen
     };
     // The old window walks its history on the mouse's side buttons, and on nothing else.
-    screen.on_button(|s: &mut State, button, tx| match button {
-        rune::PointerButton::Back => {
-            s.back(tx);
-            true
-        }
-        rune::PointerButton::Forward => {
-            s.forward(tx);
-            true
-        }
-        _ => false,
-    })
+    screen
+        .on_window_focus(|s: &mut State, focused, tx| {
+            if !focused {
+                knowledge::window_blur(s, tx);
+            }
+        })
+        .on_button(|s: &mut State, button, tx| match button {
+            rune::PointerButton::Back => {
+                s.back(tx);
+                true
+            }
+            rune::PointerButton::Forward => {
+                s.forward(tx);
+                true
+            }
+            _ => false,
+        })
 }
 
 /// app.css `.frame` and `.frame--app`: the sidebar, the open screen beside it, and the app the

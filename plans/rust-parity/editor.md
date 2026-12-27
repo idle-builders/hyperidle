@@ -13,9 +13,15 @@ save/leave — never per keypress or frame), `focus(&mut Tx)`, `view(&field, fin
 
 ```
 cargo test -p hyperidle-native -- field::
+cargo test -p hyperidle-native -- writing_tests::tools
+node tools/parity/record-editor.mjs <old checkout>   # re-records the "bar:" cases of steps.json
 cargo test -p hyperidle-native -- a_key_press_in --ignored --nocapture
 cargo test -p hyperidle-native -- real_page_speed_in_long_document_and_large_table --ignored --nocapture
 ```
+
+The format bar, the link box and the line under the text are in `writing.rs`; which button shows
+pressed is `crates/editor/src/active.rs` (TipTap's `isActive`). The old editor configures no
+placeholder, so an empty document or line shows no words of its own (seen in the running old app).
 
 Keys are the Mac's in the old window: Home/End/Page scroll the page (with Shift they select, with
 Shift or Option pages take the caret), Option+Up/Down by paragraph, the Control keys, and TipTap's
@@ -67,8 +73,10 @@ Tested against the real old editor in Chromium:
   random torture docs: 93.8% exact on first save, 97.5% on second; rare leftovers are `~~~~`
   strikethrough/flanking edge cases, 1-column table vs setext H2, autolink at end of paragraph,
   and 4 cases where the old JS `shiftDelim` splits surrogate pairs (`🇺🇸`).
-- **Editing:** 180 of 181 cases in `tests/data/steps.json` match (remaining 1: undo past your own
-  edits empties the doc in old TipTap, ours stops). Across 1,050 generated multi-step sessions
+- **Editing:** 761 of 763 cases in `tests/data/steps.json` match (remaining 2: undo past your own
+  edits empties the doc in old TipTap, ours stops; Quote over two table cells, which the old editor
+  holds as a selection of cells). The cases named `bar: …` were recorded by pressing the bar, the
+  link box and the line in the running old app, with which button then showed pressed. Across 1,050 generated multi-step sessions
   (5,136 steps): 835/1,050 exact Markdown; leftovers are bold mark-paste rules (`**x**`),
   ProseMirror `CellSelection` / cross-cell Delete, 500 ms paste+Enter undo grouping, and nested
   blocks in table cells. Select-all + Delete/Backspace/Cut/Type now leaves a plain empty paragraph,
@@ -91,7 +99,7 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
   word); (2) Rune's async macOS path (`crates/rune-spell/src/macos.rs`) uses a single global
   `LATEST_REQUEST`, so checking multiple blocks in one frame drops redraw wakes for earlier
   blocks. Fixing spelling needs per-block async `requestCheckingOfString:` with a wake per reply.
-- **Not built yet:** HTML paste, rich copy, placeholder, append line, format bar, link box, `/`
+- **Not built yet:** HTML paste, rich copy, `/`
   menu, `@` mention, comment grips, spelling underlines, screen-reader letter places.
 - **Differs while writing (8.12 where it can be the same):** a press on a rule does not select it (old TipTap gives `NodeSelection`,
   and Backspace deletes it); no cursor beside a rule or table (old TipTap gives `GapCursor` before
@@ -106,20 +114,17 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
 
 ## Next packages, in order (each sized for one agent)
 
-1. **Format bar, link box, placeholder, and the line under the text** (8.7, ~450 lines): floating/top
-   **format bar**, **link box** (calls `Editor::set_link`), empty-doc **placeholder**, and **the
-   line under the text** (click below content to focus/append a paragraph).
-2. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
+1. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
    navigation) and **`@` mention** picker (people/agents) anchored to the caret.
-3. **Comment highlights and grips** (8.5–8.6, ~550 lines): map comment ranges between saved Markdown
+2. **Comment highlights and grips** (8.5–8.6, ~550 lines): map comment ranges between saved Markdown
    and `Editor::marked()`, draw **comment highlights and grips** (drag handles to adjust range).
-4. **HTML paste and rich copy** (8.9, ~400 lines): parse clipboard HTML (`content.html()`) into
+3. **HTML paste and rich copy** (8.9, ~400 lines): parse clipboard HTML (`content.html()`) into
    blocks (**HTML paste**, including headings, lists, checklists, tables, links) and write HTML on
    copy (`copy_rich`).
-5. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
+4. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
    (`requestCheckingOfString:`) without blocking `view()` or dropping wakes across blocks, wavy
    red underline (matching old app: no right-click suggestions needed for parity).
-6. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
+5. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
    drawn `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden
    `text_input`), then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in
    `applications/native`.

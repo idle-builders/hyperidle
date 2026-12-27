@@ -119,7 +119,12 @@ function start(program, args, options) {
 	return child;
 }
 
-const env = (more) => ({ HOME: TEMP, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, ...more });
+const env = (more) => ({
+	HOME: TEMP,
+	LANG: "en_US.UTF-8",
+	PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
+	...more,
+});
 
 /** A folder holding the demo company, or with `empty`, nothing yet. */
 async function profile(name, empty, inbox = "", rows = "") {

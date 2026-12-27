@@ -835,3 +835,16 @@ pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
                 .children(why.map(|why| words(why, t.t_meta, t.ink_3))),
         )
 }
+
+/// app.css `.blk-empty`: the line under a document's text while it is written.
+pub fn append_line() -> El {
+    let t = theme();
+    let words = "Type / for a block, @ to ask someone";
+    pressable("document-line", words)
+        .preserve_focus_on_press(true)
+        .justify_start()
+        .w_full()
+        .py(2.) // app.css .blk-empty
+        .cursor(Cursor::Pointer)
+        .child(text(words).font(t.t_lead).color(t.ink_3).wrap().shrink())
+}

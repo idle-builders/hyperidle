@@ -3,6 +3,7 @@
 //! old css; a section added here gets one there. Where CSS sizes a box around its border, the
 //! border needs `border_layout()`.
 
+use super::compose;
 use super::content::{self, Msg, Place};
 use super::controls::{self, Css, Kind, Size};
 use super::graph::{Arrow, Branch, Way, graph};
@@ -12,7 +13,7 @@ use super::surfaces::{self, Dialog};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
     BackdropBlur, Color, Curve, Cx, Easing, El, PopupMenu, ScrollSpec, Shadow, TextEdit, TextStyle,
-    Tx, col, el, row, text, text_input,
+    Tx, col, el, row, text,
 };
 use std::{collections::HashMap, f32::consts::PI, path::PathBuf};
 
@@ -1265,14 +1266,7 @@ fn surface_states(t: Theme, fields: &Fields) -> El {
     };
     let squares = (0..10).map(|_| el().size(26., 26.).radius(t.r_sm).fill(t.sunk));
     let link = surfaces::doc_link_box(
-        text_input(&fields.link, t.t_meta)
-            .highlight()
-            .key("s-link-field")
-            .label("Link address")
-            .placeholder("Paste or type a link…", super::tokens::placeholder())
-            .color(t.ink_3)
-            .single_line()
-            .no_focus_ring()
+        compose::link_field(&fields.link, "s-link-field")
             .on_edit(|s: &mut Gallery| &mut s.fields.link),
     );
     let act = |key: &str, label: &str| {

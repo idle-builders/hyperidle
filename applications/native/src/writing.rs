@@ -2,7 +2,10 @@
 //! themselves.
 
 use super::*;
+use crate::design::content::js_space;
+use crate::design::{compose, icons, page};
 use crate::field::{self, Field};
+use hyperidle_editor::{Active, Format};
 use rune::{TextEdit, text_input};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const SAVE_AFTER: f64 = 1.2;
 const TITLE: &str = "document-title";
 const SOURCE: &str = "document-source";
+const LINK: &str = "document-link";
 /// doc-page.ts `UNTITLED`.
 pub(crate) const UNTITLED: &str = "Untitled";
 
@@ -55,6 +59,8 @@ pub(super) struct Editor {
     pub(super) dirty: bool,
     /// When what is written saves itself, on the clock of the window.
     pub(super) due: Option<f64>,
+    /// The box for a link's address, while it is open.
+    link: Option<TextEdit>,
 }
 
 impl Editor {
@@ -67,6 +73,7 @@ impl Editor {
             source: TextEdit::default(),
             dirty: false,
             due: None,
+            link: None,
         };
         if doc.app {
             replace_source(&mut editor.source, &doc.body);
@@ -205,14 +212,115 @@ fn editor_title(s: &mut State) -> Option<&mut TextEdit> {
 
 /// The text as it is written.
 pub(super) fn body(editor: &Editor) -> El {
-    field::view(
-        &editor.text,
-        |s| writing(s).map(|e| &mut e.text),
-        |s, tx| {
-            typed(s, tx, |e| e.dirty = true);
-            if let Some(open) = &mut s.navigation.knowledge.open {
-                open.typed = true;
+    field::view(&editor.text, text_field, text_changed)
+}
+
+fn text_field(s: &mut State) -> Option<&mut Field> {
+    writing(s).map(|e| &mut e.text)
+}
+
+fn text_changed(s: &mut State, tx: &mut Tx) {
+    typed(s, tx, |e| e.dirty = true);
+    if let Some(open) = &mut s.navigation.knowledge.open {
+        open.typed = true;
+    }
+}
+
+/// The line under the text: a press starts a new one at its end.
+pub(super) fn append_line() -> El {
+    page::append_line().on_press(|s: &mut State, tx: &mut Tx| {
+        field::apply(s, text_field, text_changed, tx, |e| e.append_line());
+    })
+}
+
+/// The format bar over the bottom of the page, and the link box over the bar.
+pub(super) fn tools(editor: &Editor) -> impl Iterator<Item = El> {
+    let pressed = editor.text.active().map(|active| match active {
+        Active::Table => icons::Format::Table,
+        Active::Checklist => icons::Format::Checklist,
+        Active::List => icons::Format::List,
+        Active::Quote => icons::Format::Quote,
+        Active::Code => icons::Format::Code,
+        Active::Heading => icons::Format::Heading,
+        Active::Bold => icons::Format::Bold,
+        Active::Italic => icons::Format::Italic,
+        Active::Link => icons::Format::Link,
+    });
+    let bar = compose::format_bar(&compose::DOC_FORMATS, pressed, true, add_format);
+    editor.link.as_ref().map(link_box).into_iter().chain([bar])
+}
+
+/// DocEditor.tsx `addFormat`, and the Link button, which only asks for the address.
+fn add_format(s: &mut State, kind: icons::Format, tx: &mut Tx) {
+    let format = match kind {
+        icons::Format::Heading => Some(Format::Heading(2)),
+        icons::Format::List => Some(Format::List),
+        icons::Format::Checklist => Some(Format::Checklist),
+        icons::Format::Table => Some(Format::Table),
+        icons::Format::Quote => Some(Format::Quote),
+        icons::Format::Code => Some(Format::Code),
+        icons::Format::Bold => Some(Format::Bold),
+        icons::Format::Italic => Some(Format::Italic),
+        icons::Format::Mention => None,
+        icons::Format::Link => {
+            if let Some(editor) = writing(s)
+                && editor.link.is_none()
+            {
+                editor.link = Some(TextEdit::default());
+                tx.focus_when_shown(LINK, false);
             }
+            return;
+        }
+    };
+    close_link(s);
+    field::apply(s, text_field, text_changed, tx, |e| match format {
+        Some(format) => e.format(format),
+        None => e.mention(),
+    });
+}
+
+fn close_link(s: &mut State) {
+    if let Some(editor) = writing(s) {
+        editor.link = None;
+    }
+}
+
+/// Leaving the window blurs the link box in the old app, closing it with nothing focused.
+pub(crate) fn window_blur(s: &mut State, tx: &mut Tx) {
+    if let Some(editor) = writing(s)
+        && editor.link.take().is_some()
+    {
+        tx.blur();
+    }
+}
+
+/// Think.tsx `LinkBox`: Return takes a typed address, Return on nothing, Escape and leaving
+/// the box close it without one.
+fn link_box(edit: &TextEdit) -> El {
+    let field = compose::link_field(edit, LINK)
+        .on_edit_opt(|s: &mut State| writing(s).and_then(|e| e.link.as_mut()))
+        .on_submit(|s: &mut State, tx: &mut Tx| {
+            let typed = writing(s).and_then(|e| e.link.take());
+            let href = typed.map_or_else(String::new, |t| t.text.trim_matches(js_space).to_owned());
+            if href.is_empty() {
+                tx.blur();
+            } else {
+                field::apply(s, text_field, text_changed, tx, |e| e.set_link(&href));
+            }
+        })
+        .on_focus_change(|s: &mut State, on, _| {
+            if !on {
+                close_link(s);
+            }
+        });
+    crate::design::surfaces::doc_link_box(field).on_key_preview(
+        |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
+            let escape = event.key == rune::Key::Escape;
+            if escape {
+                close_link(s);
+                tx.blur();
+            }
+            escape
         },
     )
 }

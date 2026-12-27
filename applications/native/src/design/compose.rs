@@ -267,6 +267,21 @@ pub struct MessageBox {
     pub problem: Vec<El>,
 }
 
+/// app.css `.lnk-url`: where a link's address is typed. Its frame is
+/// [`super::surfaces::doc_link_box`].
+pub fn link_field(edit: &TextEdit, key: &str) -> El {
+    let t = theme();
+    text_input(edit, t.t_meta)
+        .highlight()
+        .key(key.to_owned())
+        .label("Link address")
+        .placeholder("Paste or type a link…", super::tokens::placeholder())
+        .color(t.ink_3)
+        .w_full()
+        .single_line()
+        .no_focus_ring()
+}
+
 /// app.css `.composer`: the message on top, the format bar, Record and Send under it. It grows
 /// with the text from 40 to 160 and then scrolls.
 pub fn message_box(key: &str, parts: MessageBox) -> El {

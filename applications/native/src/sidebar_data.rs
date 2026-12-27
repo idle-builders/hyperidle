@@ -17,6 +17,7 @@ use rune_json::Value;
 use std::collections::BTreeSet;
 
 pub struct SidebarData {
+    you: String,
     me: Load,
     users: Load,
     threads: Load,
@@ -141,6 +142,7 @@ impl SidebarData {
             Load::new(&session.link, action, input, topics, wake.clone())
         };
         Self {
+            you: session.user.clone(),
             me: load("open_user", "{}", &[&format!("user:{}", session.user)]),
             // A new run owner arrives with a task update.
             users: load("search_users", r#"{"runs":true}"#, &["users", "tasks"]),
@@ -242,10 +244,7 @@ impl SidebarData {
     }
 
     pub fn you(&self) -> &str {
-        self.me
-            .data()
-            .and_then(|d| string(d.get("user")?, "id"))
-            .unwrap_or("")
+        &self.you
     }
 
     /// The signed-in person's full name.

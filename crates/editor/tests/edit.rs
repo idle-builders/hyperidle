@@ -2,14 +2,20 @@
 //! made by pressing the keys in the old editor itself. The rest tests what the old editor's
 //! Markdown cannot show: undo, copy and paste, and highlights.
 
-use hyperidle_editor::{Editor, Format, Kind, Pos};
+use hyperidle_editor::{Active, Editor, Format, Kind, Pos};
 use serde_json::Value;
 
 /// Step lists known not to end as in the old editor, with why.
-const DIFFERENT: &[(&str, &str)] = &[(
-    "undo twice",
-    "old goes on to undo the loading of the document, leaving it empty",
-)];
+const DIFFERENT: &[(&str, &str)] = &[
+    (
+        "undo twice",
+        "old goes on to undo the loading of the document, leaving it empty",
+    ),
+    (
+        "bar: quote in cells",
+        "old selects the cells themselves and quotes inside one, which loses the table's Markdown",
+    ),
+];
 
 /// The `n`th block that holds text, as the step lists count them.
 fn block(editor: &Editor, n: usize) -> usize {
@@ -65,6 +71,20 @@ fn format(name: &str) -> Format {
     }
 }
 
+fn pressed_name(active: Active) -> &'static str {
+    match active {
+        Active::Table => "table",
+        Active::Checklist => "checklist",
+        Active::List => "list",
+        Active::Quote => "quote",
+        Active::Code => "code",
+        Active::Heading => "heading",
+        Active::Bold => "bold",
+        Active::Italic => "italic",
+        Active::Link => "link",
+    }
+}
+
 fn apply(editor: &mut Editor, step: &Value) -> bool {
     match step[0].as_str().unwrap() {
         "at" => {
@@ -81,11 +101,16 @@ fn apply(editor: &mut Editor, step: &Value) -> bool {
             }
         }
         "key" => return press(editor, step[1].as_str().unwrap()),
-        "format" => editor.format(format(step[1].as_str().unwrap())),
+        "format" => match step[1].as_str().unwrap() {
+            "mention" => editor.mention(),
+            name => editor.format(format(name)),
+        },
         "check" => editor.check(step[1].as_u64().unwrap() as usize),
         "select_all" => editor.select_all(),
         "paste" => editor.paste(step[1].as_str().unwrap()),
-        "link" => editor.set_link(step[1].as_str().unwrap()),
+        // The link box trims what is typed and closes on nothing.
+        "link" => editor.set_link(step[1].as_str().unwrap().trim()),
+        "line" => editor.append_line(),
         other => panic!("step {other}"),
     }
     true
@@ -106,6 +131,16 @@ fn editing_saves_what_the_old_editor_saves() {
         }
         let got = editor.save();
         let same = got == case["out"].as_str().unwrap();
+        // Which format bar button shows pressed, where the case says.
+        if let Some(pressed) = case.get("pressed") {
+            let here = editor.active().map(pressed_name);
+            if here != pressed.as_str() {
+                wrong.push(format!(
+                    "{name}: {} pressed old {pressed} here {here:?}",
+                    case["steps"]
+                ));
+            }
+        }
         if same == DIFFERENT.iter().any(|d| d.0 == name) {
             wrong.push(format!(
                 "{name}: {:?} {}\n  old  {}\n  here {got:?}",
@@ -279,4 +314,48 @@ fn fuzz_found_edge_cases_never_panic() {
     e.select(Pos::new(2, 0), Pos::new(2, 0));
     let _ = e.tab(true);
     let _ = e.save();
+}
+
+#[test]
+fn every_format_button_is_one_undo_step_and_noops_push_none() {
+    let buttons: &[fn(&mut Editor)] = &[
+        |e| e.format(Format::Heading(2)),
+        |e| e.format(Format::List),
+        |e| e.format(Format::Checklist),
+        |e| e.format(Format::Table),
+        |e| e.format(Format::Quote),
+        |e| e.format(Format::Code),
+        |e| e.format(Format::Bold),
+        |e| e.format(Format::Italic),
+        |e| e.mention(),
+        |e| e.set_link("https://a.com"),
+        |e| e.append_line(),
+    ];
+    for doc in ["hello world", "- a\n- b", "> q\n\nafter", "```\nab\n```"] {
+        for (i, act) in buttons.iter().enumerate() {
+            let mut e = Editor::load(doc);
+            e.select(Pos::new(0, 0), Pos::new(0, 0));
+            e.type_text("Z");
+            e.set_time(2.0);
+            let after_prior = e.save();
+            e.select_all();
+            let before_blocks = e.blocks().to_vec();
+            act(&mut e);
+            let after = e.save();
+            if e.blocks() != before_blocks {
+                e.undo();
+                assert_eq!(e.save(), after_prior, "undo button {i} on {doc:?}");
+                e.redo();
+                assert_eq!(e.save(), after, "redo button {i} on {doc:?}");
+            } else {
+                // No-op must not push a phantom undo step: one undo reverts the prior "Z".
+                e.undo();
+                assert_eq!(
+                    e.save(),
+                    Editor::load(doc).save(),
+                    "noop button {i} on {doc:?}"
+                );
+            }
+        }
+    }
 }

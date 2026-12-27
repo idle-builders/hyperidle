@@ -3282,5 +3282,11078 @@
    ]
   ],
   "out": "alpha **beta** gamma"
+ },
+ {
+  "name": "bar: pressed in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## ",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- ",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] ",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> ",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "@",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "hello\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> hello world",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "hello @ world",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nhello world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> hello world",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in start",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "@hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "hello world\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> hello world",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "hello world @",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> hello world",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**hello** world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "*hello* world",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "@ world",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\nthree",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two\n\nthree",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\no\n\nthree",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> one\n>\n> two\n\nthree",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```\n\nthree",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "o**ne**\n\n**tw**o\n\nthree",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "o*ne*\n\n*tw*o\n\nthree",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "o @o\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n\n## b\n\n- c",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n\nb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n- [ ] b\n\n- c",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- a\n- b\n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n- c",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n\n```\nb\n```\n\n- c",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- a\n- b @\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ]
+  ],
+  "out": "- a\n- b\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n- b\n\n## after",
+  "pressed": null
+ },
+ {
+  "name": "bar: list in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n- b\n- after",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] b\n\n- [ ] after",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- \n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n\ner",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> - a\n> - b\n>\n> after",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n- b\n\n```\nafter\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- **a**\n- **b**\n\n**aft**er",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- *a*\n- *b*\n\n*aft*er",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in listwide",
+  "in": "- a\n- b\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- @er",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a\n\n## b\n\n- c",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\nb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] b\n\n- c",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- a\n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n\n  b\n- c",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na\n```\n\n```\nb\n```\n\n- c",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in listsel",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    0
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- a @b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n\n## b\n\n- c",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n- [ ] b\n\n- c",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- a\n  - b\n\n    |  |  |  |\n    | --- | --- | --- |\n    |  |  |  |\n    |  |  |  |\n- c",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n\n```\nb\n```\n\n- c",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- a\n  - b @\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ]
+  ],
+  "out": "1. a\n2. b",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a\n\n1. b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n1. b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "1. a\n\n   |  |  |  |\n   | --- | --- | --- |\n   |  |  |  |\n   |  |  |  |\n2. b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "1. a\n2. b",
+  "pressed": null
+ },
+ {
+  "name": "bar: code in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na\n```\n\n1. b",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "1. a\n2. b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "1. a\n2. b",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in ordered",
+  "in": "1. a\n2. b",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "1. a @\n2. b",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: heading in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- [ ] a\n\n## b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- [ ] a\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\nb",
+  "pressed": null
+ },
+ {
+  "name": "bar: table in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b\n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: code in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- [ ] a\n\n```\nb\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: italic in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: mention in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b @",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: pressed in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: heading in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "> ## q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: list in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - q\n>\n> r\n\nafter",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "> - [ ] q\n>\n> r\n\nafter",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "> q\n>\n> |  |  |  |\n> | --- | --- | --- |\n> |  |  |  |\n> |  |  |  |\n>\n> r\n\nafter",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "q\n\n> r\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "bar: code in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "> ```\n> q\n> ```\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: bold in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: italic in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: mention in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "> q @\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: pressed in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ]
+  ],
+  "out": "> qq\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "> ## qq\n\n## after",
+  "pressed": null
+ },
+ {
+  "name": "bar: list in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- qq\n- after",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] qq\n\n- [ ] after",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "> q\n>\n> |  |  |  |\n> | --- | --- | --- |\n> |  |  |  |\n> |  |  |  |\n\nter",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> > qq\n>\n> after",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "> ```\n> qq\n> ```\n\n```\nafter\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "> q**q**\n\n**af**ter",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "> q*q*\n\n*af*ter",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in quotesel",
+  "in": "> qq\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "> q @ter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: pressed in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: heading in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## ab",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- ab",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] ab",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "```\na\n```\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n```\nb\n```",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> ```\n> ab\n> ```",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "ab",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: italic in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: mention in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "```\na @b\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: pressed in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ]
+  ],
+  "out": "text\n\n```\nab\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## text\n\n## ab",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- text\n\n  ```\n  ab\n  ```",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] text\n\n  ```\n  ab\n  ```",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "te\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n```\nb\n```",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> text\n>\n> ```\n> ab\n> ```",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\ntext\n```\n\n```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "te**xt**\n\n```\nab\n```",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "te*xt*\n\n```\nab\n```",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "te @b",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: heading in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: list in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: checklist in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| [ ] c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "[table]",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c\n\n | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: code in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: bold in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: italic in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: mention in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c @ | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: pressed in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: heading in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: list in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "| A\n\n | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: checklist in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "| [ ] A\n\n | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "[table]",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "| A\n\n | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: code in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: bold in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: italic in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: mention in tablehead",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "| A @ | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: pressed in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "## Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: heading in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "Title",
+  "pressed": null
+ },
+ {
+  "name": "bar: list in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- Title",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] Title",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "## Ti\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n## tle",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> ## Title",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nTitle\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "## Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: italic in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "## Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: mention in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "## Ti @tle",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: pressed in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "# Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: heading in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- Title",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] Title",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "# Ti\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n# tle",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> # Title",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nTitle\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "# Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: italic in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "# Title",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: mention in heading1",
+  "in": "# Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "# Ti @tle",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: pressed in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ]
+  ],
+  "out": "a **bold** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: heading in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a **bold** b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a **bold** b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a **bold** b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "a **bo**\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n**ld** b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> a **bold** b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na bold b\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a **bold** b",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "a **bold** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: mention in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "a **bo @ld** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: pressed in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ]
+  ],
+  "out": "a [link](https://x.com) b",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: heading in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a [link](https://x.com) b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a [link](https://x.com) b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a [link](https://x.com) b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "a [li](https://x.com)\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n[nk](https://x.com) b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> a [link](https://x.com) b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na link b\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a [link](https://x.com) b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "a [link](https://x.com) b",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "a [li @nk](https://x.com) b",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: pressed in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ]
+  ],
+  "out": "a `code` b",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a `code` b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a `code` b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a `code` b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "a `co`\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n`de` b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> a `code` b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na code b\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a `code` b",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "a `code` b",
+  "pressed": null
+ },
+ {
+  "name": "bar: mention in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "a `co @de` b",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ]
+  ],
+  "out": "a **bo***ld* b",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a **bo***ld* b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a **bo***ld* b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a **bo***ld* b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "a \n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> a **bo***ld* b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na bold b\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a **bo*ld*** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "a ***bo****ld* b",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in mixed",
+  "in": "a **bo***ld* b",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    6
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "a **@** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: pressed in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ]
+  ],
+  "out": "> - a\n> - b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n\n## b",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - a\n>\n> b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: checklist in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n- [ ] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "> - a\n> - b\n>\n>   |  |  |  |\n>   | --- | --- | --- |\n>   |  |  |  |\n>   |  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> - a\n>\n> b",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n\n```\nb\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "> - a\n> - b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "> - a\n> - b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in quotelist",
+  "in": "> - a\n> - b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "> - a\n> - b @",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ]
+  ],
+  "out": "- a\n\n  > q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n\n  > ## q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n\n  > - q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n  > - [ ] q\n\n- b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- a\n\n  > q\n  >\n  > |  |  |  |\n  > | --- | --- | --- |\n  > |  |  |  |\n  > |  |  |  |\n\n- b",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n\n  q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n\n  > ```\n  > q\n  > ```\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: bold in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- a\n\n  > q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- a\n\n  > q\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in listquote",
+  "in": "- a\n\n  > q\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- a\n\n  > q @\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: pressed in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ]
+  ],
+  "out": "## one\n\ntwo",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "## o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\no",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> ## one\n>\n> two",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "## o**ne**\n\n**tw**o",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "## o*ne*\n\n*tw*o",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in mixedheading",
+  "in": "## one\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "## o @o",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: pressed in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ]
+  ],
+  "out": "## one\n\n- two",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "## o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n- o",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> ## one\n>\n> - two",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n- two",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "## o**ne**\n\n- **tw**o",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "## o*ne*\n\n- *tw*o",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in headinglist",
+  "in": "## one\n\n- two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "## o @o",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: pressed in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\nthree",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two\n\nthree",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\no\n\nthree",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> one\n>\n> two\n\nthree",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```\n\nthree",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**one**\n\n**tw**o\n\nthree",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "*one*\n\n*tw*o\n\nthree",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in fromstart",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "@o\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\nthree",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two\n\nthree",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nthree",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> one\n>\n> two\n\nthree",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```\n\nthree",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "o**ne**\n\n**two**\n\nthree",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "o*ne*\n\n*two*\n\nthree",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in toend",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "o @\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ]
+  ],
+  "out": "> q\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "> ## q\n\n## after",
+  "pressed": null
+ },
+ {
+  "name": "bar: list in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- q\n- after",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] q\n\n- [ ] after",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> > q\n>\n> after",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "> ```\n> q\n> ```\n\n```\nafter\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "> **q**\n\n**after**",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "> *q*\n\n*after*",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in outofquote",
+  "in": "> q\n\nafter",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "> @",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: pressed in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ]
+  ],
+  "out": "before\n\n> q",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## before\n\n> ## q",
+  "pressed": null
+ },
+ {
+  "name": "bar: list in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- before\n\n  > q",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] before\n\n  > q",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "be\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> before\n>\n> > q",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nbefore\n```\n\n> ```\n> q\n> ```",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "be**fore**\n\n> **q**",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "be*fore*\n\n> *q*",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: mention in intoquote",
+  "in": "before\n\n> q",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "be @",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: heading in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: list in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: checklist in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n|  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| [table]\n\n |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: code in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: bold in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| **c** | **d** |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: italic in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| *c* | *d* |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: mention in cells",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| @ |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: pressed in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ]
+  ],
+  "out": "- a\n- bb\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## a\n\n## bb\n\n- c",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\nbb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] bb\n\n- c",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- \n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n\n  b\n- c",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n- bb\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\na\n```\n\n```\nbb\n```\n\n- c",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- **a**\n- **b**b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- *a*\n- *b*b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: mention in items",
+  "in": "- a\n- bb\n- c",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "- @b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: code twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic twice in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "hello\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: code twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic twice in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: code twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic twice in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\no\n\nthree",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: code twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic twice in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- a\n\nb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\nb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- a\n- b\n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n- c",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- a\n\nb\n\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: italic twice in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "- [ ] a\n\nb",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- [ ] a\n\nb",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: table twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b\n\n  |  |  |  |\n  | --- | --- | --- |\n  |  |  |  |\n  |  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: code twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- [ ] a\n\nb",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: italic twice in task",
+  "in": "- [ ] a\n- [x] b",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: heading twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: list twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: checklist twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: table twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "> q\n>\n> |  |  |  |\n> | --- | --- | --- |\n> |  |  |  |\n> |  |  |  |\n>\n> r\n\nafter",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> q\n\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: code twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: bold twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: italic twice in quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: heading twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "ab",
+  "pressed": null
+ },
+ {
+  "name": "bar: list twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "ab",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "ab",
+  "pressed": null
+ },
+ {
+  "name": "bar: table twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "```\na\n```\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n```\nb\n```",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: code twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: bold twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: italic twice in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: heading twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: list twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: checklist twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "[table]",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: code twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: bold twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: italic twice in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: list then checklist",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: list then checklist, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two\n\nthree",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: checklist then list",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: checklist then list, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading then list",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: heading then list, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list then heading",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: list then heading, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\nthree",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: quote then list",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: quote then list, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "> - one\n> - two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list then quote",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list then quote, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "- one\n- two\n\nthree",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: code then heading",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: code then heading, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\nthree",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: heading then code",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: heading then code, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```\n\nthree",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: table then bold",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "hello\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n world",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table then bold, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "o\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\no\n\nthree",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: bold then italic",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: bold then italic, selected",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "o***ne***\n\n***tw***o\n\nthree",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: heading then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "## hello worldx",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: heading then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "## hello world",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: heading then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: heading on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two\n\n## three",
+  "pressed": null
+ },
+ {
+  "name": "bar: list then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- hello worldx",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "- hello world",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "list"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: list typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "list"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- ",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: list on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n- two\n- three",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "- [ ] hello worldx",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: checklist then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "- [ ] hello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: checklist then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: checklist typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "- [ ] ",
+  "pressed": "checklist"
+ },
+ {
+  "name": "bar: checklist on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n- [ ] two\n\n- [ ] three",
+  "pressed": null
+ },
+ {
+  "name": "bar: table then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "hello world\n\n| x |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: table then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "hello world\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": null
+ },
+ {
+  "name": "bar: table then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: table typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "table"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: table on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: quote then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "> hello worldx",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: quote then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "> hello world",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: quote then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: quote typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "quote"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "> ",
+  "pressed": "quote"
+ },
+ {
+  "name": "bar: quote on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> one\n>\n> two\n>\n> three",
+  "pressed": null
+ },
+ {
+  "name": "bar: code then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "```\nhello worldx\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: code then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "```\nhello world\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: code then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: code typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "code"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: code on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n```\ntwo\n```\n\n```\nthree\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "hello world**x**",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: bold then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: bold typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: bold on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "**one**\n\n**two**\n\n**three**",
+  "pressed": "bold"
+ },
+ {
+  "name": "bar: italic then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "out": "hello world*x*",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: italic then caret moved",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "at",
+    0,
+    2
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: italic typed and undone",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: italic on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "out": "*one*\n\n*two*\n\n*three*",
+  "pressed": "italic"
+ },
+ {
+  "name": "bar: pressed with all selected",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: pressed on all of a table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": null
+ },
+ {
+  "name": "bar: mention after a space",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    6
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "hello @world",
+  "pressed": null
+ },
+ {
+  "name": "bar: mention then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "format",
+    "mention"
+   ],
+   [
+    "type",
+    "bo"
+   ]
+  ],
+  "out": "hello @bo world",
+  "pressed": null
+ },
+ {
+  "name": "bar: mention twice",
+  "in": "",
+  "steps": [
+   [
+    "format",
+    "mention"
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "out": "@ @",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"https://a.com\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "<https://a.com>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"https://a.com\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "hello world<https://a.com>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"https://a.com\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "hello<https://a.com> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"https://a.com\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "[hello](https://a.com) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"  https://a.com  \" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "  https://a.com  "
+   ]
+  ],
+  "out": "<https://a.com>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"  https://a.com  \" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "  https://a.com  "
+   ]
+  ],
+  "out": "hello world<https://a.com>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"  https://a.com  \" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "  https://a.com  "
+   ]
+  ],
+  "out": "hello<https://a.com> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"  https://a.com  \" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "  https://a.com  "
+   ]
+  ],
+  "out": "[hello](https://a.com) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"example.com\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "example.com"
+   ]
+  ],
+  "out": "[example.com](example.com)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"example.com\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "example.com"
+   ]
+  ],
+  "out": "hello world[example.com](example.com)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"example.com\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "example.com"
+   ]
+  ],
+  "out": "hello[example.com](example.com) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"example.com\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "example.com"
+   ]
+  ],
+  "out": "[hello](example.com) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"not a url\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "not a url"
+   ]
+  ],
+  "out": "[not a url](not a url)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"not a url\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "not a url"
+   ]
+  ],
+  "out": "hello world[not a url](not a url)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"not a url\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "not a url"
+   ]
+  ],
+  "out": "hello[not a url](not a url) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"not a url\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "not a url"
+   ]
+  ],
+  "out": "[hello](not a url) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"foo\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "foo"
+   ]
+  ],
+  "out": "[foo](foo)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"foo\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "foo"
+   ]
+  ],
+  "out": "hello world[foo](foo)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"foo\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "foo"
+   ]
+  ],
+  "out": "hello[foo](foo) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"foo\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "foo"
+   ]
+  ],
+  "out": "[hello](foo) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"mailto:a@b.co\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "mailto:a@b.co"
+   ]
+  ],
+  "out": "<mailto:a@b.co>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"mailto:a@b.co\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "mailto:a@b.co"
+   ]
+  ],
+  "out": "hello world<mailto:a@b.co>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"mailto:a@b.co\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "mailto:a@b.co"
+   ]
+  ],
+  "out": "hello<mailto:a@b.co> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"mailto:a@b.co\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "mailto:a@b.co"
+   ]
+  ],
+  "out": "[hello](mailto:a@b.co) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"tel:123\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "tel:123"
+   ]
+  ],
+  "out": "<tel:123>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"tel:123\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "tel:123"
+   ]
+  ],
+  "out": "hello world<tel:123>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"tel:123\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "tel:123"
+   ]
+  ],
+  "out": "hello<tel:123> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"tel:123\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "tel:123"
+   ]
+  ],
+  "out": "[hello](tel:123) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"/knowledge/x\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "/knowledge/x"
+   ]
+  ],
+  "out": "[/knowledge/x](/knowledge/x)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"/knowledge/x\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "/knowledge/x"
+   ]
+  ],
+  "out": "hello world[/knowledge/x](/knowledge/x)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"/knowledge/x\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "/knowledge/x"
+   ]
+  ],
+  "out": "hello[/knowledge/x](/knowledge/x) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"/knowledge/x\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "/knowledge/x"
+   ]
+  ],
+  "out": "[hello](/knowledge/x) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"javascript:alert(1)\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "javascript:alert(1)"
+   ]
+  ],
+  "out": "<javascript:alert(1)>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"javascript:alert(1)\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "javascript:alert(1)"
+   ]
+  ],
+  "out": "hello world<javascript:alert(1)>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"javascript:alert(1)\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "javascript:alert(1)"
+   ]
+  ],
+  "out": "hello<javascript:alert(1)> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"javascript:alert(1)\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "javascript:alert(1)"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"JavaScript:alert(1)\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "JavaScript:alert(1)"
+   ]
+  ],
+  "out": "<JavaScript:alert(1)>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"JavaScript:alert(1)\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "JavaScript:alert(1)"
+   ]
+  ],
+  "out": "hello world<JavaScript:alert(1)>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"JavaScript:alert(1)\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "JavaScript:alert(1)"
+   ]
+  ],
+  "out": "hello<JavaScript:alert(1)> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"JavaScript:alert(1)\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "JavaScript:alert(1)"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"data:text/html,x\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "data:text/html,x"
+   ]
+  ],
+  "out": "<data:text/html,x>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"data:text/html,x\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "data:text/html,x"
+   ]
+  ],
+  "out": "hello world<data:text/html,x>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"data:text/html,x\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "data:text/html,x"
+   ]
+  ],
+  "out": "hello<data:text/html,x> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"data:text/html,x\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "data:text/html,x"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"ws://x\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "ws://x"
+   ]
+  ],
+  "out": "<ws://x>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"ws://x\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "ws://x"
+   ]
+  ],
+  "out": "hello world<ws://x>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"ws://x\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "ws://x"
+   ]
+  ],
+  "out": "hello<ws://x> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"ws://x\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "ws://x"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"x1:y\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "x1:y"
+   ]
+  ],
+  "out": "<x1:y>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"x1:y\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "x1:y"
+   ]
+  ],
+  "out": "hello world<x1:y>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"x1:y\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "x1:y"
+   ]
+  ],
+  "out": "hello<x1:y> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"x1:y\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "x1:y"
+   ]
+  ],
+  "out": "[hello](x1:y) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"a+b:c\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "a+b:c"
+   ]
+  ],
+  "out": "[a+b:c](a+b:c)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"a+b:c\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "a+b:c"
+   ]
+  ],
+  "out": "hello world[a+b:c](a+b:c)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"a+b:c\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "a+b:c"
+   ]
+  ],
+  "out": "hello[a+b:c](a+b:c) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"a+b:c\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "a+b:c"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"1:2\" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "1:2"
+   ]
+  ],
+  "out": "<1:2>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"1:2\" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "1:2"
+   ]
+  ],
+  "out": "hello world<1:2>",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"1:2\" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "1:2"
+   ]
+  ],
+  "out": "hello<1:2> world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"1:2\" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "1:2"
+   ]
+  ],
+  "out": "[hello](1:2) world",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link \"  \" in empty",
+  "in": "",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "link",
+    "  "
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"  \" in end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "  "
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"  \" in word",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    5
+   ],
+   [
+    "link",
+    "  "
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link \"  \" in select",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "  "
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link in blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "o[ne](https://a.com)\n\n[tw](https://a.com)o\n\nthree",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link in code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "```\nahttps://a.comb\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "bar: link in codesel",
+  "in": "text\n\n```\nab\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "te[xt](https://a.com)\n\n```\nab\n```",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link in inline",
+  "in": "a `code` b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "a `co`<https://a.com>`de` b",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link in bold",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "a **bo**<https://a.com>**ld** b",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link in link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "at",
+    0,
+    4
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "a [li](https://x.com)<https://a.com>[nk](https://x.com) b",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: link in table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c<https://a.com> | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "bar: link in heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "## Ti<https://a.com>tle",
+  "pressed": "heading"
+ },
+ {
+  "name": "bar: link in list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "- a\n- b<https://a.com>\n- c",
+  "pressed": "list"
+ },
+ {
+  "name": "bar: link then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "link",
+    "https://a.com"
+   ],
+   [
+    "type",
+    "x y"
+   ]
+  ],
+  "out": "hello world[https://a.comx](https://a.com) y",
+  "pressed": null
+ },
+ {
+  "name": "bar: link then undo",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    5
+   ],
+   [
+    "link",
+    "https://a.com"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: link on all",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "out": "[one](https://a.com)\n\n[two](https://a.com)\n\n[three](https://a.com)",
+  "pressed": "link"
+ },
+ {
+  "name": "bar: line under empty",
+  "in": "",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under empty, then typed",
+  "in": "",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "new",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under empty twice",
+  "in": "",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "new",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under word",
+  "in": "hello world",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "hello world",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under word, then typed",
+  "in": "hello world",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "hello world\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under word twice",
+  "in": "hello world",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "hello world\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under blocks",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under blocks, then typed",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under blocks twice",
+  "in": "one\n\ntwo\n\nthree",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "one\n\ntwo\n\nthree\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under list",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "- a\n- b\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under list, then typed",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "- a\n- b\n- c\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under list twice",
+  "in": "- a\n- b\n- c",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "- a\n- b\n- c\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under nested",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "- a\n  - b\n- c",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under nested, then typed",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "- a\n  - b\n- c\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under nested twice",
+  "in": "- a\n  - b\n- c",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "- a\n  - b\n- c\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under quote",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under quote, then typed",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under quote twice",
+  "in": "> q\n> \n> r\n\nafter",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "> q\n>\n> r\n\nafter\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under code",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "```\nab\n```",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under code, then typed",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "```\nab\n```\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under code twice",
+  "in": "```\nab\n```",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "```\nab\n```\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under table",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under table, then typed",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under table twice",
+  "in": "| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "| A | B |\n| --- | --- |\n| c | d |\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under heading",
+  "in": "## Title",
+  "steps": [
+   [
+    "line"
+   ]
+  ],
+  "out": "## Title",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under heading, then typed",
+  "in": "## Title",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "## Title\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under heading twice",
+  "in": "## Title",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "new"
+   ]
+  ],
+  "out": "## Title\n\nnew",
+  "pressed": null
+ },
+ {
+  "name": "bar: line under an emptied end",
+  "in": "hello world",
+  "steps": [
+   [
+    "at",
+    0,
+    11
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "line"
+   ],
+   [
+    "type",
+    "z"
+   ]
+  ],
+  "out": "hello world\n\nz",
+  "pressed": null
+ },
+ {
+  "name": "bar: line undone",
+  "in": "hello world",
+  "steps": [
+   [
+    "line"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "type",
+    "z"
+   ]
+  ],
+  "out": "zhello world",
+  "pressed": null
+ },
+ {
+  "name": "list across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n\n  ---\n- two",
+  "pressed": "list"
+ },
+ {
+  "name": "checklist across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] one\n\n  ---\n\n- [ ] two",
+  "pressed": "checklist"
+ },
+ {
+  "name": "heading twice across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n---\n\n## two",
+  "pressed": null
+ },
+ {
+  "name": "code twice across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "```\none\n```\n\n---\n\n```\ntwo\n```",
+  "pressed": null
+ },
+ {
+  "name": "select all list across a rule",
+  "in": "one\n\n---\n\ntwo",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- one\n\n  ---\n- two",
+  "pressed": null
+ },
+ {
+  "name": "checklist lifted inside ordered list",
+  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "1. a\n\n   b\n   - [x] c\n2. d",
+  "pressed": null
+ },
+ {
+  "name": "list lifted inside task list",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "- [ ] a\n\n  b\n\n  - c\n\n- [x] d",
+  "pressed": "checklist"
+ },
+ {
+  "name": "heading on task inside ordered list",
+  "in": "1. a\n   - [ ] b\n   - [x] c\n2. d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "1. a\n\n## b\n\n- [x] c\n\n1. d",
+  "pressed": "heading"
+ },
+ {
+  "name": "code on bullet inside task list",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "out": "- [ ] a\n\n```\nb\n```\n\n- c\n\n- [x] d",
+  "pressed": "code"
+ },
+ {
+  "name": "list on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\nsecond\n\n- b",
+  "pressed": null
+ },
+ {
+  "name": "checklist on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n  - [ ] second\n\n- b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "checklist twice on second paragraph of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "at",
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n  second\n\n- b",
+  "pressed": "list"
+ },
+ {
+  "name": "checklist across two paragraphs of item",
+  "in": "- a\n\n  second\n\n- b",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    3
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- [ ] a\n\n- [ ] second\n\n- b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "list on code block inside list",
+  "in": "- a\n\n  ```\n  x\n  ```",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\n```\nx\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "checklist on code block inside list",
+  "in": "- a\n\n  ```\n  x\n  ```",
+  "steps": [
+   [
+    "at",
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "- a\n\n- [ ] x",
+  "pressed": "checklist"
+ },
+ {
+  "name": "quote on task list selection in quote",
+  "in": "> - [ ] a\n> - [x] b",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> - [ ] a\n>\n> - [x] b",
+  "pressed": "checklist"
+ },
+ {
+  "name": "select all quote on nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "select_all"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> outer\n>\n> > inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "checklist across task and nested bullet",
+  "in": "- [ ] a\n  - b\n  - c\n- [x] d",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "out": "a\n\n- b\n- c\n\n- [x] d",
+  "pressed": null
+ },
+ {
+  "name": "list across bullet and nested ordered",
+  "in": "- a\n  1. b\n  2. c\n- d",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    1
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "out": "a\n\n1. b\n2. c\n\n- d",
+  "pressed": null
+ },
+ {
+  "name": "quote in nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "at",
+    1,
+    2
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "out": "> outer\n>\n> inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "heading twice on h3",
+  "in": "### Three",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "Three",
+  "pressed": null
+ },
+ {
+  "name": "heading on two h2s",
+  "in": "## one\n\n## two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "one\n\ntwo",
+  "pressed": null
+ },
+ {
+  "name": "heading on h1 and h2",
+  "in": "# one\n\n## two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "out": "## one\n\n## two",
+  "pressed": "heading"
+ },
+ {
+  "name": "bold over bold, code and italic",
+  "in": "a **b** `c` *d* [e](https://x.com) f",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    0,
+    11
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "out": "a **b** `c` ***d* [e](https://x.com) f**",
+  "pressed": "bold"
+ },
+ {
+  "name": "link across plain and existing link",
+  "in": "a [link](https://x.com) b",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    8
+   ],
+   [
+    "link",
+    "https://example.com"
+   ]
+  ],
+  "out": "[a link b](https://example.com)",
+  "pressed": "link"
+ },
+ {
+  "name": "table from paragraph into table",
+  "in": "before\n\n| A | B |\n| --- | --- |\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    0,
+    2,
+    1,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "out": "be\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\n|  | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "pressed on select all nested quote",
+  "in": "> outer\n>\n> > inner\n>\n> tail",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "> outer\n>\n> > inner\n>\n> tail",
+  "pressed": "quote"
+ },
+ {
+  "name": "pressed on select all deep list",
+  "in": "- a\n  - b\n    - c\n- d",
+  "steps": [
+   [
+    "select_all"
+   ]
+  ],
+  "out": "- a\n  - b\n    - c\n- d",
+  "pressed": "list"
  }
 ]
