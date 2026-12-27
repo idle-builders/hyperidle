@@ -62,3 +62,48 @@ pub const NAV: &[Section] = &[
         ],
     },
 ];
+
+pub fn url(id: &str, base: &str) -> String {
+    format!("{base}docs/{id}/")
+}
+
+/// The first section that lists the page: deployment pages sit in two.
+pub fn section(id: &str) -> Option<&'static Section> {
+    NAV.iter()
+        .find(|section| section.items.iter().any(|item| item.0 == id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_item_urls_under_the_base() {
+        assert_eq!(
+            url("guides/user/getting-started", "/"),
+            "/docs/guides/user/getting-started/"
+        );
+        assert_eq!(
+            url("deployment/laptop", "/hyperidle/"),
+            "/hyperidle/docs/deployment/laptop/"
+        );
+    }
+
+    #[test]
+    fn finds_the_section_of_a_page() {
+        for (id, slug) in [
+            ("deployment/laptop", "installation"),
+            ("guides/user/agents", "user-guide"),
+            ("product", "concepts"),
+            // In both Installation and User Guide: the first one wins.
+            ("guides/user/getting-started", "installation"),
+        ] {
+            assert_eq!(section(id).unwrap().slug, slug, "{id}");
+        }
+    }
+
+    #[test]
+    fn finds_no_section_outside_the_navigation() {
+        assert!(section("nope/nothing").is_none());
+    }
+}

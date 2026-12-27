@@ -13,16 +13,16 @@
 <div class="container nav-in"><a class="wordmark" href="@@base@@" aria-label="HyperIdle home">HYPERIDLE<span class="block" aria-hidden="true">▮</span></a>
 <nav class="nav-links" aria-label="Primary"><a href="@@base@@#capabilities">Capabilities</a><a href="@@base@@#who">Who it&#39;s for</a><a href="@@base@@#why-not">Why not</a><a href="@@base@@docs/">Docs</a>
 </nav><a class="btn btn-ghost" href="@@base@@docs/guides/user/getting-started/">Install</a>
-<button type="button" class="burger" id="burger" aria-label="Open menu" popovertarget="menu"><span></span><span></span>
+<button class="burger" id="burger" aria-label="Open menu" aria-expanded="false" aria-controls="menu"><span></span><span></span>
 </button>
 </div>
 </header>
-<div class="menu" id="menu" popover>
+<div class="menu" id="menu" aria-hidden="true">
 <div class="menu-top"><span class="wordmark">HYPERIDLE<span class="block" aria-hidden="true">▮</span></span>
-<button type="button" class="menu-close" id="menuClose" popovertarget="menu" popovertargetaction="hide" aria-label="Close menu">✕
+<button class="menu-close" id="menuClose" aria-label="Close menu">✕
 </button>
 </div>
-<nav class="menu-links" aria-label="Mobile"><a onclick="this.closest('[popover]').hidePopover()" href="@@base@@#capabilities">Capabilities</a><a onclick="this.closest('[popover]').hidePopover()" href="@@base@@#who">Who it&#39;s for</a><a onclick="this.closest('[popover]').hidePopover()" href="@@base@@#why-not">Why not</a><a onclick="this.closest('[popover]').hidePopover()" href="@@base@@docs/">Docs</a>
+<nav class="menu-links" aria-label="Mobile"><a href="@@base@@#capabilities">Capabilities</a><a href="@@base@@#who">Who it&#39;s for</a><a href="@@base@@#why-not">Why not</a><a href="@@base@@docs/">Docs</a>
 </nav><a class="btn btn-primary" href="@@base@@docs/guides/user/getting-started/">Install HyperIdle</a>
 </div>
 <main id="main">@@body@@
@@ -51,5 +51,68 @@
 </div>
 </div>
 </footer>
+<script type="module">
+// Mobile menu: opening focuses the close button, Tab stays inside, Escape,
+// a link or the close button return focus to the burger, the page behind
+// does not scroll.
+const menu = document.getElementById("menu");
+const burger = document.getElementById("burger");
+const closeBtn = document.getElementById("menuClose");
+const setMenu = (open) => {
+	menu.classList.toggle("open", open);
+	menu.setAttribute("aria-hidden", open ? "false" : "true");
+	burger.setAttribute("aria-expanded", open ? "true" : "false");
+	document.body.style.overflow = open ? "hidden" : "";
+	if (open) closeBtn.focus();
+	else burger.focus();
+};
+burger.addEventListener("click", () => setMenu(true));
+closeBtn.addEventListener("click", () => setMenu(false));
+menu.addEventListener("click", (e) => {
+	if (e.target.closest("a")) setMenu(false);
+});
+document.addEventListener("keydown", (e) => {
+	if (!menu.classList.contains("open")) return;
+	if (e.key === "Escape") return setMenu(false);
+	if (e.key !== "Tab") return;
+	const items = menu.querySelectorAll("a[href], button:not([disabled])");
+	const first = items[0];
+	const last = items[items.length - 1];
+	if (e.shiftKey && document.activeElement === first) {
+		e.preventDefault();
+		last.focus();
+	} else if (!e.shiftKey && document.activeElement === last) {
+		e.preventDefault();
+		first.focus();
+	} else if (!menu.contains(document.activeElement)) {
+		e.preventDefault();
+		first.focus();
+	}
+});
+
+// Content is visible by default. Only when scripts run and motion is allowed
+// does the page hide it and reveal it on scroll.
+const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+if (!reduce && "IntersectionObserver" in window) {
+	document.documentElement.classList.add("js-reveal");
+	document.querySelectorAll("[data-stagger]").forEach((parent) => {
+		Array.from(parent.children).forEach((child, i) => {
+			child.style.transitionDelay = `${Math.min(i, 4) * 70}ms`;
+		});
+	});
+	const io = new IntersectionObserver(
+		(entries) => {
+			entries.forEach((en) => {
+				if (en.isIntersecting) {
+					en.target.classList.add("in");
+					io.unobserve(en.target);
+				}
+			});
+		},
+		{ threshold: 0.12 },
+	);
+	document.querySelectorAll(".reveal").forEach((el) => io.observe(el));
+}
+</script>
 </body>
 </html>

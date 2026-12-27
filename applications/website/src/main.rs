@@ -1,8 +1,11 @@
+mod highlight;
 mod links;
 mod nav;
 
 use nav::NAV;
-use pulldown_cmark::{Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{
+    CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd, html,
+};
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
@@ -79,24 +82,23 @@ fn frontmatter_title(yaml: &str) -> Option<String> {
 fn docs(base: &str, current: &str, article: Option<&str>) -> String {
     let mut menu = String::new();
     let mut hub = String::new();
-    let mut here = "Documentation";
-    let mut section = None;
+    let section = nav::section(current);
+    let here = section
+        .and_then(|s| s.items.iter().find(|item| item.0 == current))
+        .map_or("Documentation", |item| item.1);
     for group in NAV {
         let title = escape(group.title);
         let slug = group.slug;
         let mut items = String::new();
         for &(id, label) in group.items {
             let active = if id == current {
-                if section.is_none() {
-                    here = label;
-                    section = Some(group.title);
-                }
                 r#" aria-current="page""#
             } else {
                 ""
             };
             items += &format!(
-                r#"<li><a href="{base}docs/{id}/"{active}>{}</a></li>"#,
+                r#"<li><a href="{}"{active}>{}</a></li>"#,
+                nav::url(id, base),
                 escape(label)
             );
         }
@@ -110,7 +112,7 @@ fn docs(base: &str, current: &str, article: Option<&str>) -> String {
     }
     let content = match article {
         Some(html) => {
-            let crumb=section.map(|s|format!(r#"<span class="sep" aria-hidden="true">/</span><span class="here">{}</span>"#,escape(s))).unwrap_or_default();
+            let crumb=section.map(|s|format!(r#"<span class="sep" aria-hidden="true">/</span><span class="here">{}</span>"#,escape(s.title))).unwrap_or_default();
             format!(
                 r#"<p class="doc-crumb"><a href="{base}docs/">Documentation</a>{crumb}</p><article class="prose">{html}</article>"#
             )
@@ -139,7 +141,6 @@ fn render(
     let raw_events: Vec<_> = Parser::new_ext(
         md,
         Options::ENABLE_SMART_PUNCTUATION
-            | Options::ENABLE_GFM
             | Options::ENABLE_TABLES
             | Options::ENABLE_TASKLISTS
             | Options::ENABLE_STRIKETHROUGH
@@ -213,8 +214,21 @@ fn render(
         }
     }
     let mut wrapped = Vec::with_capacity(events.len());
+    let mut code: Option<(String, String)> = None;
     for event in events {
         match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match &kind {
+                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+                    CodeBlockKind::Indented => "",
+                };
+                code = Some((language.to_owned(), String::new()));
+            }
+            Event::Text(text) if code.is_some() => code.as_mut().unwrap().1.push_str(&text),
+            Event::End(TagEnd::CodeBlock) => {
+                let (language, text) = code.take().ok_or("Unopened code block")?;
+                wrapped.push(Event::Html(highlight::block(&language, &text).into()));
+            }
             Event::Start(Tag::Table(_)) => {
                 wrapped.push(Event::Html(r#"<div class="table-wrap">"#.into()));
                 wrapped.push(event);
@@ -411,13 +425,72 @@ mod tests {
     fn does_not_reexpand_template_tokens_in_title_or_description() {
         let html = page(
             "/studio/",
-            "Using @@base@@ and @@body@@",
-            Some("Desc with @@base@@"),
+            "Using @@base@@ & <script>",
+            Some("Desc with @@base@@ & \"quotes\""),
             "<p>Body</p>",
         );
-        assert!(html.contains("<title>Using @@base@@ and @@body@@</title>"));
-        assert!(html.contains(r#"<meta name="description" content="Desc with @@base@@">"#));
+        assert!(html.contains("<title>Using @@base@@ &amp; &lt;script&gt;</title>"));
+        assert!(html.contains(
+            r#"<meta name="description" content="Desc with @@base@@ &amp; &quot;quotes&quot;">"#
+        ));
         assert!(html.contains(r#"href="/studio/styles/site.css""#));
+    }
+
+    #[test]
+    fn renders_markdown_headings_notes_lists_footnotes_and_inline_html() {
+        let md = "\
+# Top
+
+## Using `cargo test` and [links](./how-work-flows.md)
+
+## C++ & Rust: `a/b` — foo -- bar
+
+## Duplicate heading
+
+## Duplicate heading
+
+## Heading with <span>HTML</span> inside
+
+> [!NOTE]
+> Plain blockquote text.
+
+- Outer
+  - Inner
+    1. One
+  - [x] Done
+
+Ref[^1] and <kbd>Cmd+K</kbd>.
+
+[^1]: Footnote body.
+";
+        let (title, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
+        assert_eq!(title, "Top");
+        assert!(
+            html.contains(
+                r#"<h2 id="using-cargo-test-and-links">Using <code>cargo test</code> and <a href="/docs/product/how-work-flows/">links</a></h2>"#
+            ),
+            "got: {html}"
+        );
+        assert!(
+            html.contains(r#"<h2 id="c--rust-ab--foo--bar">"#),
+            "got: {html}"
+        );
+        assert!(html.contains(r#"<h2 id="duplicate-heading">Duplicate heading</h2>"#));
+        assert!(html.contains(r#"<h2 id="duplicate-heading-1">Duplicate heading</h2>"#));
+        assert!(html.contains(
+            r#"<h2 id="heading-with-html-inside">Heading with <span>HTML</span> inside</h2>"#
+        ));
+        // [!NOTE] stays a plain blockquote like Astro (no GFM alert rewrite).
+        assert!(
+            html.contains("<blockquote>\n<p>[!NOTE]\nPlain blockquote text.</p>\n</blockquote>"),
+            "got: {html}"
+        );
+        assert!(!html.contains("markdown-alert-"));
+        assert!(html.contains("<ul>\n<li>Outer\n<ul>\n<li>Inner\n<ol>\n<li>One</li>"));
+        assert!(html.contains(r#"<input disabled="" type="checkbox" checked=""/>"#));
+        assert!(html.contains("<kbd>Cmd+K</kbd>"));
+        assert!(html.contains(r##"<a href="#1">1</a>"##));
+        assert!(html.contains(r#"id="1""#));
     }
 
     #[test]
@@ -429,5 +502,18 @@ mod tests {
         let (_, html) =
             render(md_ok, "docs/product/index.md", "/studio/", &sample_files()).unwrap();
         assert!(html.contains(r#"href="/studio/docs/product/how-work-flows/?v=1#top""#));
+    }
+
+    #[test]
+    fn wraps_nested_tables_and_leaves_tableless_pages_alone() {
+        let md = "> | A |\n> | - |\n> | 1 |\n";
+        let (_, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
+        assert!(
+            html.contains("<div class=\"table-wrap\"><table>"),
+            "got: {html}"
+        );
+
+        let (_, html) = render("Text.\n", "docs/product/index.md", "/", &sample_files()).unwrap();
+        assert_eq!(html, "<p>Text.</p>\n");
     }
 }

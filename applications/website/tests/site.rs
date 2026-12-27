@@ -113,23 +113,82 @@ fn published_site() {
 
         let read = |name: &str| fs::read_to_string(out.join(name).join("index.html")).unwrap();
         let home = read("");
+        assert!(home.contains(
+            "<title>HyperIdle — The agentic operating system for AI-first teams</title>"
+        ));
+        assert!(
+            home.contains("<meta name=\"description\" content=\"Work with AI agents in HyperIdle.")
+        );
         assert!(home.contains(&format!(
             "href=\"{prefix}docs/guides/user/getting-started/\""
         )));
         assert!(home.contains(&format!("href=\"{prefix}styles/site.css\"")));
         assert!(home.contains("id=\"capabilities\""));
-        assert!(read("docs").contains("Installation"));
+        // What the menu and the reveal scripts, and screen readers, rely on.
+        for wanted in [
+            "aria-expanded=\"false\" aria-controls=\"menu\"",
+            "id=\"menu\" aria-hidden=\"true\"",
+            "<div class=\"caps-grid\" data-stagger>",
+            "document.body.style.overflow",
+            "new IntersectionObserver",
+        ] {
+            assert!(home.contains(wanted), "home misses {wanted}");
+        }
+
+        let docs_hub = read("docs");
+        assert!(docs_hub.contains("<title>Documentation — HyperIdle</title>"));
+        assert!(docs_hub.contains("<meta name=\"description\" content=\"Install HyperIdle,"));
+        // Sidebar and hub preserve the four sections in exact order.
+        let hub_order: Vec<usize> = [
+            "id=\"hub-installation\">Installation</h2>",
+            "id=\"hub-user-guide\">User Guide</h2>",
+            "id=\"hub-developer-guide\">Developer Guide</h2>",
+            "id=\"hub-concepts\">Concepts</h2>",
+        ]
+        .iter()
+        .map(|needle| {
+            docs_hub
+                .find(needle)
+                .unwrap_or_else(|| panic!("docs hub misses {needle}"))
+        })
+        .collect();
+        assert!(
+            hub_order.windows(2).all(|w| w[0] < w[1]),
+            "hub section order drifted"
+        );
 
         let page = read("docs/guides/user/getting-started");
+        assert!(page.contains("<title>Getting started — HyperIdle Docs</title>"));
+        assert!(page.contains("<span class=\"docs-menu-here\">Getting started</span>"));
+        assert!(page.contains("<span class=\"here\">Installation</span>"));
         assert!(page.contains("aria-current=\"page\""));
         assert!(page.contains(&format!("href=\"{prefix}docs/guides/user/\"")));
         assert!(read("docs/product").contains("id=\"product-documentation\""));
         assert!(
             read("docs/guides/developer/commands").contains("<div class=\"table-wrap\"><table>")
         );
+        // Rendered code blocks keep keyboard focusability and syntax colouring.
+        let releases = read("docs/deployment/releases");
+        assert!(releases.contains(
+            "<pre class=\"code\" tabindex=\"0\"><code><span class=\"tk-e\">shasum</span> <span class=\"tk-c\">-a</span>"
+        ));
+        let self_hosting = read("docs/deployment/self-hosting");
+        assert!(self_hosting.contains(
+            "<pre class=\"code\" tabindex=\"0\"><code>&lt;<span class=\"tk-e\">VirtualHost</span>"
+        ));
 
-        // Verify all font assets referenced by site.css exist on disk.
+        // Verify all font assets referenced by site.css exist on disk, and all four stylesheets are bundled.
         let css = fs::read_to_string(out.join("styles/site.css")).unwrap();
+        for rule in [
+            "--code-bg:",
+            "@font-face",
+            ".menu.open",
+            ".docs-layout",
+            ".prose pre.code",
+            ".tk-e",
+        ] {
+            assert!(css.contains(rule), "bundled site.css misses {rule}");
+        }
         let mut font_count = 0;
         let mut css_rest = css.as_str();
         while let Some(pos) = css_rest.find("url(") {

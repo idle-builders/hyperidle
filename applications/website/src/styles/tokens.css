@@ -32,4 +32,11 @@
 	--ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 	--dur-hover: 100ms;
 	--dur-entry: 540ms;
+	--code-bg: #24292e;
+	--code-fg: #e1e4e8;
+	--code-command: #b392f0;
+	--code-option: #79b8ff;
+	--code-string: #9ecbff;
+	--code-keyword: #f97583;
+	--code-comment: #6a737d;
 }
