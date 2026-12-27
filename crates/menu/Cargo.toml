@@ -7,8 +7,8 @@ publish.workspace=true
 [target.'cfg(target_os="macos")'.dependencies]
 libc="0.2"
 objc2="0.6"
-objc2-app-kit={version="0.3",default-features=false,features=["std","libc","objc2-core-foundation","NSApplication","NSButton","NSControl","NSImage","NSMenu","NSMenuItem","NSResponder","NSRunningApplication","NSStatusBar","NSStatusBarButton","NSStatusItem","NSView"]}
-objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSBundle","NSObject","NSString","NSThread","NSURL"]}
+objc2-app-kit={version="0.3",default-features=false,features=["std","libc","objc2-core-foundation","NSApplication","NSButton","NSControl","NSImage","NSMenu","NSMenuItem","NSResponder","NSRunningApplication","NSStatusBar","NSStatusBarButton","NSStatusItem","NSView","NSWindow"]}
+objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSBundle","NSEnumerator","NSObject","NSString","NSThread","NSURL"]}
 
 [dev-dependencies]
 tempfile="3"

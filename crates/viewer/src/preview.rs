@@ -1,7 +1,7 @@
 //! A review's page inside the app, as ReviewPart.tsx shows it: a live website, or a sealed page a
 //! person can point at. The app draws the bar, the hover box and the pins; this says where.
 
-use crate::mac::{Delegate, Web, host_view, live, sealed, teardown_web};
+use crate::mac::{Delegate, Web, follow_zoom, host_view, live, sealed, teardown_web};
 use core::cell::RefCell;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
@@ -303,6 +303,7 @@ impl Preview {
                 NSAutoresizingMaskOptions::ViewWidthSizable
                     | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
+            follow_zoom(&web);
             host.addSubview(&web);
             Some(Self {
                 web,

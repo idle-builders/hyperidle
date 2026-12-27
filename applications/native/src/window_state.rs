@@ -2,6 +2,7 @@
 use rune::WindowPlacement;
 use std::{
     cell::RefCell,
+    fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -149,18 +150,48 @@ fn correction(saved: WindowState, shown: WindowPlacement) -> Correction {
 #[derive(Default)]
 pub struct Keeper {
     file: PathBuf,
+    /// The folder of the open workspace, which keeps its own zoom.
+    zoom_dir: PathBuf,
     /// What the window opened from, until it has shown.
     opening: Option<WindowState>,
     seen: Option<WindowState>,
     due: Option<Instant>,
+    /// The zoom, as a level (`menus::Zoom`).
+    zoom: f64,
+}
+
+fn read_zoom(folder: &Path) -> f64 {
+    fs::read_to_string(folder.join("zoom"))
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|level| level.is_finite())
+        .map_or(0., crate::menus::clamp)
 }
 
 impl Keeper {
     pub fn new(folder: &Path) -> Self {
         Self {
             file: folder.join("window.json"),
+            zoom_dir: folder.to_path_buf(),
+            zoom: read_zoom(folder),
             ..Default::default()
         }
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    /// Another workspace opened in the window, which stays where it is.
+    pub fn switch_zoom(&mut self, folder: &Path) {
+        self.zoom_dir = folder.to_path_buf();
+        self.zoom = read_zoom(folder);
+    }
+
+    /// A failed write costs only the remembered zoom.
+    pub fn set_zoom(&mut self, level: f64) {
+        self.zoom = level;
+        let _ = fs::write(self.zoom_dir.join("zoom"), level.to_string());
     }
 
     /// What to open the window from.

@@ -1039,6 +1039,100 @@ fn make_window(mtm: MainThreadMarker, w: f64, h: f64) -> (Retained<NSWindow>, Re
     }
 }
 
+/// Verifies `set_page_zoom` updates open and new `Embedded`, `Preview`, and `Window` views
+/// together, leaves `Still` unzoomed (Rune scales its bitmap), and keeps `Preview::point`,
+/// `watch`, and `Event::Height` coordinates in view points across 50%, 100%, 200%, and 500%.
+fn zooming(mtm: MainThreadMarker, host: &HostView) {
+    let page = r#"<style>body{margin:0;padding:0}#btn{position:absolute;left:50px;top:40px;width:100px;height:30px;background:#c15121}</style><button id="btn">Hit</button><div style="height:500px"></div>"#;
+    crate::set_page_zoom(1.0);
+    let embedded = crate::Embedded::open(handle(host), page).unwrap();
+    let preview = Preview::open(handle(host), Page::Html(page)).unwrap();
+    let popup = Window::open(page).unwrap();
+    let zoom_of = |web: &WKWebView| unsafe { web.pageZoom() };
+    assert_eq!(zoom_of(&embedded.web), 1.0);
+    assert_eq!(zoom_of(&preview.web), 1.0);
+    assert_eq!(zoom_of(&popup.web), 1.0);
+
+    // Updating page zoom reaches every already-open interactive view at once.
+    crate::set_page_zoom(2.0);
+    assert_eq!(zoom_of(&embedded.web), 2.0);
+    assert_eq!(zoom_of(&preview.web), 2.0);
+    assert_eq!(zoom_of(&popup.web), 2.0);
+
+    // Newly opened views inherit the current zoom.
+    let preview2 = Preview::open(handle(host), Page::Html(page)).unwrap();
+    assert_eq!(zoom_of(&preview2.web), 2.0);
+    drop(preview2);
+
+    // Still pictures keep pageZoom == 1.0 because Rune scales the resulting Pixels box.
+    let mut still_zoom = None;
+    let done = Rc::new(Cell::new(false));
+    let flag = done.clone();
+    crate::still(page.into(), (300., 600.), 100., move |_| flag.set(true));
+    if let Some((web, _)) = crate::still::current_for_test() {
+        still_zoom = Some(zoom_of(&web));
+    }
+    wait("still finished under page zoom", || done.get());
+    assert_eq!(still_zoom, Some(1.0), "Still must stay at 1.0 pageZoom");
+
+    // Preview coordinates (`point`, `watch`, `Height`) stay in CSS/view points when the host
+    // NSView is sized to `view_size * zoom` (as Rune sizes a NativeView under Cx::zoom).
+    preview.watch(&["#btn".into()]);
+    let view_w = 400.0;
+    let view_h = 300.0;
+    for factor in [0.5_f64, 1.0, 2.0, 5.0] {
+        crate::set_page_zoom(factor);
+        host.setFrameSize(NSSize::new(view_w * factor, view_h * factor));
+        spin(0.05);
+        // Drain stale events and re-watch at the new zoom.
+        let _ = preview.drain();
+        preview.watch(&["#btn".into()]);
+        let placed = core::cell::RefCell::new(None);
+        wait(&format!("watch at zoom {factor}"), || {
+            for ev in preview.drain() {
+                if let Event::Places(mut map) = ev
+                    && let Some(r) = map.remove("#btn")
+                {
+                    *placed.borrow_mut() = Some(r);
+                }
+            }
+            placed.borrow().is_some()
+        });
+        let r = placed.into_inner().unwrap();
+        assert!(
+            (r.left - 50.).abs() < 2. && (r.top - 40.).abs() < 2. && (r.width - 100.).abs() < 2.,
+            "watch rect drifted at zoom {factor}: {r:?}"
+        );
+        preview.point(Pointing::Click, 70., 50.);
+        let hit = core::cell::RefCell::new(None);
+        wait(&format!("point at zoom {factor}"), || {
+            for ev in preview.drain() {
+                if let Event::Point(Pointing::Click, p) = ev {
+                    *hit.borrow_mut() = Some(p);
+                }
+            }
+            hit.borrow().is_some()
+        });
+        let hit = hit.into_inner().unwrap();
+        assert_eq!(hit.selector, "#btn", "point missed #btn at zoom {factor}");
+        assert!(
+            (hit.rect.left - 50.).abs() < 2. && (hit.rect.top - 40.).abs() < 2.,
+            "point box drifted at zoom {factor}: {:?}",
+            hit.rect
+        );
+    }
+
+    drop(popup);
+    drop(preview);
+    drop(embedded);
+    host.setFrameSize(NSSize::new(880., 620.));
+    crate::set_page_zoom(1.0);
+    let _ = mtm;
+    println!(
+        "Live zoom updates Embedded/Preview/Window, keeps Still 1.0, and preserves Preview coordinates"
+    );
+}
+
 pub(super) fn verify(mtm: MainThreadMarker) {
     let (window, host) = make_window(mtm, 880., 620.);
     window.orderFront(None);
@@ -1047,6 +1141,7 @@ pub(super) fn verify(mtm: MainThreadMarker) {
     modes(&window, &host);
     live_pages(&host);
     pictures();
+    zooming(mtm, &host);
     drops(mtm, &host);
     window.close();
 }

@@ -20,6 +20,7 @@ mod knowledge;
 mod live;
 mod load;
 mod local;
+mod menus;
 mod navigation;
 #[cfg(target_os = "macos")]
 mod onboarding;
@@ -56,6 +57,17 @@ use std::{
     thread,
     time::Instant,
 };
+
+/// The app's version, read from `tools/app-mac/Info.plist` (`CFBundleShortVersionString`).
+pub(crate) fn version() -> &'static str {
+    const PLIST: &str = include_str!("../../../tools/app-mac/Info.plist");
+    PLIST
+        .split_once("<key>CFBundleShortVersionString</key>")
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(v, _)| v.trim())
+        .expect("CFBundleShortVersionString in tools/app-mac/Info.plist")
+}
 
 /// The workspace's state, what to say of it, whether a setup finished, and the conversation a
 /// first start made.
@@ -167,6 +179,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         tx.wake_after(left);
     }
     #[cfg(target_os = "macos")]
+    hyperidle_menu::tidy_menu_bar();
+    #[cfg(target_os = "macos")]
     if state.navigation.welcome.is_some() {
         return onboarding::poll(state, tx);
     }
@@ -268,6 +282,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         cx.system_reduced_transparency(),
     );
     design::controls::defaults(cx, theme);
+    cx.zoom(menus::factor() as f32);
     #[cfg(target_os = "macos")]
     if let Some(w) = &state.navigation.welcome {
         return onboarding::view(state, w, cx);
@@ -543,12 +558,15 @@ fn launch() -> Result<(), &'static str> {
         _ => return Err(local::PROFILE),
     };
     let scheme = state.look.scheme();
+    rune::set_labels(menus::name);
     // One window is remembered per folder it was opened for: the Mac's own through the
     // workspaces screen, as the old app's one window was.
     let saved = window_state::keeper(|k| {
         *k = window_state::Keeper::new(&state.profile);
         k.open()
     });
+    #[cfg(target_os = "macos")]
+    hyperidle_viewer::set_page_zoom(menus::factor());
     let app = AppSpec {
         setup: Some(setup),
         poll: Some(poll),
@@ -565,6 +583,9 @@ fn launch() -> Result<(), &'static str> {
     // main.ts: titleBarStyle "hiddenInset".
     .titlebar(Titlebar::new(window_state::DRAG_TOP).traffic_lights(12., 11.))
     .on_placement(|_: &mut State, placement, tx| {
+        // The first placement follows the first frame, which the menu bar is made with.
+        #[cfg(target_os = "macos")]
+        hyperidle_menu::tidy_menu_bar();
         let now = Instant::now();
         let (fix, wake) = window_state::keeper(|k| {
             let fix = k.correct(placement);
@@ -598,6 +619,9 @@ fn launch() -> Result<(), &'static str> {
         window_state::keeper(|k| k.close())
     })
     .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()));
+    let app = menus::items()
+        .into_iter()
+        .fold(app, |app, item| app.menu_item(item));
     match (saved.x, saved.y) {
         (Some(x), Some(y)) => app.logical_position((x, y)),
         _ => app,

@@ -41,7 +41,7 @@ contents="$app/Contents"
 install -m 755 "${CARGO_TARGET_DIR:-target}/release/hyperidle" "$contents/MacOS/hyperidle"
 plutil -replace CFBundleIdentifier -string com.hyperidle.native "$contents/Info.plist"
 plutil -replace Label -string com.hyperidle.native.login "$contents/Library/LaunchAgents/login.plist"
-plutil -replace CFBundleName -string 'HyperIdle Native' "$contents/Info.plist"
+plutil -replace CFBundleDisplayName -string 'HyperIdle Native' "$contents/Info.plist"
 menu="$contents/Helpers/HyperIdle Menu.app"
 plutil -replace CFBundleIdentifier -string com.hyperidle.native.menu "$menu/Contents/Info.plist"
 sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")

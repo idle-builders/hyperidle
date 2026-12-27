@@ -6,7 +6,7 @@ mod live;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-pub use mac::{Embedded, Window};
+pub use mac::{Embedded, Window, set_page_zoom};
 #[cfg(target_os = "macos")]
 mod preview;
 #[cfg(target_os = "macos")]

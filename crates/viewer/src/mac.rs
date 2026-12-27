@@ -4,7 +4,7 @@ use core::ffi::{c_char, c_void};
 use core::ptr;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
-    rc::Retained,
+    rc::{Retained, Weak},
     runtime::{AnyObject, ProtocolObject},
     sel,
 };
@@ -714,6 +714,39 @@ pub(super) fn sealed(
     }
 }
 
+thread_local! {
+    /// The window's zoom, which every page in the app follows, as Electron's frames did. A `Still`
+    /// does not: its picture is zoomed with the window.
+    static PAGE_ZOOM: Cell<f64> = const { Cell::new(1.) };
+    /// The open pages that follow it.
+    static ZOOMED: RefCell<Vec<Weak<Web>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The zoom of every open page and of those opened from now on.
+pub fn set_page_zoom(factor: f64) {
+    PAGE_ZOOM.set(factor);
+    ZOOMED.with(|list| {
+        list.borrow_mut().retain(|weak| {
+            let Some(web) = weak.load() else {
+                return false;
+            };
+            // SAFETY: main-thread WebKit object.
+            unsafe { web.setPageZoom(factor) };
+            true
+        });
+    });
+}
+
+pub(crate) fn follow_zoom(web: &Retained<Web>) {
+    // SAFETY: main-thread WebKit object.
+    unsafe { web.setPageZoom(PAGE_ZOOM.get()) };
+    ZOOMED.with(|list| {
+        let mut list = list.borrow_mut();
+        list.retain(|weak| weak.load().is_some());
+        list.push(Weak::from_retained(web));
+    });
+}
+
 /// An app running inside another view, which sizes it: the sealed view of [`Window`] without a
 /// window of its own. Dropping it takes the web view away.
 pub struct Embedded {
@@ -732,6 +765,7 @@ impl Embedded {
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
+        follow_zoom(&web);
         host.addSubview(&web);
         Some(Self {
             web,
@@ -802,6 +836,7 @@ impl Window {
                 } else {
                     "HyperIdle · App preview"
                 }));
+                follow_zoom(&web);
                 window.setContentView(Some(&web));
                 window.center();
                 window.makeKeyAndOrderFront(None);

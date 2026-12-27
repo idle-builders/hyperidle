@@ -5,7 +5,8 @@
   <key>CFBundleExecutable</key><string>hyperidle</string>
   <key>CFBundleIconFile</key><string>icon.icns</string>
   <key>CFBundleIdentifier</key><string>com.hyperidle.native.development</string>
-  <key>CFBundleName</key><string>HyperIdle Development</string>
+  <key>CFBundleName</key><string>HyperIdle</string>
+  <key>CFBundleDisplayName</key><string>HyperIdle Development</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>1.0.0</string>
   <key>CFBundleVersion</key><string>1</string>

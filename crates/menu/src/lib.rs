@@ -19,6 +19,9 @@ use std::{
 
 use std::os::fd::AsRawFd;
 
+mod app_menu;
+pub use app_menu::tidy_menu_bar;
+
 /// Brings another HyperIdle process forward.
 pub fn activate(pid: i32) {
     use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};

@@ -238,6 +238,7 @@ fn choose(s: &mut State, tx: &mut Tx) {
     let mut next = crate::initial(root.clone());
     next.navigation.welcome = Some(w);
     *s = next;
+    crate::menus::switch_folder(&s.profile);
     tx.clear_text_selection();
     tx.focus(focus, false);
 }
@@ -435,7 +436,7 @@ fn revoke_key(server: &str, key: &str) -> bool {
         .enable_all()
         .build()
         .is_ok_and(|rt| {
-            rt.block_on(hyperidle_connect::sign_out(server, "1.0.0", key))
+            rt.block_on(hyperidle_connect::sign_out(server, crate::version(), key))
                 .is_ok()
         })
 }
@@ -567,7 +568,7 @@ fn open(s: &mut State, choice: Choice) {
 }
 
 async fn join(address: &str, notify: &dyn Fn(Update)) -> std::result::Result<Account, Error> {
-    let login = Login::start(address, "1.0.0", |url| {
+    let login = Login::start(address, crate::version(), |url| {
         Command::new("/usr/bin/open")
             .arg(url.as_str())
             .status()
@@ -709,6 +710,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     let root = s.profile.clone();
                     *s = crate::initial(profile);
                     s.navigation.finder = Some((root, lock));
+                    crate::menus::switch_folder(&s.profile);
                     tx.clear_text_selection();
                     crate::connect(s, wake);
                     if !tx.window_visible() {
