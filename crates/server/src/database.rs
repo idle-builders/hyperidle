@@ -74,13 +74,7 @@ fn parse(url: &str) -> Result<(Config, MakeTlsConnector), &'static str> {
 
 /// Why the database could not be reached. Neither the address nor the password is in it.
 pub fn unavailable(error: tokio_postgres::Error) -> &'static str {
-    let message = match std::error::Error::source(&error) {
-        Some(cause) => match cause.downcast_ref::<tokio_postgres::error::DbError>() {
-            Some(db) => format!("{error}: {} {}", db.code().code(), db.message()),
-            None => format!("{error}: {cause}"),
-        },
-        None => error.to_string(),
-    };
-    hyperidle_domain::log::error("server", &message, serde_json::Value::Null);
+    let reason = hyperidle_storage::reason(&error);
+    hyperidle_domain::log::error("server", &reason, serde_json::Value::Null);
     "Workspace unavailable"
 }

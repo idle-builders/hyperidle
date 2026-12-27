@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# HyperIdle service manager — install/uninstall/start/stop/status/logs
+# Runs the server as a macOS LaunchAgent (survives terminal close + login).
+
+REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+PLIST_TEMPLATE="$REPO_DIR/deploy/bin/launchd/com.hyperidle.server.plist"
+PLIST_NAME="com.hyperidle.server"
+PLIST_DEST="$HOME/Library/LaunchAgents/$PLIST_NAME.plist"
+LOG_DIR="$REPO_DIR/logs"
+SERVER="$REPO_DIR/target/release/hyperidle-server"
+MIGRATIONS="$REPO_DIR/framework/db/drizzle"
+
+die() { echo "error: $1" >&2; exit 1; }
+
+# plutil escapes whatever the value holds.
+plist_set() {
+	plutil -replace "$1" -string "$2" "$PLIST_DEST"
+}
+
+plist_get() {
+	plutil -extract "$1" raw -o - "$PLIST_DEST" 2>/dev/null
+}
+
+build() {
+	command -v cargo >/dev/null || die "cargo not found in PATH"
+	(cd "$REPO_DIR" && cargo build --release --locked -p hyperidle-server --target-dir "$REPO_DIR/target")
+}
+
+ensure_built() {
+	if [ ! -x "$SERVER" ]; then
+		echo "Building server..."
+		build
+	fi
+}
+
+url() {
+	local port
+	port="$(plist_get EnvironmentVariables.PORT)" || port=3001
+	echo "http://localhost:$port"
+}
+
+running_pid() {
+	launchctl list "$PLIST_NAME" 2>/dev/null | awk '$1 == "\"PID\"" { print $3 + 0 }'
+}
+
+wait_stopped() {
+	for _ in $(seq 100); do
+		[ -n "$(running_pid)" ] || break
+		sleep 0.25
+	done
+}
+
+cmd_install() {
+	local name
+	if [ -z "${HYPERIDLE_API_KEY:-}" ]; then
+		echo "Set HYPERIDLE_API_KEY first:"
+		echo "  export HYPERIDLE_API_KEY=your-key-here"
+		echo "  deploy/bin/service install"
+		exit 1
+	fi
+	if [ -z "${DATABASE_URL:-}" ]; then
+		echo "Set DATABASE_URL first:"
+		echo "  export DATABASE_URL=postgres://user:password@host:5432/hyperidle"
+		echo "  deploy/bin/service install"
+		exit 1
+	fi
+
+	ensure_built
+	"$SERVER" --migrate-shared "$MIGRATIONS" >/dev/null || die "could not apply the migrations"
+
+	# The plist and log stay private to this user from the moment they are created.
+	umask 077
+	mkdir -p "$LOG_DIR" "$(dirname "$PLIST_DEST")"
+	chmod 700 "$LOG_DIR"
+	: >> "$LOG_DIR/server.log"
+	chmod 600 "$LOG_DIR/server.log"
+
+	launchctl unload "$PLIST_DEST" 2>/dev/null || true
+	wait_stopped
+
+	rm -f "$PLIST_DEST"
+	cp "$PLIST_TEMPLATE" "$PLIST_DEST"
+	plutil -insert ProgramArguments.3 -string "$SERVER" "$PLIST_DEST"
+	plutil -insert ProgramArguments.4 -string "$MIGRATIONS" "$PLIST_DEST"
+	plist_set WorkingDirectory "$REPO_DIR"
+	plist_set StandardOutPath "$LOG_DIR/server.log"
+	plist_set StandardErrorPath "$LOG_DIR/server.log"
+	for name in HYPERIDLE_API_KEY DATABASE_URL HYPERIDLE_SIGN_IN_ISSUER HYPERIDLE_SIGN_IN_CLIENT_ID PORT; do
+		if [ -n "${!name:-}" ]; then
+			plist_set "EnvironmentVariables.$name" "${!name}"
+		fi
+	done
+	chmod 600 "$PLIST_DEST"
+
+	launchctl load "$PLIST_DEST"
+
+	echo "HyperIdle installed and started."
+	echo "  Server:  $(url)"
+	echo "  Logs:    $LOG_DIR/server.log"
+	echo ""
+	echo "The server will start automatically on login."
+	echo "Use 'deploy/bin/service stop' to stop, 'deploy/bin/service uninstall' to remove."
+}
+
+cmd_uninstall() {
+	if [ -f "$PLIST_DEST" ]; then
+		launchctl unload "$PLIST_DEST" 2>/dev/null || true
+		wait_stopped
+		rm -f "$PLIST_DEST"
+		echo "HyperIdle service uninstalled."
+	else
+		echo "Service is not installed."
+	fi
+}
+
+cmd_start() {
+	if [ ! -f "$PLIST_DEST" ]; then
+		die "Service not installed. Run 'deploy/bin/service install' first."
+	fi
+	ensure_built
+	if launchctl list "$PLIST_NAME" &>/dev/null; then
+		launchctl start "$PLIST_NAME"
+	else
+		launchctl load "$PLIST_DEST"
+	fi
+	echo "HyperIdle started."
+}
+
+cmd_stop() {
+	# Unloaded, or launchd would start it again.
+	launchctl unload "$PLIST_DEST" 2>/dev/null || true
+	wait_stopped
+	echo "HyperIdle stopped."
+}
+
+cmd_restart() {
+	cmd_stop
+	cmd_start
+}
+
+cmd_status() {
+	if launchctl list "$PLIST_NAME" &>/dev/null; then
+		local pid
+		pid="$(running_pid)"
+		if [ -n "$pid" ]; then
+			echo "HyperIdle is running (PID $pid)"
+			echo "  Server:  $(url)"
+			echo "  Logs:    $LOG_DIR/server.log"
+		else
+			echo "HyperIdle is installed but not running."
+		fi
+	elif [ -f "$PLIST_DEST" ]; then
+		echo "HyperIdle is installed but not running."
+	else
+		echo "HyperIdle is not installed."
+	fi
+}
+
+cmd_logs() {
+	if [ -f "$LOG_DIR/server.log" ]; then
+		tail -f "$LOG_DIR/server.log"
+	else
+		echo "No logs yet. Is the service running?"
+	fi
+}
+
+cmd_rebuild() {
+	echo "Rebuilding server..."
+	build
+	echo "Done. Run 'deploy/bin/service restart' to pick up the new build."
+}
+
+case "${1:-help}" in
+	install)   cmd_install ;;
+	uninstall) cmd_uninstall ;;
+	start)     cmd_start ;;
+	stop)      cmd_stop ;;
+	restart)   cmd_restart ;;
+	status)    cmd_status ;;
+	logs)      cmd_logs ;;
+	rebuild)   cmd_rebuild ;;
+	help|*)
+		echo "Usage: deploy/bin/service <command>"
+		echo ""
+		echo "Commands:"
+		echo "  install     Build server, apply migrations, install launchd service, start"
+		echo "  uninstall   Stop and remove the launchd service"
+		echo "  start       Start the server"
+		echo "  stop        Stop the server"
+		echo "  restart     Stop, rebuild if needed, start"
+		echo "  status      Show whether the server is running"
+		echo "  logs        Tail the server log"
+		echo "  rebuild     Rebuild the server (run restart after)"
+		;;
+esac

@@ -33,8 +33,12 @@ fn main() -> Result<(), &'static str> {
         [flag, name] if flag == "--shared-schema" && parent.is_none() => {
             serve(parent, Some(schema_name(name)?), loopback)
         }
+        // Without a name, the schema the connection is already in.
+        [flag, path] if flag == "--migrate-shared" && parent.is_none() => {
+            migrate_shared(None, Path::new(path))
+        }
         [flag, name, path] if flag == "--migrate-shared" && parent.is_none() => {
-            migrate_shared(&schema_name(name)?, Path::new(path))
+            migrate_shared(Some(&schema_name(name)?), Path::new(path))
         }
         _ => Err("Invalid arguments"),
     }
@@ -55,26 +59,29 @@ fn schema_name(name: &OsString) -> Result<String, &'static str> {
         .ok_or("Invalid schema arguments")
 }
 
-fn migrate_shared(name: &str, path: &Path) -> Result<(), &'static str> {
+fn migrate_shared(name: Option<&str>, path: &Path) -> Result<(), &'static str> {
     let (config, tls) = database()?;
     let mut db = postgres::Config::from(config)
         .connect(tls)
         .map_err(unavailable)?;
-    db.query_one(SET_SCHEMA, &[&name])
-        .map_err(|_| "Cannot set schema")?;
-    let current: Option<String> = db
-        .query_one("SELECT current_schema()::text", &[])
-        .map_err(|_| "Cannot read schema")?
-        .get(0);
-    if current.as_deref() != Some(name) {
-        return Err("Missing workspace schema");
+    if let Some(name) = name {
+        db.query_one(SET_SCHEMA, &[&name])
+            .map_err(|_| "Cannot set schema")?;
+        let current: Option<String> = db
+            .query_one("SELECT current_schema()::text", &[])
+            .map_err(|_| "Cannot read schema")?
+            .get(0);
+        if current.as_deref() != Some(name) {
+            return Err("Missing workspace schema");
+        }
     }
     let n = hyperidle_storage::migrate(&mut db, hyperidle_storage::Store::SharedWorkspace, path)
         .map_err(|err| {
-            if err
-                .to_string()
-                .starts_with("migration 0135_provider_identity failed:")
-            {
+            let cause = err
+                .downcast_ref()
+                .map_or_else(|| err.to_string(), hyperidle_storage::reason);
+            hyperidle_domain::log::error("server", &cause, serde_json::Value::Null);
+            if cause.starts_with("migration 0135_provider_identity failed:") {
                 "Provider identity migration failed. Email-based shared workspaces need a fresh schema."
             } else {
                 "Workspace migration failed"

@@ -8,15 +8,43 @@ Use a dedicated database and an existing empty schema owned by the service role.
 target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizzle"
 ```
 
-Register a public native client with your OpenID Connect provider. Enable authorization code with PKCE (S256), allow `openid profile`, and register `http://127.0.0.1:52817/callback` exactly. Limit access to your team at the provider.
+Leave out the schema name to use the one the role already works in. The server started without `--shared-schema` serves that schema.
 
-Set a private `HYPERIDLE_API_KEY` for the deployment. Configure `HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID` for browser sign-in. Keep the deployment key on the server. Copy the issuer exactly, including any trailing slash. Use one issuer per workspace. If you change providers, old keys stop working immediately. The first successful sign-in with the new provider closes the old sessions and releases their agents.
+Set `HYPERIDLE_API_KEY`, and set up [signing in](self-hosting.md#signing-in) (`HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID`). Keep the server key private. Use one issuer per workspace: if you change providers, old keys stop working immediately, and the first successful sign-in with the new provider closes the old sessions and releases their agents.
 
 ```sh
 target/release/hyperidle-server --shared-schema studio --loopback
 ```
 
-The server listens on port 3001, or on `PORT`. Without `--loopback` it listens on every network interface, as a container needs. With it, only this host can connect. Sign-in is on only when both sign-in variables are set. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md).
+The server listens on port 3001, or on `PORT`. Without `--loopback` it listens on every network interface, as a container needs. With it, only this host can connect. Sign-in is on only when both sign-in variables are set. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md#https-proxy).
+
+## In a cluster
+
+`deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), which you build and push to a registry your cluster can pull from.
+
+The namespace must already hold two secrets: `database-url` (key `DATABASE_URL`) and `app-secrets` (key `HYPERIDLE_API_KEY`).
+
+```sh
+helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE \
+  --set image.repository=registry.example.com/hyperidle-server --set image.tag=YOUR_TAG \
+  --set signIn.issuer=https://id.example.com --set signIn.clientId=YOUR_CLIENT_ID
+```
+
+| Value | For |
+|---|---|
+| `image.repository`, `image.tag` | The image to run. The tag is required |
+| `imagePullSecrets` | A private registry |
+| `signIn.issuer`, `signIn.clientId` | [Signing in](self-hosting.md#signing-in). Empty: nobody can join |
+| `database.caSecret` | A secret holding `ca.crt`, if a private CA signed the database's certificate. `DATABASE_URL` needs no change |
+| `ingress.enabled`, `ingress.host` | An nginx ingress. It has no TLS block: HTTPS ends at the edge in front of the cluster |
+
+The pod runs as UID 1000 with a read-only root filesystem and writes only to the `/tmp` and `/data` volumes. All lasting state is in PostgreSQL, except installed plugin files in `/data`, which a new pod does not keep.
+
+Every deploy runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving. Rolling back to an older image fails the same way once a newer one has migrated the database: set `migration.enabled=false` for the rollback if the newer migrations only added tables or columns (if a migration removed or renamed something the older server needs, restore a database backup instead).
+
+A running deployment keeps its values and cluster credential in its own repository; nothing in this repository deploys anywhere. The platform provides the database role and schema, the two secrets, the sign-in client and the host.
+
+The Mac app joins servers of its own major version. `GET /api/health` reports the server's.
 
 ## Database connection
 
@@ -51,9 +79,7 @@ In our Keycloak 26.4.7 rehearsal, turning **Backchannel logout session required*
 
 If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. When a notice arrives, the server revokes the agent keys held by those sessions. Each affected Mac cancels running turns and stops its workspace once it detects the revocation. A disconnected Mac can only detect logout when it reconnects. The server marks affected sessions stopped. On logout, the running Mac keeps pending final reports on disk and replaces unfinished start reports with stopped outcomes so reclaiming an agent cannot replay a stale start. If the Mac was off, it checks the saved login on next launch and prompts for sign-in after rejection. Switching workspaces does not sign out or stop agents.
 
-On first sign-in, HyperIdle creates a person for the exact issuer and subject in the verified ID token. The first person becomes founder. Later people join as members. A name or username supplies the initial display name. Email is optional and ignored. Changing an email keeps the same account. A new subject or issuer creates a separate account even if the email matches.
-
-Start this pre-alpha with a fresh shared schema. A workspace that identified users by email cannot establish who owns those accounts from a new sign-in.
+Changing an email at the provider keeps the same account; a new subject or issuer creates a separate account even if the email matches. Start this pre-alpha with a fresh shared schema: a workspace that identified users by email cannot establish who owns those accounts from a new sign-in.
 
 ## Reconnect or join from Terminal
 

@@ -202,7 +202,7 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
         };
         for statement in sql.split("--> statement-breakpoint") {
             tx.batch_execute(statement)
-                .map_err(|e| format!("migration {} failed: {e:?}", entry.tag))?;
+                .map_err(|e| format!("migration {} failed: {}", entry.tag, reason(&e)))?;
         }
         tx.execute(
             &format!("INSERT INTO {history} (hash, created_at) VALUES ($1, $2)"),
@@ -211,6 +211,15 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
     }
     tx.commit()?;
     Ok(migrations.len() - applied.len())
+}
+
+/// PostgreSQL's code and message, or why it was not reached. Never DETAIL, which can hold rows.
+pub fn reason(error: &postgres::Error) -> String {
+    match (error.as_db_error(), error.source()) {
+        (Some(db), _) => format!("{error}: {} {}", db.code().code(), db.message()),
+        (None, Some(cause)) => format!("{error}: {cause}"),
+        (None, None) => error.to_string(),
+    }
 }
 
 #[cfg(unix)]

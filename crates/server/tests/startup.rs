@@ -508,3 +508,77 @@ async fn tls(url: &str, schema: &str) {
     });
     tried.await.unwrap();
 }
+
+/// A hosted server's database is migrated in the schema its role works in, as the old runner did.
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn migrates_the_schema_the_role_works_in() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let name = format!("server_own_{}", std::process::id());
+    let own = format!("{url} dbname={name}");
+    let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    admin
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .unwrap();
+    let mut db = postgres::Client::connect(&own, postgres::NoTls).unwrap();
+    db.batch_execute(&format!(
+        "CREATE SCHEMA studio; ALTER DATABASE {name} SET search_path = studio"
+    ))
+    .unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");
+    let migrate = |folder: &Path| {
+        command(&own)
+            .arg("--migrate-shared")
+            .arg(folder)
+            .output()
+            .unwrap()
+    };
+
+    // A failure says which migration and why, but not the row PostgreSQL adds to it.
+    let broken = tempfile::tempdir().unwrap();
+    std::fs::create_dir(broken.path().join("meta")).unwrap();
+    std::fs::write(
+        broken.path().join("meta/_journal.json"),
+        r#"{"dialect":"postgresql","entries":[{"when":1,"tag":"0000_twice"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        broken.path().join("0000_twice.sql"),
+        "CREATE TABLE users(id text PRIMARY KEY);
+         INSERT INTO users VALUES ('private'); INSERT INTO users VALUES ('private');",
+    )
+    .unwrap();
+    let out = migrate(broken.path());
+    assert!(!out.status.success());
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.contains("migration 0000_twice failed: db error: 23505 duplicate key"),
+        "{said}"
+    );
+    assert!(!said.contains("private"), "{said}");
+
+    // Two pods starting at once: one migrates, the other finds nothing left to do.
+    let both = std::thread::scope(|s| {
+        [(); 2]
+            .map(|()| s.spawn(|| migrate(&shipped)))
+            .map(|run| run.join().unwrap())
+    });
+    for out in &both {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+    }
+    assert_eq!(both.iter().filter(|out| out.stdout == b"0\n").count(), 1);
+
+    let server = start(command(&own).arg("--loopback"));
+    let served = db
+        .query_one(
+            "SELECT count(*) FROM studio.users WHERE id='system:propagation'",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(served.get::<_, i64>(0), 1);
+    drop((server, db));
+    admin
+        .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .unwrap();
+}

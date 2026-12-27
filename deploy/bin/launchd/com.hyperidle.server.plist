@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.hyperidle.server</string>
+
+	<!-- Every start applies new migrations; if one fails the server does not start.
+	     $0 is the server and $1 the migrations, added by deploy/bin/service.
+	     The trap makes a stop during the migrations final. -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>"$0" --migrate-shared "$1" &amp; p=$!; trap 'kill -TERM "$p" 2&gt;/dev/null; wait "$p" 2&gt;/dev/null; exit 0' TERM; wait "$p" &amp;&amp; exec "$0"</string>
+	</array>
+
+	<key>WorkingDirectory</key>
+	<string>__REPO_DIR__</string>
+
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HYPERIDLE_API_KEY</key>
+		<string>__API_KEY__</string>
+		<key>DATABASE_URL</key>
+		<string>__DATABASE_URL__</string>
+		<key>PATH</key>
+		<string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+	</dict>
+
+	<key>RunAtLoad</key>
+	<true/>
+
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+
+	<key>StandardOutPath</key>
+	<string>__LOG__</string>
+
+	<key>StandardErrorPath</key>
+	<string>__LOG__</string>
+
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+</dict>
+</plist>

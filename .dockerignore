@@ -1,0 +1,11 @@
+# Only what the server image is built from; everything else stays out.
+*
+!Cargo.toml
+!Cargo.lock
+!applications
+!crates
+!framework
+!plugins
+**/target
+**/.env*
+**/.DS_Store

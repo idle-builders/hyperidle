@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+#
+# The HyperIdle server image: the shared server and its migrations.
+#
+# Restricted Pod Security Standard compliant: runs as non-root (UID 1000),
+# tolerates a read-only root filesystem — all writes go to /tmp and /data.
+
+FROM rust:1.100.1-slim-trixie AS build
+RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config
+WORKDIR /src
+# Cargo reads every workspace member's manifest and sources, though it builds only the server.
+COPY . .
+RUN cargo build --release --locked -p hyperidle-server
+
+FROM debian:trixie-slim
+# OpenSSL and the public certificate authorities.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 1000 -g 1000 /data
+COPY --from=build /src/target/release/hyperidle-server /usr/local/bin/
+COPY framework/db/drizzle /app/framework/db/drizzle
+COPY plugins /app/plugins
+WORKDIR /app
+
+ENV HYPERIDLE_BUNDLED_PLUGINS_DIR=/app/plugins \
+    HYPERIDLE_INSTALLED_PLUGINS_DIR=/data/installed-plugins \
+    PORT=3001 \
+    HOME=/tmp \
+    TMPDIR=/tmp
+
+EXPOSE 3001
+USER 1000:1000
+
+# Exec form so the server is PID 1 and receives SIGTERM for graceful shutdown.
+# DATABASE_URL and HYPERIDLE_API_KEY come from the environment.
+CMD ["hyperidle-server"]
