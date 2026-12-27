@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 pg=${1:?Pass an absolute PostgreSQL runtime directory}
 [[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
-cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native
+cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native -p hyperidle-menu
 out=${CARGO_TARGET_DIR:-target}
 app="${APP_OUTPUT_DIR:-$out}/HyperIdle Development.app"
 [[ ! -e $app && ! -L $app ]] || { echo "Choose an empty target or move $app first" >&2; exit 1; }
@@ -23,6 +23,12 @@ for program in hyperidle hyperidle-{native,host,server,runner}; do
 done
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" applications/native/speech/main.swift -o "$bin/speech-helper"
 cp tools/app-mac/icon.icns "$resources/"
+# The menu bar icon is an app of its own, or macOS would take it for HyperIdle itself.
+menu="$contents/Helpers/HyperIdle Menu.app"
+mkdir -p "$menu/Contents/MacOS" "$menu/Contents/Resources"
+cp tools/app-mac/menu/Info.plist "$menu/Contents/"
+cp tools/app-mac/menu/TrayIconTemplate*.png "$menu/Contents/Resources/"
+install -m 755 "$out/release/hyperidle-menu" "$menu/Contents/MacOS/"
 cp -RH "$pg" "$resources/postgres"
 # Never sign through a link into the source runtime.
 links=$(find "$resources/postgres" -type l -print)
@@ -42,6 +48,7 @@ done
 for program in "$bin"/hyperidle-{host,runner}; do
     codesign --force --sign - --identifier com.hyperidle.native.development "$program"
 done
+codesign --force --sign - "$menu"
 codesign --force --sign - "$temp/HyperIdle Development.app"
 codesign --verify --deep --strict "$temp/HyperIdle Development.app"
 mv "$temp/HyperIdle Development.app" "$app"

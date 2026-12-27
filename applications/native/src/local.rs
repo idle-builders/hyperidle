@@ -7,6 +7,11 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
 };
 
 pub const PROFILE: &str = "Use --profile with an absolute path to a started scratch workspace.";
@@ -140,7 +145,50 @@ pub struct WindowLock {
     _lock: File,
 }
 
+/// A second opening of the workspace asked for this window.
+static ASKED: AtomicBool = AtomicBool::new(false);
+static WAKE: OnceLock<rune::Waker> = OnceLock::new();
+
+pub fn wake_with(wake: rune::Waker) {
+    let _ = WAKE.set(wake);
+}
+
+pub fn asked() -> bool {
+    ASKED.swap(false, Ordering::SeqCst)
+}
+
+/// Brings forward the window that has this workspace open, if one does.
+pub fn raise(profile: &Path) -> bool {
+    let Ok(stream) = UnixStream::connect(profile.join("window.sock")) else {
+        return false;
+    };
+    #[cfg(target_os = "macos")]
+    hyperidle_menu::activate_peer(&stream);
+    true
+}
+
 impl WindowLock {
+    /// For the window that keeps the workspace open.
+    pub fn listen(&self) {
+        self.on_opened_again(|| {
+            ASKED.store(true, Ordering::SeqCst);
+            if let Some(wake) = WAKE.get() {
+                wake();
+            }
+        });
+    }
+
+    fn on_opened_again(&self, then: impl Fn() + Send + 'static) {
+        let Ok(listener) = self._listener.try_clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            while listener.accept().is_ok() {
+                then();
+            }
+        });
+    }
+
     pub fn acquire(profile: &Path) -> Result<Self, &'static str> {
         if !profile.is_absolute()
             || marker(profile).is_none()
@@ -188,6 +236,7 @@ impl WindowLock {
 impl Drop for WindowLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.socket);
+        let _ = self._lock.unlock();
     }
 }
 #[cfg(test)]
@@ -216,6 +265,64 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_second_opening_tells_the_window_that_has_the_workspace() {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("Local");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&profile)
+            .unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        assert!(!raise(&profile));
+        let window = WindowLock::acquire(&profile).unwrap();
+        let (tx, told) = std::sync::mpsc::channel();
+        window.on_opened_again(move || {
+            let _ = tx.send(());
+        });
+        assert!(raise(&profile));
+        told.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        drop(window);
+        assert!(!raise(&profile));
+        // A stale socket or a held window.lock without a socket (as during Stop) is not a window.
+        drop(UnixListener::bind(profile.join("window.sock")).unwrap());
+        assert!(!raise(&profile));
+        let stop_lock = File::create(profile.join("window.lock")).unwrap();
+        stop_lock.lock().unwrap();
+        assert!(!raise(&profile));
+        drop(stop_lock);
+    }
+
+    #[test]
+    fn raise_never_blocks_window_lock_acquire() {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::sync::Arc;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("Local");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&profile)
+            .unwrap();
+        fs::write(profile.join("workspace-id"), ID).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        let p = profile.clone();
+        let reader = thread::spawn(move || {
+            while !d.load(Ordering::Relaxed) {
+                let _ = raise(&p);
+            }
+        });
+        for i in 0..1_000 {
+            let lock = WindowLock::acquire(&profile)
+                .unwrap_or_else(|e| panic!("acquire failed on iteration {i}: {e}"));
+            drop(lock);
+        }
+        done.store(true, Ordering::Relaxed);
+        reader.join().unwrap();
     }
 
     #[test]

@@ -9,13 +9,13 @@ tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
 open "$PWD/target/HyperIdle Development.app"
 ```
 
-First launch opens the workspace chooser. Later launches reopen the last workspace. Creating your first local workspace uses `~/Library/Application Support/HyperIdle Development/Local`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running. Stop it before moving or replacing the bundle.
+First launch opens the workspace chooser. Later launches reopen the last workspace. Creating your first local workspace uses `~/Library/Application Support/HyperIdle Development/Local`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running, and HyperIdle stays in the menu bar with **Open** and **Stop**. The icon is a small app inside the bundle (`Contents/Helpers`, from `crates/menu`). Stop the workspaces before moving or replacing the bundle.
 
 ```sh
 "target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development/Local"
 ```
 
-The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution. macOS ties **Start at login** to the signature, so after a rebuild it may refuse to start an ad hoc build at login. A Developer ID build keeps working across updates.
+The build includes PostgreSQL, both migration histories, bundled plugins, the speech helper, the launcher, native window, menu bar icon, host, server and runner. Agent programs and their sign-ins remain external. This build uses a local ad hoc signature. Use the release script below for distribution. macOS ties **Start at login** to the signature, so after a rebuild it may refuse to start an ad hoc build at login. A Developer ID build keeps working across updates.
 
 ## Rehearse local archives
 

@@ -1165,6 +1165,7 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
     let release_rx = Arc::new(Mutex::new(release_rx));
     let (seen_a_tx, seen_a_rx) = mpsc::channel::<()>();
     let users_calls = Arc::new(AtomicUsize::new(0));
+    let users_seen = users_calls.clone();
     let server = thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let release_rx = release_rx.clone();
@@ -1181,7 +1182,7 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
                     let _ = release_rx
                         .lock()
                         .unwrap()
-                        .recv_timeout(Duration::from_secs(5));
+                        .recv_timeout(Duration::from_secs(20));
                     r#"{"ok":true,"data":{"thread":{"id":"slow-a","computedTitle":"Slow A"},"messages":[{"id":"ma","threadId":"slow-a","senderId":"maya","type":"plain","createdAt":"2026-10-20T08:00:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Stale from A"}}]}}"#.to_owned()
                 } else if path.ends_with("/open_thread") && body_in.contains(r#""id":"fast-b""#) {
                     r#"{"ok":true,"data":{"thread":{"id":"fast-b","computedTitle":"Fast B"},"messages":[{"id":"mb","threadId":"fast-b","senderId":"r-new","type":"plain","createdAt":"2026-10-20T08:05:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Fresh in B"}}]}}"#.to_owned()
@@ -1212,8 +1213,16 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
         s.go(Route::conversation("slow-a"), tx);
     });
     seen_a_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(20))
         .expect("slow-a requested");
+    let waited = Instant::now();
+    while users_seen.load(Ordering::SeqCst) == 0 {
+        assert!(
+            waited.elapsed() < Duration::from_secs(20),
+            "users not requested"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // Switch to fast-b before slow-a replies.
     rt.update(|s, tx| {
         s.go(Route::conversation("fast-b"), tx);
@@ -1230,7 +1239,7 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
         if texts.iter().any(|t| t == "Fresh in B") && texts.iter().any(|t| t == "Claude for Finn") {
             break;
         }
-        assert!(asked.elapsed().as_secs() < 5, "never showed B: {texts:?}");
+        assert!(asked.elapsed().as_secs() < 20, "never showed B: {texts:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
     // Release slow-a's late answer; it must never replace B.

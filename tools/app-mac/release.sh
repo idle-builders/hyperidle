@@ -42,6 +42,8 @@ install -m 755 "${CARGO_TARGET_DIR:-target}/release/hyperidle" "$contents/MacOS/
 plutil -replace CFBundleIdentifier -string com.hyperidle.native "$contents/Info.plist"
 plutil -replace Label -string com.hyperidle.native.login "$contents/Library/LaunchAgents/login.plist"
 plutil -replace CFBundleName -string 'HyperIdle Native' "$contents/Info.plist"
+menu="$contents/Helpers/HyperIdle Menu.app"
+plutil -replace CFBundleIdentifier -string com.hyperidle.native.menu "$menu/Contents/Info.plist"
 sign=(codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY")
 for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS/*; do
     case "${item##*/}" in
@@ -51,6 +53,7 @@ for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS
         *) "${sign[@]}" "$item" ;;
     esac
 done
+"${sign[@]}" "$menu"
 "${sign[@]}" --entitlements tools/app-mac/audio.plist "$app"
 codesign --verify --deep --strict "$app"
 tools/app-mac/test.sh "$app" "HyperIdle Native"

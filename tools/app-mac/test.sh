@@ -18,11 +18,28 @@ stop_window(){
         pid=
     fi
 }
+# Ids of the running programs of this test's copy of the app, found by the file they run.
+running(){
+    local file
+    for file in "$root"/*.app/Contents/{MacOS/"$1",Helpers/*.app/Contents/MacOS/"$1"}; do
+        [[ ! -f $file ]] || lsof -t "$file" 2>/dev/null || :
+    done
+}
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 cleanup(){
     stop_window
-    if [[ -x $bin && -e $profile/host.lock ]];then
-        env -i HOME="$root" PATH="$PATH" "$bin" stop "$profile" || return 1
-    fi
+    local one program
+    for program in hyperidle-menu hyperidle-native; do
+        for one in $(running $program); do kill "$one" 2>/dev/null || :; done
+    done
+    for one in "$profile" "$support/Local2"; do
+        if [[ -x $bin && -e $one/host.lock ]];then
+            env -i HOME="$root" PATH="$PATH" "$bin" stop "$one" || return 1
+        fi
+    done
+    for one in "$root"/*.app "$root"/*.app/Contents/Helpers/*.app; do
+        [[ ! -d $one ]] || "$lsregister" -u "$one" >/dev/null 2>&1 || :
+    done
     rm -rf "$root"
 }
 trap cleanup EXIT
@@ -35,11 +52,15 @@ cd /
 codesign --verify --deep --strict "$moved"
 program=$moved/$(plutil -extract BundleProgram raw "$moved/Contents/Library/LaunchAgents/login.plist")
 [[ -f $program && -x $program ]] || fail "Login item starts nothing"
+menu="$moved/Contents/Helpers/HyperIdle Menu.app"
+[[ -x $menu/Contents/MacOS/hyperidle-menu && -s $menu/Contents/Resources/TrayIconTemplate@2x.png ]] || fail "Missing menu bar icon"
+[[ $(plutil -extract CFBundleIdentifier raw "$menu/Contents/Info.plist") == "$(plutil -extract CFBundleIdentifier raw "$moved/Contents/Info.plist").menu" ]] || fail "Menu bar icon is not an app of this one"
+[[ $(plutil -extract LSUIElement raw "$menu/Contents/Info.plist") == true ]] || fail "Menu bar icon would show in the Dock"
 [[ -x $moved/Contents/MacOS/speech-helper ]] || fail "Missing speech helper"
 for permission in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
     reason=$(plutil -extract "$permission" raw "$moved/Contents/Info.plist") && [[ -n $reason ]] || fail "Missing $permission"
 done
-for exe in "$moved"/Contents/MacOS/* "$moved"/Contents/Resources/postgres/{bin/*,lib/*.dylib}; do
+for exe in "$moved"/Contents/MacOS/* "$menu"/Contents/MacOS/* "$moved"/Contents/Resources/postgres/{bin/*,lib/*.dylib}; do
     id=$(otool -D "$exe" | sed 1d)
     otool -L "$exe" | sed 1d | while read -r library _; do
         case $library in
@@ -58,9 +79,11 @@ sleep 2
 kill -0 "$pid"
 ps -ww -p "$pid" -o command= | grep -F "hyperidle-native --welcome $support" >/dev/null || fail "Missing welcome screen"
 [[ ! -e $support ]] || fail "Welcome started a workspace before selection"
+[[ -z $(running hyperidle-menu) ]] || fail "Menu bar icon without a running workspace"
 stop_window
+# The test hook lets the menu be read and pressed without a permission question.
 launch(){
-    env -i HOME="$root" PATH="$PATH" "$bin" "$@" &
+    env -i HOME="$root" PATH="$PATH" HYPERIDLE_MENU_TEST=1 "$bin" "$@" &
     pid=$!
     for ((i=0;i<300;i++));do
         kill -0 "$pid"
@@ -102,4 +125,66 @@ stop_window
 env -i HOME="$root" PATH="$PATH" "$bin" stop "$profile"
 [[ ! -e $profile/connection.json && ! -e $profile/host.sock && ! -e $profile/postgres/postmaster.pid ]] || fail "Stop left the host running"
 codesign --verify --deep --strict "$moved"
-echo "Relocated app opened twice with one host and stopped cleanly."
+# Waits for what a command says, not for time.
+await(){
+    local i
+    for ((i=0;i<600;i++)); do
+        ! "$@" >/dev/null 2>&1 || return 0
+        sleep 0.1
+    done
+    fail "Timed out: $*"
+}
+count(){ running "$1" | grep -c . || :; }
+one(){ [[ $(count "$1") == 1 ]]; }
+none(){ [[ $(count "$1") == 0 ]]; }
+say(){ printf %s "$1" | nc -U -w 3 "$support/menu-bar.sock"; }
+env_run(){ env -i HOME="$root" PATH="$PATH" HYPERIDLE_MENU_TEST=1 "$@"; }
+
+# One icon while a workspace runs, with the old words.
+none hyperidle-menu || fail "Menu bar icon stayed after the last workspace stopped"
+env_run "$bin" start "$profile" >/dev/null
+await one hyperidle-menu
+await test -S "$support/menu-bar.sock"
+say menu > "$root/menu"
+diff "$root/menu" - <<'MENU' || fail "Unexpected menu"
+tooltip: HyperIdle
+template icon: true
+HyperIdle is running (disabled)
+Open HyperIdle
+---
+Stop HyperIdle
+MENU
+# Killed, it comes back with the next start.
+kill -9 "$(running hyperidle-menu)"
+await none hyperidle-menu
+env_run "$bin" start "$profile" >/dev/null
+await one hyperidle-menu
+# Two workspaces, still one icon.
+env_run "$bin" start "$support/Local2" >/dev/null
+sleep 1
+one hyperidle-menu || fail "Expected one menu bar icon"
+env_run "$bin" stop "$support/Local2"
+sleep 1
+one hyperidle-menu || fail "Menu bar icon left while a workspace runs"
+env_run "$bin" start "$support/Local2" >/dev/null
+# Open without a window starts the app, which reopens the last workspace.
+await test -S "$support/menu-bar.sock"
+say open
+window_pid(){ local id; id=$(running hyperidle-native) && [[ $(grep -c . <<<"$id") == 1 ]] && lsof -an -p "$id" -U 2>/dev/null | grep -Fq "$profile/window.sock" && echo "$id"; }
+await window_pid
+first=$(window_pid)
+# Opening again, from the menu, from Finder or by the same workspace, keeps the one window.
+say open
+env_run open "$moved"
+env_run "$bin" open "$profile" 2>"$root/second" || fail "Second opening failed"
+[[ ! -s $root/second ]] || fail "Second opening complained"
+sleep 2
+one hyperidle-native && [[ $(window_pid) == "$first" ]] || fail "Second opening made another window"
+# Stop closes the window, stops both workspaces and leaves; the last workspace is kept.
+say stop
+await none hyperidle-menu
+await none hyperidle-native
+[[ ! -e $profile/host.sock && ! -e $support/Local2/host.sock && ! -e $profile/postgres/postmaster.pid ]] || fail "Stop left a host running"
+cmp "$profile/workspace-id" "$support/last-workspace" || fail "Stop forgot the last workspace"
+codesign --verify --deep --strict "$moved"
+echo "Relocated app opened twice with one host and stopped cleanly. Menu bar icon opened and stopped two workspaces."

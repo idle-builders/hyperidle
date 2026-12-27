@@ -132,6 +132,7 @@ impl State {
 }
 
 fn setup(state: &mut State, wake: rune::Waker) {
+    local::wake_with(wake.clone());
     #[cfg(target_os = "macos")]
     if let Some(welcome) = &mut state.navigation.welcome {
         welcome.wake = wake;
@@ -158,6 +159,10 @@ fn connect(state: &mut State, wake: rune::Waker) {
 }
 
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    if local::asked() {
+        tx.unhide_app();
+        tx.focus_window("main");
+    }
     if let Some(left) = window_state::keeper(|k| k.tick(Instant::now())) {
         tx.wake_after(left);
     }
@@ -517,7 +522,14 @@ fn launch() -> Result<(), &'static str> {
     let _window = match flag {
         #[cfg(target_os = "macos")]
         "--login" => return onboarding::start_all(&state.profile),
-        "--profile" => Some(local::WindowLock::acquire(&state.profile)?),
+        "--profile" => {
+            if local::raise(&state.profile) {
+                return Ok(());
+            }
+            let lock = local::WindowLock::acquire(&state.profile)?;
+            lock.listen();
+            Some(lock)
+        }
         #[cfg(target_os = "macos")]
         "--welcome" => {
             let Some(root) = workspaces::root_path(&state.profile) else {

@@ -250,15 +250,7 @@ fn ensure(path: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        });
-    }
+    own_session(&mut command);
     let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
@@ -356,18 +348,55 @@ fn stop(path: &Path) -> Result<()> {
     }
 }
 
+/// Where this build keeps its workspaces.
+fn support_folder() -> Option<PathBuf> {
+    Some(env::home_dir()?.join("Library/Application Support").join(
+        if cfg!(feature = "distribution") {
+            "HyperIdle Native"
+        } else {
+            "HyperIdle Development"
+        },
+    ))
+}
+
+/// The menu bar icon, a small app inside this one. It shows itself once per Mac and leaves
+/// with the last host, so every start may call it. A workspace works without it.
+fn show_menu_bar_icon() {
+    let (Some(resources), Some(support)) = (bundle_resources(), support_folder()) else {
+        return;
+    };
+    let mut icon = Command::new(
+        resources
+            .with_file_name("Helpers")
+            .join("HyperIdle Menu.app/Contents/MacOS/hyperidle-menu"),
+    );
+    icon.arg(support)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    own_session(&mut icon);
+    let _ = icon.spawn();
+}
+
+/// Outlives this program and whatever ends its terminal.
+fn own_session(command: &mut Command) {
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let login = args == ["login"];
     if (args.is_empty() || login) && bundle_resources().is_some() {
-        let profile = env::home_dir()
-            .ok_or("Missing home folder")?
-            .join("Library/Application Support")
-            .join(if cfg!(feature = "distribution") {
-                "HyperIdle Native"
-            } else {
-                "HyperIdle Development"
-            });
+        let profile = support_folder().ok_or("Missing home folder")?;
         return Err(Command::new(binary("hyperidle-native")?)
             .arg(if login { "--login" } else { "--welcome" })
             .arg(profile)
@@ -488,6 +517,7 @@ fn main() -> Result<()> {
         }
     }
     ensure(&path)?;
+    show_menu_bar_icon();
     if let Err(e) = fs::remove_file(&stopped)
         && e.kind() != ErrorKind::NotFound
     {

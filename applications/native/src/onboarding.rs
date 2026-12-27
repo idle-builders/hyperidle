@@ -43,6 +43,8 @@ enum Update {
     Joined(Account),
     Opened(PathBuf, WindowLock),
     Stopped(PathBuf),
+    /// Another window has it, and was brought forward.
+    Elsewhere,
 }
 #[derive(PartialEq)]
 struct Workspace {
@@ -57,12 +59,7 @@ fn list(root: &Path) -> Vec<Workspace> {
     discover(root)
         .into_iter()
         .map(|(name, path)| {
-            let lock = path.join("host.lock");
-            let running = lock.symlink_metadata().is_ok_and(|m| m.is_file())
-                && fs::File::open(lock).is_ok_and(|f| {
-                    f.metadata().is_ok_and(|m| m.is_file())
-                        && matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock))
-                });
+            let running = hyperidle_menu::locked(&path.join("host.lock"));
             let joined = crate::local::marker(&path)
                 .zip(hyperidle_profile::joined_identity(&path).ok().flatten());
             Workspace {
@@ -546,6 +543,9 @@ fn open(s: &mut State, choice: Choice) {
                 if !discover(&root).iter().any(|(_, p)| p == &path) {
                     return Err(OPEN);
                 }
+                if crate::local::raise(&path) {
+                    return Ok(Update::Elsewhere);
+                }
                 (path, false)
             }
             Choice::Shared(a) => (save_shared(&root, a)?, false),
@@ -557,6 +557,7 @@ fn open(s: &mut State, choice: Choice) {
             return Err(err);
         }
         let lock = WindowLock::acquire(&path)?;
+        lock.listen();
         let id = crate::local::marker(&path).ok_or(OPEN)?;
         if save_last(&root, &id).is_err() {
             return Err("Couldn’t remember this workspace. Check storage and try again.");
@@ -715,6 +716,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     }
                     return true;
                 }
+            }
+            Ok(Ok(Update::Elsewhere)) => {
+                back(s);
+                changed = true;
             }
             Ok(Ok(Update::Stopped(path))) => {
                 if let Some(w) = &mut s.navigation.welcome
