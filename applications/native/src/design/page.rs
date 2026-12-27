@@ -8,6 +8,7 @@ use rune::{
     Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, Tx, col, el, rich,
     row, text,
 };
+use std::{cell::Cell, rc::Rc};
 
 /// The key of the part of a page that scrolls. Its width is what the old container query read.
 pub const SCROLL: &str = "detail-scroll";
@@ -29,6 +30,28 @@ pub fn pane_at_most<S>(cx: &mut Cx<S>, limit: f32) -> bool {
 
 /// app.css `.detail`: the header stays, the rest scrolls under it.
 pub fn detail(head: Option<El>, body: impl IntoIterator<Item = El>) -> El {
+    framed(head, body, |scroll| scroll)
+}
+
+/// [`detail`] that keeps `height` at what the part that scrolls stands at.
+pub fn detail_watching(
+    head: Option<El>,
+    body: impl IntoIterator<Item = El>,
+    height: Rc<Cell<f32>>,
+) -> El {
+    framed(head, body, |scroll| {
+        scroll.on_layout_any(move |[_, _, _, h], tx: &mut Tx| {
+            height.set(h);
+            tx.live_only();
+        })
+    })
+}
+
+fn framed(
+    head: Option<El>,
+    body: impl IntoIterator<Item = El>,
+    watch: impl FnOnce(El) -> El,
+) -> El {
     let t = theme();
     let scroll = col()
         .key(SCROLL)
@@ -47,7 +70,7 @@ pub fn detail(head: Option<El>, body: impl IntoIterator<Item = El>) -> El {
         .h_full()
         .min_h(0.)
         .children(head)
-        .child(scroll)
+        .child(watch(scroll))
 }
 
 /// app.css `.detail-head`: a kind's chip, a title and what goes beside it.

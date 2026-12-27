@@ -1,7 +1,7 @@
 //! What a conversation holds beside plain words (Thread.tsx `Body`, `Question`, `Review`,
 //! `WorkItem`; Apps.tsx `AppCard`, `MadeCard`).
 
-use super::{Page, change_words, element_link, object, redacted, rich, string};
+use super::{change_words, element_link, object, redacted, rich, string};
 use crate::{
     State,
     app::Session,
@@ -28,51 +28,74 @@ enum Lead {
     App,
 }
 
+/// Where the messages are drawn: a conversation page (with its optional document, pins, and
+/// comment controls) or the conversation section of a task page.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    Thread { document: Option<&'a str> },
+    Task,
+}
+
 pub(super) struct Cards<'a> {
     state: &'a State,
-    page: &'a Page,
+    place: Place<'a>,
     people: &'a HashMap<&'a str, marks::Sender<'a>>,
     you: &'a str,
     /// The answer or verdict of each question and review.
     resolving: HashMap<&'a str, &'a Value>,
-    /// How many reviews of each task are still open.
+    /// How many reviews of each task are still open (only used by `WorkItem` on a conversation).
     open_reviews: HashMap<&'a str, usize>,
 }
 
 impl<'a> Cards<'a> {
     pub(super) fn new(
         state: &'a State,
-        page: &'a Page,
+        rows: &'a [Value],
+        place: Place<'a>,
         people: &'a HashMap<&'a str, marks::Sender<'a>>,
         you: &'a str,
     ) -> Self {
         let mut open_reviews = HashMap::new();
-        for row in &page.rows {
-            if string(row, "type") == Some("review")
-                && string(row, "resolvedAt").is_none()
-                && let Some(task) = row.get("payload").and_then(|p| string(p, "taskId"))
-            {
-                *open_reviews.entry(task).or_insert(0) += 1;
+        if matches!(place, Place::Thread { .. }) {
+            for row in rows {
+                if string(row, "type") == Some("review")
+                    && string(row, "resolvedAt").is_none()
+                    && let Some(task) = row.get("payload").and_then(|p| string(p, "taskId"))
+                {
+                    *open_reviews.entry(task).or_insert(0) += 1;
+                }
             }
         }
         Self {
             state,
-            page,
+            place,
             people,
             you,
-            resolving: timeline::resolving(&page.rows),
+            resolving: timeline::resolving(rows),
             open_reviews,
         }
     }
 
-    /// One sender's block: its messages one under the other.
+    fn document(&self) -> Option<&'a str> {
+        match self.place {
+            Place::Thread { document } => document,
+            Place::Task => None,
+        }
+    }
+
+    fn on_task(&self) -> bool {
+        matches!(self.place, Place::Task)
+    }
+
+    /// One sender's block: its messages one under the other. The task page wraps each message
+    /// by itself, so there its words are not spaced from the last one's.
     pub(super) fn body(&self, rows: &[&Value]) -> El {
         let t = theme();
         let mut body = col().w_full();
         let mut after_words = false;
         for (i, row) in rows.iter().enumerate() {
             let (mut item, lead) = self.message(row, i == 0);
-            if lead == Lead::Words && after_words {
+            if lead == Lead::Words && after_words && !self.on_task() {
                 item = item.mt(t.sp_2);
             }
             after_words = lead == Lead::Words;
@@ -119,12 +142,16 @@ impl<'a> Cards<'a> {
                 }
                 Some("review") => {
                     lead = Lead::Card;
-                    item = item.child(content::reviews([self.review(row, payload)]).mt(above));
+                    item = item.child(
+                        self.sized(content::reviews([self.review(row, payload)]))
+                            .mt(above),
+                    );
                 }
                 _ if string(payload, "format") == Some("html") => {
                     lead = Lead::App;
                     let page = string(payload, "text").unwrap_or_default();
-                    let mut card = content::app_card(format!("detail-{id}"), page, true);
+                    let mut card =
+                        self.sized(content::app_card(format!("detail-{id}"), page, true));
                     if let Some(session) = session.cloned() {
                         let app = AppRef::Message {
                             thread: thread.to_owned(),
@@ -138,91 +165,103 @@ impl<'a> Cards<'a> {
                     }
                     item = item.child(card);
                 }
-                _ => match change_words(payload) {
+                _ => match self.document().and_then(|_| change_words(payload)) {
                     Some(change) => item = item.child(words(change)),
                     None => item = item.child(rich(payload, id)),
                 },
             }
         }
-        // A proposed change to the document this conversation is about is decided here.
-        if let Some(document) = &self.page.document
-            && let Some(session) = session
-            && row
-                .get("payload")
-                .is_some_and(|p| p.get("change").is_some())
-            && let Some(change) = crate::discussion::Proposal::read(&object([
-                ("documentId", document.as_str().into()),
-                ("message", row.clone()),
-            ]))
-        {
-            for (key, label, apply) in [
-                ("apply-change", "Apply change", true),
-                ("dismiss-change", "Dismiss change", false),
-            ] {
-                let (thread, id) = (thread.to_owned(), id.to_owned());
-                let (change, owner) = (change.clone(), session.clone());
-                let enabled = self.state.reader.comment.idle();
-                item = item.child(
-                    button(format!("{key}-{id}"), label)
-                        .off(!enabled)
-                        .focusable(enabled)
-                        .on_press(move |s: &mut State| {
-                            if s.status.as_ref().ok() == Some(&owner) {
-                                s.request_comment(
-                                    crate::discussion::Action::Decide(
+        if let Place::Thread { document } = self.place {
+            // A proposed change to the document this conversation is about is decided here.
+            if let Some(document) = document
+                && let Some(session) = session
+                && row
+                    .get("payload")
+                    .is_some_and(|p| p.get("change").is_some())
+                && let Some(change) = crate::discussion::Proposal::read(&object([
+                    ("documentId", document.into()),
+                    ("message", row.clone()),
+                ]))
+            {
+                for (key, label, apply) in [
+                    ("apply-change", "Apply change", true),
+                    ("dismiss-change", "Dismiss change", false),
+                ] {
+                    let (thread, id) = (thread.to_owned(), id.to_owned());
+                    let (change, owner) = (change.clone(), session.clone());
+                    let enabled = self.state.reader.comment.idle();
+                    item = item.child(
+                        button(format!("{key}-{id}"), label)
+                            .off(!enabled)
+                            .focusable(enabled)
+                            .on_press(move |s: &mut State| {
+                                if s.status.as_ref().ok() == Some(&owner) {
+                                    s.request_comment(
+                                        crate::discussion::Action::Decide(
+                                            thread.clone(),
+                                            id.clone(),
+                                            change.clone(),
+                                            apply,
+                                        ),
                                         thread.clone(),
                                         id.clone(),
-                                        change.clone(),
-                                        apply,
-                                    ),
-                                    thread.clone(),
-                                    id.clone(),
-                                );
-                            }
-                        }),
+                                    );
+                                }
+                            }),
+                    );
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some((review, part, label, selector)) = element_link(row)
+                && let Some(session) = session
+            {
+                let fields = (
+                    review.to_owned(),
+                    part.to_owned(),
+                    label.to_owned(),
+                    selector.to_owned(),
+                );
+                let (thread, id) = (thread.to_owned(), id.to_owned());
+                let user = session.user.clone();
+                let workspace = session.link.workspace.clone();
+                item = item.child(
+                    button(
+                        format!("jump-pin-{id}"),
+                        &format!("Show {label} in preview"),
+                    )
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        if s.navigation.is_home()
+                            && !s.you.open
+                            && !s.conversation.open
+                            && !s.find.active
+                            && s.status.as_ref().is_ok_and(|now| {
+                                now.user == user && now.link.workspace == workspace
+                            })
+                            && s.reader.message_row(&thread, &id).and_then(element_link)
+                                == Some((&fields.0, &fields.1, &fields.2, &fields.3))
+                        {
+                            s.follow_element(
+                                (thread.clone(), fields.0.clone()),
+                                fields.1.clone(),
+                                fields.3.clone(),
+                                tx,
+                            );
+                        }
+                    }),
                 );
             }
+            item = crate::discussion::comment(state, row, item);
         }
-        #[cfg(target_os = "macos")]
-        if let Some((review, part, label, selector)) = element_link(row)
-            && let Some(session) = session
-        {
-            let fields = (
-                review.to_owned(),
-                part.to_owned(),
-                label.to_owned(),
-                selector.to_owned(),
-            );
-            let (thread, id) = (thread.to_owned(), id.to_owned());
-            let user = session.user.clone();
-            let workspace = session.link.workspace.clone();
-            item = item.child(
-                button(
-                    format!("jump-pin-{id}"),
-                    &format!("Show {label} in preview"),
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if s.navigation.is_home()
-                        && !s.you.open
-                        && !s.conversation.open
-                        && !s.find.active
-                        && s.status
-                            .as_ref()
-                            .is_ok_and(|now| now.user == user && now.link.workspace == workspace)
-                        && s.reader.message_row(&thread, &id).and_then(element_link)
-                            == Some((&fields.0, &fields.1, &fields.2, &fields.3))
-                    {
-                        s.follow_element(
-                            (thread.clone(), fields.0.clone()),
-                            fields.1.clone(),
-                            fields.3.clone(),
-                            tx,
-                        );
-                    }
-                }),
-            );
+        (item, lead)
+    }
+
+    /// app.css `.card`, `.reviews`, `.made`: `var(--w-measure)` inside `.msg-body` uses `--t-lead`.
+    fn sized(&self, card: El) -> El {
+        if !self.on_task() {
+            return card;
         }
-        (crate::discussion::comment(state, row, item), lead)
+        let t = theme();
+        card.max_w(t.measure(t.t_lead))
     }
 
     fn name(&self, id: &str) -> &str {
@@ -305,7 +344,8 @@ impl<'a> Cards<'a> {
                 },
             )));
         }
-        content::card(parts).key(format!("question-{id}"))
+        let card = content::card(parts).key(format!("question-{id}"));
+        self.sized(card)
     }
 
     /// Thread.tsx `Review`.
@@ -383,15 +423,23 @@ impl<'a> Cards<'a> {
             parts.push(content::review_thumb(page).key(format!("thumb-{id}")));
         }
         let key = format!("open-request-{id}");
+        // app.css `.review-foot` is a flex row whose `.btn` has no `flex-shrink: 0` or `nowrap`,
+        // so beside a long verdict note `Look at it` shrinks and wraps to two lines.
         let mut look = if yours {
             controls::accent(key, "Look at it")
         } else {
             controls::button_in_words(key, "Look at it")
-        };
+        }
+        .shrink();
         if let Some(session) = self.session().cloned() {
             let address = (thread.to_owned(), id.to_owned());
+            let in_task = self.on_task();
             look = look.on_press(move |s: &mut State, tx: &mut Tx| {
-                let still = s.reader.message_row(&address.0, &address.1);
+                let still = if in_task {
+                    s.navigation.work.message_row(&address.0, &address.1)
+                } else {
+                    s.reader.message_row(&address.0, &address.1)
+                };
                 if s.status.as_ref().ok() == Some(&session)
                     && still.is_some_and(|r| !redacted(r) && string(r, "type") == Some("review"))
                 {

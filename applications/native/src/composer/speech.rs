@@ -200,23 +200,16 @@ mod imp {
 
         fn speech_scope(&self) -> Option<&Scope> {
             let session = self.status.as_ref().ok()?;
+            if session.user.is_empty() || self.huddle.active() {
+                return None;
+            }
             let scope = self.composer.scope()?;
-            // A new conversation's box stands on its page; a reply's in its loaded conversation.
-            let thread = if self.composer.starts() {
-                self.on_new_page().then_some("")?
-            } else {
-                self.reader
-                    .thread_id()
-                    .filter(|_| self.reader.can_compose())?
+            let thread = match self.box_page()? {
+                BoxPage::New if self.composer.starts() => "",
+                BoxPage::Conversation(t) | BoxPage::Task(t) if !self.composer.starts() => t,
+                _ => return None,
             };
-            (!session.user.is_empty()
-                && session.scope(thread) == *scope
-                && self.navigation.is_home()
-                && !self.conversation.open
-                && !self.find.active
-                && !self.you.open
-                && !self.huddle.active())
-            .then_some(scope)
+            (session.scope(thread) == *scope).then_some(scope)
         }
 
         fn start_speech(&mut self, scope: &Scope) {

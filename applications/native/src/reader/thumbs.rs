@@ -66,6 +66,11 @@ impl Thumbs {
         }
     }
 
+    /// How many times thumbnails were cleared; memoised lists include this so cleared thumbs remount.
+    pub fn generation(&self) -> u32 {
+        self.cleared.get()
+    }
+
     /// Lets go of every picture, also where a list drawn earlier still holds its place.
     pub fn clear(&self) {
         self.cleared.set(self.cleared.get() + 1);

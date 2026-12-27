@@ -229,6 +229,7 @@ impl State {
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
         self.save_edit();
+        self.composer.stop_recording();
         self.keep_drafts();
         self.navigation.reset();
         self.navigation.destination = destination;
@@ -502,8 +503,16 @@ impl State {
             if self.you.open {
                 self.close_you(tx);
             }
+            self.save_edit();
+            self.composer.stop_recording();
             self.navigation.reset();
             tx.clear_text_selection();
+            // A task page seen since has had the box.
+            if let Page::Conversation { id, .. } =
+                self.navigation.places.history.current().page.clone()
+            {
+                self.open_composer(&id);
+            }
             self.reader.refresh_now();
             if let Some(sidebar) = &mut self.sidebar {
                 sidebar.data.reload_users();

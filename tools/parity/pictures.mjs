@@ -500,6 +500,8 @@ async function nativePicture(dir, screen, look) {
 function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 	// A view switch is remembered in the folder all native pictures share.
 	fs.rmSync(path.join(dir, "sidebar-views"), { force: true });
+	// So is an unsent message, and the old browser starts each picture without one.
+	fs.rmSync(path.join(dir, "thread-drafts"), { recursive: true, force: true });
 	const steps = path.join(TEMP, "steps.json");
 	const events = script(screen.native, take > 1 ? 0.25 : 1);
 	const last = events.at(-1)?.t ?? 0;

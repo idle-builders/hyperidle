@@ -272,11 +272,25 @@ enum After {
 
 /// Pins or archives the conversation, answers a question in it or stops a run. Answers with why
 /// the server refused.
-struct Write {
+pub(crate) struct Write {
     action: &'static str,
     body: Value,
     /// Said when a refusal gives no reason.
     refused: &'static str,
+}
+
+impl Write {
+    fn answer(thread: &str, question: &str, option: &str) -> Self {
+        let answer = object([
+            ("resolvesMessageId", question.into()),
+            ("option", option.into()),
+        ]);
+        Self {
+            action: "send_message",
+            body: object([("threadId", thread.into()), ("answer", answer)]),
+            refused: NOT_SENT,
+        }
+    }
 }
 
 impl navigation::Request for Write {
@@ -623,6 +637,7 @@ impl State {
         if self.reader.is_thread(thread) {
             self.reader.refresh_now();
         }
+        self.navigation.work.reread_thread(thread);
     }
 
     /// Closes the conversation that is open.
@@ -701,16 +716,14 @@ impl State {
 
     /// Picks an option of a question (Thread.tsx `send`). Each click sends.
     fn answer_question(&mut self, thread: &str, question: &str, option: &str) {
-        let answer = object([
-            ("resolvesMessageId", question.into()),
-            ("option", option.into()),
-        ]);
-        let write = Write {
-            action: "send_message",
-            body: object([("threadId", thread.into()), ("answer", answer)]),
-            refused: NOT_SENT,
-        };
-        self.write_in_thread(thread, After::Sent, write);
+        let write = Write::answer(thread, question, option);
+        match self.navigation.destination {
+            crate::navigation::Destination::Home => {
+                self.write_in_thread(thread, After::Sent, write);
+            }
+            crate::navigation::Destination::Work => self.answer_on_task(thread, write),
+            _ => {}
+        }
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
@@ -810,10 +823,23 @@ impl State {
         reader.page = Some(page);
         reader.recount();
         reader.tried = false;
-        let fresh = self.composer.text().is_empty() && self.first_start(thread);
-        let unopened = !self.composer.is_open();
-        self.open_composer(thread);
-        let greeted = fresh && unopened && empty && self.greet();
+        let on_conversation = self.navigation.is_home()
+            && !self.you.open
+            && !self.on_new_page()
+            && self.reader.is_thread(thread);
+        let greeted = if on_conversation {
+            let fresh = self.composer.text().is_empty() && self.first_start(thread);
+            let unopened = !self.composer.is_open();
+            self.open_composer(thread);
+            fresh
+                && unopened
+                && empty
+                && !self.find.active
+                && !self.conversation.open
+                && self.greet()
+        } else {
+            false
+        };
         self.finish_ask(thread);
         greeted
     }
@@ -949,6 +975,7 @@ pub fn view(state: &State, base: El) -> El {
         reader
             .problem
             .as_deref()
+            .filter(|said| !said.is_empty())
             .map(|said| compose::problem(said).key("thread-problem")),
     )
     .child(crate::composer::view(state))
@@ -1019,10 +1046,17 @@ fn log(state: &State, page: &Page) -> El {
             .filter_map(|m| string(m, "senderId"))
             .collect();
         let look = marks::sender_looks(&senders, &people, you);
-        let cards = cards::Cards::new(state, page, &people, you);
+        let cards = cards::Cards::new(
+            state,
+            &page.rows,
+            cards::Place::Thread {
+                document: page.document.as_deref(),
+            },
+            &people,
+            you,
+        );
         // One sender's block: the name once, then what they said.
         let said = |sender: &str, at: &str, rows: &[&Value]| {
-            let look = look(sender);
             let spot = rows
                 .first()
                 .and_then(|m| string(m.get("payload")?.get("anchor")?, "label"))
@@ -1038,19 +1072,7 @@ fn log(state: &State, page: &Page) -> El {
                         s.go(person.clone(), tx);
                     }
                 });
-            let first = rows.first().and_then(|m| string(m, "id")).unwrap_or("");
-            content::msg(
-                &format!("said-{first}"),
-                content::Msg {
-                    face: look.face,
-                    who: &look.who,
-                    name: &look.name,
-                    about: &look.about,
-                    at: &at,
-                },
-                open,
-                [cards.body(rows)],
-            )
+            block_of(&cards, &look(sender), &at, rows, open)
         };
         let block = |row: &Value| {
             let field = |key| string(row, key).unwrap_or_default();
@@ -1107,6 +1129,112 @@ fn log(state: &State, page: &Page) -> El {
         .scroll(ScrollSpec::default())
         .scroll_anchor()
         .child(list)
+}
+
+/// One sender's block: the name once, then what they said.
+fn block_of(
+    cards: &cards::Cards,
+    look: &marks::SenderLook,
+    at: &str,
+    rows: &[&Value],
+    open: Option<impl Fn(&mut State, &mut Tx) + Clone + 'static>,
+) -> El {
+    let first = rows.first().and_then(|m| string(m, "id")).unwrap_or("");
+    content::msg(
+        &format!("said-{first}"),
+        content::Msg {
+            face: look.face,
+            who: &look.who,
+            name: &look.name,
+            about: &look.about,
+            at,
+        },
+        open,
+        [cards.body(rows)],
+    )
+}
+
+/// Shift.tsx `Conversation`: what the task page shows of a thread, oldest first. It gets no
+/// tasks or documents and shows what was said and what happened; huddles are left out. Also
+/// says whether there was any entry at all. `rows` are [`timeline::messages`].
+pub(crate) fn task_log(
+    state: &State,
+    task_id: &str,
+    rev: u64,
+    rows: &[Value],
+    people: &HashMap<&str, marks::Sender<'_>>,
+    you: &str,
+) -> (bool, Option<El>) {
+    if rows.is_empty() {
+        return (true, None);
+    }
+    let has_shown = rows.iter().any(|row| {
+        let kind = string(row, "type").unwrap_or_default();
+        kind != "huddle"
+            && !(kind == "plain"
+                && row
+                    .get("payload")
+                    .and_then(|p| string(p, "huddle"))
+                    .is_some_and(|hid| {
+                        rows.iter().any(|h| {
+                            string(h, "type") == Some("huddle") && string(h, "id") == Some(hid)
+                        })
+                    }))
+    });
+    if !has_shown {
+        return (false, None);
+    }
+    let t = theme();
+    let clock = state.clock();
+    let offset = (clock.utc_offset_secs)(clock.now_ms);
+    let local_day = (clock.now_ms + offset * 1000).div_euclid(86_400_000);
+    let session = state.status.as_ref().ok();
+    let version = (
+        t.accent.r.to_bits(),
+        session,
+        task_id,
+        rev,
+        you,
+        local_day,
+        offset,
+        state.reader.thumbs.generation(),
+    );
+    let list = rune::memo("task-log", version, || {
+        let first_name = |id: &str| {
+            if id == you {
+                "You".into()
+            } else {
+                let name = people.get(id).map(|p| p.name);
+                name.map_or("Someone", |n| n.split(' ').next().unwrap_or_default())
+                    .to_owned()
+            }
+        };
+        let senders: Vec<&str> = rows.iter().filter_map(|m| string(m, "senderId")).collect();
+        let look = marks::sender_looks(&senders, people, you);
+        let cards = cards::Cards::new(state, rows, cards::Place::Task, people, you);
+        let entries = timeline::timeline(rows, &[], &[], first_name);
+        let shown = entries.into_iter().filter_map(|entry| match entry {
+            Entry::Said { sender, at, rows } => {
+                let at = timeline::clock(at, clock.now_ms, clock.utc_offset_secs);
+                let open = None::<fn(&mut State, &mut Tx)>;
+                // app.css `.tk-part > *` comes after `.msg`, so it sets the width.
+                Some(block_of(&cards, &look(sender), &at, &rows, open).max_w(page::MEASURE))
+            }
+            Entry::Event { id, words } => Some(
+                content::event(&words)
+                    .key(format!("message-{id}"))
+                    .max_w(page::MEASURE),
+            ),
+            _ => None,
+        });
+        col()
+            .key("task-log")
+            .w_full()
+            .gap(t.sp_3)
+            .selection_group(true)
+            .children(shown)
+    });
+    (false, Some(list))
 }
 
 /// Where a link in formatted words goes. The text's own parser makes links of in-app paths

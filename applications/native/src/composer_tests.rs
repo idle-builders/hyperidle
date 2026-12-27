@@ -989,6 +989,7 @@ mod box_and_picker {
             composer: Default::default(),
             deliveries: Vec::new(),
         };
+        state.reader.thread = Some("a".into());
         state.open_composer("a");
         let mut rt = Runtime::new(
             state,
@@ -1020,7 +1021,10 @@ mod box_and_picker {
         assert_eq!(s_a, scope_a);
 
         // Switch to thread B while A is still in flight: Send is enabled in B!
-        rt.update(|s, _| s.open_composer("b"));
+        rt.update(|s, _| {
+            s.reader.thread = Some("b".into());
+            s.open_composer("b");
+        });
         rt.frame(1. / 60.);
         rt.update(|_, tx| tx.focus("message-draft", false));
         rt.frame(1. / 60.);

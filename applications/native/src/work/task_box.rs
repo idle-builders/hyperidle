@@ -5,7 +5,7 @@ use crate::design::{
     controls::{self, Kind, Size},
     icons, marks, page,
 };
-use crate::route::{AppRef, Page, Route};
+use crate::route::{AppRef, Route};
 use crate::sidebar_lists::{Paused, short_name};
 use crate::{
     State,
@@ -414,12 +414,10 @@ impl<'a> Part<'a, '_> {
                     (marks::Need::Review, "Raised")
                 };
                 let at = task_page::ago(of("createdAt"), self.now);
-                // The question is answered in the conversation; a review opens in it.
-                let route = Route::from(Page::Conversation {
-                    id: of("threadId").into(),
-                    review: (!question).then(|| of("id").into()),
-                    first: false,
-                });
+                // The question is answered on this page; a review opens in its conversation.
+                let route = Route::review(of("threadId"), of("id"));
+                let root = string(self.tree.root, "id").unwrap_or_default().to_owned();
+                let (task_id, id) = (task.clone(), of("id").to_owned());
                 Thing {
                     key: of("id"),
                     icon: marks::need(need, marks::NeedBox::Attached),
@@ -431,7 +429,11 @@ impl<'a> Part<'a, '_> {
                     on: (task != self.id()).then_some(task.as_str()),
                     waits: true,
                     open: Box::new(move |s: &mut State, tx: &mut Tx| {
-                        s.go(route.clone(), tx);
+                        if question {
+                            s.ask_on_page(&root, &task_id, &id, tx);
+                        } else {
+                            s.go(route.clone(), tx);
+                        }
                     }),
                 }
             })

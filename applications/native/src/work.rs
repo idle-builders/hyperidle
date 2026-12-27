@@ -1,4 +1,6 @@
 mod around;
+#[cfg(test)]
+mod conversation_tests;
 mod graph;
 #[cfg(test)]
 mod page_tests;
@@ -18,7 +20,7 @@ use crate::route::{AppRef, Page, Route};
 use crate::{
     State,
     app::Session,
-    navigation::Destination,
+    navigation::{Destination, Pending},
     reader::{object, string},
     sidebar_data::{need, paused, task_state},
 };
@@ -26,8 +28,19 @@ use graph::Slot;
 use hyperidle_domain::transitions::TaskState;
 use rune::{El, Tx, col};
 use rune_json::Value;
-use std::collections::HashSet;
+use std::{
+    cell::Cell,
+    collections::HashSet,
+    rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
+};
 use task_page::{People, Tree};
+
+/// A number no state of a task page has had before, for what is drawn from it.
+fn next_rev() -> u64 {
+    static REVS: AtomicU64 = AtomicU64::new(1);
+    REVS.fetch_add(1, Ordering::Relaxed)
+}
 
 /// The open task page. Each read is one of the old page's, and reloads on the same topics.
 struct Open {
@@ -36,6 +49,8 @@ struct Open {
     part: Option<String>,
     view: Load,
     users: Option<Load>,
+    /// New whenever something was read.
+    rev: u64,
     running: Option<Load>,
     workflow: Option<(String, Load)>,
     /// Who you are and what you follow.
@@ -47,6 +62,8 @@ struct Open {
     tried: bool,
     /// What the last change that was not made said.
     problem: Option<String>,
+    /// The question picked in the box, which the conversation keeps in the middle of the page.
+    focus: Option<String>,
     /// Changes under way. They are made even after the page is left.
     writes: Vec<task_box::Sent>,
 }
@@ -56,6 +73,15 @@ struct Picked {
     id: String,
     sessions: Load,
     thread: Load,
+    thread_id: String,
+    /// The thread's messages, oldest first.
+    messages: Vec<Value>,
+    /// The focused question and how many messages there were when the page last went to it.
+    centred: Option<(String, usize)>,
+    /// Why the last answer or reply in the conversation did not go.
+    reply_problem: Option<String>,
+    /// Answers on their way.
+    answers: Vec<Option<Pending<Option<String>>>>,
     /// The documents made on its parts are unfolded.
     more: bool,
 }
@@ -100,6 +126,8 @@ fn top_of(data: &Value) -> Option<&str> {
 #[derive(Default)]
 pub struct Panel {
     open: Option<Open>,
+    /// How high the part of the page that scrolls stands.
+    height: Rc<Cell<f32>>,
 }
 
 impl Panel {
@@ -189,11 +217,16 @@ impl State {
         let Ok(session) = self.status.clone() else {
             return;
         };
+        if self.navigation.work.open.is_some() {
+            self.save_edit();
+            self.suspend_composer();
+        }
         let task = format!("task:{id}");
         let input = object([("id", id.as_str().into())]);
         let open = Open {
             view: load(self, &session, "open_task", input, &[&task]),
             users: None,
+            rev: next_rev(),
             running: None,
             workflow: None,
             me: None,
@@ -202,6 +235,7 @@ impl State {
             unfolded: Default::default(),
             tried: false,
             problem: None,
+            focus: None,
             writes: Vec::new(),
             id,
             part,
@@ -260,6 +294,11 @@ impl State {
                 let topic = format!("task:{id}");
                 let thread = string(selected, "threadId").unwrap_or_default();
                 Picked {
+                    thread_id: thread.into(),
+                    messages: Vec::new(),
+                    centred: None,
+                    reply_problem: None,
+                    answers: Vec::new(),
                     id: id.into(),
                     sessions: load(
                         self,
@@ -278,6 +317,7 @@ impl State {
                     more: false,
                 }
             });
+        let reply_in = picked.as_ref().map(|p| p.thread_id.clone());
         let p = &mut self.navigation.work;
         if let Some(open) = &mut p.open {
             if let Some(users) = users {
@@ -297,6 +337,14 @@ impl State {
             if let Some(picked) = picked {
                 open.picked = Some(picked);
             }
+        }
+        // The old box is made anew for each part: nothing of the last one stays in it.
+        if let Some(thread) = reply_in
+            && self.navigation.destination == Destination::Work
+        {
+            self.save_edit();
+            self.composer = Default::default();
+            self.open_composer_in(&thread, crate::composer::Place::default());
         }
     }
 
@@ -370,6 +418,13 @@ impl State {
                 load.reconnect(&session.link);
                 changed |= load.poll();
             }
+            if changed {
+                open.rev = next_rev();
+                if let Some(picked) = &mut open.picked {
+                    let sent = picked.thread.data().and_then(|d| d.get("messages"));
+                    picked.messages = crate::timeline::messages(rows(sent));
+                }
+            }
         }
         if answered
             && let Some(open) = &mut self.navigation.work.open
@@ -399,7 +454,164 @@ impl State {
         if changed {
             self.read_picked();
         }
-        changed | self.poll_task_writes()
+        self.centre_focus(tx);
+        changed | self.poll_task_writes() | self.poll_task_answers()
+    }
+}
+
+impl Panel {
+    /// The thread of the picked part, where its reply box writes.
+    pub(crate) fn reply_thread(&self) -> Option<&str> {
+        let open = self.open.as_ref()?;
+        open.view.problem().is_none().then_some(())?;
+        open.data()?;
+        let picked = open.picked.as_ref()?;
+        (string(open.selected()?, "id") == Some(&picked.id)).then_some(&picked.thread_id)
+    }
+
+    pub(crate) fn message_row(&self, thread: &str, id: &str) -> Option<&Value> {
+        let picked = self.open.as_ref()?.picked.as_ref()?;
+        if picked.thread_id != thread {
+            return None;
+        }
+        picked
+            .messages
+            .iter()
+            .find(|row| string(row, "id") == Some(id))
+    }
+
+    /// Says why the last thing asked of the picked part's thread did not happen.
+    pub(crate) fn say_reply(&mut self, problem: Option<String>) {
+        if let Some(picked) = self.open.as_mut().and_then(|o| o.picked.as_mut()) {
+            picked.reply_problem = problem;
+        }
+    }
+
+    pub(crate) fn reread_thread(&mut self, thread: &str) {
+        if let Some(picked) = self.open.as_mut().and_then(|o| o.picked.as_mut())
+            && picked.thread_id == thread
+        {
+            picked.thread.reload();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused(&self) -> Option<String> {
+        self.open.as_ref()?.focus.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_thread(&self) -> bool {
+        self.open
+            .as_ref()
+            .and_then(|o| o.picked.as_ref())
+            .is_some_and(|p| p.thread.pending())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading_users(&self) -> bool {
+        self.open
+            .as_ref()
+            .and_then(|o| o.users.as_ref())
+            .is_some_and(Load::pending)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answering(&self) -> bool {
+        self.open
+            .as_ref()
+            .and_then(|o| o.picked.as_ref())
+            .is_some_and(|p| !p.answers.is_empty())
+    }
+}
+
+impl State {
+    /// Answers a question on the task page.
+    pub(crate) fn answer_on_task(&mut self, thread: &str, write: crate::reader::Write) {
+        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
+            return;
+        };
+        let open = self.navigation.work.open.as_mut();
+        if let Some(picked) = open.and_then(|o| o.picked.as_mut())
+            && picked.thread_id == thread
+        {
+            let pending = crate::navigation::dispatch(commands, session, write);
+            picked.answers.push(pending);
+        }
+    }
+
+    fn poll_task_answers(&mut self) -> bool {
+        let open = self.navigation.work.open.as_mut();
+        let Some(picked) = open.and_then(|o| o.picked.as_mut()) else {
+            return false;
+        };
+        let (mut changed, mut sent) = (false, false);
+        let problem = &mut picked.reply_problem;
+        picked.answers.retain_mut(|pending| {
+            match Pending::poll(pending, crate::navigation::UNSENT) {
+                None => return pending.is_some(),
+                Some(Ok(None)) => {
+                    *problem = None;
+                    sent = true;
+                }
+                Some(Ok(Some(why))) => *problem = Some(why),
+                // Nothing is said of an answer nothing was heard of.
+                Some(Err(_)) => {}
+            }
+            changed = true;
+            false
+        });
+        if sent {
+            picked.thread.reload();
+            if let Some(sidebar) = &mut self.sidebar {
+                sidebar.data.changed("conversations");
+            }
+        }
+        changed
+    }
+
+    /// Picks the part a question was asked on and keeps the question in the middle of the page.
+    fn ask_on_page(&mut self, root: &str, task: &str, question: &str, tx: &mut Tx) {
+        let picked = self.navigation.work.open.as_ref();
+        let had = picked
+            .and_then(|o| o.picked.as_ref())
+            .and_then(|p| Some((p.id.clone(), p.centred.clone()?)));
+        pick(root, task)(self, tx);
+        if let Some(open) = &mut self.navigation.work.open {
+            // The same question again leaves the page where it is, as the old effect did.
+            if let Some(picked) = &mut open.picked
+                && let Some((id, centred)) = had
+                && id == picked.id
+                && centred.0 == question
+            {
+                picked.centred = Some(centred);
+            }
+            open.focus = Some(question.to_owned());
+        }
+        self.centre_focus(tx);
+    }
+
+    /// Shift.tsx `Conversation`: goes to the focused question once its messages are there, and
+    /// again when the question or their number changes.
+    fn centre_focus(&mut self, tx: &mut Tx) {
+        let height = self.navigation.work.height.get();
+        let Some(open) = &mut self.navigation.work.open else {
+            return;
+        };
+        let shown = open.picked.as_ref().map(|p| p.id.as_str());
+        if open.selected().and_then(|t| string(t, "id")) != shown {
+            return;
+        }
+        let (Some(focus), Some(picked)) = (&open.focus, &mut open.picked) else {
+            return;
+        };
+        let now = (focus.clone(), picked.messages.len());
+        if now.1 > 0 && height > 0. && picked.centred.as_ref() != Some(&now) {
+            // @lore: `Tx::scroll_center` counts the sticky box beside the column as covering
+            // it, which puts the question low; say where its middle goes instead.
+            tx.scroll_key_center_at(format!("question-{focus}"), height / 2.);
+            picked.centred = Some(now);
+        }
     }
 }
 
@@ -485,6 +697,60 @@ fn summary(task: &Value, owner: &str, now_ms: i64) -> [El; 2] {
     ]
 }
 
+/// Shift.tsx `Conversation` under its heading: what was said on the picked part, why the last
+/// answer or reply did not go, and the box a reply is written in.
+fn conversation(
+    state: &State,
+    open: &Open,
+    task: &Value,
+    picked: Option<&Picked>,
+    people: &People,
+    owner: &str,
+) -> Vec<El> {
+    let you = open
+        .me
+        .as_ref()
+        .and_then(Load::data)
+        .and_then(|d| string(d.get("user")?, "id"))
+        .unwrap_or_default();
+    let task_id = string(task, "id").unwrap_or_default();
+    let messages = picked.map_or(&[][..], |p| &p.messages);
+    let (none, log) = crate::reader::task_log(state, task_id, open.rev, messages, people, you);
+    let mut parts = Vec::new();
+    parts.extend(log);
+    if none && picked.is_some_and(|p| p.thread.data().is_some()) {
+        parts.push(page::section_none("Nothing said here yet."));
+    }
+    if let Some(why) = picked
+        .and_then(|p| p.reply_problem.as_deref())
+        .filter(|why| !why.is_empty())
+    {
+        parts.push(design::compose::problem(why).max_w(page::MEASURE));
+    }
+    let t = theme();
+    let thread = string(task, "threadId").unwrap_or_default();
+    let has_owner = string(task, "ownerAgentId").is_some_and(|o| !o.is_empty());
+    let placeholder = if has_owner && !owner.is_empty() {
+        format!("Tell {owner} something, or @someone…")
+    } else {
+        "Reply, or @someone…".into()
+    };
+    // Only ever the box of the part that is shown.
+    let shown = state.composer.scope().is_some_and(|s| s.thread == thread);
+    if shown {
+        let composer = crate::composer::view_in(state, &placeholder);
+        parts.push(
+            col()
+                .key("task-reply")
+                .w_full()
+                .max_w(page::MEASURE)
+                .mt(t.sp_2)
+                .child(design::compose::bare(composer)),
+        );
+    }
+    parts
+}
+
 /// Goes to the whole task or one of its parts.
 fn pick(root: &str, id: &str) -> impl Fn(&mut State, &mut Tx) + 'static {
     let route = Route::from(Page::Task {
@@ -492,6 +758,13 @@ fn pick(root: &str, id: &str) -> impl Fn(&mut State, &mut Tx) + 'static {
         part: (id != root).then(|| id.into()),
     });
     move |s: &mut State, tx: &mut Tx| {
+        // Picking a part by hand forgets the question picked before.
+        if let Some(open) = &mut s.navigation.work.open {
+            open.focus = None;
+            if let Some(picked) = &mut open.picked {
+                picked.centred = None;
+            }
+        }
         s.go(route.clone(), tx);
     }
 }
@@ -736,6 +1009,7 @@ pub fn view(state: &State, base: El) -> El {
             },
         ),
     ));
+    part.extend(conversation(state, open, sel, picked, &people, &owner(sel)));
     column = column.child(page::part(sel_id, sel_id != root_id, part));
 
     let box_of = task_box::Part {
@@ -751,7 +1025,12 @@ pub fn view(state: &State, base: El) -> El {
     let side = box_of.view(&head_words(sel));
 
     let head = page::detail_head([chip, page::doc_state(&head_words(root))]);
-    base.child(page::detail(Some(head), [page::page(column, side)]))
+    let height = state.navigation.work.height.clone();
+    base.child(page::detail_watching(
+        Some(head),
+        [page::page(column, side)],
+        height,
+    ))
 }
 
 #[cfg(test)]

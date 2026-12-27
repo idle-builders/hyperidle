@@ -74,6 +74,7 @@ fn words(label: &str, style: TextStyle, color: rune::Color) -> El {
         .color(color)
         .align(Align::Center)
         .wrap()
+        .shrink()
 }
 
 pub(super) fn tap(t: Theme) -> Curve {

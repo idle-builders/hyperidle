@@ -490,7 +490,8 @@ fn what_is_attached_is_listed_with_who_when_and_where() {
         live.rt.find("att-on-q").is_none(),
         "its own part is not named"
     );
-    assert!(!live.shows("The new page") && !live.shows("Doc own"));
+    // Its conversation, read here with the same answer, still says the review's title.
+    assert!(live.rt.find("att-open-r").is_none() && !live.shows("Doc own"));
     live.click("crumb-task");
     live.poll();
     says(&mut live, &["Show 1 more, made while working on its parts"]);
@@ -499,7 +500,7 @@ fn what_is_attached_is_listed_with_who_when_and_where() {
 #[test]
 fn what_is_attached_opens_where_the_old_app_opens_it() {
     for (key, expected) in [
-        ("att-open-q", "/conversations/th-a"),
+        ("att-open-q", "/work/t?part=a"),
         ("att-open-r", "/conversations/th-t?review=r"),
         ("att-open-own", "/knowledge/own"),
         ("att-open-app", "/work/t?app=app"),

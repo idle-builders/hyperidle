@@ -313,8 +313,39 @@ pub fn valid_text(text: &str) -> bool {
     !text.trim().is_empty() && text.encode_utf16().count() <= 16_384
 }
 
+/// Which page on screen currently holds the reply box, and which thread it writes to.
+pub(crate) enum BoxPage<'a> {
+    Conversation(&'a str),
+    New,
+    Task(&'a str),
+}
+
 // The window owns every local record change. The HTTP worker only returns receipts.
 impl State {
+    pub(crate) fn box_page(&self) -> Option<BoxPage<'_>> {
+        if self.find.active || self.conversation.open {
+            return None;
+        }
+        match self.navigation.destination {
+            crate::navigation::Destination::Home => {
+                if self.you.open {
+                    None
+                } else if self.on_new_page() {
+                    Some(BoxPage::New)
+                } else {
+                    self.reader
+                        .thread_id()
+                        .filter(|_| self.reader.can_compose())
+                        .map(BoxPage::Conversation)
+                }
+            }
+            crate::navigation::Destination::Work => {
+                self.navigation.work.reply_thread().map(BoxPage::Task)
+            }
+            _ => None,
+        }
+    }
+
     pub fn open_composer(&mut self, thread: &str) {
         self.open_composer_in(thread, Place::default());
     }
@@ -323,6 +354,9 @@ impl State {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
         if self.composer.scope() != Some(&scope) || self.composer.starts() {
+            if !self.composer.starts() {
+                self.save_edit();
+            }
             self.composer = Composer {
                 place,
                 opening: place.start_picking,
@@ -388,8 +422,23 @@ impl State {
         }
     }
 
+    /// Whether `thread`'s reply box is on the page currently on screen and has been read.
+    fn stands(&self, thread: &str) -> bool {
+        matches!(
+            self.box_page(),
+            Some(BoxPage::Conversation(open) | BoxPage::Task(open)) if open == thread
+        )
+    }
+
+    /// Whether the box on screen is one that has been read.
+    fn box_stands(&self) -> bool {
+        self.composer
+            .scope()
+            .is_some_and(|s| self.stands(&s.thread))
+    }
+
     pub fn reconcile_composer(&mut self) {
-        if self.reader.can_compose()
+        if self.box_stands()
             && !self.composer.checked
             && let (Target::Thread { scope, .. }, Some(record)) =
                 (&self.composer.target, &self.composer.pending)
@@ -507,7 +556,7 @@ impl State {
     }
 
     fn retry_message(&mut self) {
-        if self.reader.can_compose()
+        if self.box_stands()
             && self.composer.checked
             && let (Target::Thread { scope, .. }, Some(record)) =
                 (&self.composer.target, &self.composer.pending)
@@ -518,8 +567,7 @@ impl State {
     }
 
     fn discard_message(&mut self) {
-        if !self.reader.can_compose() || self.current_delivery().is_some() || !self.composer.checked
-        {
+        if !self.box_stands() || self.current_delivery().is_some() || !self.composer.checked {
             return;
         }
         let composer = &mut self.composer;
@@ -541,6 +589,15 @@ impl State {
             };
         } else {
             composer.notice = Some(SAVE_FAILED);
+        }
+    }
+
+    /// Says why a reply did not go, on the page its box stands on.
+    fn say_reply(&mut self, thread: &str, problem: Option<String>) {
+        match self.box_page() {
+            Some(BoxPage::Task(open)) if open == thread => self.navigation.work.say_reply(problem),
+            Some(BoxPage::Conversation(open)) if open == thread => self.reader.problem = problem,
+            _ => {}
         }
     }
 
@@ -581,14 +638,15 @@ impl State {
         let had_saved_copy = visible && (lookup || self.composer.checked);
         if receipt == Receipt::Denied {
             let cleared = scope.clear(&self.profile).is_ok();
-            if self.reader.is_thread(&scope.thread) {
+            if self.composer.scope() == Some(&scope) {
                 self.composer = Composer {
                     target: std::mem::take(&mut self.composer.target),
+                    place: self.composer.place,
                     notice: (!cleared).then_some(SAVE_FAILED),
                     ..Composer::default()
                 };
                 // A conversation that is gone says so itself.
-                self.reader.refresh_now();
+                self.refresh_after_send(&scope.thread);
             }
             return;
         }
@@ -607,7 +665,7 @@ impl State {
         let notice = if delivered {
             settled = scope.clear(&self.profile).is_ok();
             if visible {
-                self.reader.problem = None;
+                self.say_reply(&scope.thread, None);
             }
             self.refresh_after_send(&scope.thread);
             (!settled).then_some(CLEAR_FAILED)
@@ -621,7 +679,7 @@ impl State {
                 .save(&self.profile, &Record { text, key: None })
                 .is_ok();
             if visible {
-                self.reader.problem = Some(reason);
+                self.say_reply(&scope.thread, Some(reason));
             }
             (!settled).then_some(SAVE_FAILED)
         } else {
@@ -639,13 +697,7 @@ impl State {
                     self.composer.active = 0;
                 }
                 // The saved copy took the box's place, and its focus with it.
-                if had_saved_copy
-                    && self.navigation.is_home()
-                    && self.reader.can_compose()
-                    && !self.conversation.open
-                    && !self.find.active
-                    && !self.you.open
-                {
+                if had_saved_copy && self.stands(&scope.thread) {
                     tx.focus(FIELD, false);
                 }
             } else if !lookup {
@@ -658,6 +710,11 @@ impl State {
 /// Composer.tsx: the box a message is written in. While a sent message's fate is unknown,
 /// its saved copy stands there instead.
 pub fn view(state: &State) -> El {
+    view_in(state, state.composer.place.placeholder)
+}
+
+/// [`view`] with words of the page's own in the empty box.
+pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
     let composer = &state.composer;
     let t = crate::design::theme();
     let problem = composer
@@ -736,7 +793,7 @@ pub fn view(state: &State) -> El {
             tx.focus(FIELD, false);
         },
     );
-    let field = compose::message_field(&composer.edit, FIELD, place.label, place.placeholder)
+    let field = compose::message_field(&composer.edit, FIELD, place.label, placeholder)
         .on_edit_opt(|s: &mut State| {
             (s.composer.is_open() && s.composer.capture.is_none() && !s.unknown_delivery())
                 .then_some(&mut s.composer.edit)
