@@ -133,10 +133,6 @@ pub fn typed_mention(text: &str, caret: usize) -> Option<(usize, &str)> {
 }
 
 /// Who `text` names, each with the `@…` that names them (mention.ts `resolveMentionsInText`).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "package 6.5 starts a conversation with it")
-)]
 pub fn mentioned_in<'a>(text: &str, options: &'a [Mentionable]) -> Vec<(&'a Mentionable, String)> {
     const MOST: usize = 20;
     let mut by_id: Vec<&Mentionable> = options.iter().collect();

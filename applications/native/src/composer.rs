@@ -20,7 +20,9 @@ use std::sync::mpsc::{self, Receiver};
 const SAVE_FAILED: &str = "Could not save this message locally.";
 const UNKNOWN: &str = "Delivery unknown. Your message may already have been sent.";
 const CLEAR_FAILED: &str = "Message delivered. Could not clear the local record.";
-const FIELD: &str = "message-draft";
+pub(crate) const FIELD: &str = "message-draft";
+/// What a first start's box holds.
+const GREETING: &str = "@claude ";
 
 /// What differs between the places a message is written (Composer.tsx's props).
 #[derive(Clone, Copy)]
@@ -47,13 +49,41 @@ impl Default for Place {
     }
 }
 
+/// Where the box writes: an existing conversation, or a new one not yet created.
+#[derive(Default)]
+enum Target {
+    #[default]
+    None,
+    Thread {
+        scope: Scope,
+        /// The box holds what a first start put there, which is not the person's draft.
+        greeted: bool,
+    },
+    New {
+        scope: Scope,
+        visit: u64,
+        /// Why a new conversation did not start, as the page says it.
+        problem: Option<String>,
+        attempt: Option<crate::conversation::new::Attempt>,
+    },
+}
+
+impl Target {
+    fn scope(&self) -> Option<&Scope> {
+        match self {
+            Self::None => None,
+            Self::Thread { scope, .. } | Self::New { scope, .. } => Some(scope),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Composer {
     capture: Option<speech::Capture>,
     speech_problem: Option<String>,
     #[cfg(test)]
     test_helper: Option<std::path::PathBuf>,
-    scope: Option<Scope>,
+    target: Target,
     place: Place,
     edit: TextEdit,
     pending: Option<Record>,
@@ -82,6 +112,62 @@ impl Composer {
     pub(crate) fn recording(&self) -> bool {
         self.capture.is_some()
     }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.edit.text
+    }
+
+    pub(crate) fn scope(&self) -> Option<&Scope> {
+        self.target.scope()
+    }
+
+    /// Whether it has a place to write into.
+    pub(crate) fn is_open(&self) -> bool {
+        self.target.scope().is_some()
+    }
+
+    pub(crate) fn starts(&self) -> bool {
+        matches!(self.target, Target::New { .. })
+    }
+
+    pub(crate) fn new_visit(&self) -> Option<u64> {
+        match &self.target {
+            Target::New { visit, .. } => Some(*visit),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn new_problem(&self) -> Option<&str> {
+        match &self.target {
+            Target::New { problem, .. } => problem.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_new_problem(&mut self, words: Option<String>) {
+        if let Target::New { problem, .. } = &mut self.target {
+            *problem = words;
+        }
+    }
+
+    pub(crate) fn new_attempt(&self) -> Option<&crate::conversation::new::Attempt> {
+        match &self.target {
+            Target::New { attempt, .. } => attempt.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_new_attempt(&mut self, next: Option<crate::conversation::new::Attempt>) {
+        if let Target::New { attempt, .. } = &mut self.target {
+            *attempt = next;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn edit_range(&self) -> (usize, usize) {
+        self.edit.range()
+    }
+
     #[cfg(test)]
     pub(crate) fn draft_text(&self) -> &str {
         &self.edit.text
@@ -90,6 +176,19 @@ impl Composer {
     #[cfg(test)]
     pub(crate) fn edit_mut(&mut self) -> &mut TextEdit {
         &mut self.edit
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_scope(&mut self, scope: Scope) {
+        self.target = Target::Thread {
+            scope,
+            greeted: false,
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_helper(&mut self, path: std::path::PathBuf) {
+        self.test_helper = Some(path);
     }
 
     /// The `@` being typed, unless its picker was closed.
@@ -192,7 +291,7 @@ impl State {
 
     /// What is on its way from this conversation.
     fn current_delivery(&self) -> Option<&Delivery> {
-        self.delivery_for(self.composer.scope.as_ref()?)
+        self.delivery_for(self.composer.scope()?)
     }
 
     /// A message was sent off and its fate is not known: only then is the saved copy shown.
@@ -223,7 +322,7 @@ impl State {
     pub(crate) fn open_composer_in(&mut self, thread: &str, place: Place) {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
-        if self.composer.scope.as_ref() != Some(&scope) {
+        if self.composer.scope() != Some(&scope) || self.composer.starts() {
             self.composer = Composer {
                 place,
                 opening: place.start_picking,
@@ -249,13 +348,32 @@ impl State {
                     }
                 }
             }
-            self.composer.scope = Some(scope);
+            self.composer.target = Target::Thread {
+                scope,
+                greeted: false,
+            };
         }
         self.reconcile_composer();
     }
 
+    /// Opens the box for a conversation not yet created (no disk draft).
+    pub(crate) fn open_new_composer(&mut self, place: Place, visit: u64) {
+        let Ok(session) = &self.status else { return };
+        self.composer = Composer {
+            place,
+            opening: place.start_picking,
+            target: Target::New {
+                scope: session.scope(""),
+                visit,
+                problem: None,
+                attempt: None,
+            },
+            ..Composer::default()
+        };
+    }
+
     pub(crate) fn seed_question(&mut self, scope: Scope, question: String) {
-        if self.composer.scope.as_ref() != Some(&scope)
+        if self.composer.scope() != Some(&scope)
             || self.composer.pending.is_some()
             || self.composer.capture.is_some()
         {
@@ -273,7 +391,8 @@ impl State {
     pub fn reconcile_composer(&mut self) {
         if self.reader.can_compose()
             && !self.composer.checked
-            && let (Some(scope), Some(record)) = (&self.composer.scope, &self.composer.pending)
+            && let (Target::Thread { scope, .. }, Some(record)) =
+                (&self.composer.target, &self.composer.pending)
         {
             self.start_delivery(scope.clone(), record.clone(), true);
         }
@@ -288,35 +407,59 @@ impl State {
         if composer.edit.is_composing() || composer.pending.is_some() {
             return;
         }
-        if let Some(scope) = &composer.scope {
-            let record = Record {
-                text: composer.edit.text.clone(),
-                key: None,
-            };
-            let result = if record.text.is_empty() {
-                scope.clear(&self.profile)
-            } else {
-                scope.save(&self.profile, &record)
-            };
-            composer.notice = result.err().map(|_| SAVE_FAILED);
+        let Target::Thread { scope, greeted } = &mut composer.target else {
+            return;
+        };
+        *greeted &= composer.edit.text == GREETING;
+        if *greeted {
+            return;
         }
+        let record = Record {
+            text: composer.edit.text.clone(),
+            key: None,
+        };
+        let result = if record.text.is_empty() {
+            scope.clear(&self.profile)
+        } else {
+            scope.save(&self.profile, &record)
+        };
+        composer.notice = result.err().map(|_| SAVE_FAILED);
     }
 
     /// Whether Send can be pressed.
     fn can_send(&self) -> bool {
         self.composer.capture.is_none()
             && self.current_delivery().is_none()
-            && self.composer.scope.is_some()
+            && self.composer.is_open()
             && self.composer.pending.is_none()
+            && !(self.composer.starts() && self.navigation.places.starting.is_some())
             && !self.composer.edit.text.trim_matches(js_space).is_empty()
+    }
+
+    /// Thread.tsx `ThreadPage` with `firstStart`: the loaded, empty conversation offers an agent.
+    pub(crate) fn greet(&mut self) -> bool {
+        let composer = &mut self.composer;
+        if let Target::Thread { greeted, .. } = &mut composer.target
+            && composer.edit.text.is_empty()
+        {
+            composer.edit = TextEdit::new(GREETING);
+            composer.edit.set_selection(GREETING.len(), GREETING.len());
+            *greeted = true;
+            return true;
+        }
+        false
     }
 
     pub(crate) fn submit_message(&mut self) {
         if !self.can_send() || self.composer.edit.is_composing() {
             return;
         }
+        if self.composer.starts() {
+            self.composer.speech_problem = None;
+            return self.start_conversation();
+        }
         let composer = &mut self.composer;
-        let scope = composer.scope.clone().unwrap();
+        let scope = composer.scope().cloned().unwrap();
         let Ok(key) = new_key() else {
             composer.notice = Some(SAVE_FAILED);
             return;
@@ -368,7 +511,8 @@ impl State {
     fn retry_message(&mut self) {
         if self.reader.can_compose()
             && self.composer.checked
-            && let (Some(scope), Some(record)) = (&self.composer.scope, &self.composer.pending)
+            && let (Target::Thread { scope, .. }, Some(record)) =
+                (&self.composer.target, &self.composer.pending)
         {
             self.composer.confirm_discard = false;
             self.start_delivery(scope.clone(), record.clone(), self.composer.delivered);
@@ -381,14 +525,19 @@ impl State {
             return;
         }
         let composer = &mut self.composer;
-        let Some(scope) = &composer.scope else { return };
+        let Target::Thread { scope, .. } = &composer.target else {
+            return;
+        };
         if !composer.confirm_discard {
             composer.confirm_discard = true;
             return;
         }
         if scope.clear(&self.profile).is_ok() {
             self.composer = Composer {
-                scope: Some(scope.clone()),
+                target: Target::Thread {
+                    scope: scope.clone(),
+                    greeted: false,
+                },
                 place: composer.place,
                 ..Composer::default()
             };
@@ -428,14 +577,15 @@ impl State {
         {
             return;
         }
-        let visible = self.composer.scope.as_ref() == Some(&scope)
+        let visible = self.composer.scope() == Some(&scope)
+            && !self.composer.starts()
             && self.composer.pending.as_ref() == Some(&record);
         let had_saved_copy = visible && (lookup || self.composer.checked);
         if receipt == Receipt::Denied {
             let cleared = scope.clear(&self.profile).is_ok();
             if self.reader.is_thread(&scope.thread) {
                 self.composer = Composer {
-                    scope: self.composer.scope.take(),
+                    target: std::mem::take(&mut self.composer.target),
                     notice: (!cleared).then_some(SAVE_FAILED),
                     ..Composer::default()
                 };
@@ -519,7 +669,7 @@ pub fn view(state: &State) -> El {
     if let Some(record) = composer
         .pending
         .as_ref()
-        .filter(|_| composer.scope.is_some() && state.unknown_delivery())
+        .filter(|_| composer.is_open() && state.unknown_delivery())
     {
         let mut panel = col().w_full().gap(t.sp_1).child(
             col()
@@ -563,7 +713,7 @@ pub fn view(state: &State) -> El {
         }
         return compose::composer([panel].into_iter().chain(problem.map(compose::problem)));
     }
-    if composer.scope.is_none() {
+    if !composer.is_open() {
         return col().w_full().children(problem.map(compose::problem));
     }
 
@@ -575,7 +725,7 @@ pub fn view(state: &State) -> El {
         false,
         |s: &mut State, kind, tx: &mut Tx| {
             // While recording, the words being heard would write over it.
-            if s.composer.scope.is_none()
+            if !s.composer.is_open()
                 || s.composer.capture.is_some()
                 || s.composer.edit.is_composing()
             {
@@ -590,7 +740,7 @@ pub fn view(state: &State) -> El {
     );
     let field = compose::message_field(&composer.edit, FIELD, place.label, place.placeholder)
         .on_edit_opt(|s: &mut State| {
-            (s.composer.scope.is_some() && s.composer.capture.is_none() && !s.unknown_delivery())
+            (s.composer.is_open() && s.composer.capture.is_none() && !s.unknown_delivery())
                 .then_some(&mut s.composer.edit)
         })
         .on_key_preview(|s: &mut State, event, tx| s.box_key(event, tx))

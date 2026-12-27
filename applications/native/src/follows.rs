@@ -979,7 +979,9 @@ pub(crate) mod tests {
         rt.state.updates = Some(upd_rx);
         rt.update(|s, tx| s.open_follows(tx));
         let _ = jobs.try_recv().unwrap();
-        upd_tx.send((Err(IDENTITY_CHANGED), None, false)).unwrap();
+        upd_tx
+            .send((Err(IDENTITY_CHANGED), None, false, None))
+            .unwrap();
         rt.update(|s, tx| assert!(crate::poll(s, 1. / 60., tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.follows.pending.is_none());

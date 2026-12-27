@@ -199,11 +199,18 @@ mod imp {
 
         fn speech_scope(&self) -> Option<&Scope> {
             let session = self.status.as_ref().ok()?;
-            let scope = self.composer.scope.as_ref()?;
+            let scope = self.composer.scope()?;
+            // A new conversation's box stands on its page; a reply's in its loaded conversation.
+            let thread = if self.composer.starts() {
+                self.on_new_page().then_some("")?
+            } else {
+                self.reader
+                    .thread_id()
+                    .filter(|_| self.reader.can_compose())?
+            };
             (!session.user.is_empty()
-                && session.scope(self.reader.thread_id()?) == *scope
+                && session.scope(thread) == *scope
                 && self.navigation.is_home()
-                && self.reader.can_compose()
                 && !self.conversation.open
                 && !self.find.active
                 && !self.you.open
@@ -668,7 +675,7 @@ exec cat"#,
             // Simulate account & composer scope changing to another user while capture is still held.
             s.status.as_mut().unwrap().user = "ben".into();
             let other_scope = s.status.as_ref().unwrap().scope("thread");
-            s.composer.scope = Some(other_scope.clone());
+            s.composer.set_test_scope(other_scope.clone());
             let (changed, _) = s.process_speech();
             assert!(changed);
             assert!(s.composer.capture.is_none());
@@ -1052,7 +1059,7 @@ exit 1"#,
             }
             live.rt.update(|s, _| {
                 s.composer.test_helper = Some(helper);
-                let scope = s.composer.scope.clone().unwrap();
+                let scope = s.composer.scope().cloned().unwrap();
                 s.start_speech(&scope);
             });
             assert!(live.rt.state.composer.recording());

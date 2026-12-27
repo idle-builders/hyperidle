@@ -55,7 +55,9 @@ use std::{
     time::Instant,
 };
 
-type Update = (Status, Option<&'static str>, bool);
+/// The workspace's state, what to say of it, whether a setup finished, and the conversation a
+/// first start made.
+type Update = (Status, Option<&'static str>, bool, Option<String>);
 
 struct State {
     navigation: navigation::Navigation,
@@ -159,7 +161,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         return onboarding::poll(state, tx);
     }
     let mut changed = false;
-    while let Some((status, notice, finished)) = state
+    while let Some((status, notice, finished, first)) = state
         .updates
         .as_ref()
         .and_then(|updates| updates.try_recv().ok())
@@ -178,7 +180,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         } else {
             notice
         };
-        if !finished && state.status == status && state.notice == next_notice {
+        if !finished && first.is_none() && state.status == status && state.notice == next_notice {
             continue;
         }
         if state.status.is_err()
@@ -203,6 +205,15 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         state.status = status;
         state.adopt_history();
         state.sync_sidebar();
+        // Start.tsx: `navigate(/conversations/<id>?first=1, { replace: true })`.
+        if let Some(id) = first {
+            let route = route::Page::Conversation {
+                id,
+                review: None,
+                first: true,
+            };
+            state.replace_with(route.into(), tx);
+        }
         state.notice = next_notice;
         state.pending &= !finished;
         changed = true;
@@ -223,13 +234,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             changed |= state.poll_conversation(tx);
             changed |= state.poll_reader(tx);
         } else {
-            if state.find.active && state.conversation.asking() {
+            if state.find.active && state.conversation.open {
                 changed |= state.poll_conversation(tx);
             }
             changed |= state.poll_screen(tx);
         }
     }
     changed |= state.poll_delivery(tx);
+    changed |= state.poll_start(tx);
     changed |= state.poll_speech(tx);
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
@@ -299,24 +311,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             you::view(state, make_base(false))
         }
         Ok(session) if !session.user.is_empty() => {
-            // A conversation's page is its own from edge to edge; New conversation is padded.
-            let edge = state.reader.thread.is_some()
-                && (!state.conversation.open || state.conversation.asking());
+            // A conversation's page, sent or not, is its own from edge to edge.
+            let edge = state.reader.thread.is_some() || state.on_new_page();
             reader::view(
                 state,
                 make_base(edge).on_key_preview(|s: &mut State, event, tx| {
-                    let plain =
-                        !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
-                    if s.conversation.open {
-                        if plain
-                            && matches!(event.key, rune::Key::Escape)
-                            && !s.conversation.preediting()
-                        {
-                            s.cancel_conversation(tx);
-                            return true;
-                        }
-                        return false;
-                    }
                     if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
                         if s.find.active {
                             tx.focus("find-query", false);
@@ -369,7 +368,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     // Find lies over the open screen without unmounting it, so scroll and unsent edits survive.
     let screen = if state.signed_in() && state.find.active {
-        let overlay = if state.conversation.asking() {
+        let overlay = if state.conversation.open {
             conversation::view(
                 state,
                 make_base(false).on_key_preview(|s: &mut State, event, tx| {

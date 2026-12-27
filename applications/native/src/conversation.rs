@@ -1,35 +1,36 @@
+//! Find's Ask: a question to one agent or program in a new conversation.
+
+pub mod new;
+
 use crate::design::controls::{Css, button, input};
 use crate::{
     State,
     app::{Command, Status},
     draft::Record,
-    local::{Connection, json},
+    local::Connection,
     reader::{object, post, string},
 };
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_http::{Client, Request as HttpRequest};
+use rune_http::Client;
 use rune_json::Value;
 use std::{
     collections::HashSet,
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
-    time::Duration,
 };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Member {
     pub(crate) id: String,
     pub(crate) name: String,
-    agent: bool,
     pub(crate) program: Option<&'static str>,
 }
 
 impl Member {
     #[cfg(test)]
-    pub(crate) fn test_member(id: &str, name: &str, agent: bool) -> Self {
+    pub(crate) fn test_member(id: &str, name: &str) -> Self {
         Self {
             id: id.into(),
             name: name.into(),
-            agent,
             program: None,
         }
     }
@@ -38,7 +39,6 @@ impl Member {
         Self {
             id: format!("program:{program}"),
             name: format!("@{program}"),
-            agent: true,
             program: Some(program),
         }
     }
@@ -49,10 +49,8 @@ impl Member {
             self.name,
             if self.program.is_some() {
                 "Program"
-            } else if self.agent {
-                "Agent"
             } else {
-                "Person"
+                "Agent"
             }
         )
     }
@@ -61,14 +59,7 @@ impl Member {
 const PROGRAMS: [&str; 2] = ["claude", "codex"];
 
 pub enum Request {
-    Search(String),
     SearchAsk(String),
-    Create(
-        Vec<String>,
-        String,
-        Option<String>,
-        crate::transport::WriteKey,
-    ),
     CreateAsk(Option<String>, String, crate::transport::WriteKey),
 }
 
@@ -89,53 +80,7 @@ pub type Reply = Sender<Result<Output, Failure>>;
 impl Request {
     pub fn run(self, client: &Client, link: &Connection, user: &str) -> Result<Output, Failure> {
         match self {
-            Self::Search(name) => {
-                let name = name.trim();
-                let body = if name.is_empty() {
-                    object([])
-                } else {
-                    object([("name", name.into())])
-                };
-                let data = post(client, link, "/api/actions/search_users", body)
-                    .map_err(|_| Failure::Unavailable)?;
-                let rows = data.as_array().ok_or(Failure::Unavailable)?;
-                let mut members: Vec<Member> = Vec::new();
-                for row in rows {
-                    let Some(id) = string(row, "id").filter(|id| !id.trim().is_empty()) else {
-                        continue;
-                    };
-                    let Some(trimmed) = string(row, "name")
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty())
-                    else {
-                        continue;
-                    };
-                    let agent = match string(row, "kind") {
-                        Some("human") => false,
-                        Some("ai") => true,
-                        _ => continue,
-                    };
-                    if id == user
-                        || string(row, "status") == Some("retired")
-                        || string(row, "role") == Some("system")
-                        || row.get("run").and_then(Value::as_bool) == Some(true)
-                        || members.iter().any(|existing| existing.id == id)
-                    {
-                        continue;
-                    }
-                    members.push(Member {
-                        id: id.into(),
-                        name: trimmed.into(),
-                        agent,
-                        program: None,
-                    });
-                }
-                Ok(Output::Members(members))
-            }
             Self::SearchAsk(query) => search_ask(client, link, user, &query).map(Output::Members),
-            Self::Create(members, title, team, key) => key
-                .write(|| create(client, link, members, &title, team.as_deref()))
-                .map(Output::Created),
             Self::CreateAsk(agent, title, key) => key
                 .write(|| create_ask(client, link, agent.as_deref(), &title))
                 .map(Output::Created),
@@ -200,7 +145,6 @@ fn search_ask(
             Member {
                 id: id.into(),
                 name: trimmed.into(),
-                agent: true,
                 program: None,
             },
         ));
@@ -223,103 +167,6 @@ fn search_ask(
     Ok(members)
 }
 
-fn post_adjust_thread(client: &Client, link: &Connection, body: Value) -> Result<String, Failure> {
-    let request = HttpRequest::post(format!("{}/api/actions/adjust_thread", link.endpoint))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(body.to_string().into_bytes());
-    let response = crate::transport::send(client, &request).map_err(|_| Failure::Unknown)?;
-    let status = response.status();
-    if matches!(status, 400 | 401 | 403) {
-        return Err(Failure::Unavailable);
-    }
-    if !matches!(status, 200 | 422) {
-        return Err(Failure::Unknown);
-    }
-    let bytes = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .map_err(|_| Failure::Unknown)?;
-    let data = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(json)
-        .ok_or(Failure::Unknown)?;
-    match (status, data.get("ok").and_then(Value::as_bool)) {
-        (200, Some(true)) => data
-            .get("data")
-            .and_then(|data| data.get("thread"))
-            .filter(|thread| {
-                body.get("host").is_none_or(|host| {
-                    string(host, "kind") == string(thread, "hostKind")
-                        && string(host, "id") == string(thread, "hostId")
-                })
-            })
-            .and_then(|thread| string(thread, "id"))
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_owned)
-            .ok_or(Failure::Unknown),
-        (422, Some(false)) => {
-            let valid = data
-                .get("problems")
-                .and_then(Value::as_array)
-                .is_some_and(|problems| {
-                    !problems.is_empty()
-                        && problems
-                            .iter()
-                            .all(|p| string(p, "code").is_some_and(|code| !code.trim().is_empty()))
-                });
-            Err(if valid {
-                Failure::Unavailable
-            } else {
-                Failure::Unknown
-            })
-        }
-        _ => Err(Failure::Unknown),
-    }
-}
-
-pub fn create(
-    client: &Client,
-    link: &Connection,
-    members: Vec<String>,
-    title: &str,
-    team: Option<&str>,
-) -> Result<String, Failure> {
-    let mut unique = Vec::new();
-    for id in members {
-        if id.trim().is_empty() {
-            return Err(Failure::Unavailable);
-        }
-        if !unique.contains(&id) {
-            unique.push(id);
-        }
-    }
-    let title = title.trim();
-    if (unique.is_empty() && team.is_none())
-        || team.is_some_and(|id| id.trim().is_empty())
-        || title.encode_utf16().count() > 512
-    {
-        return Err(Failure::Unavailable);
-    }
-    let mut fields = vec![];
-    if !unique.is_empty() {
-        fields.push((
-            "members".into(),
-            Value::Array(unique.into_iter().map(Value::from).collect()),
-        ));
-    }
-    if let Some(team) = team {
-        fields.push((
-            "host".into(),
-            object([("kind", "team".into()), ("id", team.into())]),
-        ));
-    }
-    if !title.is_empty() {
-        fields.push(("title".into(), title.into()));
-    }
-    post_adjust_thread(client, link, Value::Object(fields))
-}
-
 pub fn create_ask(
     client: &Client,
     link: &Connection,
@@ -340,7 +187,11 @@ pub fn create_ask(
     if !title.is_empty() {
         fields.push(("title".into(), title.into()));
     }
-    post_adjust_thread(client, link, Value::Object(fields))
+    match new::adjust_thread(client, link, &Value::Object(fields).to_string()) {
+        new::Adjusted::Done(id) => Ok(id),
+        new::Adjusted::Refused(_) => Err(Failure::Unavailable),
+        new::Adjusted::Unknown(_) => Err(Failure::Unknown),
+    }
 }
 
 #[derive(Default)]
@@ -350,10 +201,9 @@ pub struct Panel {
     owner: Option<(String, String)>,
     search: TextEdit,
     title: TextEdit,
-    pub(crate) team: Option<(String, String)>,
-    pub(crate) question: Option<TextEdit>,
+    pub(crate) question: TextEdit,
     results: Vec<Member>,
-    selected: Vec<Member>,
+    selected: Option<Member>,
     searching: Option<String>,
     queued_search: bool,
     pending: Option<Receiver<Result<Output, Failure>>>,
@@ -363,29 +213,15 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub(crate) fn asking(&self) -> bool {
-        self.open && self.question.is_some()
-    }
-
     pub fn preediting(&self) -> bool {
         self.title.preedit().is_some()
             || self.search.preedit().is_some()
-            || self
-                .question
-                .as_ref()
-                .is_some_and(|question| question.preedit().is_some())
-    }
-
-    fn is_ask(&self) -> bool {
-        self.question.is_some()
+            || self.question.preedit().is_some()
     }
 
     pub(crate) fn ask_message(&self) -> Option<String> {
-        let question = self.question.as_ref()?;
-        let [target] = self.selected.as_slice() else {
-            return None;
-        };
-        let body = question.text.trim();
+        let target = self.selected.as_ref()?;
+        let body = self.question.text.trim();
         if body.is_empty() {
             return None;
         }
@@ -400,10 +236,7 @@ impl Panel {
         if !explicit.is_empty() {
             return explicit.to_owned();
         }
-        let Some(question) = &self.question else {
-            return String::new();
-        };
-        let cleaned = question.text.trim().replace(['\r', '\n'], " ");
+        let cleaned = self.question.text.trim().replace(['\r', '\n'], " ");
         let mut units = 0usize;
         let mut end = 0usize;
         for (idx, ch) in cleaned.char_indices() {
@@ -418,15 +251,12 @@ impl Panel {
     }
 
     fn question_too_long(&self) -> bool {
-        let Some(question) = &self.question else {
-            return false;
-        };
         let prefix = self
             .selected
-            .first()
+            .as_ref()
             .and_then(|member| member.program)
             .map_or(0, |program| program.len() + 3);
-        question.text.trim().encode_utf16().count() + prefix > 16_384
+        self.question.text.trim().encode_utf16().count() + prefix > 16_384
     }
 
     fn same_session(&self, status: &Status) -> bool {
@@ -447,43 +277,12 @@ impl Panel {
         {
             return false;
         }
-        if let Some(question) = &self.question {
-            !question.is_composing()
-                && self.selected.len() == 1
-                && self.selected[0].agent
-                && self
-                    .ask_message()
-                    .is_some_and(|message| crate::composer::valid_text(&message))
-        } else {
-            (self.team.is_some() || !self.selected.is_empty())
-                && self.selected.iter().all(|m| m.program.is_none())
-        }
+        !self.question.is_composing()
+            && self.selected.is_some()
+            && self
+                .ask_message()
+                .is_some_and(|message| crate::composer::valid_text(&message))
     }
-
-    fn available(&self) -> Vec<&str> {
-        self.results
-            .iter()
-            .filter(|member| !self.selected.iter().any(|picked| picked.id == member.id))
-            .map(|member| member.id.as_str())
-            .collect()
-    }
-
-    fn add(&mut self, member: Member) {
-        if !self
-            .selected
-            .iter()
-            .any(|selected| selected.id == member.id)
-        {
-            self.selected.push(member);
-        }
-    }
-}
-
-fn neighbor<'a>(ids: &'a [&'a str], removed: &str) -> Option<&'a str> {
-    let pos = ids.iter().position(|&id| id == removed)?;
-    ids.get(pos + 1)
-        .or_else(|| pos.checked_sub(1).and_then(|i| ids.get(i)))
-        .copied()
 }
 
 impl State {
@@ -496,10 +295,10 @@ impl State {
             self.conversation = Panel::default();
             return;
         }
-        let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
+        let creating = matches!(request, Request::CreateAsk(..));
         let searching = match &request {
-            Request::Search(query) | Request::SearchAsk(query) => Some(query.clone()),
-            Request::Create(..) | Request::CreateAsk(..) => None,
+            Request::SearchAsk(query) => Some(query.clone()),
+            Request::CreateAsk(..) => None,
         };
         let (reply, response) = mpsc::channel();
         if commands
@@ -528,49 +327,18 @@ impl State {
             return;
         }
         let query = panel.search.text.trim().into();
-        let request = if panel.is_ask() {
-            Request::SearchAsk(query)
-        } else {
-            Request::Search(query)
-        };
-        self.request_conversation(request);
+        self.request_conversation(Request::SearchAsk(query));
     }
 
     fn add_member(&mut self, member: Member, tx: &mut Tx) {
         if self.conversation.creating || self.conversation.unknown {
             return;
         }
-        if self.conversation.is_ask() {
-            if !member.agent {
-                return;
-            }
-            self.conversation.selected.clear();
-            self.conversation.add(member);
-            if self.conversation.ready() {
-                tx.focus("create-conversation", false);
-            } else if self
-                .conversation
-                .question
-                .as_ref()
-                .is_some_and(|q| q.text.trim().is_empty())
-            {
-                tx.focus("ask-question", false);
-            } else {
-                tx.focus("conversation-search", false);
-            }
-            return;
-        }
-        if member.program.is_some() {
-            return;
-        }
-        let next = neighbor(&self.conversation.available(), &member.id).map(str::to_owned);
-        self.conversation.add(member);
-        if let Some(id) = next {
-            let key = format!("add-member-{id}");
-            tx.focus(key.clone(), false);
-            tx.scroll_into_view(key);
-        } else if self.conversation.ready() {
+        self.conversation.selected = Some(member);
+        if self.conversation.ready() {
             tx.focus("create-conversation", false);
+        } else if self.conversation.question.text.trim().is_empty() {
+            tx.focus("ask-question", false);
         } else {
             tx.focus("conversation-search", false);
         }
@@ -580,19 +348,15 @@ impl State {
         if self.conversation.creating || self.conversation.unknown {
             return;
         }
-        let selected: Vec<&str> = self
+        if self
             .conversation
             .selected
-            .iter()
-            .map(|member| member.id.as_str())
-            .collect();
-        let next = neighbor(&selected, id).map(str::to_owned);
-        self.conversation.selected.retain(|member| member.id != id);
-        if let Some(next_id) = next {
-            let key = format!("remove-member-{next_id}");
-            tx.focus(key.clone(), false);
-            tx.scroll_into_view(key);
-        } else if self
+            .as_ref()
+            .is_some_and(|member| member.id == id)
+        {
+            self.conversation.selected = None;
+        }
+        if self
             .conversation
             .results
             .iter()
@@ -611,67 +375,16 @@ impl State {
         if !panel.ready() {
             return;
         }
-        if panel.is_ask() {
-            let target = panel.selected[0]
-                .program
-                .is_none()
-                .then(|| panel.selected[0].id.clone());
-            self.request_conversation(Request::CreateAsk(
-                target,
-                panel.ask_title(),
-                panel.key.clone(),
-            ));
-        } else {
-            self.request_conversation(Request::Create(
-                panel
-                    .selected
-                    .iter()
-                    .map(|member| member.id.clone())
-                    .collect(),
-                panel.title.text.clone(),
-                panel.team.as_ref().map(|(id, _)| id.clone()),
-                panel.key.clone(),
-            ));
-        }
+        let selected = panel.selected.as_ref().unwrap();
+        let target = selected.program.is_none().then(|| selected.id.clone());
+        self.request_conversation(Request::CreateAsk(
+            target,
+            panel.ask_title(),
+            panel.key.clone(),
+        ));
     }
 
-    pub fn start_conversation_with(&mut self, people: Vec<(String, String, bool)>, tx: &mut Tx) {
-        if self.conversation.creating || self.conversation.unknown {
-            return;
-        }
-        if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return tx.clear_text_selection();
-        }
-        let Ok(session) = &self.status else {
-            return;
-        };
-        if session.user.is_empty() {
-            return;
-        }
-        let user = session.user.clone();
-        if !self.go(
-            crate::route::Page::NewConversation { team: None }.into(),
-            tx,
-        ) {
-            return;
-        }
-        if self.conversation.open && !self.conversation.creating && !self.conversation.unknown {
-            for (id, name, agent) in people {
-                let (id, name) = (id.trim(), name.trim());
-                if !id.is_empty() && !name.is_empty() && id != user {
-                    self.conversation.add(Member {
-                        id: id.into(),
-                        name: name.into(),
-                        agent,
-                        program: None,
-                    });
-                }
-            }
-        }
-    }
-
-    pub(crate) fn open_panel(&mut self, question: Option<TextEdit>, tx: &mut Tx) {
+    pub(crate) fn open_panel(&mut self, question: TextEdit, tx: &mut Tx) {
         if self.conversation.creating {
             return;
         }
@@ -682,11 +395,6 @@ impl State {
             return;
         }
         let owner = (session.link.workspace.clone(), session.user.clone());
-        let focus = if question.is_some() {
-            "ask-question"
-        } else {
-            "conversation-search"
-        };
         self.save_edit();
         tx.clear_text_selection();
         self.conversation = Panel {
@@ -695,43 +403,15 @@ impl State {
             question,
             ..Panel::default()
         };
-        tx.focus(focus, false);
+        tx.focus("ask-question", false);
         self.search_members();
-    }
-
-    pub fn open_conversation(&mut self, tx: &mut Tx) {
-        self.open_panel(None, tx);
-    }
-
-    pub fn new_conversation(&mut self, tx: &mut Tx) {
-        self.go(
-            crate::route::Page::NewConversation { team: None }.into(),
-            tx,
-        );
     }
 
     pub fn cancel_conversation(&mut self, tx: &mut Tx) {
         if !self.conversation.creating {
-            // Asking from Find lies over the page; a new conversation is a page to leave.
-            if !self.find.active
-                && matches!(
-                    self.navigation.places.history.current().page,
-                    crate::route::Page::NewConversation { .. }
-                )
-                && !self.back(tx)
-            {
-                self.go_new(crate::route::Page::Conversations.into(), tx);
-            }
             self.conversation = Panel::default();
             self.reader.refresh_now();
-            tx.focus(
-                if self.find.active {
-                    "ask-from-find"
-                } else {
-                    "new-conversation"
-                },
-                false,
-            );
+            tx.focus("ask-from-find", false);
         }
     }
 
@@ -769,23 +449,9 @@ impl State {
         }
         match result {
             Ok(Output::Members(members)) => {
-                let ask = panel.is_ask();
-                panel.results = members
-                    .into_iter()
-                    .filter(|member| {
-                        if ask {
-                            member.agent
-                        } else {
-                            member.program.is_none()
-                        }
-                    })
-                    .collect();
+                panel.results = members;
                 if panel.results.is_empty() {
-                    panel.notice = Some(if ask {
-                        "No matching agents or programs."
-                    } else {
-                        "No matching people or agents."
-                    });
+                    panel.notice = Some("No matching agents or programs.");
                 }
             }
             Ok(Output::Created(id)) => {
@@ -842,10 +508,8 @@ impl State {
             Err(Failure::Unavailable) => {
                 panel.notice = Some(if creating {
                     "Workspace unavailable. Try again."
-                } else if panel.is_ask() {
-                    "Agent search unavailable. Try again."
                 } else {
-                    "Participant search unavailable. Try again."
+                    "Agent search unavailable. Try again."
                 });
                 if creating {
                     let target = if panel.ready() {
@@ -863,33 +527,9 @@ impl State {
 
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.conversation;
-    let ask = panel.is_ask();
-    let mut base = base.child(
-        text(if ask {
-            "Ask an agent or program"
-        } else {
-            "New conversation"
-        })
-        .color(Color::srgb(0x282622)),
-    );
-    if let Some((_, name)) = &panel.team {
-        base = base.child(
-            text(format!(
-                "Team {name} · Everyone in the workspace can read this conversation."
-            ))
-            .key("conversation-team")
-            .wrap(),
-        );
-    }
+    let mut base = base.child(text("Ask an agent or program").color(Color::srgb(0x282622)));
     if panel.creating {
-        return base.child(
-            text(if ask {
-                "Starting question…"
-            } else {
-                "Creating conversation…"
-            })
-            .color(Color::srgb(0x655e53)),
-        );
+        return base.child(text("Starting question…").color(Color::srgb(0x655e53)));
     }
     base = base.child(button("cancel-conversation", "Cancel").on_press(State::cancel_conversation));
     if let Some(notice) = panel.notice {
@@ -908,11 +548,9 @@ pub fn view(state: &State, base: El) -> El {
                 }
             }),
         );
-        if let Some(question) = &panel.question
-            && !question.text.trim().is_empty()
-        {
+        if !panel.question.text.trim().is_empty() {
             base = base.child(
-                text(question.text.clone())
+                text(panel.question.text.clone())
                     .color(Color::srgb(0x282622))
                     .wrap()
                     .select_text(),
@@ -920,30 +558,27 @@ pub fn view(state: &State, base: El) -> El {
         }
         return base;
     }
-    if let Some(question) = &panel.question {
+    base = base.child(
+        input(&panel.question, "ask-question", "Question")
+            .on_edit_opt(|s: &mut State| {
+                (!s.conversation.creating && !s.conversation.unknown)
+                    .then_some(&mut s.conversation.question)
+            })
+            .on_submit(|s: &mut State, tx: &mut Tx| {
+                if s.conversation.ready() {
+                    s.create_conversation();
+                } else {
+                    tx.focus("conversation-search", false);
+                }
+            }),
+    );
+    if panel.question_too_long() {
         base = base.child(
-            input(question, "ask-question", "Question")
-                .on_edit_opt(|s: &mut State| {
-                    (!s.conversation.creating && !s.conversation.unknown)
-                        .then_some(&mut s.conversation.question)
-                        .and_then(Option::as_mut)
-                })
-                .on_submit(|s: &mut State, tx: &mut Tx| {
-                    if s.conversation.ready() {
-                        s.create_conversation();
-                    } else {
-                        tx.focus("conversation-search", false);
-                    }
-                }),
+            text("Question is too long.")
+                .key("ask-question-too-long")
+                .color(Color::srgb(0x655e53))
+                .wrap(),
         );
-        if panel.question_too_long() {
-            base = base.child(
-                text("Question is too long.")
-                    .key("ask-question-too-long")
-                    .color(Color::srgb(0x655e53))
-                    .wrap(),
-            );
-        }
     }
     base = base
         .child(
@@ -961,11 +596,7 @@ pub fn view(state: &State, base: El) -> El {
                     input(
                         &panel.search,
                         "conversation-search",
-                        if ask {
-                            "Search agents and programs"
-                        } else {
-                            "Search people and agents"
-                        },
+                        "Search agents and programs",
                     )
                     .on_edit_opt(|s: &mut State| {
                         (!s.conversation.creating && !s.conversation.unknown)
@@ -990,7 +621,7 @@ pub fn view(state: &State, base: El) -> El {
         );
     }
     let mut list = col().gap(6.).w_full();
-    for member in &panel.selected {
+    if let Some(member) = &panel.selected {
         let id = member.id.clone();
         list = list.child(
             button(
@@ -1006,8 +637,8 @@ pub fn view(state: &State, base: El) -> El {
     for member in &panel.results {
         if panel
             .selected
-            .iter()
-            .any(|selected| selected.id == member.id)
+            .as_ref()
+            .is_some_and(|selected| selected.id == member.id)
         {
             continue;
         }
@@ -1019,13 +650,10 @@ pub fn view(state: &State, base: El) -> El {
     }
     let ready = panel.ready();
     base = base.child(
-        button(
-            "create-conversation",
-            if ask { "Ask" } else { "Create conversation" },
-        )
-        .focusable(ready)
-        .off(!ready)
-        .on_press(|s: &mut State| s.create_conversation()),
+        button("create-conversation", "Ask")
+            .focusable(ready)
+            .off(!ready)
+            .on_press(|s: &mut State| s.create_conversation()),
     );
     base.child(
         col()
@@ -1040,12 +668,8 @@ pub fn view(state: &State, base: El) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        app::Session,
-        draft::{Record, new_key},
-        local::Connection,
-    };
-    use rune::{Env, Key, KeyEvent, Mods, Runtime};
+    use crate::{app::Session, draft::new_key, local::Connection};
+    use rune::{Env, Runtime};
     use std::fs;
 
     fn session(workspace: &str, user: &str, boot: &str) -> Session {
@@ -1087,18 +711,10 @@ mod tests {
         }
     }
 
-    fn focused_key(rt: &Runtime<State>) -> Option<String> {
-        rt.elements()
-            .into_iter()
-            .find(|el| el.focused && !el.exiting)
-            .and_then(|el| el.key)
-    }
-
-    fn member(id: &str, name: &str, agent: bool) -> Member {
+    fn member(id: &str, name: &str) -> Member {
         Member {
             id: id.into(),
             name: name.into(),
-            agent,
             program: None,
         }
     }
@@ -1106,187 +722,18 @@ mod tests {
     #[test]
     fn ask_requires_question_and_one_agent_and_blocks_duplicate_creation() {
         let mut panel = Panel {
-            question: Some(TextEdit::default()),
+            question: TextEdit::default(),
             ..Default::default()
         };
-        panel.add(member("agent", "Agent", true));
+        panel.selected = Some(member("agent", "Agent"));
         assert!(!panel.ready());
-        panel.question = Some(TextEdit::new("What changed?"));
+        panel.question = TextEdit::new("What changed?");
         assert!(panel.ready());
         panel.creating = true;
         assert!(!panel.ready());
         panel.creating = false;
         panel.unknown = true;
         assert!(!panel.ready());
-    }
-
-    #[test]
-    fn keyboard_search_queues_during_inflight_and_restores_focus_on_selection_and_unknown() {
-        let profile = std::env::temp_dir().join(new_key().unwrap());
-        fs::create_dir(&profile).unwrap();
-        let s1 = session("ws-1", "u-1", "b-1");
-        let existing_scope = s1.scope("existing-thread");
-        let existing_draft = Record {
-            text: "Keep me untouched".into(),
-            key: None,
-        };
-        existing_scope.save(&profile, &existing_draft).unwrap();
-
-        let (commands, requests) = mpsc::channel();
-        let mut state = state_with(profile.clone(), Ok(s1.clone()), commands);
-        state.sync_sidebar();
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_conversation(tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("conversation-search"));
-        let elements = rt.elements();
-        let rect = |key| {
-            elements
-                .iter()
-                .find(|el| el.key.as_deref() == Some(key))
-                .unwrap()
-                .rect
-        };
-        let search_input = rect("conversation-search");
-        let search_btn = rect("search-members");
-        assert!(
-            search_input[2] >= 200.
-                && search_btn[2] >= 40.
-                && search_btn[0] + search_btn[2] <= 720.,
-            "search row layout broken: input={search_input:?} btn={search_btn:?}"
-        );
-
-        // Initial search is in flight; typing and pressing Enter queues a follow-up search.
-        let Command::Conversation(_, Request::Search(initial), initial_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected initial search");
-        };
-        assert_eq!(initial, "");
-        rt.paste("Pat");
-        let enter = KeyEvent {
-            key: Key::Enter,
-            mods: Mods::default(),
-        };
-        rt.key(enter.clone());
-        rt.key_up(enter.clone());
-        rt.frame(1. / 60.);
-        assert!(requests.try_recv().is_err());
-
-        // Stale initial reply is discarded and the queued "Pat" search starts immediately.
-        initial_reply
-            .send(Ok(Output::Members(vec![member("a", "Ada", false)])))
-            .unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        assert!(rt.state.conversation.results.is_empty());
-        let Command::Conversation(_, Request::Search(queued), pat_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected queued search");
-        };
-        assert_eq!(queued, "Pat");
-        pat_reply
-            .send(Ok(Output::Members(vec![
-                member("p1", "Pat", false),
-                member("p2", "Pat Bot", true),
-            ])))
-            .unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.frame(1. / 60.);
-
-        // Adding first member focuses the next result; adding the last focuses Create.
-        rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("add-member-p2"));
-        rt.update(|s, tx| s.add_member(member("p2", "Pat Bot", true), tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("create-conversation"));
-
-        // Removing focuses remaining selected, then re-appeared add button.
-        rt.update(|s, tx| s.remove_member("p2", tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("remove-member-p1"));
-        rt.update(|s, tx| s.remove_member("p1", tx));
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("add-member-p1"));
-
-        // Enter on title moves focus to search.
-        rt.update(|_, tx| tx.focus("conversation-title", false));
-        rt.frame(1. / 60.);
-        rt.paste("Plans");
-        rt.key(enter.clone());
-        rt.key_up(enter);
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("conversation-search"));
-
-        // Unknown create locks out retries, focuses Cancel, and leaves existing drafts untouched.
-        rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
-        rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(members, title, None, _), create_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected create request");
-        };
-        assert_eq!(members, vec!["p1"]);
-        assert_eq!(title, "Plans");
-        // Second click while creating does not emit another write.
-        rt.update(|s, _| s.create_conversation());
-        assert!(requests.try_recv().is_err());
-
-        create_reply.send(Err(Failure::Unknown)).unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.frame(1. / 60.);
-        assert!(rt.state.conversation.unknown);
-        assert!(!rt.state.conversation.ready());
-        assert_eq!(focused_key(&rt).as_deref(), Some("retry-conversation"));
-        rt.update(|s, _| s.create_conversation());
-        assert!(requests.try_recv().is_err());
-
-        // Escape closes it and focuses the sidebar's New conversation.
-        let escape = KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
-        };
-        rt.key(escape.clone());
-        rt.key_up(escape);
-        rt.frame(1. / 60.);
-        assert!(!rt.state.conversation.open);
-        assert_eq!(focused_key(&rt).as_deref(), Some("new-conversation"));
-
-        // Confirmed create closes panel, opens the new thread, and leaves existing drafts untouched.
-        rt.update(|s, tx| s.open_conversation(tx));
-        let Command::Conversation(_, Request::Search(_), search_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected search");
-        };
-        search_reply
-            .send(Ok(Output::Members(vec![member("p1", "Pat", false)])))
-            .unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
-        rt.update(|s, _| s.create_conversation());
-        let Command::Conversation(_, Request::Create(_, _, None, _), ok_reply) =
-            requests.try_recv().unwrap()
-        else {
-            panic!("expected create");
-        };
-        ok_reply
-            .send(Ok(Output::Created("new-thread".into())))
-            .unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.frame(1. / 60.);
-        assert!(!rt.state.conversation.open);
-        assert!(rt.state.reader.is_thread("new-thread"));
-        rt.update(|s, _| {
-            let data = r#"{"thread":{"id":"new-thread","computedTitle":"Pat"},"messages":[]}"#;
-            s.arrive(data);
-        });
-        rt.frame(1. / 60.);
-        assert_eq!(focused_key(&rt).as_deref(), Some("message-draft"));
-
-        assert_eq!(existing_scope.load(&profile).unwrap(), Some(existing_draft));
-        fs::remove_dir_all(profile).unwrap();
     }
 
     #[test]
@@ -1297,21 +744,21 @@ mod tests {
         let (commands, requests) = mpsc::channel();
         let state = state_with(profile.clone(), Ok(s1), commands);
         let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| s.open_conversation(tx));
-        let Command::Conversation(_, Request::Search(_), reply) = requests.try_recv().unwrap()
+        rt.update(|s, tx| s.open_panel(TextEdit::default(), tx));
+        let Command::Conversation(_, Request::SearchAsk(_), reply) = requests.try_recv().unwrap()
         else {
             panic!("expected search");
         };
         reply
-            .send(Ok(Output::Members(vec![member("p1", "Pat", false)])))
+            .send(Ok(Output::Members(vec![member("p1", "Pat")])))
             .unwrap();
         rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.update(|s, tx| s.add_member(member("p1", "Pat", false), tx));
+        rt.update(|s, tx| s.add_member(member("p1", "Pat"), tx));
         rt.state.conversation.title = TextEdit::new("Draft title");
 
         rt.state.suspend_conversation();
         assert!(!rt.state.conversation.open);
-        assert!(rt.state.conversation.selected.is_empty());
+        assert!(rt.state.conversation.selected.is_none());
         assert!(rt.state.conversation.title.text.is_empty());
 
         fs::remove_dir_all(profile).unwrap();

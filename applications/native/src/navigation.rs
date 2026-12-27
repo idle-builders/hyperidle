@@ -142,6 +142,17 @@ pub(crate) struct Places {
     owner: Option<(String, String)>,
     /// Unsaved document drafts parked when leaving Knowledge.
     doc_drafts: std::collections::HashMap<String, crate::knowledge::DocEditor>,
+    /// A new conversation being made. It finishes even after its page is left.
+    pub(crate) starting: Option<Pending<crate::conversation::new::Started>>,
+    pub(crate) start_visit: u64,
+    new_visits: u64,
+}
+
+impl Places {
+    pub(crate) fn next_new_visit(&mut self) -> u64 {
+        self.new_visits = self.new_visits.wrapping_add(1);
+        self.new_visits
+    }
 }
 
 /// The screen of today that shows a page.
@@ -362,6 +373,14 @@ impl State {
         beside
     }
 
+    /// `navigate(to, { replace: true })`.
+    pub(crate) fn replace_with(&mut self, route: Route, tx: &mut Tx) {
+        if self.leaving(Some(&route)) {
+            self.navigation.places.history.replace(route);
+            self.show(tx);
+        }
+    }
+
     /// `navigate(to)`.
     pub(crate) fn go(&mut self, route: Route, tx: &mut Tx) -> bool {
         let before = self.navigation.places.history.current().clone();
@@ -468,8 +487,7 @@ impl State {
                 && matches!(page, Page::Person { .. })
                 && !self.navigation.people.has_detail())
             || (screen == Destination::Home
-                && (self.conversation.open != matches!(page, Page::NewConversation { .. })
-                    || self.you.open != you_page(page, &session.user)))
+                && (self.conversation.open || self.you.open != you_page(page, &session.user)))
     }
 
     /// A screen's Back button and Escape.
@@ -544,8 +562,12 @@ impl State {
         if self.you.open && !you_page(&page, &me) {
             self.close_you(tx);
         }
-        if self.conversation.open && !matches!(page, Page::NewConversation { .. }) {
+        if self.conversation.open {
             self.conversation = Default::default();
+        }
+        // Leaving a new conversation throws away what was typed there.
+        if self.composer.starts() && !matches!(page, Page::NewConversation { .. }) {
+            self.composer = Default::default();
         }
         if screen == Destination::Home && left != Destination::Home {
             self.navigation.reset();
@@ -562,8 +584,8 @@ impl State {
                 }
             }
             Page::NewConversation { .. } => {
-                if !self.conversation.open {
-                    self.open_conversation(tx);
+                if !self.composer.starts() {
+                    self.open_new_conversation(tx);
                 }
             }
             Page::Conversation {
@@ -779,6 +801,7 @@ pub(crate) mod refresh_tests {
         answers: Arc<Mutex<HashMap<String, String>>>,
         asked: Arc<Mutex<Vec<String>>>,
         sent: Arc<Mutex<Vec<String>>>,
+        keys: Arc<Mutex<Vec<String>>>,
     }
     impl Live {
         pub(crate) fn new() -> Self {
@@ -789,15 +812,29 @@ pub(crate) mod refresh_tests {
             let answers = Arc::new(Mutex::new(HashMap::<String, String>::new()));
             let asked = Arc::new(Mutex::new(Vec::new()));
             let sent = Arc::new(Mutex::new(Vec::new()));
+            let keys = Arc::new(Mutex::new(Vec::new()));
             let (replies, log, bodies) = (answers.clone(), asked.clone(), sent.clone());
+            let written = keys.clone();
             thread::spawn(move || {
                 for stream in listener.incoming() {
                     let mut stream = stream.unwrap();
                     let request = read_http(&mut stream);
                     let path = request.split(' ').nth(1).unwrap();
                     let name = path.rsplit('/').next().unwrap().to_owned();
-                    let answer = replies.lock().unwrap().get(&name).cloned();
+                    let mut answer = replies.lock().unwrap().get(&name).cloned();
                     let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                    // What only the request knows: the message's key and text.
+                    if let Some(sent) = crate::local::json(body) {
+                        for (mark, field) in [("$key", "clientKey"), ("$text", "text")] {
+                            if let (Some(answer), Some(value)) = (&mut answer, sent.get(field)) {
+                                *answer =
+                                    answer.replace(&format!("\"{mark}\""), &value.to_string());
+                            }
+                        }
+                    }
+                    if let Some(key) = crate::transport::header(&request, "X-HyperIdle-Write") {
+                        written.lock().unwrap().push(key.to_owned());
+                    }
                     bodies.lock().unwrap().push(format!("{name} {body}"));
                     log.lock().unwrap().push(name);
                     match answer {
@@ -836,6 +873,7 @@ pub(crate) mod refresh_tests {
                 answers,
                 asked,
                 sent,
+                keys,
             }
         }
         pub(crate) fn answer(&self, action: &str, data: &str) {
@@ -857,6 +895,10 @@ pub(crate) mod refresh_tests {
         /// Every request so far as `action body`, oldest first.
         pub(crate) fn sent(&self) -> Vec<String> {
             self.sent.lock().unwrap().clone()
+        }
+        /// The write key of every request that had one, oldest first.
+        pub(crate) fn keys(&self) -> Vec<String> {
+            self.keys.lock().unwrap().clone()
         }
         // The app's own poll hook, then a drawn frame.
         pub(crate) fn poll(&mut self) -> bool {

@@ -521,7 +521,7 @@ mod tests {
 
         // The connection drops before the screen hears back, then returns.
         for status in [Err(crate::api::OFFLINE), online.clone()] {
-            tell.send((status, None, false)).unwrap();
+            tell.send((status, None, false, None)).unwrap();
             crate::poll(&mut s, 0., &mut Tx::default());
         }
         let draft = s.navigation.work.planning.as_ref().unwrap();
@@ -542,7 +542,7 @@ mod tests {
         }
 
         // Another person never sees it.
-        tell.send((Err(crate::app::IDENTITY_CHANGED), None, false))
+        tell.send((Err(crate::app::IDENTITY_CHANGED), None, false, None))
             .unwrap();
         crate::poll(&mut s, 0., &mut Tx::default());
         assert!(s.navigation.work.planning.is_none());
@@ -578,7 +578,7 @@ mod tests {
         assert!(transport::take_unsaved());
         assert!(server.join().unwrap()[0].contains("Ship"));
 
-        tell.send((s.status.clone(), Some(app::LOST), false))
+        tell.send((s.status.clone(), Some(app::LOST), false, None))
             .unwrap();
         crate::poll(&mut s, 0., &mut Tx::default());
         let mut rt = rune::Runtime::new(s, crate::view, (900., 600.), rune::Env::new(false, 2.));

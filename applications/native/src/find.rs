@@ -292,7 +292,7 @@ impl State {
         if self.conversation.creating {
             return;
         }
-        if self.conversation.asking() {
+        if self.conversation.open {
             self.conversation = Default::default();
         }
         self.find = Find::default();

@@ -979,18 +979,6 @@ pub fn view(state: &State, base: El) -> El {
             }
         }
         if panel.detail.is_some()
-            && let Some(id) = &panel.selected
-            && let Some(p) = panel.rows.iter().find(|p| &p.id == id)
-            && state.status.as_ref().is_ok_and(|s| s.user != p.id)
-        {
-            let m = vec![(p.id.clone(), p.name.clone(), p.agent)];
-            detail_box = detail_box.child(
-                accent("person-conversation", "Start conversation").on_press(
-                    move |s: &mut State, tx: &mut Tx| s.start_conversation_with(m.clone(), tx),
-                ),
-            );
-        }
-        if panel.detail.is_some()
             && panel.inspecting.is_none()
             && panel.saving_team.is_none()
             && panel.detail_notice.is_none()
@@ -1125,33 +1113,20 @@ pub fn view(state: &State, base: El) -> El {
         }
         let id = team.id.clone();
         let session = state.status.clone();
+        let name = team.name.clone();
         rows = rows.child(
             button(
                 format!("team-conversation-{}", team.id),
-                "Start team conversation",
+                &format!("Start a conversation in {name}"),
             )
             .on_press(move |s: &mut State, tx: &mut Tx| {
-                if s.status != session
-                    || !s.people_ready()
-                    || s.conversation.creating
-                    || s.conversation.open
-                {
+                if s.status != session || !s.people_ready() {
                     return;
                 }
-                let Some(team) = s.navigation.people.teams.iter().find(|t| t.id == id) else {
-                    return;
+                let page = Page::NewConversation {
+                    team: Some(id.clone()),
                 };
-                let target = (team.id.clone(), team.name.clone());
-                s.start_conversation_with(vec![], tx);
-                if s.conversation.open {
-                    s.navigation.places.history.replace(
-                        Page::NewConversation {
-                            team: Some(target.0.clone()),
-                        }
-                        .into(),
-                    );
-                    s.conversation.team = Some(target);
-                }
+                s.go(page.into(), tx);
             }),
         );
         rows = rows.child(
@@ -2118,10 +2093,6 @@ pub(crate) mod tests {
                 .iter()
                 .any(|e| !e.exiting && e.key.as_deref() == Some(k))
         };
-        let (ada, mira) = (
-            ("ada".into(), "Ada".into(), false),
-            ("mira".into(), "Mira".into(), true),
-        );
         rt.update(|s, tx| s.open_people(tx));
         let _ = jobs.try_recv().unwrap();
         rt.update(|s, _| {
@@ -2158,37 +2129,15 @@ pub(crate) mod tests {
             "profile-document-identity",
             "profile-document-skill",
             "profile-document-rule",
-            "person-conversation",
             "team-conversation-t",
             "team-t",
             "people-detail",
             "people-close-detail",
         ];
         assert!(keys.iter().all(|&k| has(&rt, k)));
-        rt.update(|s, _| s.navigation.people.selected = Some("ada".into()));
-        rt.frame(1. / 60.);
+        // The old app has no button that starts a conversation with one person.
         assert!(!has(&rt, "person-conversation"));
-        rt.update(|s, tx| s.start_conversation_with(vec![mira.clone()], tx));
-        rt.frame(1. / 60.);
-        assert!(
-            rt.state.navigation.is_home()
-                && rt.state.conversation.open
-                && has(&rt, "remove-member-mira")
-        );
-        assert_eq!(focused_key(&rt).as_deref(), Some("conversation-search"));
         rt.update(|s, tx| {
-            s.cancel_conversation(tx);
-            s.open_people(tx);
-            s.start_conversation_with(vec![ada.clone(), mira.clone()], tx);
-        });
-        rt.frame(1. / 60.);
-        assert!(
-            rt.state.navigation.is_home()
-                && has(&rt, "remove-member-mira")
-                && !has(&rt, "remove-member-ada")
-        );
-        rt.update(|s, tx| {
-            s.cancel_conversation(tx);
             s.open_people(tx);
             s.go_new(crate::route::Page::Knowledge.into(), tx);
             s.open_knowledge_document("identity".into(), tx);
@@ -2201,11 +2150,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn team_click_creates_hosted_conversation_with_optional_guests_and_blocks_stale_identity() {
-        use crate::{
-            app::Command,
-            conversation::{Output, Request},
-        };
+    fn a_teams_button_opens_its_new_conversation_and_blocks_stale_identity() {
         let (commands, jobs) = mpsc::channel();
         let st = state_with(
             PathBuf::new(),
@@ -2238,66 +2183,30 @@ pub(crate) mod tests {
             rt.pointer_up(x, y);
             rt.frame(1. / 60.);
         };
-
-        show(&mut rt);
-
-        // No guests are needed, and the team's members are not copied in.
-        click(&mut rt, "team-conversation-t");
-        assert!(rt.state.navigation.is_home() && rt.state.conversation.open);
-        assert!(rt.find("conversation-team").is_some());
-        let Command::Conversation(_, Request::Search(_), search) = jobs.try_recv().unwrap() else {
-            panic!("expected search")
+        let team_of = |rt: &Runtime<State>| {
+            let page = &rt.state.navigation.places.history.current().page;
+            match page {
+                Page::NewConversation { team } => team.clone(),
+                _ => None,
+            }
         };
-        search.send(Ok(Output::Members(vec![]))).unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.frame(1. / 60.);
-        click(&mut rt, "create-conversation");
-        let Command::Conversation(_, Request::Create(members, _, team, _), created) =
-            jobs.try_recv().unwrap()
-        else {
-            panic!("expected create")
-        };
-        assert_eq!((members, team), (vec![], Some("t".into())));
-        created.send(Ok(Output::Created("new".into()))).unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        assert!(!rt.state.conversation.open && rt.state.reader.is_thread("new"));
 
-        // Any visible team can host a conversation with a guest.
-        show(&mut rt);
-        click(&mut rt, "team-conversation-other");
-        let Command::Conversation(_, Request::Search(_), search) = jobs.try_recv().unwrap() else {
-            panic!("expected search")
-        };
-        let guest = crate::conversation::Member::test_member("zoe", "Zoe", false);
-        search.send(Ok(Output::Members(vec![guest]))).unwrap();
-        rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-        rt.frame(1. / 60.);
-        click(&mut rt, "add-member-zoe");
-        click(&mut rt, "create-conversation");
-        let Command::Conversation(_, Request::Create(members, _, team, _), _reply) =
-            jobs.try_recv().unwrap()
-        else {
-            panic!("expected create")
-        };
-        assert_eq!((members, team), (vec!["zoe".into()], Some("other".into())));
-
-        // Neither an ordinary conversation nor a later press inherits the team.
-        rt.update(|s, tx| {
-            s.conversation = Default::default();
-            s.open_conversation(tx);
-            assert!(s.conversation.team.is_none());
-            s.cancel_conversation(tx);
-        });
+        for team in ["t", "other"] {
+            show(&mut rt);
+            click(&mut rt, &format!("team-conversation-{team}"));
+            assert!(rt.state.navigation.is_home() && rt.state.on_new_page());
+            assert_eq!(team_of(&rt).as_deref(), Some(team));
+        }
 
         // The account changes between the painted button and its press.
+        let before = team_of(&rt);
         show(&mut rt);
         let (x, y) = rt.find("team-conversation-t").unwrap();
         rt.pointer_down(x, y);
         rt.state.status = Ok(session("w", "mira", 1));
         rt.pointer_up(x, y);
         rt.frame(1. / 60.);
-        assert!(!rt.state.conversation.open);
-        assert!(jobs.try_recv().is_err());
+        assert_eq!(team_of(&rt), before);
 
         // Even once the new account has the same team on screen, the old press is dropped.
         show(&mut rt);
@@ -2312,8 +2221,7 @@ pub(crate) mod tests {
         while jobs.try_recv().is_ok() {}
         rt.pointer_up(x, y);
         rt.frame(1. / 60.);
-        assert!(!rt.state.conversation.open);
-        assert!(jobs.try_recv().is_err());
+        assert_eq!(team_of(&rt), before);
     }
 
     #[test]
@@ -2876,7 +2784,7 @@ pub(crate) mod tests {
             })
         };
 
-        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("connected session");
         while wake_rx.try_recv().is_ok() {}
         let pending = navigation::dispatch(&cmd_tx, &s1, Browse(String::new())).unwrap();
@@ -2900,7 +2808,7 @@ pub(crate) mod tests {
         );
         assert_eq!(search_hits.load(Ordering::SeqCst), 1);
         loop {
-            let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             if status.is_err() {
                 assert_eq!(status.err(), Some(IDENTITY_CHANGED));
                 break;
@@ -3224,7 +3132,9 @@ pub(crate) mod tests {
         rt.state.updates = Some(upd_rx);
         rt.update(|state, tx| state.open_people(tx));
         rt.paste("Ada");
-        upd_tx.send((Err(IDENTITY_CHANGED), None, false)).unwrap();
+        upd_tx
+            .send((Err(IDENTITY_CHANGED), None, false, None))
+            .unwrap();
         rt.update(|state, tx| {
             assert!(crate::poll(state, 1. / 60., tx));
         });

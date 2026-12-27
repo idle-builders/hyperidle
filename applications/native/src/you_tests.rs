@@ -2308,6 +2308,17 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
         });
         rt.frame(1. / 60.);
     };
+    let arrive = |rt: &mut Runtime<State>| {
+        let asked = std::time::Instant::now();
+        while rt.find("open-request-r").is_none() {
+            assert!(
+                asked.elapsed().as_secs() < 10,
+                "the conversation never arrived"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            work(rt);
+        }
+    };
     let click = |rt: &mut Runtime<State>, key: &str| {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
@@ -2334,15 +2345,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     // The conversation's timeline leads back to the unsent note.
     click(&mut rt, "review-conversation");
     assert!(!rt.state.you.open);
-    let asked = std::time::Instant::now();
-    while rt.find("open-request-r").is_none() {
-        assert!(
-            asked.elapsed().as_secs() < 10,
-            "the conversation never arrived"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        work(&mut rt);
-    }
+    arrive(&mut rt);
     // Opening a conversation moves no focus.
     assert_eq!(focused(&rt), None);
     click(&mut rt, "open-request-r");
@@ -2361,7 +2364,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     assert!(posts.lock().unwrap().is_empty());
     click(&mut rt, "review-conversation");
     assert!(!rt.state.you.open);
-    work(&mut rt);
+    arrive(&mut rt);
     click(&mut rt, "open-request-r");
     work(&mut rt);
     assert!(rt.state.you.open);
@@ -2375,7 +2378,7 @@ fn flag_reply_and_conversation_clicks_keep_target_key_and_verdict_note() {
     assert_eq!(posts.lock().unwrap().len(), 1);
     click(&mut rt, "review-conversation");
     assert!(!rt.state.you.open);
-    work(&mut rt);
+    arrive(&mut rt);
     click(&mut rt, "open-request-r");
     work(&mut rt);
     assert!(rt.state.you.open);
@@ -2651,7 +2654,7 @@ fn power_resume_reopens_only_the_same_person_and_workspace_review() {
             "workspace" => session.link.workspace = "new".into(),
             _ => {}
         }
-        updates.send((Ok(session), None, false)).unwrap();
+        updates.send((Ok(session), None, false, None)).unwrap();
         rt.update(|s, tx| {
             crate::poll(s, 0., tx);
         });

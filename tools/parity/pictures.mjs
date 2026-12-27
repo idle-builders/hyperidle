@@ -256,7 +256,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		const landed = new URL(page.url());
 		const expected = new URL(screen.address, address);
 		const isFailed = screen.name.startsWith("failed-");
-		if (Boolean(screen.empty) !== (landed.pathname === "/start")) {
+		if (!screen.fresh && Boolean(screen.empty) !== (landed.pathname === "/start")) {
 			throw new Error(`Landed on ${landed.pathname} instead of ${screen.address}`);
 		}
 		const failedEl = page.locator(".failed");
@@ -269,10 +269,10 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 			);
 		}
 		const parts = expected.pathname.split("/").filter(Boolean);
-		if (parts.length >= 2 && landed.pathname !== expected.pathname) {
+		if (!screen.fresh && parts.length >= 2 && landed.pathname !== expected.pathname) {
 			throw new Error(`Landed on ${landed.pathname} instead of ${expected.pathname}`);
 		}
-		if (parts.length === 1 && !landed.pathname.startsWith(`/${parts[0]}`)) {
+		if (!screen.fresh && parts.length === 1 && !landed.pathname.startsWith(`/${parts[0]}`)) {
 			throw new Error(`Landed on ${landed.pathname} instead of ${expected.pathname}`);
 		}
 		for (const key of ["part", "app", "review"]) {
@@ -332,15 +332,23 @@ function groupsOf(list) {
 		const setup = setupOf(screen);
 		const inbox = screen.inbox ?? "";
 		const rows = screen.rows ?? "";
-		const key = JSON.stringify({ empty: Boolean(screen.empty), setup, inbox, rows });
+		// A "fresh" screen's steps finish the first start, so no other screen can share its folder.
+		const empty = Boolean(screen.empty || screen.fresh);
+		const fresh = screen.fresh ? screen.name : "";
+		const key = JSON.stringify({ empty, setup, inbox, rows, fresh });
 		let group = groups.get(key);
 		if (!group) {
-			group = { key, empty: Boolean(screen.empty), setup, inbox, rows, screens: [] };
+			group = { key, empty, fresh, setup, inbox, rows, screens: [] };
 			groups.set(key, group);
 		}
 		group.screens.push(screen);
 	}
-	return [...groups.values()];
+	// Nor can two looks of one.
+	return [...groups.values()].flatMap((group) =>
+		group.fresh
+			? LOOKS.map((look) => ({ ...group, looks: [look] }))
+			: [{ ...group, looks: LOOKS }],
+	);
 }
 
 async function oldSide(browser) {
@@ -349,7 +357,13 @@ async function oldSide(browser) {
 	let setupN = 0;
 	for (const group of groupsOf(screens)) {
 		const changed = group.setup || group.inbox || group.rows;
-		const tag = group.empty ? "old-empty" : changed ? `old-setup-${setupN++}` : "full";
+		const tag = group.fresh
+			? `old-fresh-${setupN++}`
+			: group.empty
+				? "old-empty"
+				: changed
+					? `old-setup-${setupN++}`
+					: "full";
 		const dir = path.join(TEMP, tag);
 		if (tag !== "full") {
 			fs.mkdirSync(dir);
@@ -372,7 +386,7 @@ async function oldSide(browser) {
 		const port = await say(group.empty ? "empty" : "seeded");
 		if (group.setup) await applySetup(port, group.setup);
 		const address = await webApp(vite, dist, port);
-		const jobs = LOOKS.flatMap((look) => group.screens.map((screen) => ({ screen, look })));
+		const jobs = group.looks.flatMap((look) => group.screens.map((screen) => ({ screen, look })));
 		const work = async () => {
 			for (let job = jobs.shift(); job; job = jobs.shift()) {
 				await oldPicture(browser, address, job.screen, job.look).catch((error) =>
@@ -532,7 +546,7 @@ async function nativeSide() {
 	let setupN = 0;
 	for (const group of groupsOf(screens.filter(hasNative))) {
 		const dir = group.empty
-			? await profile("new", true)
+			? await profile(group.fresh ? `native-fresh-${setupN++}` : "new", true)
 			: group.setup || group.inbox || group.rows
 				? await profile(`native-setup-${setupN++}`, false, group.inbox, group.rows)
 				: path.join(TEMP, "full");
@@ -541,7 +555,7 @@ async function nativeSide() {
 			const conn = JSON.parse(fs.readFileSync(path.join(dir, "connection.json"), "utf-8"));
 			await applySetup(conn.port, group.setup);
 		}
-		for (const look of LOOKS) {
+		for (const look of group.looks) {
 			for (const screen of group.screens) {
 				await nativePicture(dir, screen, look).catch((error) =>
 					fail(`native ${screen.name} ${look.look}`, error),

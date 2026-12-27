@@ -462,7 +462,7 @@ fn another_person_starts_with_an_empty_sidebar_and_the_same_one_keeps_it() {
     let status = live.rt.state.status.clone().unwrap();
     let send = |live: &mut Live, session: Session| {
         let (tell, updates) = mpsc::channel();
-        tell.send((Ok(session), None, true)).unwrap();
+        tell.send((Ok(session), None, true, None)).unwrap();
         live.rt.state.updates = Some(updates);
         live.poll();
     };
@@ -704,7 +704,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     // 2. /conversations/new keeps its unsent search text across Find.
     live.click("spine-conversations");
     live.click("new-conversation");
-    live.focus("conversation-search");
+    live.focus("message-draft");
     live.rt.paste("Maya");
     live.rt.frame(1.);
     assert!(live.shows("Maya"));
@@ -712,8 +712,8 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     assert!(live.rt.state.find.active);
     live.click("close-find");
     assert!(!live.rt.state.find.active);
-    assert!(live.rt.state.conversation.open);
-    assert!(live.shows("Maya"));
+    assert!(live.rt.state.on_new_page());
+    assert_eq!(live.rt.state.composer.draft_text(), "Maya");
     assert_eq!(address(&live), "/conversations/new");
 
     // 3. A conversation keeps its open thread and unsent composer draft across Find.
@@ -894,7 +894,7 @@ fn ended_session_offline_and_workspace_switch_never_flash_former_rows() {
     let status = live.rt.state.status.clone().unwrap();
     let send = |live: &mut Live, next: Result<Session, &'static str>| {
         let (tell, updates) = mpsc::channel();
-        tell.send((next, None, true)).unwrap();
+        tell.send((next, None, true, None)).unwrap();
         live.rt.state.updates = Some(updates);
         live.poll();
     };
@@ -1801,13 +1801,14 @@ fn drag_down_equal_positions_press_removed_row_and_workspace_restart() {
     let mut restarted = live.rt.state.status.clone().unwrap();
     restarted.link.boot = "boot-2".into();
     let (tell, updates) = mpsc::channel();
-    tell.send((Ok(restarted.clone()), None, true)).unwrap();
+    tell.send((Ok(restarted.clone()), None, true, None))
+        .unwrap();
     live.rt.state.updates = Some(updates);
     live.poll();
     assert!(sidebar(&live).drag.is_some());
     restarted.link.workspace = "ws-2".into();
     let (tell, updates) = mpsc::channel();
-    tell.send((Ok(restarted), None, true)).unwrap();
+    tell.send((Ok(restarted), None, true, None)).unwrap();
     live.rt.state.updates = Some(updates);
     live.poll();
     release(&mut live, x, y);
@@ -2061,7 +2062,7 @@ fn the_team_link_goes_to_its_page_and_a_team_page_picks_the_team() {
     let status = live.rt.state.status.clone().unwrap();
     let send = |live: &mut Live, next: Result<Session, &'static str>| {
         let (tell, updates) = mpsc::channel();
-        tell.send((next, None, true)).unwrap();
+        tell.send((next, None, true, None)).unwrap();
         live.rt.state.updates = Some(updates);
         live.poll();
     };

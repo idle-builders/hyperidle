@@ -628,7 +628,10 @@ impl State {
         if let Some(sidebar) = &mut self.sidebar {
             sidebar.data.reload_users();
         }
-        self.open_composer(&id);
+        // The first start's box waits for the conversation to have loaded.
+        if !self.first_start(&id) {
+            self.open_composer(&id);
+        }
         self.reader.thread = Some(id);
     }
 
@@ -725,25 +728,39 @@ impl State {
         }
         if load.problem().is_some() {
             tx.clear_text_selection();
-        } else if let Some(page) = load.data().and_then(|data| Page::parse(data, &thread)) {
-            self.show_conversation(&thread, page);
+        } else if let Some(page) = load.data().and_then(|data| Page::parse(data, &thread))
+            && self.show_conversation(&thread, page)
+        {
+            tx.focus_when_shown(crate::composer::FIELD, false);
         }
         true
     }
 
-    /// Takes in what `open_thread` answered.
-    fn show_conversation(&mut self, thread: &str, page: Page) {
+    fn first_start(&self, thread: &str) -> bool {
+        matches!(
+            &self.navigation.places.history.current().page,
+            crate::route::Page::Conversation { id, first: true, .. } if id == thread
+        )
+    }
+
+    /// Takes in what `open_thread` answered. Returns whether a first start offered an agent.
+    fn show_conversation(&mut self, thread: &str, page: Page) -> bool {
         let reader = &mut self.reader;
         reader.folds.retain(|huddle| {
             page.rows.iter().any(|row| {
                 string(row, "id") == Some(huddle) && string(row, "type") == Some("huddle")
             })
         });
+        let empty = page.rows.is_empty();
         reader.page = Some(page);
         reader.recount();
         reader.tried = false;
+        let fresh = self.composer.text().is_empty() && self.first_start(thread);
+        let unopened = !self.composer.is_open();
         self.open_composer(thread);
+        let greeted = fresh && unopened && empty && self.greet();
         self.finish_ask(thread);
+        greeted
     }
 
     /// The open conversation's answer, as if it had just arrived.
@@ -756,9 +773,7 @@ impl State {
 
     /// Thread.tsx: goes to the newest message when entries or people arrive.
     pub(crate) fn follow_newest(&mut self, tx: &mut Tx) -> bool {
-        let listed = self.navigation.is_home()
-            && !self.you.open
-            && !(self.conversation.open && !self.conversation.asking());
+        let listed = self.navigation.is_home() && !self.you.open;
         let filled = match &self.reader.page {
             Some(_) if listed && self.reader.failure().is_none() => {
                 // The system is one of the people.
@@ -816,8 +831,8 @@ pub fn note(words: impl Into<String>) -> El {
 
 /// Thread.tsx `ThreadPage`, filling `base`.
 pub fn view(state: &State, base: El) -> El {
-    if state.conversation.open && !state.conversation.asking() {
-        return crate::conversation::view(state, base);
+    if state.on_new_page() {
+        return crate::conversation::new::view(state, base);
     }
     let reader = &state.reader;
     if reader.thread.is_none() {

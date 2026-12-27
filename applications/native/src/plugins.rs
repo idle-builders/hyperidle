@@ -2817,7 +2817,7 @@ mod tests {
             })
         };
 
-        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("connected session");
         while wake_rx.try_recv().is_ok() {}
         let pending = navigation::dispatch(&cmd_tx, &s1, Search(String::new())).unwrap();
@@ -2867,7 +2867,7 @@ mod tests {
         );
         assert_eq!(install_hits.load(Ordering::SeqCst), 0);
         loop {
-            let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
             if status.is_err() {
                 assert_eq!(status.err(), Some(IDENTITY_CHANGED));
                 break;
@@ -2964,7 +2964,9 @@ mod tests {
         rt.state.updates = Some(upd_rx);
         rt.update(|state, tx| state.open_plugins(tx));
         rt.paste("doc");
-        upd_tx.send((Err(IDENTITY_CHANGED), None, false)).unwrap();
+        upd_tx
+            .send((Err(IDENTITY_CHANGED), None, false, None))
+            .unwrap();
         rt.update(|state, tx| assert!(crate::poll(state, 1. / 60., tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.navigation.plugins.query.text.is_empty());

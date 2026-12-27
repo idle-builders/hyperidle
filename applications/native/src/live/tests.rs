@@ -600,7 +600,7 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
 
     // 1. Transient offline keeps Ada's open screen and topics.
     upd_tx
-        .send((Err(crate::api::OFFLINE), None, false))
+        .send((Err(crate::api::OFFLINE), None, false, None))
         .unwrap();
     rt.update(|s, tx| {
         crate::poll(s, 0., tx);
@@ -610,7 +610,7 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
 
     // 2. Sign-out wipes Ada's thread, Find query, and topics immediately.
     upd_tx
-        .send((Err(crate::api::SIGNED_OUT), None, false))
+        .send((Err(crate::api::SIGNED_OUT), None, false, None))
         .unwrap();
     rt.update(|s, tx| {
         crate::poll(s, 0., tx);
@@ -622,7 +622,7 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
 
     // 3. Ben signing in after Ada signed out never subscribes to or reads Ada's thread.
     while cmd_rx.try_recv().is_ok() {}
-    upd_tx.send((Ok(ben), None, false)).unwrap();
+    upd_tx.send((Ok(ben), None, false, None)).unwrap();
     rt.update(|s, tx| {
         crate::poll(s, 0., tx);
     });

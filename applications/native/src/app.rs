@@ -93,6 +93,8 @@ pub fn run(
     let mut notice = None;
     let mut lost = None;
     let mut finished = false;
+    // The conversation a first start made, told once its person is known.
+    let mut first = None;
     loop {
         let status = health(&client, &profile).and_then(|session| {
             let identity = (&session.link.workspace, &session.user);
@@ -114,6 +116,11 @@ pub fn run(
                 status.clone(),
                 lost.take().or(notice),
                 std::mem::take(&mut finished),
+                status
+                    .as_ref()
+                    .is_ok_and(|s| !s.user.is_empty())
+                    .then(|| first.take())
+                    .flatten(),
             ))
             .is_err()
         {
@@ -142,7 +149,8 @@ pub fn run(
                         "Connection changed. Check the workspace before trying again."
                     } else {
                         match api::request(&client, &session.link, Some((&name, &company))) {
-                            Ok(_) => {
+                            Ok(thread) => {
+                                first = Some(thread);
                                 crate::workspaces::remember_name(&profile, &company);
                                 "Opening workspace…"
                             }
@@ -188,7 +196,7 @@ pub fn run(
                         && status.as_ref() == Ok(&session)
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
-                let creating = matches!(request, Request::Create(..) | Request::CreateAsk(..));
+                let creating = matches!(request, Request::CreateAsk(..));
                 if creating {
                     crate::transport::begin_write();
                 }
@@ -318,7 +326,7 @@ mod tests {
             // The answer to the state before the command, then the one after it.
             commands.send(Command::Check).unwrap();
             thread::sleep(Duration::from_millis(200));
-            updates.try_iter().any(|(_, lost, _)| lost == Some(LOST))
+            updates.try_iter().any(|(_, lost, ..)| lost == Some(LOST))
         };
         assert!(!told(false), "a read is not a change");
         assert!(told(true));
@@ -354,6 +362,9 @@ mod tests {
                 } else if req.starts_with("POST /api/start") {
                     h_srv.fetch_add(1, Ordering::SeqCst);
                     match *m_srv.lock().unwrap() {
+                        "ok" => {
+                            let _ = stream.write_all(&http("200 OK", r#"{"threadId":"t-1"}"#));
+                        }
                         "400" => {
                             let _ = stream.write_all(&http("400 Bad Request", "{}"));
                         }
@@ -378,7 +389,7 @@ mod tests {
         };
 
         // 1. Initial connect: unbound
-        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("initial unbound session");
         assert!(s1.user.is_empty() && notice.is_none() && !finished);
 
@@ -386,7 +397,7 @@ mod tests {
         cmd_tx
             .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
             .unwrap();
-        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(status.is_ok() && finished && notice == Some(api::BAD_START));
 
         // 3. Failed bind: 500 server error leaves unbound with uncertain notice
@@ -394,7 +405,7 @@ mod tests {
         cmd_tx
             .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
             .unwrap();
-        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(
             status.as_ref().is_ok_and(|s| s.user.is_empty())
                 && finished
@@ -408,7 +419,7 @@ mod tests {
         cmd_tx
             .send(Command::Bind((s1, "Ada".into(), "Studio".into())))
             .unwrap();
-        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s2 = status.expect("reconnected session on new boot");
         assert_eq!(start_hits.load(Ordering::SeqCst), hits_before);
         assert!(
@@ -416,15 +427,25 @@ mod tests {
                 && notice == Some("Connection changed. Check the workspace before trying again.")
         );
 
+        // A setup that answered tells its conversation only once its person is known.
+        *start_mode.lock().unwrap() = "ok";
+        cmd_tx
+            .send(Command::Bind((s2.clone(), "Ada".into(), "Studio".into())))
+            .unwrap();
+        let (status, .., first) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(status.is_ok_and(|s| s.user.is_empty()) && first.is_none());
+
         // 5. Dropped reply after server bound recovers via health check to connected
         *start_mode.lock().unwrap() = "drop_after_bind";
         cmd_tx
             .send(Command::Bind((s2, "Ada".into(), "Studio".into())))
             .unwrap();
-        let (status, notice, finished) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, notice, finished, first) =
+            upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s3 = status.expect("bound session after dropped reply");
         assert_eq!(s3.user, "u-ada");
         assert!(finished && notice.is_none());
+        assert_eq!(first.as_deref(), Some("t-1"));
 
         // Connected and left alone, the workspace is not asked again.
         assert!(matches!(
@@ -434,7 +455,7 @@ mod tests {
         // 6. Identity mismatch after bound is refused
         *user.lock().unwrap() = "u-other".into();
         cmd_tx.send(Command::Check).unwrap();
-        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(
             status.err(),
             Some("Workspace identity changed. Close and reopen this window to reconnect.")

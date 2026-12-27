@@ -1258,7 +1258,7 @@ mod tests {
             thread::spawn(move || run(p, cmd_rx, upd_tx, || {}))
         };
 
-        let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s1 = status.expect("connected session");
 
         // Identity changes on the server before edit_workflow runs: write must never hit server.
@@ -1297,7 +1297,7 @@ mod tests {
         rt.state.updates = Some(status_rx);
         rt.update(|state, tx| state.open_routines(tx));
         status_tx
-            .send((Err(IDENTITY_CHANGED), None, false))
+            .send((Err(IDENTITY_CHANGED), None, false, None))
             .unwrap();
         rt.update(|state, tx| assert!(crate::poll(state, 1. / 60., tx)));
         assert_eq!(rt.state.navigation.destination, Destination::Home);

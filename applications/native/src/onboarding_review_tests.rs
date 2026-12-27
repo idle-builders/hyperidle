@@ -354,7 +354,7 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
 
     // 1. Open New Conversation modal when workspace goes offline -> must still be able to switch.
     let rt = open_finder(|s, tx| {
-        s.open_conversation(tx);
+        s.open_panel(rune::TextEdit::default(), tx);
         assert!(s.conversation.open);
     });
     assert!(

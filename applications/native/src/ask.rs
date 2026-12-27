@@ -13,7 +13,7 @@ impl State {
         } else {
             TextEdit::new(initial)
         };
-        self.open_panel(Some(edit), tx);
+        self.open_panel(edit, tx);
     }
 
     pub(crate) fn finish_ask(&mut self, thread: &str) {

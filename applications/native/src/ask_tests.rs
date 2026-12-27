@@ -156,10 +156,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
 
     assert!(rt.state.conversation.open);
     assert_eq!(focused_key(&rt).as_deref(), Some("ask-question"));
-    assert_eq!(
-        rt.state.conversation.question.as_ref().unwrap().text,
-        "What changed?"
-    );
+    assert_eq!(rt.state.conversation.question.text, "What changed?");
 
     // Ask issues SearchAsk (not generic Search) and displays named agent.
     let Command::Conversation(_, Request::SearchAsk(initial), search_reply) =
@@ -170,7 +167,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     assert_eq!(initial, "");
     search_reply
         .send(Ok(Output::Members(vec![
-            Member::test_member("agent-1", "Mira", true),
+            Member::test_member("agent-1", "Mira"),
             Member::program("claude"),
         ])))
         .unwrap();
@@ -275,7 +272,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     };
     search_reply
         .send(Ok(Output::Members(vec![
-            Member::test_member("agent-1", "Mira", true),
+            Member::test_member("agent-1", "Mira"),
             Member::program("claude"),
             Member::program("codex"),
         ])))
@@ -285,7 +282,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
 
     // Length check accounts for "@claude\n\n" prefix (9 UTF-16 units).
     let long = "a".repeat(16_380);
-    rt.update(|s, _| s.conversation.question = Some(TextEdit::new(long)));
+    rt.update(|s, _| s.conversation.question = TextEdit::new(long));
     rt.frame(1. / 60.);
     click(&mut rt, "add-member-program:claude");
     click(&mut rt, "create-conversation");
@@ -297,7 +294,7 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     // Replace with valid question and switch to @claude (single-select replaces previous choice).
     click(&mut rt, "add-member-agent-1");
     click(&mut rt, "add-member-program:claude");
-    rt.update(|s, _| s.conversation.question = Some(TextEdit::new("Summarize release")));
+    rt.update(|s, _| s.conversation.question = TextEdit::new("Summarize release"));
     rt.frame(1. / 60.);
     click(&mut rt, "create-conversation");
 
@@ -477,11 +474,11 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     };
     search_reply
         .send(Ok(Output::Members(vec![Member::test_member(
-            "agent-1", "Mira", true,
+            "agent-1", "Mira",
         )])))
         .unwrap();
     rt.update(|s, tx| assert!(s.poll_conversation(tx)));
-    rt.update(|s, _| s.conversation.question = Some(TextEdit::new("Existing unsent draft")));
+    rt.update(|s, _| s.conversation.question = TextEdit::new("Existing unsent draft"));
     rt.frame(1. / 60.);
     click(&mut rt, "add-member-agent-1");
     click(&mut rt, "create-conversation");
@@ -722,7 +719,7 @@ fn worker_create_ask_blocks_mid_request_identity_change_and_keeps_401_unavailabl
         thread::spawn(move || crate::app::run(p, cmd_rx, upd_tx, || {}))
     };
 
-    let (status, _, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (status, ..) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
     let s1 = status.expect("connected session");
 
     // 401 from adjust_thread returns Unavailable (not created).

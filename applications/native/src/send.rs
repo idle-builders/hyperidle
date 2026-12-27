@@ -137,7 +137,8 @@ fn exchange_message(
         return Receipt::Unknown;
     };
     let status = response.status();
-    if !matches!(status, 200 | 400 | 422) {
+    let reason = response.reason().to_owned();
+    if !matches!(status, 200 | 400 | 401 | 403 | 404 | 409 | 422) {
         return Receipt::Unknown;
     }
     let root = response
@@ -152,8 +153,19 @@ fn exchange_message(
             acknowledgement(&root, user, thread, key, text, lookup, pin).unwrap_or(Receipt::Unknown)
         }
         (422, Some(false)) => refusal(&root, lookup).unwrap_or(Receipt::Unknown),
-        (400, None) if !lookup && string(&root, "code") == Some("VALIDATION_ERROR") => {
-            Receipt::Refused(string(&root, "error").unwrap_or(NOT_SENT).into())
+        (400 | 401 | 403 | 404 | 409, Some(false)) if !lookup => {
+            let reason = root
+                .get("problems")
+                .and_then(Value::as_array)
+                .and_then(|problems| string(problems.first()?, "message"))
+                .unwrap_or(NOT_SENT);
+            Receipt::Refused(reason.into())
+        }
+        (400 | 401 | 403 | 404 | 409, None) if !lookup && root.is_object() => {
+            let reason = string(&root, "error")
+                .or_else(|| (!reason.is_empty()).then_some(reason.as_str()))
+                .unwrap_or(NOT_SENT);
+            Receipt::Refused(reason.into())
         }
         _ => Receipt::Unknown,
     }
@@ -457,8 +469,37 @@ mod tests {
         }
         let invalid =
             r#"{"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":[]}}"#;
-        assert!(matches!(exchange(false, 400, invalid), Receipt::Refused(_)));
+        assert_eq!(
+            exchange(false, 400, invalid),
+            Receipt::Refused("Validation failed".into())
+        );
         assert_eq!(exchange(true, 400, invalid), Receipt::Unknown);
+        for (status, body, expected) in [
+            (
+                401,
+                r#"{"error":"Missing or invalid API key","code":"UNAUTHORIZED"}"#,
+                "Missing or invalid API key",
+            ),
+            (
+                403,
+                r#"{"ok":false,"problems":[{"code":"no_person","message":"Sign in first."}]}"#,
+                "Sign in first.",
+            ),
+            (
+                404,
+                r#"{"error":"Not found","code":"NOT_FOUND"}"#,
+                "Not found",
+            ),
+            (409, r#"{"error":"Conflict"}"#, "Conflict"),
+            (404, "{}", "Test"),
+        ] {
+            assert_eq!(
+                exchange(false, status, body),
+                Receipt::Refused(expected.into()),
+                "status={status}"
+            );
+            assert_eq!(exchange(true, status, body), Receipt::Unknown);
+        }
         for code in ["not_found", "not_a_member", "thread_deleted"] {
             let body = format!(r#"{{"ok":false,"problems":[{{"code":"{code}","message":"x"}}]}}"#);
             assert_eq!(exchange(false, 422, &body), Receipt::Refused("x".into()));

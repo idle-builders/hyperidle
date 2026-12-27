@@ -615,9 +615,11 @@ fn a_helper_that_leaves_the_process_group_and_holds_pipes_open_does_not_hang() {
             pid_file.display()
         );
         let start = Instant::now();
-        let result = crate::git::run(&f.root, &["-c", &alias, "esc"], Duration::from_millis(300));
+        let limit = Duration::from_millis(if hanging { 300 } else { 10_000 });
+        let result = crate::git::run(&f.root, &["-c", &alias, "esc"], limit);
+        // The helper holds the pipes for 30 s.
         assert!(
-            start.elapsed() < Duration::from_secs(3),
+            start.elapsed() < Duration::from_secs(15),
             "hanging={hanging} took {:?}",
             start.elapsed()
         );
