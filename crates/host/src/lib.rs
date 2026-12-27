@@ -1,4 +1,7 @@
 //! Own a local profile independently of any open window.
+mod log_file;
+
+use hyperidle_domain::log;
 use hyperidle_storage::{
     Store,
     cluster::{Cluster, Mode},
@@ -1006,6 +1009,11 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
 }
 pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().ok_or("Expected profile path")?);
+    // Not a profile path, which is absolute.
+    if path == Path::new("--log") {
+        log_file::run(args.next().ok_or("Missing log folder")?.into());
+        return Ok(());
+    }
     if let Some(op) = args.next() {
         if op != "--join" {
             return Err("Unexpected arguments".into());
@@ -1042,6 +1050,17 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let pg = env_path("HYPERIDLE_PG_BIN").unwrap_or_else(|| assets.join("postgres/bin"));
 
     let profile = Profile::open(path)?;
+    let logs = profile.path.join("logs");
+    log_file::take_stderr(&logs);
+    log::desktop(
+        "startApp",
+        serde_json::json!({
+            "logDir": logs,
+            "logFile": logs.join("server.log"),
+            "platform": env::consts::OS,
+            "arch": env::consts::ARCH,
+        }),
+    );
     if stopping() {
         return Ok(());
     }
@@ -1131,39 +1150,31 @@ fn notify(title: &str, text: &str) {
         rune_notify::post(&note);
     }
     let _ = title;
-    eprintln!("{text}");
-}
-
-/// Appends to the log the runner's own errors go to.
-fn runner_log(dir: &Path) -> Result<File> {
-    ensure_private_dir(dir)?;
-    Ok(File::options()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(dir.join("runner.log"))?)
+    log::write(text.to_owned());
 }
 
 /// When a runner that ran this long starts again. Says so when it never will.
-fn again(restarts: &mut Restarts, ran: Duration, logs: &Path, why: &str) -> Option<Instant> {
+fn again(restarts: &mut Restarts, ran: Duration, logs: &Path) -> Option<Instant> {
     let wait = restarts.after(ran);
-    let then = match wait {
-        Some(wait) => format!("It starts again in {} s", wait.as_secs()),
-        None => "Giving up after repeated failures".into(),
-    };
-    // The log is a help only. Without it the runner is handled all the same.
-    if let Ok(mut log) = runner_log(logs) {
-        let _ = writeln!(log, "The runner {why}. {then}.");
-    }
-    if wait.is_none() {
-        notify(
-            "Agent runner stopped",
-            &format!(
-                "The agent runner stopped unexpectedly and could not restart. Check logs at {}.",
-                logs.display()
-            ),
-        );
+    let quick = restarts.quick;
+    match wait {
+        Some(wait) => log::desktop(
+            "runner crashed, will restart",
+            serde_json::json!({"quickFailures": quick, "delay": wait.as_millis() as u64}),
+        ),
+        None => {
+            log::desktop(
+                "runner gave up restarting after repeated crashes",
+                serde_json::json!({"quickFailures": quick}),
+            );
+            notify(
+                "Agent runner stopped",
+                &format!(
+                    "The agent runner stopped unexpectedly and could not restart. Check logs at {}.",
+                    logs.display()
+                ),
+            );
+        }
     }
     wait.map(|wait| Instant::now() + wait)
 }
@@ -1195,6 +1206,7 @@ fn serve(
             Store::LocalWorkspace,
             &assets.join("framework/db/drizzle"),
         )?;
+        log::desktop("boot:local migrations complete", serde_json::Value::Null);
     }
     if stopping() {
         return cluster.stop().map(|()| End::Stopped);
@@ -1238,6 +1250,10 @@ fn serve(
         let (mut server, line) = Service::launch(api)?;
         let addr = validate_server_addr(&line)?;
         server.mark_ready();
+        log::desktop(
+            "boot:local server listening",
+            serde_json::json!({"port": addr.port()}),
+        );
         (Some(server), Some(addr), format!("http://{addr}"))
     };
     if stopping() {
@@ -1248,6 +1264,15 @@ fn serve(
         }
         return Ok(End::Stopped);
     }
+    if let Some(remote) = &profile.remote {
+        log::desktop(
+            "boot:shared complete",
+            serde_json::json!({"serverUrl": remote.address}),
+        );
+    }
+    let backups = cluster.backups(|error| {
+        log::write(format!("[desktop] Database backup failed: {error}"));
+    });
     let logs = profile.path.join("logs");
     let spawn = || -> Result<Service> {
         let mut cmd = service("hyperidle-runner", "runner");
@@ -1267,9 +1292,7 @@ fn serve(
         host.set_write_timeout(Some(Duration::from_millis(250)))?;
         host.set_nonblocking(true)?;
         cmd.stdin(Stdio::from(OwnedFd::from(runner)))
-            .env("HYPERIDLE_CONTROL", "stdin")
-            // Without its log it runs all the same.
-            .stderr(runner_log(&logs).map_or_else(|_| Stdio::null(), Stdio::from));
+            .env("HYPERIDLE_CONTROL", "stdin");
         let mut worker = Service::spawn(cmd, RUNNER_STOP_TIMEOUT)?;
         worker.control = Some(host);
         Ok(worker)
@@ -1300,8 +1323,11 @@ fn serve(
             match spawn() {
                 Ok(worker) => runner = Some(worker),
                 Err(err) if !stopping() => {
-                    let why = format!("could not start ({err})");
-                    *next = again(restarts, Duration::ZERO, &logs, &why);
+                    log::desktop(
+                        "runner fork failed",
+                        serde_json::json!({"error": err.to_string()}),
+                    );
+                    *next = again(restarts, Duration::ZERO, &logs);
                 }
                 Err(_) => break,
             }
@@ -1325,9 +1351,9 @@ fn serve(
                         revoked = true;
                         break;
                     }
-                    _ if !stopping() => {
-                        let why = status.map_or("did not start".into(), |s| format!("ended ({s})"));
-                        *next = again(restarts, ran, &logs, &why);
+                    code if !stopping() => {
+                        log::desktop("runner process exited", serde_json::json!({"code": code}));
+                        *next = again(restarts, ran, &logs);
                     }
                     _ => break,
                 }
@@ -1395,7 +1421,16 @@ fn serve(
         worker.start_failed();
         // One that never got up had nothing to save.
         let ready = worker.ready();
-        runner_err = worker.shutdown().err().filter(|_| ready);
+        runner_err = worker
+            .shutdown()
+            .err()
+            .inspect(|err| {
+                log::desktop(
+                    "runner shutdown failed",
+                    serde_json::json!({"error": err.to_string()}),
+                )
+            })
+            .filter(|_| ready);
         match worker.child.try_wait()?.and_then(|s| s.code()) {
             Some(hyperidle_storage::OUTDATED_EXIT) => {
                 outdated = true;
@@ -1413,6 +1448,7 @@ fn serve(
         *next = Some(Instant::now());
     }
     let server_err = server.map(Service::stop).transpose().err();
+    drop(backups);
     let cluster_err = cluster.stop().err();
     if revoked {
         return Ok(End::Revoked);
@@ -1420,7 +1456,7 @@ fn serve(
     let failure = withdraw_err.or(runner_err).or(server_err).or(cluster_err);
     if lost && !stopping() {
         // The rest was cut off by the same crash, so their exit errors are expected.
-        eprintln!("Workspace services stopped ({failure:?})");
+        log::write(format!("Workspace services stopped ({failure:?})"));
         return Ok(End::Lost);
     }
     match failure {

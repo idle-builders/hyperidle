@@ -123,9 +123,10 @@ impl Inbox {
                     effects
                 }
                 Err(Error::Problems(problems)) => {
-                    eprintln!(
-                        "WARN [workflow.events] event delivery refused: {}",
-                        json!(problems)
+                    hyperidle_domain::log::warn(
+                        "workflow.events",
+                        "event delivery refused",
+                        json!({"problems": problems}),
                     );
                     tx.execute(
                         "DELETE FROM pending_workflow_events WHERE sequence=$1",
@@ -163,7 +164,11 @@ impl Inbox {
     pub async fn run_events_until(&self, mut stop: tokio::sync::oneshot::Receiver<()>) {
         loop {
             if self.process_events().await.is_err() {
-                eprintln!("ERROR [workflow.events] event delivery failed");
+                hyperidle_domain::log::error(
+                    "workflow.events",
+                    "event delivery failed",
+                    Value::Null,
+                );
                 if self.db.read().await.is_closed() {
                     break;
                 }

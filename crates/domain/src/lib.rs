@@ -3,6 +3,7 @@
 pub mod access;
 pub mod app_page;
 pub mod dependencies;
+pub mod log;
 pub mod needs;
 pub mod transitions;
 

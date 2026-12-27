@@ -17,6 +17,27 @@ pub enum Error {
     Invalid,
     Missing,
 }
+impl Error {
+    /// Safe log summary without database DETAIL (which may carry stored values).
+    pub(crate) fn summary(&self) -> String {
+        match self {
+            Self::Storage(e) => format_pg_error(e),
+            Self::Unavailable => "Unavailable".into(),
+            Self::Refused => "Refused".into(),
+            Self::Revoked => "Revoked".into(),
+            Self::Invalid => "Invalid".into(),
+            Self::Missing => "Missing".into(),
+        }
+    }
+}
+
+pub(crate) fn format_pg_error(e: &postgres::Error) -> String {
+    match e.as_db_error() {
+        Some(db) => format!("db error: {} {}", db.code().code(), db.message()),
+        None => e.to_string(),
+    }
+}
+
 impl From<postgres::Error> for Error {
     fn from(e: postgres::Error) -> Self {
         Self::Storage(e)

@@ -115,7 +115,7 @@ pub(crate) fn init(cwd: &Path) -> io::Result<()> {
     }
 }
 
-/// What git had to say, without any GitHub token in it.
+/// What git had to say, without any GitHub token or URL credentials in it.
 pub(crate) fn said(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let text = match stderr.trim() {
@@ -126,6 +126,7 @@ pub(crate) fn said(output: &Output) -> String {
 }
 
 fn redact(mut text: String) -> String {
+    text = redact_url_credentials(text);
     for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
         let mut from = 0;
         while let Some(start) = text[from..].find(prefix).map(|at| at + from) {
@@ -140,4 +141,39 @@ fn redact(mut text: String) -> String {
         }
     }
     text
+}
+
+/// Takes `user:password@` out of every `scheme://user:password@host`.
+fn redact_url_credentials(mut text: String) -> String {
+    let mut from = 0;
+    while let Some(at) = text[from..].find("://") {
+        from += at + 3;
+        let end = text[from..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\'' | '"' | ')'))
+            .map_or(text.len(), |i| from + i);
+        if let Some(at) = text[from..end].rfind('@') {
+            text.replace_range(from..=from + at, "");
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_github_tokens_and_url_credentials() {
+        let gh = "fatal: failed with ghp_1234567890abcdefghij123456 in output";
+        assert_eq!(redact(gh.into()), "fatal: failed with [REDACTED] in output");
+        let url = "fatal: unable to access 'https://user:s3cr3t-pass@example.invalid/org/repo.git/': failed";
+        assert_eq!(
+            redact(url.into()),
+            "fatal: unable to access 'https://example.invalid/org/repo.git/': failed"
+        );
+        let at_in_user = "error: HTTP://a@b:p@ss@host.example/repo";
+        assert_eq!(redact(at_in_user.into()), "error: HTTP://host.example/repo");
+        let clean = "https://example.invalid/org/repo.git";
+        assert_eq!(redact(clean.into()), clean);
+    }
 }

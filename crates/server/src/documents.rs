@@ -47,7 +47,11 @@ pub async fn open(db: &impl GenericClient, actor: &str, id: &str) -> Result<Opti
         Ok(None) => return Ok(None),
         Ok(Some(row)) => serde_json::from_str(row.try_get(0)?).expect("SQL JSON"),
         Err(_) => {
-            eprintln!("document read count update failed");
+            hyperidle_domain::log::error(
+                "document.document-actions",
+                "document read bump failed",
+                Value::Null,
+            );
             let Some(doc) = rows(db, actor, &json!({"ids":[id]})).await?.pop() else {
                 return Ok(None);
             };

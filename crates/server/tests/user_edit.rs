@@ -651,6 +651,7 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap(),
         None | Some(Err(_)) | Some(Ok(Message::Close(_)))
     ));
+    drop(agent);
 
     // Partial failure mid-retire: identity succeeds (emits document.created), doc 1 archives (emits document.changed),
     // doc 2 fails -> 500, no `users` live update, doc 1 stays archived, doc 2 stays active.
@@ -660,7 +661,17 @@ async fn exercise(url: &str, schema: &str) {
         .as_str()
         .unwrap()
         .to_owned();
-    let _ = drain(&mut other_ws).await;
+    // Wait until HalfRetire's user.created arrives, which guarantees all earlier presence
+    // connect/disconnect "users" updates from `agent` have been consumed even under heavy load.
+    loop {
+        let frame = next_ws(&mut other_ws).await;
+        if frame["topic"] == "users"
+            && frame["kind"] == "user.created"
+            && frame["data"]["objectId"] == p_id
+        {
+            break;
+        }
+    }
     db.read()
         .await
         .execute(

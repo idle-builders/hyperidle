@@ -28,7 +28,11 @@ impl Inbox {
     pub async fn run_cleanup_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
         crate::clock::cadence(EVERY, stop, async || {
             if let Err(error) = self.clean_up(OffsetDateTime::now_utc()).await {
-                crate::log_cause(&error);
+                hyperidle_domain::log::error(
+                    "server.server-factory",
+                    "retention sweep failed",
+                    serde_json::json!({"err": crate::format_cause(&error)}),
+                );
             }
             true
         })

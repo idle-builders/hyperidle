@@ -162,6 +162,10 @@ fn next_boot(root: &Path, old: &Value) -> Value {
     new
 }
 
+fn log_of(profile: &Path) -> String {
+    fs::read_to_string(profile.join("logs/server.log")).unwrap_or_default()
+}
+
 /// A bin folder with the real server and this script as the runner.
 fn fake_runner(temp: &Path, name: &str, script: &str) -> std::path::PathBuf {
     let real = std::path::PathBuf::from(std::env::var_os("HYPERIDLE_BIN_DIR").unwrap());
@@ -913,9 +917,7 @@ fn rollback_and_supervision_failure_paths() {
         api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
         until("fourth start waited 8 s", || {
             lines(&starts) == 4
-                && fs::read_to_string(p.join("logs/runner.log"))
-                    .unwrap_or_default()
-                    .contains("It starts again in 8 s")
+                && log_of(&p).contains(r#"will restart {"delay":8000,"quickFailures":4}"#)
         });
         assert!(started.elapsed() >= Duration::from_secs(6), "did not wait");
         let boot = v["bootId"].as_str().unwrap();
@@ -927,9 +929,7 @@ fn rollback_and_supervision_failure_paths() {
         let v2 = next_boot(&p, &v);
         until("fifth start waited 16 s", || {
             lines(&starts) == 5
-                && fs::read_to_string(p.join("logs/runner.log"))
-                    .unwrap_or_default()
-                    .contains("It starts again in 16 s")
+                && log_of(&p).contains(r#"will restart {"delay":16000,"quickFailures":5}"#)
         });
         let stopped = Instant::now();
         let boot = v2["bootId"].as_str().unwrap();
@@ -937,8 +937,28 @@ fn rollback_and_supervision_failure_paths() {
         assert!(host.0.wait().unwrap().success());
         assert!(stopped.elapsed() < Duration::from_secs(10), "waited out");
         assert_eq!(lines(&starts), 5);
-        let log = fs::read_to_string(p.join("logs/runner.log")).unwrap();
-        assert!(log.contains("boom"), "{log}");
+        // What the runner itself wrote, the host and the database, all in the one private file.
+        until("the runner's own output", || log_of(&p).contains("boom\n"));
+        let log = log_of(&p);
+        for said in [
+            " [desktop] startApp {",
+            " [desktop] boot:local server listening {",
+            " [desktop] runner process exited {\"code\":0}",
+            "database system is ready to accept connections",
+        ] {
+            assert!(log.contains(said), "{said}: {log}");
+        }
+        let meta = |path: &str| fs::metadata(p.join(path)).unwrap().permissions().mode() & 0o777;
+        assert_eq!((meta("logs"), meta("logs/server.log")), (0o700, 0o600));
+        // A local workspace is backed up beside its database from the start.
+        let backups = fs::read_dir(&p)
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with("postgres-backup-")
+            })
+            .count();
+        assert_eq!(backups, 1);
     }
 
     // 8. A runner that does not stop when asked gets 3 s, then it is killed.
@@ -1008,7 +1028,7 @@ fn rollback_and_supervision_failure_paths() {
         assert_eq!(caller.join().unwrap(), "");
     }
 
-    // 10. An unwritable runner.log does not keep the runner from starting.
+    // 10. An unwritable log does not keep anything from starting or make it fail.
     {
         let p = temp.path().join("nolog");
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
@@ -1020,7 +1040,7 @@ fn rollback_and_supervision_failure_paths() {
             .mode(0o700)
             .create(p.join("logs"))
             .unwrap();
-        let log = p.join("logs/runner.log");
+        let log = p.join("logs/server.log");
         fs::write(&log, "").unwrap();
         fs::set_permissions(&log, fs::Permissions::from_mode(0o400)).unwrap();
         let ran = temp.path().join("nolog-ran");
@@ -1028,7 +1048,7 @@ fn rollback_and_supervision_failure_paths() {
             temp.path(),
             "bin-nolog",
             &format!(
-                "echo ok > \"{}\"\necho ready\ncat <&3 >/dev/null 2>&1\n",
+                "i=0; while [ $i -lt 5000 ]; do echo line-$i >&2 || exit 1; i=$((i+1)); done\necho ok > \"{}\"\necho ready\ncat <&3 >/dev/null 2>&1\n",
                 ran.display()
             ),
         );
@@ -1041,7 +1061,69 @@ fn rollback_and_supervision_failure_paths() {
             "ok"
         );
         assert!(host.0.wait().unwrap().success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
         fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // 11. A killed host leaves the log open: what the runner says on its way out still
+    //     arrives, and it ends without failing on a write.
+    {
+        let p = temp.path().join("orphan");
+        let pid_file = temp.path().join("orphan-pid");
+        let bin = fake_runner(
+            temp.path(),
+            "bin-orphan",
+            &format!(
+                "echo ready\necho $$ > \"{}\"\ncat <&3 >/dev/null 2>&1\necho last words >&2 || exit 1\necho done >&2\n",
+                pid_file.display()
+            ),
+        );
+        let mut cmd = command(&p);
+        cmd.env("HYPERIDLE_BIN_DIR", &bin);
+        let (mut host, _) = start_cmd(cmd, &p);
+        until("runner up", || lines(&pid_file) == 1);
+        let pid = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        host.0.kill().unwrap();
+        host.0.wait().unwrap();
+        assert!(process_gone(pid, Duration::from_secs(10)));
+        until("the runner's last words", || {
+            log_of(&p).contains("last words\ndone\n")
+        });
+        // The killed host's database is still up, and holds the log open.
+        let pg = fs::read_to_string(p.join("postgres/postmaster.pid")).unwrap();
+        let pg: i32 = pg.lines().next().unwrap().parse().unwrap();
+        unsafe { libc::kill(pg, libc::SIGINT) };
+        assert!(process_gone(pg, Duration::from_secs(10)));
+    }
+
+    // 12. A backup that fails says so in the log, and the workspace serves all the same.
+    {
+        let p = temp.path().join("nobackup");
+        fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
+        write_private(
+            &p.join("workspace-id"),
+            "5da661a5-412b-4ce3-b486-d8ca0bfba719",
+        );
+        // Left over from a crash, and it cannot be removed.
+        let left = p.join(".postgres-backup-20260101T000000000-aaaaaa");
+        fs::create_dir_all(left.join("data")).unwrap();
+        fs::write(left.join("data/file"), "").unwrap();
+        fs::set_permissions(left.join("data"), fs::Permissions::from_mode(0o500)).unwrap();
+        let (mut host, v) = start(&p);
+        until("the failure in the log", || {
+            log_of(&p).contains("\n[desktop] Database backup failed: Permission denied")
+        });
+        api(&p, &v, "start", json!({"name":"Ada","company":"Studio"}));
+        assert_eq!(
+            ask(&p, &format!("stop{}", v["bootId"].as_str().unwrap())),
+            "ok"
+        );
+        assert!(host.0.wait().unwrap().success());
+        fs::set_permissions(left.join("data"), fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
 

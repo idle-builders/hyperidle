@@ -170,7 +170,11 @@ async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), 
     let row = match actions.call("edit_document", edit).await {
         Ok(reply) => reply["document"].clone(),
         Err(refusal) if refusal["code"] == "stale" => {
-            eprintln!("Document {} changed meanwhile; edit dropped", doc.id);
+            hyperidle_domain::log::warn(
+                "run-orchestration.writeback",
+                "writeback: stale edit discarded, manifest advanced to the durable version",
+                json!({"documentId": doc.id}),
+            );
             found(actions, &doc.id).await.unwrap_or_default()
         }
         Err(refusal) => return Err(refusal),
@@ -341,7 +345,11 @@ impl Files {
                 .await
                 .is_err()
         {
-            eprintln!("Could not save the notes");
+            hyperidle_domain::log::error(
+                "run-orchestration.writeback",
+                "writeback: batch failed",
+                Value::Null,
+            );
         }
         if !changed.is_empty() || !gone.is_empty() {
             let mut tracked = self.tracked.clone();
@@ -350,7 +358,11 @@ impl Files {
                     tracked.retain(|doc| !gone.contains(&doc.path));
                     self.tracked = tracked;
                 }
-                Err(refusal) => eprintln!("Documents could not be saved: {}", refusal["error"]),
+                Err(refusal) => hyperidle_domain::log::error(
+                    "run-orchestration.writeback",
+                    "writeback: batch failed",
+                    json!({"error": refusal["error"]}),
+                ),
             }
         }
         now

@@ -306,21 +306,24 @@ pub(crate) fn mount(space: &Path, folder: &Path, owner: Option<&Path>) -> io::Re
     let mut failed = vec![];
     for linked in linked(space)? {
         if linked.missing {
-            eprintln!(
+            hyperidle_domain::log::write(format!(
                 "Skipping dangling link '{}' (target missing: {})",
                 linked.name,
                 linked.path.display()
-            );
+            ));
             continue;
         }
         let at = folder.join(&linked.name);
         if linked.git {
             if let Err(error) = attach(&linked, &at, owner, &branch) {
-                eprintln!("Git worktree mount failed for '{}': {error}", linked.name);
+                hyperidle_domain::log::write(format!(
+                    "[space-folders] git worktree mount failed for '{}': {error}",
+                    linked.name
+                ));
                 failed.push((linked.name, error));
             }
         } else if let Err(error) = link(&linked.path, &at) {
-            eprintln!("Link failed for '{}': {error}", linked.name);
+            hyperidle_domain::log::write(format!("Link failed for '{}': {error}", linked.name));
         }
     }
     if failed.is_empty() {

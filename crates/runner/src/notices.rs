@@ -27,7 +27,7 @@ impl<'a> Door<'a> {
             args["clientKey"] = key.into();
         }
         if let Err(e) = self.call("send_message", args) {
-            eprintln!("Could not post a notice in thread {thread}: {e:?}");
+            unposted(thread, &e);
         }
     }
     /// The name on the agent's own record.
@@ -38,6 +38,14 @@ impl<'a> Door<'a> {
             Err(err) => Err(err),
         }
     }
+}
+
+fn unposted(thread: &str, error: &ownership::Error) {
+    hyperidle_domain::log::warn(
+        "runner",
+        "could not post a notice",
+        json!({"threadId": thread, "error": error.summary()}),
+    );
 }
 
 /// The run is over for good: tries are used up, or trying again would not help.
@@ -52,7 +60,7 @@ pub(crate) fn could_not_finish(
     let door = Door::new(addr, key);
     let name = match door.name(agent) {
         Ok(name) => name,
-        Err(e) => return eprintln!("Could not post a notice in thread {thread}: {e:?}"),
+        Err(e) => return unposted(thread, &e),
     };
     let text = format!("{name} could not finish. {reason}");
     door.say(thread, Some(format!("rfp:{source}:{agent}")), &text);
@@ -70,7 +78,7 @@ pub(crate) fn could_not_start(
     let door = Door::new(addr, key);
     let view = match door.call("open_thread", json!({"id": thread})) {
         Ok(view) => view,
-        Err(e) => return eprintln!("Could not post a notice in thread {thread}: {e:?}"),
+        Err(e) => return unposted(thread, &e),
     };
     // Only agents there: nobody to tell, and a message would wake them.
     let people = view["members"].as_array();
@@ -79,7 +87,7 @@ pub(crate) fn could_not_start(
     }
     let name = match door.name(agent) {
         Ok(name) => name,
-        Err(e) => return eprintln!("Could not post a notice in thread {thread}: {e:?}"),
+        Err(e) => return unposted(thread, &e),
     };
     let reason = if reason.is_empty() {
         "It could not start due to a configuration or infrastructure error."
@@ -102,13 +110,14 @@ pub(crate) fn gave_up(addr: &Server, key: &str, row: &Value) {
             };
             match door.call("open_task", json!({"id": task})) {
                 Ok(view) => view["task"]["threadId"].as_str().map(str::to_owned),
-                Err(e) => return eprintln!("Could not post the give-up notice: {e:?}"),
+                Err(e) => return unposted("", &e),
             }
         }
         reason => {
-            return eprintln!(
-                "Inbox row {} given up, no thread to tell: {reason:?}",
-                row["id"]
+            return hyperidle_domain::log::error(
+                "agent-orchestration.runner",
+                "inbox row given up, no thread to tell",
+                json!({"rowId": row["id"], "reason": reason}),
             );
         }
     };
@@ -125,7 +134,7 @@ pub(crate) fn desktop(text: &str) {
     notify("HyperIdle", text);
 }
 
-/// A notification on this Mac. Only the app's bundle can post one; elsewhere this only logs.
+/// A notification on this Mac. Only the app's bundle can post one. Callers log what happened.
 fn notify(title: &str, text: &str) {
     #[cfg(target_os = "macos")]
     {
@@ -142,8 +151,8 @@ fn notify(title: &str, text: &str) {
             .sound(true);
         rune_notify::post(&note);
     }
-    let _ = title;
-    eprintln!("{text}");
+    #[cfg(not(target_os = "macos"))]
+    let _ = (title, text);
 }
 
 /// The app is too old or too new for the server: a notification, and a warning that stays until

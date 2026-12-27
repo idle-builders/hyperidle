@@ -217,7 +217,11 @@ impl Actions {
                 .await
                 .is_err()
         {
-            eprintln!("Could not record returned work");
+            hyperidle_domain::log::warn(
+                "run-orchestration.runtime",
+                "Could not record returned work",
+                serde_json::Value::Null,
+            );
         }
         Ok(data)
     }

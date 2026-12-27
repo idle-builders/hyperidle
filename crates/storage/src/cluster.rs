@@ -1,5 +1,6 @@
 //! One private server per profile. Only the background host owns this handle.
 mod recovery;
+use crate::backup::Backups;
 use postgres::{Client, Config, NoTls, error::SqlState};
 use std::{
     error::Error,
@@ -9,7 +10,7 @@ use std::{
         fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
@@ -49,7 +50,8 @@ pub struct Cluster {
     child: Child,
     _socket: TempDir,
     _owner: File,
-    config: Config,
+    data: PathBuf,
+    pub(crate) config: Config,
     mode: Mode,
     timeouts: Timeouts,
 }
@@ -161,6 +163,11 @@ impl Cluster {
                 "shared_buffers=16MB",
                 "-c",
                 "max_connections=20",
+                // The server's error output reaches the workspace's log. Stored values stay out.
+                "-c",
+                "log_error_verbosity=terse",
+                "-c",
+                "log_min_error_statement=panic",
             ])
             .process_group(0)
             .stdin(Stdio::null())
@@ -169,6 +176,7 @@ impl Cluster {
             child,
             _socket: socket,
             _owner: owner,
+            data,
             config,
             mode,
             timeouts,
@@ -226,6 +234,13 @@ impl Cluster {
             return Err("joined profile has no local workspace".into());
         }
         Ok(self.connect("workspace")?)
+    }
+
+    /// Hourly copies of a local workspace's database. A shared one is kept by its server.
+    /// Drop them before stopping the cluster.
+    pub fn backups(&self, failed: impl FnMut(String) + Send + 'static) -> Option<Backups> {
+        (self.mode == Mode::Local)
+            .then(|| Backups::start(self.config.clone(), self.data.clone(), failed))
     }
 
     pub fn stop(mut self) -> Result<()> {
@@ -380,6 +395,7 @@ mod tests {
             child,
             _socket: socket,
             _owner: owner,
+            data: tmp.path().join("postgres"),
             config: Config::new(),
             mode: Mode::Joined,
             timeouts: Timeouts::default(),

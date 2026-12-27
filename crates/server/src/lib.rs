@@ -83,10 +83,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
 use subtle::ConstantTimeEq;
-use time::{
-    OffsetDateTime,
-    format_description::well_known::iso8601::{Config, Iso8601, TimePrecision},
-};
+use time::OffsetDateTime;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -195,7 +192,7 @@ pub fn shared_router(
         deployment,
         version,
         Some(join::SignIn::new(issuer, client)?),
-        Arc::new(|line| eprintln!("{line}")),
+        Arc::new(|line| log::write(line.to_owned())),
     )
 }
 pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<Router, &'static str> {
@@ -204,7 +201,7 @@ pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<Router, &
         deployment,
         version,
         None,
-        Arc::new(|line| eprintln!("{line}")),
+        Arc::new(|line| log::write(line.to_owned())),
     )
 }
 
@@ -356,20 +353,11 @@ fn router_with_log(
         .layer(middleware::map_response(strip_allow)))
 }
 
+use hyperidle_domain::log::{self, timestamp};
+
 fn now() -> String {
     timestamp(OffsetDateTime::now_utc())
 }
-fn timestamp(at: OffsetDateTime) -> String {
-    const CONFIG: u128 = Config::DEFAULT
-        .set_time_precision(TimePrecision::Second {
-            decimal_digits: std::num::NonZeroU8::new(3),
-        })
-        .encode();
-    at.to_offset(time::UtcOffset::UTC)
-        .format(&Iso8601::<CONFIG>)
-        .expect("UTC timestamp")
-}
-
 fn format_auth_log(
     timestamp: &str,
     level: &str,
@@ -413,7 +401,7 @@ fn unauthorized() -> Failure {
 /// The cause of an unexpected failure goes to the server's log, never to the
 /// caller. A database error's DETAIL can hold stored values, so it stays out.
 fn format_cause(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut line = format!("ERROR Unhandled error: {error}");
+    let mut line = error.to_string();
     let mut next = error.source();
     while let Some(cause) = next {
         line += &match cause.downcast_ref::<tokio_postgres::error::DbError>() {
@@ -426,11 +414,11 @@ fn format_cause(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 fn log_cause(error: &(dyn std::error::Error + 'static)) {
-    eprintln!("{}", format_cause(error));
+    log_unexpected(format_cause(error));
 }
 
 fn log_unexpected(cause: impl fmt::Display) {
-    eprintln!("ERROR Unhandled error: {cause}");
+    log::error("server", &format!("Unhandled error: {cause}"), Value::Null);
 }
 
 fn internal(error: impl std::error::Error + 'static) -> Failure {

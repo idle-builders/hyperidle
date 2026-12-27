@@ -187,6 +187,11 @@ fn main() -> Result<(), &'static str> {
         match event {
             Event::Stop => break,
             Event::Checked(Some(words)) => {
+                hyperidle_domain::log::warn(
+                    "runner.entry",
+                    "runner stopped: version mismatch",
+                    serde_json::json!({"error": words}),
+                );
                 hyperidle_runner::must_update(&words);
                 drop(worker);
                 std::process::exit(hyperidle_storage::OUTDATED_EXIT);
@@ -219,7 +224,11 @@ fn main() -> Result<(), &'static str> {
             Ok(()) | Err(Error::Unavailable) => {}
             Err(Error::Revoked) => {
                 if worker.shutdown().is_err() {
-                    eprintln!("Could not finish local cleanup after logout");
+                    hyperidle_domain::log::error(
+                        "runner.entry",
+                        "runner stop error",
+                        serde_json::Value::Null,
+                    );
                 }
                 std::process::exit(hyperidle_storage::REVOKED_EXIT);
             }

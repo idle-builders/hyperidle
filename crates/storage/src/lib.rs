@@ -1,4 +1,5 @@
 //! PostgreSQL migrations for a single workspace or runner database.
+pub mod backup;
 pub mod keys;
 pub mod reports;
 use postgres::{Client, IsolationLevel};

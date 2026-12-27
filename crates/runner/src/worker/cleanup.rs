@@ -30,7 +30,13 @@ pub(super) fn run(
             &[&key.agent_id],
         )) {
             Ok(row) => row.and_then(|r| r.get(0)),
-            Err(e) => return eprintln!("Cannot read the agent's space: {e}"),
+            Err(e) => {
+                return hyperidle_domain::log::warn(
+                    "agent-orchestration.runner",
+                    "cleanupFinishedTaskWorktrees failed",
+                    serde_json::json!({"error": ownership::format_pg_error(&e)}),
+                );
+            }
         };
         let Some(space) = space.filter(|s| !s.is_empty()) else {
             continue;
@@ -116,7 +122,11 @@ pub(super) fn run(
                     return;
                 }
                 if let Err(error) = mounts::remove_worktree(&worktree, &own) {
-                    eprintln!("Cleanup of task {id} failed: {error}");
+                    hyperidle_domain::log::warn(
+                        "agent-orchestration.runner",
+                        "cleanupFinishedTaskWorktrees: cleanup for task failed",
+                        serde_json::json!({"taskId": id, "error": error.to_string()}),
+                    );
                 }
             }
         }

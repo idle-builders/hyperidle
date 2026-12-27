@@ -20,16 +20,37 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
     if !addr.allowed() {
         return false;
     }
-    let Ok(mut response) = http
+    let mut response = match http
         .post(addr.api("actions/edit_session"))
         .header("X-API-Key", key)
         .header("Content-Type", "application/json")
         .send(body.to_string().as_str())
-    else {
-        return false;
+    {
+        Ok(response) => response,
+        Err(err) => {
+            hyperidle_domain::log::error(
+                "runner",
+                "edit_session report failed",
+                serde_json::json!({
+                    "sessionId": body["id"],
+                    "state": body["state"],
+                    "errorMessage": err.to_string(),
+                }),
+            );
+            return false;
+        }
     };
     let status = response.status().as_u16();
     if !matches!(status, 200 | 403 | 422) {
+        hyperidle_domain::log::error(
+            "runner",
+            "edit_session report failed",
+            serde_json::json!({
+                "sessionId": body["id"],
+                "state": body["state"],
+                "status": status,
+            }),
+        );
         return false;
     }
     let Ok(bytes) = response
@@ -46,7 +67,11 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
     match (status, reply["ok"].as_bool()) {
         (200, Some(true)) => true,
         (403 | 422, Some(false)) if reply["problems"].is_array() => {
-            eprintln!("Session report permanently refused ({status})");
+            hyperidle_domain::log::warn(
+                "runner",
+                "edit_session report permanently refused; dropping",
+                serde_json::json!({"status": status}),
+            );
             true
         }
         _ => false,

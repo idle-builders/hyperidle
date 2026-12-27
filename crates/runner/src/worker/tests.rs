@@ -3251,7 +3251,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     });
 
     assert!(matches!(
-        rt.block_on(super::live::mint(&tls_server, "person-key")),
+        rt.block_on(super::live::mint(&tls_server, "person-key", None)),
         super::live::Mint::Unavailable
     ));
     let trusted_client = reqwest::Client::builder()
@@ -3263,7 +3263,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         .build()
         .unwrap();
     assert!(matches!(
-        rt.block_on(super::live::mint_with(&trusted_client, &tls_server, "person-key")),
+        rt.block_on(super::live::mint_with(&trusted_client, &tls_server, "person-key", None)),
         super::live::Mint::Token(ref t) if t == "tls_tok"
     ));
     let wss_url = format!("{}?token=tls_tok&runner=1", tls_server.ws("ws"));

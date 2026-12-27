@@ -564,7 +564,11 @@ pub fn pickup(
                 Err(e) => {
                     let tries = memory.failed.entry(row_id.into()).or_default();
                     *tries += 1;
-                    eprintln!("Inbox row {row_id} of {agent} failed, try {tries}: {e:?}");
+                    hyperidle_domain::log::error(
+                        "agent-orchestration.runner",
+                        "inbox row failed; it is tried again on the next pass",
+                        json!({"agentId": agent, "rowId": row_id, "tries": *tries, "error": e.summary()}),
+                    );
                     if *tries < ROW_FAILURE_LIMIT {
                         continue;
                     }

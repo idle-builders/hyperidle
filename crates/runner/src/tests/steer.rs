@@ -529,7 +529,7 @@ async fn large_claude_input_never_deadlocks_stdout_and_stop_still_works() {
 : > ready
 awk 'BEGIN { for (i=0; i<3000; i++) printf "{\"type\":\"system\",\"pad\":\"%080d\"}\n", i }'
 IFS= read -r second
-printf '%s\n' "$second" > got
+printf '%s\n' "$second" > got.tmp && mv got.tmp got
 printf '{"type":"result","is_error":false,"session_id":"s","result":"done"}\n'"#,
     )
     .await;

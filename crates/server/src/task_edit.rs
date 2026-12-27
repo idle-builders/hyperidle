@@ -90,7 +90,11 @@ async fn follows<T>(
         Err(e) => {
             // An unavailable database has logged its cause already.
             if let Error::Problems(problems) = e {
-                eprintln!("WARN [task.follow] refused: {}", json!(problems));
+                hyperidle_domain::log::warn(
+                    "task.follow",
+                    "refused",
+                    json!({"problems": problems}),
+                );
             }
             None
         }

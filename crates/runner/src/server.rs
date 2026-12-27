@@ -57,7 +57,11 @@ pub async fn outdated(addr: &Server, runner: &str) -> Option<String> {
         Ok(Some(body)) => body,
         Ok(None) => return None,
         Err(e) => {
-            eprintln!("Could not ask the server for its version: {e}");
+            hyperidle_domain::log::warn(
+                "runner",
+                "version pre-check skipped: health unreachable",
+                serde_json::json!({"error": e.to_string()}),
+            );
             return None;
         }
     };

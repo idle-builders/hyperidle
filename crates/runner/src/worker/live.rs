@@ -121,22 +121,43 @@ pub(super) enum Mint {
     Unavailable,
 }
 
-pub(super) async fn mint_with(client: &reqwest::Client, addr: &Server, key: &str) -> Mint {
+pub(super) async fn mint_with(
+    client: &reqwest::Client,
+    addr: &Server,
+    key: &str,
+    agent: Option<&str>,
+) -> Mint {
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
-    let Ok(mut response) = client
+    let mut response = match client
         .post(addr.api("auth/ws-token"))
         .header("X-API-Key", key)
         .send()
         .await
-    else {
-        return Mint::Unavailable;
+    {
+        Ok(response) => response,
+        Err(err) => {
+            hyperidle_domain::log::warn(
+                "runner",
+                "ws-token fetch failed; will retry with backoff",
+                json!({"agentId": agent, "error": err.without_url().to_string()}),
+            );
+            return Mint::Unavailable;
+        }
     };
-    match response.status().as_u16() {
+    let status = response.status().as_u16();
+    match status {
         401 => return Mint::Unauthorized,
         200 => {}
-        _ => return Mint::Unavailable,
+        _ => {
+            hyperidle_domain::log::warn(
+                "runner",
+                "ws-token request failed; will retry with backoff",
+                json!({"agentId": agent, "status": status}),
+            );
+            return Mint::Unavailable;
+        }
     }
     if response.content_length().is_some_and(|n| n > 4096) {
         return Mint::Unavailable;
@@ -164,14 +185,14 @@ pub(super) async fn mint_with(client: &reqwest::Client, addr: &Server, key: &str
     Mint::Token(token.to_owned())
 }
 
-pub(super) async fn mint(addr: &Server, key: &str) -> Mint {
+pub(super) async fn mint(addr: &Server, key: &str, agent: Option<&str>) -> Mint {
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
     let Ok(client) = crate::server::client() else {
         return Mint::Unavailable;
     };
-    mint_with(&client, addr, key).await
+    mint_with(&client, addr, key, agent).await
 }
 
 async fn listen(
@@ -182,10 +203,11 @@ async fn listen(
     ready: Arc<Notify>,
     timings: Timings,
 ) {
+    let agent = topic.strip_prefix("user:");
     let mut delay = timings.initial_delay;
     loop {
         let attempt = async {
-            let token = match mint(&addr, &key).await {
+            let token = match mint(&addr, &key, agent).await {
                 Mint::Token(token) => token,
                 Mint::Unauthorized => {
                     ready.notify_one();

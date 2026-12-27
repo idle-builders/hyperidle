@@ -89,6 +89,13 @@ fn shown_reason(message: &str) -> String {
     }
 }
 
+fn inbox_failed(agent: &str, error: &str) {
+    hyperidle_domain::log::error(
+        "agent-orchestration.runner",
+        "inbox pass failed; the rows wait for the next one",
+        serde_json::json!({"agentId": agent, "error": error}),
+    );
+}
 fn map_owner_error(err: ownership::Error) -> Error {
     match err {
         ownership::Error::Storage(_) => Error::Database,
@@ -571,7 +578,11 @@ impl Worker {
                     .await
                     .is_err()
                 {
-                    eprintln!("Could not record the program's session");
+                    hyperidle_domain::log::warn(
+                        "run-orchestration.session-provisioner",
+                        "Could not record the program's session",
+                        serde_json::Value::Null,
+                    );
                 }
             });
             let actions = Actions::new(
@@ -707,11 +718,15 @@ impl Worker {
     }
     /// For a run that never began. A task shows it by itself.
     fn could_not_start(&mut self, lease: &Lease, reason: &str) -> Result<()> {
+        hyperidle_domain::log::warn(
+            "runner",
+            "agent run refused admission",
+            serde_json::json!({"agentId": lease.agent, "reason": reason}),
+        );
         let thread = lease.payload["callingThreadId"]
             .as_str()
             .filter(|_| lease.source_kind == "assistant");
         let Some(thread) = thread.map(str::to_owned) else {
-            eprintln!("Run of {} could not start: {reason}", lease.agent);
             return Ok(());
         };
         let (agent, source, reason) = (
@@ -725,12 +740,16 @@ impl Worker {
     }
     /// For a run that is over for good.
     fn could_not_finish(&mut self, lease: &Lease, reason: &str) -> Result<()> {
+        hyperidle_domain::log::warn(
+            "runner",
+            "run permanently failed for task",
+            serde_json::json!({"agentId": lease.agent, "failureReason": reason}),
+        );
         let thread = lease
             .stream
             .strip_prefix("thread:")
             .filter(|_| lease.source_kind == "assistant");
         let Some(thread) = thread.map(str::to_owned) else {
-            eprintln!("Run of {} failed for good: {reason}", lease.agent);
             return Ok(());
         };
         let (agent, source, reason) = (
@@ -932,6 +951,15 @@ impl Worker {
                             attempt_count: i64::from(a.lease.attempt),
                             previous_error: a.lease.previous_error.as_deref(),
                         });
+                        hyperidle_domain::log::error(
+                            "run-orchestration.runtime",
+                            "Agent run failed",
+                            serde_json::json!({
+                                "agentId": a.lease.agent,
+                                "sessionId": a.session,
+                                "error": message,
+                            }),
+                        );
                         let mut pause_notice = None;
                         let again = match decision {
                             RetryDecision::GiveUp { failure_reason } => Err(failure_reason),
@@ -961,7 +989,15 @@ impl Worker {
                             }
                         };
                         match pause_notice {
-                            Some(Notice::Account) => self.paused(&shown_reason(&message)),
+                            Some(Notice::Account) => {
+                                let reason = shown_reason(&message);
+                                hyperidle_domain::log::warn(
+                                    "runner",
+                                    "account trouble paused agent",
+                                    serde_json::json!({"agentId": a.lease.agent, "reason": reason}),
+                                );
+                                self.paused(&reason)
+                            }
                             Some(Notice::Agent) => gave_up = Some(shown_reason(&message)),
                             None => {}
                         }
@@ -1020,7 +1056,11 @@ impl Worker {
                         .map(|why| self.could_not_start(&a.lease, &why))
                         .or_else(|| gave_up.map(|why| self.could_not_finish(&a.lease, &why)));
                     if let Some(Err(err)) = told {
-                        eprintln!("Could not send a notice: {err:?}");
+                        hyperidle_domain::log::warn(
+                            "runner",
+                            "could not post admission-failed notice",
+                            serde_json::json!({"error": format!("{err:?}")}),
+                        );
                     }
                 }
                 Ok(false) => {
@@ -1044,7 +1084,14 @@ impl Worker {
             &now,
             &CancellationToken::new(),
         )
-        .map_err(|_| Error::Unavailable)
+        .map_err(|err| {
+            hyperidle_domain::log::error(
+                "runner",
+                "could not retry session reports",
+                serde_json::json!({"error": ownership::format_pg_error(&err)}),
+            );
+            Error::Unavailable
+        })
     }
     pub fn wakeup(&self) -> Arc<tokio::sync::Notify> {
         self.live.ready.clone()
@@ -1191,6 +1238,11 @@ impl Worker {
             });
         }
         if let Err(err) = self.owner.check() {
+            hyperidle_domain::log::error(
+                "agent-orchestration.runner",
+                "runner sweep failed",
+                serde_json::json!({"error": err.summary()}),
+            );
             let _ = self.sync_live();
             let _ = self.collect(false, now);
             return Err(map_owner_error(err));
@@ -1204,6 +1256,11 @@ impl Worker {
                 self.revoked = true;
                 return Err(Error::Revoked);
             }
+            hyperidle_domain::log::error(
+                "agent-orchestration.runner",
+                "runner sweep failed",
+                serde_json::json!({"error": err.summary()}),
+            );
             let _ = self.sync_live();
             let _ = self.collect(false, now);
             let _ = self.flush();
@@ -1233,20 +1290,19 @@ impl Worker {
             match picked {
                 Ok(acted) => self.cleanup_due |= acted > 0,
                 Err(ownership::Error::Storage(err)) => {
+                    inbox_failed(&key.agent_id, &ownership::format_pg_error(&err));
                     let _ = self.collect(false, now);
                     return Err(err.into());
                 }
                 Err(ownership::Error::Refused | ownership::Error::Revoked) => {
                     if let Err(err) = self.owner.check() {
+                        inbox_failed(&key.agent_id, &err.summary());
                         pickup_err.get_or_insert_with(|| map_owner_error(err));
                     }
                     let _ = self.sync_live();
                 }
-                Err(
-                    ownership::Error::Missing
-                    | ownership::Error::Unavailable
-                    | ownership::Error::Invalid,
-                ) => {
+                Err(err) => {
+                    inbox_failed(&key.agent_id, &err.summary());
                     pickup_err.get_or_insert(Error::Unavailable);
                 }
             }

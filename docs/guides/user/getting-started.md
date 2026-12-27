@@ -17,4 +17,19 @@ To get an agent reply, install Claude Code or Codex and sign in to that program 
 ## Join a shared workspace
 In the current source build, choose **Join a shared workspace**, enter your server address and sign in using your browser. For the first pre-release, follow the [shared workspace instructions](../../deployment/shared-backend.md).
 
+## Local database backups
+
+In the current source build, HyperIdle backs up a local workspace's database every hour while the workspace runs. It keeps the three newest backups and the newest backup available on each of the last seven UTC dates, including today. Backups are folders named `postgres-backup-…` next to the database folder, `postgres`, in the workspace's folder. On an installed Mac app this is `~/Library/Application Support/HyperIdle Native` or its `Local` subfolder; in Finder, use **Go → Go to Folder**. Shared workspaces are backed up by their server.
+
+### Restore a backup
+
+1. **Stop** the workspace from **Workspaces**, or [from Terminal](../../deployment/laptop.md#stop-from-terminal).
+2. Open the workspace's folder and duplicate the backup folder you want to restore. If you're going back to an older version of HyperIdle, choose a backup from before the upgrade.
+3. Rename the current `postgres` folder to `postgres-before-restore`, then rename your duplicate to `postgres`.
+4. Open the workspace again. You'll see the data as it was when the backup was made.
+
+## Logs
+
+In the current source build, a running workspace writes what its services report to `logs/server.log` in the workspace's folder. At 10 MB it moves to `server.log.1`, and up to three older files are kept.
+
 Next, explore [the interface](./the-interface.md).

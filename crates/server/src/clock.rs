@@ -92,7 +92,11 @@ pub async fn run_until(
             .await
             .is_err()
         {
-            eprintln!("ERROR [workflow.clock] tick failed");
+            hyperidle_domain::log::error(
+                "user.workflow-clock",
+                "workflow clock tick failed",
+                serde_json::Value::Null,
+            );
         }
         !db.is_closed()
     })
@@ -138,7 +142,11 @@ impl crate::Inbox {
                 .await
                 .is_err()
             {
-                eprintln!("ERROR [workflow.clock] tick failed");
+                hyperidle_domain::log::error(
+                    "user.workflow-clock",
+                    "workflow clock tick failed",
+                    serde_json::Value::Null,
+                );
             }
             !self.db.read().await.is_closed()
         })

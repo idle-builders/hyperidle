@@ -431,7 +431,11 @@ impl Drop for Presence<'_> {
                 let actor = self.actor.to_owned();
                 tokio::spawn(async move {
                     if inbox.leave_huddles(&actor).await.is_err() {
-                        eprintln!("Could not leave disconnected huddles")
+                        hyperidle_domain::log::warn(
+                            "server",
+                            "Could not leave disconnected huddles",
+                            serde_json::Value::Null,
+                        )
                     }
                 });
             }

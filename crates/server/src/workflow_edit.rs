@@ -196,12 +196,20 @@ pub async fn fire(
                     effects.nudges.extend(sent.nudges);
                 }
                 Err(Error::Problems(_)) => {
-                    eprintln!("ERROR [workflow.fire] workflow person step: message refused");
+                    hyperidle_domain::log::error(
+                        "core-api.compose",
+                        "workflow person step: message refused",
+                        Value::Null,
+                    );
                 }
                 Err(err) => return Err(err),
             }
         } else {
-            eprintln!("ERROR [workflow.fire] workflow person step: no thread or person");
+            hyperidle_domain::log::error(
+                "core-api.compose",
+                "workflow person step: no thread or person",
+                Value::Null,
+            );
         }
     }
     Ok((wf, effects))
