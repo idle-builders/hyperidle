@@ -433,7 +433,7 @@ impl State {
     fn open_question(&mut self, address: Address, tx: &mut Tx) {
         if address.0.trim().is_empty()
             || address.1.trim().is_empty()
-            || !self.record(Route::person("me"))
+            || !self.record(Route::requests())
         {
             return;
         }
@@ -760,16 +760,6 @@ pub fn view(state: &State, mut base: El) -> El {
             },
         ));
     }
-    // Screens without a place in the sidebar: pieces 8-10 remove these.
-    if panel.on_list() {
-        base = base.child(
-            rune::row()
-                .gap(crate::design::theme().sp_2)
-                .child(button("you-people", "People").on_press(State::open_people))
-                .child(button("you-plugins", "Plugins").on_press(State::open_plugins))
-                .child(button("you-workflows", "Workflows").on_press(State::open_routines)),
-        );
-    }
     base = base.child(
         button(
             "you-back",
@@ -781,7 +771,7 @@ pub fn view(state: &State, mut base: El) -> El {
         )
         .on_press(|s: &mut State, tx: &mut Tx| {
             if s.you.address.is_some() {
-                s.leave_to(Route::person("me"), tx);
+                s.leave_to(Route::requests(), tx);
             } else {
                 s.close_screen(tx);
             }

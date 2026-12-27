@@ -523,8 +523,6 @@ fn topics_per_screen_match_what_each_screen_shows() {
     // 8. People list vs person detail (no extra tasks on list; no sessions/conversations/user on detail)
     state.navigation.destination = Destination::People;
     assert_eq!(state.topics(), topics(&["users"]));
-    state.navigation.people.set_test_selected("ben");
-    assert_eq!(state.topics(), topics(&["users", "tasks", "documents"]));
 
     // 10. Plugins and Workflows
     state.navigation.destination = Destination::Plugins;

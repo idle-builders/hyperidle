@@ -586,7 +586,7 @@ fn your_page_leads_to_the_screens_the_sidebar_does_not_hold() {
         ("you-workflows", Destination::Workflows),
     ] {
         live.click("open-you");
-        live.poll();
+        crate::work::tests::until(&mut live, |live| live.rt.find(key).is_some());
         live.click(key);
         assert_eq!(live.rt.state.navigation.destination, screen, "{key}");
         live.rt.update(|s, tx| {
@@ -686,7 +686,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     assert!(live.shows("Ask an agent or program"));
     live.click("close-find");
     assert!(!live.rt.state.find.active);
-    assert!(live.rt.state.you.open);
+    assert!(live.rt.state.on_your_page());
     assert_eq!(address(&live), "/people/me");
     live.click("open-find");
     live.rt.key(KeyEvent {
@@ -695,7 +695,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     });
     live.rt.frame(1.);
     assert!(!live.rt.state.find.active);
-    assert!(live.rt.state.you.open);
+    assert!(live.rt.state.on_your_page());
 
     // 2. /conversations/new keeps its unsent search text across Find.
     live.click("spine-conversations");

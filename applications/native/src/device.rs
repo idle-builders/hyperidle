@@ -203,12 +203,12 @@ impl Panel {
         *self = Self::default();
     }
 
-    pub(super) fn poll(&mut self, selected: Option<&str>, has_detail: bool) -> bool {
+    pub(super) fn poll(&mut self, selected: Option<&str>) -> bool {
         let Some(result) = Pending::poll(&mut self.pending, OFFLINE) else {
             return false;
         };
         let target = self.target.take();
-        if !has_detail || selected != target.as_deref() {
+        if selected != target.as_deref() {
             self.reset();
             return true;
         }
@@ -232,18 +232,10 @@ fn active_agent(s: &mut State) -> Option<String> {
         return None;
     }
     let p = &s.navigation.people;
-    if p.detail.is_none()
-        || p.inspecting.is_some()
-        || p.saving_team.is_some()
-        || p.detail_notice.is_some()
-    {
+    if p.saving_team.is_some() {
         return None;
     }
-    let agent = p.selected.as_deref()?;
-    p.rows
-        .iter()
-        .any(|r| r.agent && r.id == agent)
-        .then(|| agent.to_owned())
+    p.selected_agent().map(str::to_owned)
 }
 
 fn request(s: &mut State, action: Action) {
@@ -723,7 +715,6 @@ mod tests {
                 },
             ];
             p.selected = Some("ada".into());
-            p.detail = Some("Name: Ada".into());
         });
         rt.frame(1. / 60.);
         assert!(find_el(&rt, "device-refresh").is_none());
@@ -732,7 +723,6 @@ mod tests {
         rt.update(|s, _| {
             let p = &mut s.navigation.people;
             p.selected = Some("mira".into());
-            p.detail = Some("Name: Mira".into());
         });
         rt.frame(1. / 60.);
         let refresh = find_el(&rt, "device-refresh").unwrap();
@@ -822,16 +812,11 @@ mod tests {
             "do-not-delete"
         );
 
-        // 6. Stale callback after switching to another agent (inspect_person) is ignored and Mira's state is cleared.
+        // 6. Stale callback after switching to another agent is ignored and Mira's state is cleared.
         rt.click("device-add");
         rt.frame(1. / 60.);
         assert!(rt.file_dialog().is_some());
-        rt.update(|s, tx| s.inspect_person("nova".into(), tx));
-        let _ = jobs.try_recv().unwrap(); // Inspect(nova)
-        rt.update(|s, _| {
-            s.navigation.people.inspecting = None;
-            s.navigation.people.detail = Some("Name: Nova".into());
-        });
+        rt.update(|s, _| s.navigation.people.select("nova".into()));
         rt.frame(1. / 60.);
         assert!(
             find_el(&rt, "device-add").is_none(),
@@ -844,13 +829,13 @@ mod tests {
             "stale picker callback dispatched for Nova"
         );
 
-        // 7. Pending device request is cancelled on close_detail; unverified worker refuses socket access.
+        // 7. Pending device request is cancelled by picking someone else; unverified worker refuses socket access.
         rt.click("device-refresh");
         rt.frame(1. / 60.);
         let Command::Screen(_, cancelled_job) = jobs.try_recv().unwrap() else {
             panic!()
         };
-        rt.update(|s, tx| s.close_detail(tx));
+        rt.update(|s, _| s.navigation.people.select("ada".into()));
         cancelled_job(&client, &s1, &|| {
             panic!("cancelled device job must not run")
         });
@@ -859,7 +844,6 @@ mod tests {
         rt.update(|s, _| {
             let p = &mut s.navigation.people;
             p.selected = Some("nova".into());
-            p.detail = Some("Name: Nova".into());
         });
         rt.frame(1. / 60.);
         rt.click("device-refresh");
@@ -876,7 +860,6 @@ mod tests {
         rt.update(|s, _| {
             let p = &mut s.navigation.people;
             p.selected = Some("mira".into());
-            p.detail = Some("Name: Mira".into());
             p.device.reset();
         });
         rt.frame(1. / 60.);
@@ -908,7 +891,6 @@ mod tests {
                 teams: vec![],
             }];
             p.selected = Some("mira".into());
-            p.detail = Some("Name: Mira".into());
         });
         rt.frame(1. / 60.);
         rt.click("device-refresh");

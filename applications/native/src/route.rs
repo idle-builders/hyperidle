@@ -107,6 +107,15 @@ impl Route {
         .into()
     }
 
+    /// The request list, an interim screen of your own page (10.6 removes it).
+    pub fn requests() -> Self {
+        Page::Person {
+            id: "me".into(),
+            open: Some("requests".into()),
+        }
+        .into()
+    }
+
     /// Reads an address the way react-router matches it. One that names no screen is the
     /// conversation list.
     pub fn parse(address: &str) -> Self {

@@ -120,6 +120,7 @@ pub fn dispatch<R: Request>(
 pub enum Destination {
     #[default]
     Home,
+    Person,
     People,
     Plugins,
     Work,
@@ -135,6 +136,7 @@ pub(crate) struct Places {
     /// A new conversation being made. It finishes even after its page is left.
     pub(crate) starting: Option<Pending<crate::conversation::new::Started>>,
     pub(crate) start_visit: u64,
+    pub(crate) person_writes: Vec<crate::people::page::Writing>,
     new_visits: u64,
 }
 
@@ -150,14 +152,13 @@ fn screen_of(page: &Page, me: &str) -> Destination {
     match page {
         Page::Task { .. } => Destination::Work,
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
-        Page::Person { id, open } if id == "me" || id == me => {
-            if open.as_deref() == Some("start") {
-                Destination::Follows
-            } else {
-                Destination::Home
-            }
-        }
-        Page::Person { .. } | Page::Team { .. } => Destination::People,
+        Page::Person { id, open } if id == "me" || id == me => match open.as_deref() {
+            Some("start") => Destination::Follows,
+            Some("requests") => Destination::Home,
+            _ => Destination::Person,
+        },
+        Page::Person { .. } => Destination::Person,
+        Page::Team { .. } => Destination::People,
         Page::Workflow { .. } => Destination::Workflows,
         Page::Plugin { .. } => Destination::Plugins,
         _ => Destination::Home,
@@ -177,6 +178,7 @@ pub struct Navigation {
     pub(crate) places: Places,
     pub(crate) routines: crate::routines::Panel,
     pub(crate) follows: crate::follows::Panel,
+    pub(crate) person: crate::people::page::Panel,
     pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
@@ -419,9 +421,6 @@ impl State {
         let screen = screen_of(page, &session.user);
         self.find.active
             || self.navigation.destination != screen
-            || (screen == Destination::People
-                && matches!(page, Page::Person { .. })
-                && !self.navigation.people.has_detail())
             || (screen == Destination::Home
                 && (self.conversation.open || self.you.open != you_page(page, &session.user)))
     }
@@ -562,15 +561,8 @@ impl State {
                 }
                 self.show_review(id, review, tx);
             }
-            Page::Person { id, .. } if screen == Destination::Home && (id == "me" || id == me) => {
-                self.show_you(tx)
-            }
-            Page::Person { id, .. } if screen == Destination::People => {
-                if left != Destination::People {
-                    self.open_people(tx);
-                }
-                self.inspect_person(id, tx);
-            }
+            Page::Person { id, .. } if screen == Destination::Person => self.open_person(id, tx),
+            Page::Person { .. } if screen == Destination::Home => self.show_you(tx),
             Page::Person { .. } => self.open_follows(tx),
             Page::Team { .. } => self.open_people(tx),
             Page::Task { id, part } => {
@@ -644,7 +636,8 @@ impl State {
         }
         match self.navigation.destination {
             Destination::Home => false,
-            Destination::People => self.poll_people(tx),
+            Destination::Person => self.poll_person(tx),
+            Destination::People => self.poll_people(),
             Destination::Plugins => self.poll_plugins(),
             Destination::Work => self.poll_work(tx),
             Destination::Workflows => self.poll_routines(tx),
@@ -657,7 +650,9 @@ impl State {
 /// Your own page and what is opened on it: the You panel.
 fn you_page(page: &Page, me: &str) -> bool {
     match page {
-        Page::Person { id, open } => (id == "me" || id == me) && open.as_deref() != Some("start"),
+        Page::Person { id, open } => {
+            (id == "me" || id == me) && open.as_deref() == Some("requests")
+        }
         _ => false,
     }
 }
@@ -665,6 +660,7 @@ fn you_page(page: &Page, me: &str) -> bool {
 pub fn view(state: &State, base: El) -> El {
     match state.navigation.destination {
         Destination::Home => base,
+        Destination::Person => crate::people::page::view(state, base),
         Destination::People => crate::people::view(state, base),
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
@@ -1034,7 +1030,7 @@ mod walk_tests {
 
     #[test]
     fn back_and_forward_walk_the_screens_and_keep_what_was_being_written() {
-        use Destination::{Home, Knowledge, People, Work};
+        use Destination::{Home, Knowledge, Person as People, Work};
         let mut live = Live::new();
         let rt = &mut live.rt;
         rt.update(|s, tx| {
@@ -1081,12 +1077,12 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Follows, Home, Knowledge, People, Plugins, Work, Workflows};
+        use Destination::{Follows, Home, Knowledge, People, Person, Plugins, Work, Workflows};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
             ("/knowledge/d1", "/knowledge/d1", Knowledge),
-            ("/people/mira", "/people/mira", People),
+            ("/people/mira", "/people/mira", Person),
             ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", People),
             ("/workflows/w1", "/workflows/w1", Workflows),
             ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
@@ -1127,7 +1123,7 @@ mod walk_tests {
     }
 
     #[test]
-    fn back_cancels_in_flight_reads_and_people_list_is_overlaid() {
+    fn back_cancels_in_flight_reads() {
         let mut live = Live::new();
         // Back while a task's Load is in flight drops its loader so the late answer never lands.
         live.answer(
@@ -1147,15 +1143,5 @@ mod walk_tests {
         assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
         assert!(live.rt.state.navigation.work.task_id().is_none());
         assert!(!live.shows("Late task"));
-
-        // Closing person detail from /people/a -> /people/b leaves the People list overlaid over /people/a.
-        live.rt.update(|s, tx| {
-            s.go(Route::person("a"), tx);
-            s.go(Route::person("b"), tx);
-            s.close_detail(tx);
-            assert!(s.back(tx));
-        });
-        assert_eq!(at(&live), ("/people/a".into(), Destination::People));
-        assert!(live.rt.state.navigation.people.has_detail());
     }
 }

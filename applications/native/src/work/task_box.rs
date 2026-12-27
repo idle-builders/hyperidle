@@ -9,16 +9,15 @@ use crate::route::{AppRef, Route};
 use crate::sidebar_lists::{Paused, short_name};
 use crate::{
     State,
-    app::Session,
-    navigation::{self, Pending, Request},
+    load::Call,
+    navigation::{self, Pending},
     reader::{object, string},
     sidebar_data::{paused, task_state},
 };
 use hyperidle_domain::{app_page, transitions::TaskState};
 use rune::{El, Tx};
-use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 /// What a button changes, which says what follows the answer.
 #[derive(Clone, Copy, PartialEq)]
@@ -28,42 +27,10 @@ pub(super) enum Change {
     Follow,
 }
 
-/// The server's answer: the change is made, or the reason it was not. `None` when the server did
-/// not answer: the old page then stays as it is.
-type Answer = Option<Result<(), Option<String>>>;
-
-struct Write(Change, Value);
-impl Request for Write {
-    type Output = Answer;
-    fn writes(&self) -> bool {
-        true
-    }
-    fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
-        let action = match self.0 {
-            Change::Task => "edit_task",
-            Change::Session => "stop_session",
-            Change::Follow => "edit_user",
-        };
-        let request = HttpRequest::post(format!("{}/api/actions/{action}", session.link.endpoint))
-            .header("X-API-Key", &session.link.key)
-            .header("Content-Type", "application/json")
-            .timeout(Duration::from_secs(5))
-            .body(self.1.to_string().into_bytes());
-        Ok(crate::transport::send(client, &request)
-            .ok()
-            .and_then(|reply| {
-                let reason = reply.reason().to_owned();
-                let bytes = reply.read_to_end_limited(8 * 1024 * 1024).ok()?;
-                crate::load::read(&reason, &bytes)
-            })
-            .map(|answer| answer.map(drop)))
-    }
-}
-
 /// A change on its way.
 pub(super) struct Sent {
     change: Change,
-    pending: Option<Pending<Answer>>,
+    pending: Option<Pending<crate::load::Answer>>,
 }
 
 impl State {
@@ -74,13 +41,18 @@ impl State {
         let Some(open) = &mut self.navigation.work.open else {
             return;
         };
+        let action = match change {
+            Change::Task => "edit_task",
+            Change::Session => "stop_session",
+            Change::Follow => "edit_user",
+        };
         let pending = self
             .status
             .as_ref()
             .ok()
             .zip(self.commands.as_ref())
             .and_then(|(session, commands)| {
-                navigation::dispatch(commands, session, Write(change, body))
+                navigation::dispatch(commands, session, Call(action, body))
             });
         match pending {
             Some(pending) => open.writes.push(Sent {

@@ -1,6 +1,10 @@
 //! One way to load and to fail, the equal of the old `useAction` and `call`: the last good
 //! answer, the server's reason beside it, and `reload`.
-use crate::local::{Connection, json};
+use crate::{
+    app::Session,
+    local::{Connection, json},
+    navigation,
+};
 use rune::Waker;
 use rune_http::{Client, Request};
 use rune_json::Value;
@@ -14,6 +18,24 @@ use std::{
 
 /// Failed.tsx: what stands for the reason when a refusal gives none.
 pub const NO_REASON: &str = "The server did not answer.";
+
+/// The server's answer to a change: what it gave back, or why not. `None` when the server did
+/// not answer: the old screens then stay as they are.
+pub type Answer = Option<Result<Value, Option<String>>>;
+
+/// One change through an action, as the old `call` sends it.
+pub struct Call(pub &'static str, pub Value);
+
+impl navigation::Request for Call {
+    type Output = Answer;
+    fn writes(&self) -> bool {
+        true
+    }
+    fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
+        let path = format!("actions/{}", self.0);
+        Ok(crate::reader::ask(client, &session.link, &path, &self.1).ok())
+    }
+}
 
 static CLIENT: LazyLock<Client> = LazyLock::new(crate::transport::client);
 
@@ -82,6 +104,15 @@ impl Load {
 
     pub fn changed(&mut self, topic: &str) {
         if self.topics.iter().any(|t| t == topic) {
+            self.reload();
+        }
+    }
+
+    /// Like useAction, keep the last answer while a changed input is read.
+    pub fn set_input(&mut self, input: Value) {
+        let input = input.to_string();
+        if self.input != input {
+            self.input = input;
             self.reload();
         }
     }

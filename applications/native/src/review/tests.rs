@@ -666,7 +666,7 @@ fn opening_from_you_or_task_and_signing_out_follow_the_old_router() {
     let live = &mut page.live;
 
     // From You -> review -> Back returns to You.
-    go(live, "/people/me");
+    go(live, "/people/me?open=requests");
     assert!(live.rt.state.you.open);
     go(live, "/conversations/t?review=r1");
     ready(live);

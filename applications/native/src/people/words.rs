@@ -219,7 +219,7 @@ pub fn start_rows(name: &str, follows: &[Value]) -> Vec<Pair> {
 }
 
 /// The steps an agent does, each with its workflow.
-fn agent_steps<'a>(
+pub(super) fn agent_steps<'a>(
     workflows: &'a [Value],
     agent: &'a str,
 ) -> impl Iterator<Item = (&'a Value, &'a Value)> {

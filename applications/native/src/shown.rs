@@ -54,12 +54,9 @@ impl State {
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
             Destination::Follows => vec![(Part::Follows, vec![me])],
-            Destination::People => {
-                let mut parts = vec![(Part::People, named(&["users"]))];
-                if self.navigation.people.has_detail() {
-                    parts.push((Part::Person, named(&["users", "tasks", "documents"])));
-                }
-                parts
+            Destination::People => vec![(Part::People, named(&["users"]))],
+            Destination::Person => {
+                vec![(Part::Person, self.navigation.person.topics(&session.user))]
             }
             Destination::Plugins => vec![(Part::Plugins, named(&["users"]))],
             Destination::Workflows => vec![(Part::Workflows, named(&["users"]))],
@@ -88,7 +85,7 @@ impl State {
             Part::Work => self.navigation.work.reread(),
             Part::Follows => self.navigation.follows.reread(),
             Part::People => self.navigation.people.reread_list(),
-            Part::Person => self.navigation.people.reread_person(),
+            Part::Person => self.navigation.person.reread(),
             Part::Plugins => self.navigation.plugins.reread(),
             Part::Workflows => self.navigation.routines.reread(),
             Part::Document => self.navigation.knowledge.reread(),
@@ -120,6 +117,7 @@ impl State {
                     // Each of its reads has topics of its own.
                     Part::Reader => self.reader.changed(topic),
                     Part::Work => self.navigation.work.changed(topic),
+                    Part::Person => self.navigation.person.changed(topic),
                     Part::Document => self.navigation.knowledge.changed(topic),
                     Part::Review => {
                         if let Some(review) = &mut self.navigation.review {

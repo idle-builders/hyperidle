@@ -223,7 +223,9 @@ impl Welcome {
 /// Where another workspace is chosen: your own page, or before anyone is signed in.
 fn on_home(s: &State) -> bool {
     !s.signed_in()
-        || (s.navigation.is_home() && s.you.on_list() && !s.find.active && !s.conversation.open)
+        || ((s.navigation.is_home() && s.you.on_list() || s.on_your_page())
+            && !s.find.active
+            && !s.conversation.open)
 }
 
 fn can_switch(s: &State) -> bool {

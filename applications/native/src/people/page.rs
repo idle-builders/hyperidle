@@ -1,0 +1,900 @@
+//! People.tsx `UserScreen` and `UserPage`: the page of a person or an agent. What it lists is
+//! worked out when something is read or the minute turns, not for every frame.
+
+use super::words::{self, Doing, Job, Own, Pair, SelfRow};
+use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
+use crate::load::{Answer, Call, Load, NO_REASON};
+use crate::route::{Page, Route};
+use crate::sidebar_lists::Clock;
+use crate::{
+    State,
+    app::Session,
+    navigation::{self, Destination, Pending},
+    reader::{object, string},
+};
+use rune::{El, Tx, col, el, row, text};
+use rune_json::Value;
+use std::{rc::Rc, time::Duration};
+
+/// useNow: how often ages are worked out again.
+const TICK: i64 = 30_000;
+const FAILED: &str = "That did not work.";
+const NOT_MADE: &str = "Its document was not made.";
+
+#[derive(Default)]
+pub struct Panel {
+    open: Option<Open>,
+}
+
+struct Open {
+    /// The user the address names, with `me` as you.
+    id: String,
+    view: Load,
+    /// The other reads, once it is known whether this is an agent.
+    reads: Option<Reads>,
+    model: Option<((u64, i64), Rc<Model>)>,
+    /// New whenever something shown changed.
+    rev: u64,
+    show_done: bool,
+    tried: bool,
+    problem: Option<String>,
+    visit: u64,
+}
+
+/// A successful write still navigates after leaving. Only this visit gets its refusal.
+pub(crate) struct Writing {
+    visit: u64,
+    write: Write,
+    pending: Option<Pending<Answer>>,
+}
+
+#[derive(Clone, Copy)]
+enum Write {
+    Talk,
+    File,
+}
+
+/// What the old page reads besides the user.
+struct Reads {
+    users: Load,
+    tasks: Load,
+    /// The conversations you are in.
+    mine: Load,
+    /// The user's own conversations.
+    theirs: Load,
+    sessions: Load,
+    plugins: Load,
+    documents: Load,
+    workflows: Load,
+    /// The documents `open_user` names and this agent’s workflow prompts.
+    files: Load,
+}
+
+impl Reads {
+    fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
+        [
+            &mut self.users,
+            &mut self.tasks,
+            &mut self.mine,
+            &mut self.files,
+            &mut self.theirs,
+            &mut self.sessions,
+            &mut self.plugins,
+            &mut self.documents,
+            &mut self.workflows,
+        ]
+        .into_iter()
+    }
+}
+
+impl Open {
+    fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
+        std::iter::once(&mut self.view).chain(self.reads.iter_mut().flat_map(Reads::loads))
+    }
+
+    fn user(&self) -> Option<&Value> {
+        self.view.data()?.get("user")
+    }
+}
+
+impl Panel {
+    /// What the old page's reads listen to; each read reloads only on its own.
+    pub(crate) fn topics(&self, you: &str) -> Vec<String> {
+        let mine = format!("user:{you}");
+        if self.open.as_ref().is_none_or(|o| o.reads.is_none()) {
+            return vec!["users".into(), mine];
+        }
+        [
+            "users",
+            &mine,
+            "tasks",
+            "conversations",
+            "sessions:running",
+            "documents",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    pub(crate) fn changed(&mut self, topic: &str) {
+        for load in self.open.iter_mut().flat_map(Open::loads) {
+            load.changed(topic);
+        }
+    }
+
+    pub(crate) fn reread(&mut self) {
+        for load in self.open.iter_mut().flat_map(Open::loads) {
+            load.reload();
+        }
+    }
+}
+
+fn rows(load: Option<&Load>) -> &[Value] {
+    load.and_then(Load::data)
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+}
+
+fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+}
+
+fn flag(value: &Value, field: &str) -> bool {
+    value.get(field).and_then(Value::as_bool) == Some(true)
+}
+
+/// What the page says, worked out from what was read.
+struct Model {
+    id: String,
+    name: String,
+    agent: bool,
+    run: bool,
+    me: bool,
+    mine: bool,
+    what: String,
+    home: Option<String>,
+    owner: Option<(String, String)>,
+    stand: String,
+    unwritten: bool,
+    /// The agent's unfinished work, or what waits for the person.
+    first: Vec<Job>,
+    /// What the agent finished today, or what the person started.
+    second: Vec<Job>,
+    state: &'static str,
+    facts: Vec<String>,
+    plugin: Option<(String, String)>,
+    /// The conversation between you and them.
+    direct: Option<String>,
+    talked: Option<String>,
+    starts: Vec<Pair>,
+    about: Vec<SelfRow>,
+    /// Your own About is not there.
+    no_file: bool,
+    /// The instructions or About document, and whether it is still to be written.
+    file: Option<(String, bool)>,
+}
+
+fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option<Model> {
+    let user = view.get("user")?;
+    let id = string(user, "id")?;
+    let name = string(user, "name").unwrap_or_default();
+    let agent = string(user, "kind") == Some("ai");
+    let me = id == you;
+    let read = |f: fn(&Reads) -> &Load| rows(reads.map(f));
+    let named = read(|r| &r.users);
+    let tasks = read(|r| &r.tasks);
+    let mine = read(|r| &r.mine);
+    let workflows = read(|r| &r.workflows);
+    let listed = |id: &str| named.iter().find(|u| string(u, "id") == Some(id));
+
+    let file = list(view, "documentIds")
+        .iter()
+        .find(|d| string(d, "slot") == Some("agent_file"))
+        .and_then(|d| string(d, "id"));
+    let file_doc = file.and_then(|file| {
+        read(|r| &r.files)
+            .iter()
+            .find(|d| string(d, "id") == Some(file))
+    });
+    let own = Own {
+        user,
+        you,
+        users: named,
+        file,
+        file_doc,
+        loaded: reads.is_some_and(|r| r.files.data().is_some()),
+        documents: read(|r| &r.documents),
+    };
+    let unwritten = own.unwritten();
+    let empty = file_doc
+        .and_then(|d| string(d, "body"))
+        .is_none_or(|b| b.trim_matches(crate::design::content::js_space).is_empty());
+
+    let (first, second, stand) = if agent {
+        let jobs = words::agent_jobs(tasks, id, clock);
+        let running = words::running_of(read(|r| &r.sessions), tasks);
+        let doing = Doing {
+            paused: string(user, "status") == Some("inactive"),
+            unwritten,
+            running: running.get(id).map_or(&[], Vec::as_slice),
+            asking: words::asking(tasks, id),
+            next_run: words::next_run(workflows, id, clock.now_ms),
+        };
+        let stand = words::agent_stand(&doing, clock.now_ms);
+        (jobs.on, jobs.done_today, stand)
+    } else {
+        let waiting = words::waiting_jobs(read(|r| &r.theirs), clock.now_ms);
+        let started = words::started_jobs(
+            tasks,
+            id,
+            &words::first_names(named),
+            &words::started_by(mine, id),
+            clock.now_ms,
+        );
+        let stand = words::person_stand(&waiting, me);
+        (waiting, started, stand)
+    };
+
+    let home = list(user, "teams").first().and_then(|t| string(t, "name"));
+    let owner = string(user, "ownerUserId").and_then(|o| {
+        let name = string(listed(o)?, "name")?;
+        let said = if o == you { "You" } else { name };
+        Some((o.to_owned(), said.to_owned()))
+    });
+    let direct = words::direct_thread(mine, you, id);
+    let working = !read(|r| &r.sessions).is_empty();
+    let plugin = words::plugin_of(id, read(|r| &r.plugins)).and_then(|p| {
+        let name = crate::plugins::words::plugin_name(string(p, "name")?);
+        Some((string(p, "id")?.to_owned(), name))
+    });
+    let starts = if agent {
+        let mut rows = words::start_rows_for_agent(name, id, workflows);
+        rows.retain(|r| !r.paused);
+        rows
+    } else {
+        Vec::new()
+    };
+    Some(Model {
+        id: id.into(),
+        name: name.into(),
+        agent,
+        run: flag(user, "run"),
+        me,
+        mine: words::may_edit(user, you),
+        what: string(user, "what").unwrap_or_default().into(),
+        home: home.map(str::to_owned),
+        owner,
+        stand,
+        unwritten,
+        first,
+        second,
+        state: words::state_label(
+            agent,
+            string(user, "status") == Some("inactive"),
+            working,
+            me,
+        ),
+        facts: words::facts(user, you, named, clock),
+        plugin,
+        direct: direct.and_then(|t| string(t, "id")).map(str::to_owned),
+        talked: direct.map(|t| words::last_talked(t, clock)),
+        starts,
+        about: own.rows(clock),
+        no_file: file_doc.is_none(),
+        file: file.map(|f| (f.to_owned(), empty)),
+    })
+}
+
+fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |s: &mut State, tx: &mut Tx| {
+        s.go(to.clone(), tx);
+    }
+}
+
+fn start(
+    wake: &Option<rune::Waker>,
+    session: &Session,
+    action: &'static str,
+    input: Value,
+    topics: &[&str],
+) -> Load {
+    let wake = wake.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
+    Load::new(&session.link, action, input.to_string(), topics, wake)
+}
+
+impl State {
+    /// Opens `/people/<id>`. The same page keeps what was read.
+    pub(crate) fn open_person(&mut self, id: String, tx: &mut Tx) {
+        let Ok(session) = self.status.clone() else {
+            return;
+        };
+        let id = if id == "me" { session.user.clone() } else { id };
+        if self.navigation.destination == Destination::Person
+            && self
+                .navigation
+                .person
+                .open
+                .as_ref()
+                .is_some_and(|o| o.id == id)
+        {
+            return;
+        }
+        if !self.open_destination(Destination::Person, None, tx) {
+            return;
+        }
+        tx.scroll_to_instant(page::SCROLL, 0., 0.);
+        let input = if id == session.user {
+            object([])
+        } else {
+            object([("id", id.as_str().into())])
+        };
+        let me = format!("user:{}", session.user);
+        let view = start(&self.wake, &session, "open_user", input, &["users", &me]);
+        self.navigation.person.open = Some(Open {
+            id,
+            view,
+            reads: None,
+            model: None,
+            rev: crate::work::next_rev(),
+            show_done: false,
+            tried: false,
+            problem: None,
+            visit: crate::work::next_rev(),
+        });
+    }
+
+    /// Starts the lists once, then keeps the document query in step with the user and workflows.
+    fn read_person(open: &mut Open, session: &Session, wake: &Option<rune::Waker>) {
+        let Some(view) = open.view.data() else {
+            return;
+        };
+        let Some(user) = view.get("user") else {
+            return;
+        };
+        if flag(user, "run") {
+            return;
+        }
+        let Some(id) = string(user, "id") else {
+            return;
+        };
+        let agent = string(user, "kind") == Some("ai");
+        let workflows = rows(open.reads.as_ref().map(|r| &r.workflows));
+        let documents = list(view, "documentIds")
+            .iter()
+            .filter_map(|d| string(d, "id"));
+        let prompts = words::agent_steps(workflows, id)
+            .filter_map(|(_, step)| string(step, "documentId"))
+            .filter(|id| agent && !id.is_empty());
+        let ids = documents.chain(prompts).map(Value::from).collect();
+        let files = object([("ids", Value::Array(ids))]);
+        if let Some(reads) = &mut open.reads {
+            reads.files.set_input(files);
+            return;
+        }
+        let read = |action, input, topics: &[&str]| start(wake, session, action, input, topics);
+        let id = || Value::from(id);
+        let reads = Reads {
+            users: read(
+                "search_users",
+                object([("runs", true.into())]),
+                &["users", "tasks"],
+            ),
+            tasks: read("search_tasks", object([]), &["tasks"]),
+            mine: read("search_threads", object([]), &["conversations"]),
+            theirs: read(
+                "search_threads",
+                object([("member", id())]),
+                &["conversations"],
+            ),
+            sessions: read(
+                "search_sessions",
+                object([("agentId", id()), ("state", "running".into())]),
+                &["sessions:running"],
+            ),
+            plugins: read("search_plugins", object([]), &[]),
+            documents: read(
+                "search_documents",
+                object([("scopeKind", "user".into())]),
+                &["documents"],
+            ),
+            workflows: read(
+                "search_workflows",
+                if agent {
+                    object([("agentId", id())])
+                } else {
+                    object([])
+                },
+                &[],
+            ),
+            files: read("search_documents", files, &["documents"]),
+        };
+        open.reads = Some(reads);
+    }
+
+    pub(crate) fn poll_person(&mut self, tx: &mut Tx) -> bool {
+        let Ok(session) = &self.status else {
+            return false;
+        };
+        let clock = self.clock();
+        let Some(open) = &mut self.navigation.person.open else {
+            return false;
+        };
+        let mut changed = false;
+        for load in open.loads() {
+            load.reconnect(&session.link);
+            changed |= load.poll();
+        }
+        if changed {
+            open.rev = crate::work::next_rev();
+            Self::read_person(open, session, &self.wake);
+        }
+        let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
+        let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);
+        if stale
+            && let Some(view) = open.view.data()
+            && let Some(model) = model(view, open.reads.as_ref(), &session.user, clock)
+        {
+            open.model = Some((stamp, Rc::new(model)));
+        }
+        if open.model.is_some() {
+            tx.wake_after(Duration::from_millis(TICK as u64));
+        }
+        changed || (stale && open.model.is_some())
+    }
+
+    pub(crate) fn poll_person_writes(&mut self, tx: &mut Tx) -> bool {
+        let mut done = Vec::new();
+        self.navigation.places.person_writes.retain_mut(|w| {
+            let Some(answer) = Pending::poll(&mut w.pending, navigation::UNSENT) else {
+                return true;
+            };
+            done.push((w.visit, w.write, answer));
+            false
+        });
+        if done.is_empty() {
+            return false;
+        }
+        for (visit, write, answer) in done {
+            let problem = match answer {
+                Err(unsent) => unsent.to_owned(),
+                // The server did not answer: the old page stays as it is.
+                Ok(None) => continue,
+                Ok(Some(Err(why))) => why.unwrap_or_else(|| match write {
+                    Write::Talk => FAILED.into(),
+                    Write::File => NOT_MADE.into(),
+                }),
+                Ok(Some(Ok(data))) => {
+                    let made = match write {
+                        Write::Talk => data
+                            .get("thread")
+                            .and_then(|t| string(t, "id"))
+                            .map(Route::conversation),
+                        Write::File => list(&data, "documentIds")
+                            .iter()
+                            .find(|d| string(d, "slot") == Some("agent_file"))
+                            .and_then(|d| string(d, "id"))
+                            .map(|id| {
+                                Page::Document {
+                                    id: id.into(),
+                                    edit: true,
+                                }
+                                .into()
+                            }),
+                    };
+                    match made {
+                        Some(route) => {
+                            self.go(route, tx);
+                            continue;
+                        }
+                        None => match write {
+                            Write::Talk => FAILED.into(),
+                            Write::File => NOT_MADE.into(),
+                        },
+                    }
+                }
+            };
+            if let Some(open) = &mut self.navigation.person.open
+                && open.visit == visit
+            {
+                open.problem = Some(problem);
+            }
+        }
+        true
+    }
+
+    fn write_person(&mut self, write: Write, action: &'static str, input: Value) {
+        if !self.navigation.same_session(&self.status) {
+            return self.suspend_screens();
+        }
+        let Some(open) = &mut self.navigation.person.open else {
+            return;
+        };
+        let sent = self
+            .status
+            .as_ref()
+            .ok()
+            .zip(self.commands.as_ref())
+            .and_then(|(session, commands)| {
+                navigation::dispatch(commands, session, Call(action, input))
+            });
+        match sent {
+            Some(pending) => self.navigation.places.person_writes.push(Writing {
+                visit: open.visit,
+                write,
+                pending: Some(pending),
+            }),
+            None => {
+                open.problem = Some(navigation::UNSENT.into());
+            }
+        }
+    }
+
+    /// People.tsx `talk`: the conversation you two already have, else a new one.
+    fn talk(&mut self, them: &str, direct: Option<&str>, tx: &mut Tx) {
+        if let Some(direct) = direct {
+            self.go(Route::conversation(direct), tx);
+            return;
+        }
+        let Ok(session) = &self.status else {
+            return;
+        };
+        let members = [session.user.as_str(), them].map(Value::from).to_vec();
+        let input = object([("members", Value::Array(members))]);
+        self.write_person(Write::Talk, "adjust_thread", input);
+    }
+
+    /// People.tsx `openFile`: their instructions or About, made if it is not there.
+    fn open_person_file(&mut self, user: &str, file: Option<&(String, bool)>, tx: &mut Tx) {
+        match file {
+            Some((id, edit)) => {
+                let to = Page::Document {
+                    id: id.clone(),
+                    edit: *edit,
+                };
+                self.go(to.into(), tx);
+            }
+            None => {
+                let input = object([("id", user.into()), ("identity", "".into())]);
+                self.write_person(Write::File, "edit_user", input);
+            }
+        }
+    }
+
+    // What later packages replace: the interim screens a button of the page leads to.
+
+    /// 10.4 replaces this with the edit dialog.
+    fn edit_person(&mut self, id: String, agent: bool, tx: &mut Tx) {
+        self.open_people(tx);
+        self.navigation.people.select(id.clone());
+        self.edit_profile(Some(id), agent);
+        self.navigation.people.settings.from_page = true;
+    }
+
+    /// 10.5 replaces this with the Folders box and Move here.
+    fn runner_and_folders(&mut self, id: String, tx: &mut Tx) {
+        self.open_people(tx);
+        self.navigation.people.select(id);
+    }
+}
+
+/// app.css `.jobs`.
+fn jobs(items: &[Job]) -> El {
+    let t = theme();
+    col()
+        .gap(t.sp_2)
+        .w_full()
+        .max_w(560.) // app.css .jobs
+        .children(items.iter().map(|job| {
+            let mark = match job.needs {
+                Some(need) => marks::NodeMark::Need(need),
+                None if job.done => marks::NodeMark::Done,
+                None => marks::NodeMark::Open,
+            };
+            let node = marks::Node {
+                mark,
+                title: &job.title,
+                words: &job.words,
+                ..Default::default()
+            };
+            marks::node(format!("job-{}", job.id), node).on_press(opening(job.href.clone()))
+        }))
+}
+
+fn section(title: &str, items: &[Job], none: &str) -> impl Iterator<Item = El> {
+    let head = page::section_head(title, &items.len().to_string());
+    let empty = items
+        .is_empty()
+        .then(|| page::none(none).key(format!("empty-{title}")));
+    std::iter::once(head).chain(empty).chain([jobs(items)])
+}
+
+/// People.tsx `Section`: a part of the box, with its rows and what may be added to it.
+fn box_section(title: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
+    let none = rows.is_empty().then(|| none.map(page::none)).flatten();
+    page::tbox_sec(
+        std::iter::once(page::tbox_title(title, ""))
+            .chain(none)
+            .chain(rows)
+            .chain(add),
+    )
+    .key(title.to_owned())
+}
+
+fn pair(key: String, what: &str, why: &str, href: Option<&Route>) -> El {
+    let why = (!why.is_empty()).then_some(why);
+    match href {
+        Some(to) => page::pair_go(key, what, why).on_press(opening(to.clone())),
+        None => page::pair(what, why, true),
+    }
+}
+
+fn main_column(m: &Rc<Model>, show_done: bool) -> El {
+    let team = m.home.iter().map(|home| {
+        let to = Page::Team { name: home.clone() };
+        page::crumb("crumb-team", home).on_press(opening(to.into()))
+    });
+    let owner = m.owner.iter().map(|(id, said)| {
+        page::crumb("crumb-owner", said).on_press(opening(Route::person(id.clone())))
+    });
+    let here = if m.me { "You" } else { &m.name };
+    let face = if m.agent {
+        marks::Face::Other
+    } else {
+        marks::Face::Person
+    };
+    let avatar = marks::avatar(face, &marks::initials(&m.name), marks::AvatarSize::Title);
+    let mut main = vec![
+        page::crumbs("Where you are", team.chain(owner), here),
+        page::who_title(avatar, &m.name),
+        page::stand(None, &m.stand),
+    ];
+    if m.unwritten && m.mine {
+        let advice = format!(
+            "{} has no instructions yet. They are a document: who it is and how it should work.",
+            m.name
+        );
+        let file = m.clone();
+        let write = controls::btn(
+            Kind::Accent,
+            Size::Small,
+            "person-write",
+            "Write its instructions",
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.open_person_file(&file.id, file.file.as_ref(), tx);
+        });
+        main.push(surfaces::hint(&advice, [write]).key("instructions-hint"));
+    }
+    if m.agent {
+        let none = format!(
+            "Nothing yet. Hand it a task, or mention @{} in a thread.",
+            m.name
+        );
+        main.extend(section("On now", &m.first, &none));
+        if !m.second.is_empty() {
+            let said = format!("{} more, done today", m.second.len());
+            main.push(
+                controls::link("person-done", &said).on_press(|s: &mut State| {
+                    if let Some(open) = &mut s.navigation.person.open {
+                        open.show_done = !open.show_done;
+                    }
+                }),
+            );
+        }
+        if show_done {
+            main.push(jobs(&m.second));
+        }
+    } else {
+        let who = m.name.split(' ').next().unwrap_or(&m.name);
+        let whom = if m.me { "you" } else { who };
+        main.extend(section(
+            &format!("Waiting for {whom}"),
+            &m.first,
+            "Nothing waits here.",
+        ));
+        let none = format!(
+            "Nothing under way that {} started.",
+            if m.me { "you" } else { "they" }
+        );
+        main.extend(section(&format!("Started by {whom}"), &m.second, &none));
+    }
+    page::column(main)
+}
+
+fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
+    let mut parts = vec![page::tbox_head(&m.name, m.state)];
+    let mut acts = Vec::new();
+    if !m.me {
+        let model = m.clone();
+        acts.push(
+            controls::btn(
+                Kind::Accent,
+                Size::Small,
+                "person-talk",
+                "Open conversation",
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.talk(&model.id, model.direct.as_deref(), tx);
+            }),
+        );
+    }
+    if m.mine {
+        let (id, agent) = (m.id.clone(), m.agent);
+        acts.push(
+            controls::btn(Kind::Plain, Size::Small, "person-edit", "Edit")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.edit_person(id.clone(), agent, tx)),
+        );
+    }
+    if !acts.is_empty() {
+        parts.push(page::tbox_acts(acts));
+    }
+    parts.extend(problem.map(|p| crate::design::compose::problem(p).key("person-problem")));
+    let mut facts: Vec<El> = m.facts.iter().map(|f| page::fact(f)).collect();
+    facts.extend(m.plugin.iter().map(|(id, name)| {
+        let to = Page::Plugin {
+            id: id.clone(),
+            team: m.home.clone(),
+        };
+        let said = format!("Came with the plugin {name}");
+        el().role("listitem")
+            .child(page::tbox_link("person-plugin", &said).on_press(opening(to.into())))
+    }));
+    facts.extend(m.talked.iter().map(|t| page::fact(t)));
+    parts.push(page::tbox_facts(facts).key("facts"));
+
+    if m.agent {
+        let rows = m
+            .starts
+            .iter()
+            .map(|r| page::pair(&r.what, Some(&r.why), true));
+        let add = m.mine.then(|| {
+            let id = m.id.clone();
+            controls::link("person-add-start", "Add a time or an event").on_press(
+                move |s: &mut State, tx: &mut Tx| {
+                    // 10.4 replaces the routine editor with the start dialog.
+                    let teams = s.person_teams();
+                    s.new_agent_routine(id.clone(), teams, tx);
+                },
+            )
+        });
+        parts.push(box_section(
+            "Starts working when",
+            rows.collect(),
+            Some("Only when someone hands it a task or names it in a thread."),
+            add,
+        ));
+    }
+    let title = if m.agent {
+        "Instructions, skills and memory"
+    } else {
+        "About"
+    };
+    let about = m.about.iter().enumerate().map(|(i, r)| {
+        pair(
+            format!("about-{i}"),
+            &r.pair.what,
+            &r.pair.why,
+            r.href.as_ref(),
+        )
+    });
+    let none = (!m.me).then_some("Nothing written yet.");
+    let add = (!m.agent && m.me && m.no_file).then(|| {
+        let model = m.clone();
+        controls::link("person-write", "Write what agents should know about you").on_press(
+            move |s: &mut State, tx: &mut Tx| {
+                s.open_person_file(&model.id, model.file.as_ref(), tx);
+            },
+        )
+    });
+    parts.push(box_section(title, about.collect(), none, add));
+    parts.extend(bridges(m));
+    page::tbox(&format!("How {} is set up", m.name), parts)
+}
+
+/// Buttons the old page does not have, to screens whose package is still to come.
+fn bridges(m: &Model) -> Option<El> {
+    let t = theme();
+    let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
+    let buttons = if m.agent {
+        // 10.5
+        let id = m.id.clone();
+        vec![
+            button("person-folders", "Runner and folders")
+                .on_press(move |s: &mut State, tx: &mut Tx| s.runner_and_folders(id.clone(), tx)),
+        ]
+    } else if m.me {
+        // 10.6 takes the requests, 10.3 People, 10.7 Plugins, 10.8 Workflows.
+        vec![
+            button("you-requests", "Requests").on_press(|s: &mut State, tx: &mut Tx| {
+                s.go(Route::requests(), tx);
+            }),
+            button("you-people", "People").on_press(State::open_people),
+            button("you-plugins", "Plugins").on_press(State::open_plugins),
+            button("you-workflows", "Workflows").on_press(State::open_routines),
+        ]
+    } else {
+        return None;
+    };
+    Some(page::tbox_sec([row()
+        .flex_wrap()
+        .gap(t.sp_2)
+        .children(buttons)]))
+}
+
+impl State {
+    pub(crate) fn on_your_page(&self) -> bool {
+        let open = self.navigation.person.open.as_ref();
+        self.navigation.destination == Destination::Person
+            && open.is_some_and(|o| self.status.as_ref().is_ok_and(|s| s.user == o.id))
+    }
+
+    /// The ids of the teams of the user on the page.
+    fn person_teams(&self) -> Vec<String> {
+        let user = self.navigation.person.open.as_ref().and_then(Open::user);
+        let teams = user.map_or(&[][..], |u| list(u, "teams"));
+        let ids = teams.iter().filter_map(|t| string(t, "id"));
+        ids.map(str::to_owned).collect()
+    }
+}
+
+pub fn view(state: &State, base: El) -> El {
+    let Some(open) = &state.navigation.person.open else {
+        return base;
+    };
+    let chip = |kind: &str| marks::chip(marks::Chip::Quiet, kind).self_center();
+    if let Some(why) = open.view.problem()
+        && open.view.data().is_none()
+    {
+        let why = if why.is_empty() { NO_REASON } else { why };
+        let failed = surfaces::failed(
+            "failed",
+            "This page",
+            why,
+            open.tried,
+            |s: &mut State, _| {
+                if let Some(open) = &mut s.navigation.person.open {
+                    open.tried = true;
+                    open.view.reload();
+                }
+            },
+        );
+        let head = page::detail_head([chip("Person")]);
+        return base.child(page::detail(Some(head), [failed]));
+    }
+    let Some((stamp, model)) = &open.model else {
+        return base.child(page::detail(None, []));
+    };
+    if model.run {
+        let t = theme();
+        // 10.5 adds the run's folders.
+        let said = text("Runs appear on tasks and in conversations.")
+            .font(t.t_body)
+            .color(t.ink)
+            .wrap();
+        return base.child(page::detail(None, [said]));
+    }
+    let kind = if model.agent { "Agent" } else { "Person" };
+    let what = (!model.what.is_empty()).then(|| page::doc_state(&model.what));
+    let head = page::detail_head(std::iter::once(chip(kind)).chain(what));
+    // The accent stands for light or dark.
+    let version = (
+        theme().accent.r.to_bits(),
+        stamp,
+        open.show_done,
+        &open.problem,
+    );
+    let body = rune::memo("tk-page", version, || {
+        page::page(
+            main_column(model, open.show_done),
+            info_box(model, open.problem.as_deref()),
+        )
+    });
+    base.child(page::detail(Some(head), [body]))
+}
+
+#[cfg(test)]
+#[path = "page_tests.rs"]
+mod tests;

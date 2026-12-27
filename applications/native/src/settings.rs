@@ -23,6 +23,8 @@ type Directory = (Vec<crate::people::Person>, Vec<crate::people::Team>);
 
 #[derive(Default)]
 pub struct Panel {
+    /// Opened from a person's page: closing goes back there.
+    pub(crate) from_page: bool,
     key: crate::transport::WriteKey,
     status: Option<&'static str>,
     placement: Placement,
@@ -320,9 +322,14 @@ impl Request for Save {
 }
 
 impl State {
-    pub(crate) fn close_settings(&mut self) {
-        self.navigation.people.settings = Panel::default();
-        self.search_people();
+    /// Back to where the form was opened from: a person's page, or the list.
+    pub(crate) fn close_settings(&mut self, tx: &mut Tx) {
+        if self.navigation.people.settings.from_page {
+            self.close_screen(tx);
+        } else {
+            self.navigation.people.settings = Panel::default();
+            self.search_people();
+        }
     }
 
     pub(crate) fn edit_profile(&mut self, target: Option<String>, agent: bool) {
@@ -352,7 +359,6 @@ impl State {
                 p.notice = Some("Profile unavailable.");
             }
         }
-        self.navigation.people.cancel_identity();
         self.navigation.people.settings = p;
     }
 
@@ -472,7 +478,7 @@ pub fn view(state: &State) -> El {
         .child(note(if p.agent { "Agent" } else { "Your profile" }))
         .child(
             button("settings-close", "Close editor")
-                .on_press(|s: &mut State, _: &mut Tx| s.close_settings()),
+                .on_press(|s: &mut State, tx: &mut Tx| s.close_settings(tx)),
         );
     if p.loading.is_some() {
         return page.child(note("Loading profile…"));
