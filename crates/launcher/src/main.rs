@@ -1,4 +1,5 @@
 //! Local profile commands. The host owns all services independently of the window.
+use hyperidle_domain::startup::StartFailure;
 use serde_json::Value;
 use std::{
     env,
@@ -252,48 +253,31 @@ fn ensure(path: &Path) -> Result<()> {
         .stderr(Stdio::null());
     own_session(&mut command);
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // A migration may take as long as it needs: the host limits every other step itself. Only a
+    // host that says it is ready and still does not answer is given up on.
+    let mut published: Option<Instant> = None;
     loop {
         if child.try_wait()?.is_some() {
             if probe(path).is_ok() {
                 return Ok(());
             }
             if let Some(stdout) = child.stdout.take() {
-                let mut reason = String::new();
-                let _ = stdout.take(512).read_to_string(&mut reason);
-                let reason = reason.trim();
-                if !reason.is_empty() {
-                    return Err(reason.to_owned().into());
+                let mut said = Vec::new();
+                let _ = stdout.take(64 * 1024).read_to_end(&mut said);
+                if let Some(failure) = StartFailure::find(&said) {
+                    return Err(failure.into());
                 }
             }
             return Err("Host failed to start or profile already in use".into());
         }
-        if probe(path).is_ok() {
-            return Ok(());
-        }
-        if Instant::now() >= deadline {
-            if let Ok(pid) = libc::pid_t::try_from(child.id())
-                && pid > 0
-            {
-                unsafe {
-                    libc::kill(pid, libc::SIGTERM);
-                }
-                let kill_at = Instant::now() + Duration::from_secs(5);
-                loop {
-                    if child.try_wait()?.is_some() {
-                        break;
-                    }
-                    if Instant::now() >= kill_at {
-                        unsafe {
-                            libc::kill(-pid, libc::SIGKILL);
-                        }
-                        let _ = child.wait();
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(50));
+        match probe(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if path.join("connection.json").exists() => {
+                if published.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
+                    return Err(error);
                 }
             }
-            return Err("Host did not become ready".into());
+            Err(_) => published = None,
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -392,7 +376,7 @@ fn own_session(command: &mut Command) {
     }
 }
 
-fn main() -> Result<()> {
+fn run() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let login = args == ["login"];
     if (args.is_empty() || login) && bundle_resources().is_some() {
@@ -516,7 +500,24 @@ fn main() -> Result<()> {
             return Err("Could not join workspace".into());
         }
     }
-    ensure(&path)?;
+    if let Err(error) = ensure(&path) {
+        // For the window that asked, and shown by one here when there is none.
+        if let Some(failure) = error.downcast_ref::<StartFailure>() {
+            if op == "open" && bundle_resources().is_some() {
+                drop(control);
+                return Err(Command::new(window.ok_or("Native window is missing")?)
+                    .arg("--failed")
+                    .arg(&path)
+                    .arg(failure.line())
+                    .arg("open")
+                    .exec()
+                    .into());
+            }
+            // On stderr so scripts reading stdout only ever see a workspace path on success.
+            let _ = writeln!(io::stderr(), "{}", failure.line());
+        }
+        return Err(error);
+    }
     show_menu_bar_icon();
     if let Err(e) = fs::remove_file(&stopped)
         && e.kind() != ErrorKind::NotFound
@@ -533,4 +534,11 @@ fn main() -> Result<()> {
     }
     println!("{}", path.display());
     Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
 }

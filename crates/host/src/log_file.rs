@@ -5,15 +5,9 @@ use std::{
     env,
     fs::{self, DirBuilder, File},
     io::{self, BufRead, BufReader, Read, Write},
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     sync::mpsc,
     thread,
 };
@@ -50,6 +44,9 @@ impl LogFile {
             .recursive(true)
             .mode(0o700)
             .create(&self.dir)?;
+        // The window has a log process of its own: one rotates and writes at a time.
+        let turn = File::open(&self.dir)?;
+        turn.lock()?;
         let path = self.dir.join(NAME);
         let size = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());
         if size > 0 && size + bytes.len() as u64 > self.max_bytes {
@@ -107,42 +104,17 @@ pub(crate) fn run(dir: PathBuf) {
     .follow(io::stdin().lock());
 }
 
-/// Sends this process's stderr, and so its children's, to the log in `dir`. A log that cannot
-/// be set up never stops the workspace: stderr stays where it was.
+/// Sends this process's stderr, and so its children's, to the log in `dir`.
 pub(crate) fn take_stderr(dir: &Path) {
-    let spawned = env::current_exe().and_then(|exe| {
-        Command::new(exe)
-            .arg("--log")
-            .arg(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            // Killing the host's group must not take the log with it.
-            .process_group(0)
-            .spawn()
-    });
-    let Ok(mut log) = spawned else { return };
-    if let Some(input) = log.stdin.take() {
-        let fd = input.as_raw_fd();
-        // SAFETY: fd is an open pipe write end; non-blocking stderr ensures no writer
-        // ever blocks if the log process stalls or is stopped.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags >= 0 {
-            let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
-        }
-        // SAFETY: both descriptors are open; 2 is replaced in one step.
-        unsafe { libc::dup2(fd, libc::STDERR_FILENO) };
+    if let Ok(exe) = env::current_exe() {
+        hyperidle_domain::log::take_stderr(Command::new(exe).arg("--log").arg(dir));
     }
-    // Reap the log child if it dies while the host is still running.
-    thread::spawn(move || {
-        let _ = log.wait();
-    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 
     fn log(dir: &Path, max_bytes: u64, max_files: usize) -> LogFile {
         LogFile {
@@ -167,6 +139,30 @@ mod tests {
         assert_eq!(fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
         let file = fs::metadata(dir.join("server.log")).unwrap();
         assert_eq!(file.mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn two_writers_of_one_folder_lose_nothing_while_rotating() {
+        let temp = tempfile::tempdir().unwrap();
+        let writers: Vec<_> = ['a', 'b']
+            .into_iter()
+            .map(|who| {
+                let log = log(temp.path(), 200, 1000);
+                thread::spawn(move || {
+                    for n in 0..300 {
+                        log.write(format!("{who}{n:03}\n").as_bytes()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let all: String = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|file| read(file.unwrap().path()))
+            .collect();
+        assert_eq!(all.lines().count(), 600);
     }
 
     #[test]

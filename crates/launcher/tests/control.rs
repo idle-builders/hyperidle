@@ -507,16 +507,16 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
 }
 
 #[test]
-fn start_surfaces_host_outdated_version_message() {
+fn start_hands_on_why_the_host_could_not_start() {
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let bin = temp.path().join("stub-bin");
     fs::create_dir(&bin).unwrap();
     let host_stub = bin.join("hyperidle-host");
-    let expected =
-        "Please update HyperIdle to work with this server. (desktop: 1.0.0, server: 2.0.0)";
+    let said = r#"{"backup":false,"error":"Please update","path":null,"startFailure":"mismatch"}"#;
+    // Extra lines and non-UTF-8 bytes before the failure line must not hide it.
     fs::write(
         &host_stub,
-        format!("#!/bin/sh\necho \"{expected}\"\nexit 1\n"),
+        format!("#!/bin/sh\nprintf 'noise \\377 line\\n%s\\n' '{said}'\nexit 1\n"),
     )
     .unwrap();
     fs::set_permissions(&host_stub, fs::Permissions::from_mode(0o755)).unwrap();
@@ -528,9 +528,21 @@ fn start_surfaces_host_outdated_version_message() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Scripts reading stdout get nothing on failure; the reason rides stderr.
     assert!(
-        stderr.contains(expected),
-        "expected outdated message in stderr, got: {stderr}"
+        out.stdout.is_empty(),
+        "unexpected stdout: {:?}",
+        String::from_utf8_lossy(&out.stdout)
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr
+            .lines()
+            .find_map(hyperidle_domain::startup::StartFailure::read),
+        Some(hyperidle_domain::startup::StartFailure::Mismatch(
+            "Please update".into()
+        )),
+        "got: {stderr}"
+    );
+    assert!(stderr.contains("Version mismatch."), "got: {stderr}");
 }

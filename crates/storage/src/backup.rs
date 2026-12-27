@@ -219,6 +219,11 @@ fn list(data: &Path, hidden: &str) -> Vec<PathBuf> {
     found
 }
 
+/// The newest finished copy of the data directory `data`.
+pub fn latest(data: &Path) -> Option<PathBuf> {
+    list(data, "").pop()
+}
+
 /// The stamp in a finished copy's name.
 fn stamp_of(data: &Path, backup: &Path) -> String {
     let name = backup.file_name().unwrap_or_default().to_string_lossy();

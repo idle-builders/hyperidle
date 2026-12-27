@@ -34,7 +34,7 @@ cleanup(){
     done
     for one in "$profile" "$support/Local2"; do
         if [[ -x $bin && -e $one/host.lock ]];then
-            env -i HOME="$root" PATH="$PATH" "$bin" stop "$one" || return 1
+            env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" stop "$one" || return 1
         fi
     done
     for one in "$root"/*.app "$root"/*.app/Contents/Helpers/*.app; do
@@ -73,7 +73,7 @@ done
 window_ready(){
     lsof -an -p "$pid" -U 2>/dev/null | grep -F "$profile/window.sock" >/dev/null
 }
-env -i HOME="$root" PATH="$PATH" "$bin" &
+env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" &
 pid=$!
 sleep 2
 kill -0 "$pid"
@@ -83,7 +83,7 @@ ps -ww -p "$pid" -o command= | grep -F "hyperidle-native --welcome $support" >/d
 stop_window
 # The test hook lets the menu be read and pressed without a permission question.
 launch(){
-    env -i HOME="$root" PATH="$PATH" HYPERIDLE_MENU_TEST=1 "$bin" "$@" &
+    env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 HYPERIDLE_MENU_TEST=1 "$bin" "$@" &
     pid=$!
     for ((i=0;i<300;i++));do
         kill -0 "$pid"
@@ -122,7 +122,7 @@ bin="$moved/Contents/MacOS/hyperidle"
 launch
 cmp "$profile/connection.json" "$root/before"
 stop_window
-env -i HOME="$root" PATH="$PATH" "$bin" stop "$profile"
+env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" stop "$profile"
 [[ ! -e $profile/connection.json && ! -e $profile/host.sock && ! -e $profile/postgres/postmaster.pid ]] || fail "Stop left the host running"
 codesign --verify --deep --strict "$moved"
 # Waits for what a command says, not for time.
@@ -138,7 +138,7 @@ count(){ running "$1" | grep -c . || :; }
 one(){ [[ $(count "$1") == 1 ]]; }
 none(){ [[ $(count "$1") == 0 ]]; }
 say(){ printf %s "$1" | nc -U -w 3 "$support/menu-bar.sock"; }
-env_run(){ env -i HOME="$root" PATH="$PATH" HYPERIDLE_MENU_TEST=1 "$@"; }
+env_run(){ env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 HYPERIDLE_MENU_TEST=1 "$@"; }
 
 # One icon while a workspace runs, with the old words.
 none hyperidle-menu || fail "Menu bar icon stayed after the last workspace stopped"
@@ -186,5 +186,15 @@ await none hyperidle-menu
 await none hyperidle-native
 [[ ! -e $profile/host.sock && ! -e $support/Local2/host.sock && ! -e $profile/postgres/postmaster.pid ]] || fail "Stop left a host running"
 cmp "$profile/workspace-id" "$support/last-workspace" || fail "Stop forgot the last workspace"
+# A start the old app had a message for goes from the host to the window that shows it.
+# HYPERIDLE_NO_DIALOG has it written out in place of a box.
+perl -e 'use Fcntl ":flock"; open my $lock, ">>", $ARGV[0] or die; flock $lock, LOCK_EX or die; print "held\n"; STDOUT->flush; sleep 120' \
+    "$profile/postgres.lock" > "$root/held" &
+holder=$!
+await grep -q held "$root/held"
+env_run "$bin" open "$profile" >/dev/null 2>"$root/failed" || fail "A failed start was not handed to the window"
+grep -Fq 'Database is locked by another process.' "$root/failed" || fail "Missing the locked database message"
+grep -Fq 'startup failed' "$profile/logs/server.log" || fail "The failed start is not in the log"
+kill "$holder"; wait "$holder" 2>/dev/null || :
 codesign --verify --deep --strict "$moved"
 echo "Relocated app opened twice with one host and stopped cleanly. Menu bar icon opened and stopped two workspaces."

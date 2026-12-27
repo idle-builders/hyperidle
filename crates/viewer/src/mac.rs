@@ -13,8 +13,8 @@ use objc2_app_kit::{
     NSWindowStyleMask as Style,
 };
 use objc2_foundation::{
-    NSArray, NSDate, NSHTTPURLResponse, NSNotification, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSRunLoop, NSSize, NSString,
+    NSArray, NSDate, NSError, NSHTTPURLResponse, NSNotification, NSObject, NSObjectProtocol,
+    NSPoint, NSRect, NSRunLoop, NSSize, NSString,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentRuleList, WKContentRuleListStore, WKContentWorld,
@@ -341,6 +341,48 @@ pub(super) struct DelegateIvars {
     srcdoc_loads: Cell<u8>,
 }
 
+/// A page that did not load, in the log as the old window wrote it.
+fn log_failed_load(error: *mut AnyObject) {
+    // SAFETY: main-thread WebKit hands over a live NSError or nothing.
+    let Some(error) = (unsafe { error.cast::<NSError>().as_ref() }) else {
+        return;
+    };
+    let code = error.code();
+    // Navigation this viewer itself cancelled.
+    if code == -999 || code == 102 {
+        return;
+    }
+    let info = error.userInfo();
+    // SAFETY: userInfo is a dictionary; an absent key answers nil.
+    let url: Option<Retained<AnyObject>> = unsafe {
+        msg_send![&info, objectForKey: &*NSString::from_str("NSErrorFailingURLStringKey")]
+    };
+    let url = url
+        .and_then(|url| url.downcast::<NSString>().ok())
+        .map(|url| public_url(&url.to_string()));
+    hyperidle_domain::log::desktop(
+        "renderer did-fail-load",
+        serde_json::json!({
+            "errorCode": code,
+            "errorDescription": error.localizedDescription().to_string(),
+            "validatedURL": url,
+        }),
+    );
+}
+
+/// An address without what can carry a secret or a page's content.
+fn public_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    match url.split_once("://") {
+        Some((scheme @ ("http" | "https"), rest)) => {
+            let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+            let host = host.rsplit('@').next().unwrap_or_default();
+            format!("{scheme}://{host}{path}")
+        }
+        _ => url.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and Delegate has no Drop impl.
     #[unsafe(super(NSObject))]
@@ -439,8 +481,9 @@ define_class!(
             &self,
             web_view: &WKWebView,
             _navigation: *mut AnyObject,
-            _error: *mut AnyObject,
+            error: *mut AnyObject,
         ) {
+            log_failed_load(error);
             crate::still::failed(web_view);
         }
 
@@ -449,13 +492,15 @@ define_class!(
             &self,
             web_view: &WKWebView,
             _navigation: *mut AnyObject,
-            _error: *mut AnyObject,
+            error: *mut AnyObject,
         ) {
+            log_failed_load(error);
             crate::still::failed(web_view);
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn content_process_terminated(&self, web_view: &WKWebView) {
+            hyperidle_domain::log::desktop("renderer process gone", serde_json::Value::Null);
             crate::still::failed(web_view);
         }
 

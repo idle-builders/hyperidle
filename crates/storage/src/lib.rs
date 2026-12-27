@@ -14,6 +14,26 @@ pub const OUTDATED_EXIT: i32 = 78;
 
 const MIGRATION_LOCK_NAMESPACE: i32 = 104_729;
 
+/// Why a database was not opened, where starting again with the same data would not help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Another process has this data directory.
+    Held,
+    /// A newer HyperIdle applied migrations this one does not know.
+    Newer,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Held => "another process has the database",
+            Self::Newer => "database is newer than this application",
+        })
+    }
+}
+
+impl Error for Refused {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Store {
     LocalWorkspace,
@@ -178,7 +198,7 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
         }
     }
     if applied.len() > migrations.len() {
-        return Err("database is newer than this application".into());
+        return Err(Refused::Newer.into());
     }
     for entry in &migrations[applied.len()..] {
         // Scope legacy catalog probes and public FKs without altering shipped files or journal hashes.

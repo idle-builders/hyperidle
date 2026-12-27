@@ -5,6 +5,7 @@ pub mod app_page;
 pub mod dependencies;
 pub mod log;
 pub mod needs;
+pub mod startup;
 pub mod transitions;
 
 /// Unknown versions are allowed so development builds can connect.

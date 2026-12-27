@@ -128,7 +128,10 @@ impl Cluster {
             .mode(0o600)
             .read(true)
             .open(profile.join("postgres.lock"))?;
-        owner.try_lock()?;
+        owner.try_lock().map_err(|e| match e {
+            fs::TryLockError::WouldBlock => Box::<dyn Error>::from(crate::Refused::Held),
+            fs::TryLockError::Error(e) => e.into(),
+        })?;
         let data = profile.join("postgres");
         match fs::symlink_metadata(&data) {
             Err(e) if e.kind() == ErrorKind::NotFound => init_data(bin, profile, &data)?,
@@ -171,6 +174,7 @@ impl Cluster {
             ])
             .process_group(0)
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .spawn()?;
         let mut cluster = Self {
             child,

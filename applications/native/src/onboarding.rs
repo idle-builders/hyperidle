@@ -1,7 +1,8 @@
 use crate::design::controls::{Css, accent, button, fact_switch, input};
 use crate::design::{marks::meta, splash, theme};
-use crate::{State, local::WindowLock, workspaces::discover};
+use crate::{State, failure, local::WindowLock, workspaces::discover};
 use hyperidle_connect::{Account, Error, Login};
+use hyperidle_domain::startup::StartFailure;
 use hyperidle_login::{self as login, Login as AtLogin};
 use rune::{Cx, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
 use std::{
@@ -43,6 +44,8 @@ enum Update {
     Joined(Account),
     Opened(PathBuf, WindowLock),
     Stopped(PathBuf),
+    /// The workspace did not start, for a reason the old app had a message for.
+    Failed(PathBuf, StartFailure),
     /// Another window has it, and was brought forward.
     Elsewhere,
 }
@@ -121,28 +124,56 @@ fn toggle_login(s: &mut State) {
 /// The network is often not up yet, and a shared workspace needs it, so keep trying a while.
 pub fn start_all(root: &Path) -> Result<()> {
     let end = Instant::now() + Duration::from_secs(600);
-    start_with(
+    let mut boxes = Vec::new();
+    let done = start_with(
         root,
-        |path| launcher("resume", path),
+        |path| failure::start(path, "resume"),
         || {
             std::thread::sleep(Duration::from_secs(10));
             Instant::now() < end
         },
-    )
+        // Each in a process of its own, so one that waits for an answer holds up no other.
+        |path, failure| boxes.extend(failure::spawn_box(path, &failure, "login".as_ref())),
+    );
+    // macOS ends what a login item leaves behind.
+    for mut shown in boxes {
+        let _ = shown.wait();
+    }
+    done
 }
 
+/// As the old app did at login, a start that failed is told. A server that is not there is
+/// tried again first.
 fn start_with(
     root: &Path,
-    mut start: impl FnMut(&Path) -> bool,
+    mut start: impl FnMut(&Path) -> std::result::Result<(), Option<StartFailure>>,
     mut again: impl FnMut() -> bool,
+    mut tell: impl FnMut(&Path, StartFailure),
 ) -> Result<()> {
-    let mut left: Vec<_> = list(root).into_iter().map(|w| w.path).collect();
+    let mut left: Vec<_> = list(root).into_iter().map(|w| (w.path, None)).collect();
+    let mut failed = false;
     loop {
-        left.retain(|path| !start(path));
+        left.retain_mut(|(path, silent)| match start(path) {
+            Ok(()) => false,
+            Err(Some(failure)) if !matches!(failure, StartFailure::RemoteSilent(_)) => {
+                failed = true;
+                tell(path, failure);
+                false
+            }
+            Err(failure) => {
+                *silent = failure;
+                true
+            }
+        });
         if left.is_empty() {
-            return Ok(());
+            return if failed { Err(OPEN) } else { Ok(()) };
         }
         if !again() {
+            for (path, silent) in left {
+                if let Some(failure) = silent {
+                    tell(&path, failure);
+                }
+            }
             return Err(OPEN);
         }
     }
@@ -238,6 +269,7 @@ fn choose(s: &mut State, tx: &mut Tx) {
     let mut next = crate::initial(root.clone());
     next.navigation.welcome = Some(w);
     *s = next;
+    failure::watch(&s.profile);
     crate::menus::switch_folder(&s.profile);
     tx.clear_text_selection();
     tx.focus(focus, false);
@@ -307,7 +339,7 @@ fn save_shared_with(
     Ok(path)
 }
 
-fn save_last(root: &Path, id: &str) -> std::io::Result<()> {
+pub(crate) fn save_last(root: &Path, id: &str) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     let (tmp, mut file) = loop {
@@ -363,26 +395,6 @@ pub fn resume(s: &mut State) {
     {
         open(s, Choice::Existing(row.path.clone()));
     }
-}
-
-fn start_workspace(path: &Path) -> Result<()> {
-    let out = std::env::current_exe()
-        .and_then(|exe| {
-            Command::new(exe.with_file_name("hyperidle"))
-                .arg("start")
-                .arg(path)
-                .output()
-        })
-        .map_err(|_| OPEN)?;
-    if out.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if let Some(i) = stderr.find("Please update HyperIdle to work with this server.") {
-        let msg = stderr[i..].trim().trim_end_matches('"');
-        return Err(msg.to_owned().leak());
-    }
-    Err(OPEN)
 }
 
 fn launcher(op: &str, path: &Path) -> bool {
@@ -551,11 +563,14 @@ fn open(s: &mut State, choice: Choice) {
             }
             Choice::Shared(a) => (save_shared(&root, a)?, false),
         };
-        if let Err(err) = start_workspace(&path) {
+        if let Err(failure) = failure::start(&path, "start") {
             if created_local {
                 let _ = fs::remove_dir(&path);
             }
-            return Err(err);
+            return match failure {
+                Some(failure) => Ok(Update::Failed(path, failure)),
+                None => Err(OPEN),
+            };
         }
         let lock = WindowLock::acquire(&path)?;
         lock.listen();
@@ -708,6 +723,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 {
                     let wake = w.wake.clone();
                     let root = s.profile.clone();
+                    failure::watch(&profile);
                     *s = crate::initial(profile);
                     s.navigation.finder = Some((root, lock));
                     crate::menus::switch_folder(&s.profile);
@@ -718,6 +734,16 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     }
                     return true;
                 }
+            }
+            // The old app showed its message and left, whatever was pressed but Retry.
+            Ok(Ok(Update::Failed(path, failure))) => {
+                if failure::spawn_box(&path, &failure, s.profile.as_os_str()).is_some() {
+                    tx.quit();
+                } else {
+                    back(s);
+                    s.notice = Some(OPEN);
+                }
+                changed = true;
             }
             Ok(Ok(Update::Elsewhere)) => {
                 back(s);
@@ -1220,22 +1246,55 @@ fn login_keeps_trying_only_the_workspaces_that_did_not_start() {
     let (broken, offline, works) = (add("Broken"), add("Offline"), add("Works"));
     let mut tried = vec![];
     let mut waits = 0;
+    let mut told = vec![];
+    let silent = StartFailure::RemoteSilent("nothing".into());
     let result = start_with(
         root.path(),
         |path| {
             tried.push(path.to_owned());
-            path == works || path == offline && tried.len() > 3
+            if path == works || path == offline && tried.len() > 3 {
+                Ok(())
+            } else if path == offline {
+                Err(Some(silent.clone()))
+            } else {
+                Err(None)
+            }
         },
         || {
             waits += 1;
             waits < 3
         },
+        |path, failure| told.push((path.to_owned(), failure)),
     );
     assert!(result.is_err());
     assert_eq!(
         tried,
         [&broken, &offline, &works, &broken, &offline, &broken].map(Clone::clone)
     );
+    assert_eq!(told, []);
+
+    // What waiting does not help is told at once; a silent server only when trying ends.
+    let mut told = vec![];
+    let mut rounds = 0;
+    let result = start_with(
+        root.path(),
+        |path| {
+            if path == broken {
+                Err(Some(StartFailure::Locked))
+            } else if path == offline {
+                Err(Some(silent.clone()))
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            rounds += 1;
+            rounds < 3
+        },
+        |path, failure| told.push((path.to_owned(), failure)),
+    );
+    assert!(result.is_err());
+    assert_eq!(told, [(broken, StartFailure::Locked), (offline, silent)]);
 }
 
 #[test]

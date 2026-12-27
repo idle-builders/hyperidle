@@ -947,6 +947,7 @@ dependencies = [
 name = "hyperidle"
 version = "0.1.0"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "serde_json",
  "tempfile",
@@ -982,6 +983,7 @@ dependencies = [
 name = "hyperidle-domain"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde_json",
  "time",
 ]
@@ -1156,6 +1158,7 @@ dependencies = [
 name = "hyperidle-viewer"
 version = "0.1.0"
 dependencies = [
+ "hyperidle-domain",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

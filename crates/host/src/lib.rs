@@ -1,9 +1,9 @@
 //! Own a local profile independently of any open window.
 mod log_file;
 
-use hyperidle_domain::log;
+use hyperidle_domain::{log, startup::StartFailure};
 use hyperidle_storage::{
-    Store,
+    Refused, Store, backup,
     cluster::{Cluster, Mode},
     migrate,
 };
@@ -34,6 +34,8 @@ use uuid::Uuid;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+/// The old app waited this long for its server, and for a remote one.
+const SERVER_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(25);
 const ROLLBACK_TIMEOUT: Duration = Duration::from_millis(500);
 const RESTART_WINDOW: Duration = Duration::from_secs(60);
@@ -261,7 +263,7 @@ impl Profile {
         {
             return Err("Unsafe host lock".into());
         }
-        lock.try_lock().map_err(|_| "Profile already has a host")?;
+        lock.try_lock().map_err(|_| StartFailure::Locked)?;
         check_profile_contents(&path)?;
 
         let sock = path.join("host.sock");
@@ -442,10 +444,6 @@ struct Service {
 }
 
 impl Service {
-    fn launch(c: Command) -> Result<(Self, String)> {
-        Self::launch_with_timeouts(c, STARTUP_TIMEOUT, SHUTDOWN_TIMEOUT)
-    }
-
     fn launch_with_timeouts(
         c: Command,
         startup_timeout: Duration,
@@ -460,7 +458,7 @@ impl Service {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("Timed out waiting for service startup".into());
+                return Err(StartFailure::ServerSilent.into());
             }
             match first.recv_timeout(remaining.min(Duration::from_millis(25))) {
                 Ok(Some(Ok(line))) => break line,
@@ -879,6 +877,57 @@ fn wait_for_login<T>(
         }
     })
 }
+/// Asks again while the server is silent, as the old app's health check did for 30 seconds.
+async fn patiently<F: Future<Output = std::result::Result<(), hyperidle_connect::Error>>>(
+    patience: Duration,
+    mut check: impl FnMut() -> F,
+) -> std::result::Result<(), hyperidle_connect::Error> {
+    use hyperidle_connect::Error;
+    let end = tokio::time::Instant::now() + patience;
+    loop {
+        let answer = tokio::time::timeout_at(end, check())
+            .await
+            .unwrap_or(Err(Error::Unavailable));
+        let pause = Duration::from_millis(100);
+        if !matches!(answer, Err(Error::Unavailable | Error::Unanswered(_)))
+            || tokio::time::Instant::now() + pause >= end
+        {
+            return answer;
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+fn remote_failure(error: hyperidle_connect::Error, address: &str) -> Box<dyn std::error::Error> {
+    use hyperidle_connect::Error;
+    match error {
+        Error::Outdated { .. } => StartFailure::Mismatch(error.to_string()).into(),
+        Error::Unavailable | Error::Unanswered(_) => StartFailure::RemoteSilent(format!(
+            "Remote health check failed: server at {address}/api/health did not respond within {}ms",
+            SERVER_TIMEOUT.as_millis()
+        ))
+        .into(),
+        other => format!("Shared workspace sign-in failed ({other:?})").into(),
+    }
+}
+
+/// The database did not open or come up to date. `root` holds its data and the copies of it.
+fn database_failure(error: Box<dyn std::error::Error>, root: &Path) -> Box<dyn std::error::Error> {
+    let data = root.join("postgres");
+    match error.downcast_ref::<Refused>() {
+        Some(Refused::Held) => StartFailure::Locked,
+        Some(Refused::Newer) => StartFailure::Newer {
+            folder: root.to_owned(),
+            backup: backup::latest(&data).is_some(),
+        },
+        None => StartFailure::Migration {
+            error: error.to_string(),
+            data,
+        },
+    }
+    .into()
+}
+
 fn validate_join_target(path: &Path, server: &str) -> Result<()> {
     let uid = euid();
     match fs::symlink_metadata(path) {
@@ -1007,7 +1056,21 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
         |server, key| wait_for_login(hyperidle_connect::sign_out(server, &ver, key)),
     )
 }
-pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
+/// A start the old app had a message for is said on stdout, for whoever started this host.
+pub fn run(args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
+    run_args(args).inspect_err(|error| {
+        if let Some(failure) = error.downcast_ref::<StartFailure>() {
+            log::desktop(
+                "startup failed",
+                serde_json::json!({"message": failure.message(), "detail": failure.detail()}),
+            );
+            // Not println!, which panics when nobody reads.
+            let _ = writeln!(io::stdout(), "{}", failure.line());
+        }
+    })
+}
+
+fn run_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let path = PathBuf::from(args.next().ok_or("Expected profile path")?);
     // Not a profile path, which is absolute.
     if path == Path::new("--log") {
@@ -1067,27 +1130,22 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     let mode = if let Some(remote) = &profile.remote {
         let ver = version()?;
         let checked = wait_for_login(async {
-            Ok(hyperidle_connect::verify(
-                &remote.address,
-                &ver,
-                &profile.key,
-                &remote.person,
-                &remote.team,
-            )
+            Ok(patiently(SERVER_TIMEOUT, || {
+                hyperidle_connect::verify(
+                    &remote.address,
+                    &ver,
+                    &profile.key,
+                    &remote.person,
+                    &remote.team,
+                )
+            })
             .await)
         })?;
         if checked == Err(hyperidle_connect::Error::Revoked) {
             retire_profile(profile)?;
             return Err("Signed out. Sign in again.".into());
         }
-        checked.map_err(|e| match e {
-            hyperidle_connect::Error::Outdated { .. } => {
-                let message = e.to_string();
-                let _ = writeln!(io::stdout(), "{message}");
-                message
-            }
-            other => format!("Shared workspace sign-in failed ({other:?})"),
-        })?;
+        checked.map_err(|e| remote_failure(e, &remote.address))?;
         Mode::Joined
     } else {
         Mode::Local
@@ -1195,27 +1253,47 @@ fn serve(
     } else {
         profile.path.clone()
     };
-    let mut cluster = Cluster::start(pg, &root, mode)?;
+    let mut cluster = match Cluster::start(pg, &root, mode) {
+        Ok(cluster) => cluster,
+        Err(_) if stopping() => return Ok(End::Stopped),
+        Err(e) => return Err(database_failure(e, &root)),
+    };
     let socket = cluster.socket_dir().to_owned();
     if stopping() {
         return cluster.stop().map(|()| End::Stopped);
     }
     if profile.remote.is_none() {
-        migrate(
-            &mut cluster.workspace()?,
-            Store::LocalWorkspace,
-            &assets.join("framework/db/drizzle"),
-        )?;
+        if let Err(e) = cluster.workspace().and_then(|mut db| {
+            migrate(
+                &mut db,
+                Store::LocalWorkspace,
+                &assets.join("framework/db/drizzle"),
+            )
+        }) {
+            return if stopping() {
+                cluster.stop().map(|()| End::Stopped)
+            } else {
+                Err(database_failure(e, &root))
+            };
+        }
         log::desktop("boot:local migrations complete", serde_json::Value::Null);
     }
     if stopping() {
         return cluster.stop().map(|()| End::Stopped);
     }
-    migrate(
-        &mut cluster.runner()?,
-        Store::Runner,
-        &assets.join("framework/runner-db/drizzle"),
-    )?;
+    if let Err(e) = cluster.runner().and_then(|mut db| {
+        migrate(
+            &mut db,
+            Store::Runner,
+            &assets.join("framework/runner-db/drizzle"),
+        )
+    }) {
+        return if stopping() {
+            cluster.stop().map(|()| End::Stopped)
+        } else {
+            Err(database_failure(e, &root))
+        };
+    }
     if stopping() {
         return cluster.stop().map(|()| End::Stopped);
     }
@@ -1247,8 +1325,15 @@ fn serve(
                 "HYPERIDLE_INSTALLED_PLUGINS_DIR",
                 profile.path.join("installed-plugins"),
             );
-        let (mut server, line) = Service::launch(api)?;
-        let addr = validate_server_addr(&line)?;
+        let started = Service::launch_with_timeouts(api, SERVER_TIMEOUT, SHUTDOWN_TIMEOUT)
+            .and_then(|(server, line)| Ok((server, validate_server_addr(&line)?)));
+        let (mut server, addr) = started.map_err(|e| {
+            if stopping() || e.is::<StartFailure>() {
+                e
+            } else {
+                StartFailure::ServerFailed(e.to_string()).into()
+            }
+        })?;
         server.mark_ready();
         log::desktop(
             "boot:local server listening",
@@ -1705,6 +1790,58 @@ mod tests {
             start.elapsed()
         );
         let _ = svc.stop();
+    }
+
+    /// A server that answers every health check with this version.
+    fn health_server(version: &str) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let body = serde_json::json!({"status":"ok","version":version}).to_string();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        address
+    }
+
+    fn checked(address: &str, patience: Duration) -> String {
+        let answer = wait_for_login(async {
+            Ok(patiently(patience, || {
+                hyperidle_connect::verify(address, "1.0.0", "key", "ada", "global")
+            })
+            .await)
+        })
+        .unwrap();
+        remote_failure(answer.unwrap_err(), address).to_string()
+    }
+
+    #[test]
+    fn a_server_of_another_version_is_told_at_once_and_a_silent_one_after_waiting() {
+        let asked = Instant::now();
+        assert_eq!(
+            checked(&health_server("2.0.0"), Duration::from_secs(20)),
+            "Version mismatch. Please update HyperIdle to work with this server. (desktop: 1.0.0, server: 2.0.0)"
+        );
+        assert!(asked.elapsed() < Duration::from_secs(10));
+
+        let gone = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let asked = Instant::now();
+        assert_eq!(
+            checked(&gone, Duration::from_millis(600)),
+            format!(
+                "Remote server not responding. Remote health check failed: server at {gone}/api/health did not respond within 30000ms"
+            )
+        );
+        assert!(asked.elapsed() >= Duration::from_millis(400));
     }
 
     #[test]

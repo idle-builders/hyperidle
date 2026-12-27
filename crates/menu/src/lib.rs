@@ -31,6 +31,63 @@ pub fn activate(pid: i32) {
     }
 }
 
+objc2::define_class!(
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = objc2::MainThreadOnly]
+    struct DialogHandler;
+
+    impl DialogHandler {
+        #[unsafe(method(handleQuitEvent:withReplyEvent:))]
+        fn handle_quit_event(
+            &self,
+            _event: Option<&objc2::runtime::AnyObject>,
+            _reply: Option<&objc2::runtime::AnyObject>,
+        ) {
+            use objc2::MainThreadOnly;
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
+            app.abortModal();
+        }
+    }
+);
+
+/// Readies a process that only shows a box: in front, and closed by `Stop HyperIdle` and by
+/// logging out, which AppKit refuses while a box is open.
+pub fn prepare_dialog() {
+    use objc2::{
+        MainThreadMarker, MainThreadOnly, class, msg_send, rc::Retained, runtime::AnyObject, sel,
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    thread_local! {
+        static HANDLER: std::cell::OnceCell<Retained<DialogHandler>> =
+            const { std::cell::OnceCell::new() };
+    }
+    HANDLER.with(|slot| {
+        slot.get_or_init(|| {
+            // AppKit sets its own handler here, so this one has to come after.
+            app.finishLaunching();
+            // SAFETY: plain AppKit calls on the main thread; the handler lives as long as it.
+            unsafe {
+                let handler: Retained<DialogHandler> = msg_send![DialogHandler::alloc(mtm), init];
+                let events: *mut AnyObject =
+                    msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+                let _: () = msg_send![
+                    events,
+                    setEventHandler: &*handler,
+                    andSelector: sel!(handleQuitEvent:withReplyEvent:),
+                    forEventClass: u32::from_be_bytes(*b"aevt"),
+                    andEventID: u32::from_be_bytes(*b"quit"),
+                ];
+                handler
+            }
+        });
+    });
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
+
 /// Process id of the peer listening on a connected Unix socket.
 pub fn peer_pid(stream: &UnixStream) -> Option<i32> {
     let mut pid: libc::pid_t = 0;

@@ -10,6 +10,8 @@ mod defaults;
 mod design;
 mod discussion;
 mod draft;
+#[cfg(target_os = "macos")]
+mod failure;
 mod find;
 mod follows;
 #[cfg(target_os = "macos")]
@@ -47,7 +49,11 @@ mod you;
 use crate::design::controls::{Css, accent, button, input};
 use app::{Command, Status};
 use design::splash;
+#[cfg(target_os = "macos")]
+use hyperidle_domain::startup::StartFailure;
 use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Titlebar, Tx, col, text};
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
@@ -203,6 +209,13 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         };
         if !finished && first.is_none() && state.status == status && state.notice == next_notice {
             continue;
+        }
+        #[cfg(target_os = "macos")]
+        if let Err(message) = status
+            && state.status != status
+            && !splash::is_waiting(message)
+        {
+            failure::window_error(message);
         }
         if state.status.is_err()
             && status.as_ref().is_ok_and(|s| s.user.is_empty())
@@ -528,8 +541,29 @@ fn launch() -> Result<(), &'static str> {
         design::gallery::run(rest);
         return Ok(());
     }
+    // A box and nothing else, from a process of its own.
+    #[cfg(target_os = "macos")]
+    match args.as_slice() {
+        [flag, profile, line, then] if flag == "--failed" => {
+            if let Some(failure) = line.to_str().and_then(StartFailure::read) {
+                failure::failed(Path::new(profile), failure, then);
+            }
+            return Ok(());
+        }
+        [flag, logs, reason] if flag == "--crashed" => {
+            failure::crashed(Path::new(logs), &reason.to_string_lossy());
+            return Ok(());
+        }
+        _ => {}
+    }
     // In debug builds, extra flags after `--profile` go to Rune (e.g. `--snap` for pictures.sh).
     let (flag, profile, rune) = parse_launch(&args)?;
+    // Not for pictures and other runs that drive the window.
+    #[cfg(target_os = "macos")]
+    if rune.is_empty() {
+        failure::catch_crashes();
+        failure::watch(Path::new(profile));
+    }
     let mut state = initial(PathBuf::from(profile));
     let _window = match flag {
         #[cfg(target_os = "macos")]
