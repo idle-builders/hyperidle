@@ -260,14 +260,6 @@ impl State {
         true
     }
 
-    /// Whether a save in flight keeps the person here.
-    fn stays(&self, target: Option<&Route>) -> bool {
-        self.conversation.creating
-            || (self.navigation.destination == Destination::Work
-                && self.navigation.work.held()
-                && target.is_some())
-    }
-
     /// Parks what is being written in a document before its screen is dropped.
     pub(crate) fn keep_drafts(&mut self) {
         if self.navigation.destination == Destination::Knowledge {
@@ -328,7 +320,8 @@ impl State {
             self.keep_place();
             return true;
         }
-        if self.stays(target) {
+        // A conversation being made keeps you here.
+        if self.conversation.creating {
             return false;
         }
         self.save_kept();
@@ -1183,17 +1176,36 @@ mod walk_tests {
     fn back_cancels_in_flight_reads_and_people_list_is_overlaid() {
         let mut live = Live::new();
         live.answer(
-            "open_task",
-            r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Late task","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#,
+            "open_document",
+            r#"{"document":{"id":"d1","title":"Late doc","body":"x","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#,
         );
-        // Back while open_task is still in flight drops the read before it can land.
+        // Back while a dispatched read is queued cancels it before it touches the network.
         live.rt.update(|s, tx| {
-            s.go(Route::task("t1"), tx);
+            s.go(Route::document("d1"), tx);
             assert!(s.back(tx));
         });
         live.settle();
         assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
         assert!(live.asked().is_empty());
+
+        // Back while a task's Load is in flight drops its loader so the late answer never lands.
+        live.answer(
+            "open_task",
+            r#"{"task":{"id":"t1","teamId":"team-1","ownerAgentId":null,"title":"Late task","description":null,"doneWhen":[],"state":"accepted","dependencies":null,"threadId":"th","notes":null,"reasons":[],"paused":null,"need":null,"updatedAt":"v1"},"ancestors":[],"children":[],"openBelow":{"input":0,"review":0},"threadId":"th"}"#,
+        );
+        live.rt.update(|s, tx| {
+            s.go(Route::task("t1"), tx);
+            assert!(s.back(tx));
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !live.sent().iter().any(|r| r.starts_with("open_task ")) {
+            assert!(std::time::Instant::now() < end, "open_task never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        live.poll();
+        assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
+        assert!(live.rt.state.navigation.work.task_id().is_none());
+        assert!(!live.shows("Late task"));
 
         // Closing person detail from /people/a -> /people/b leaves the People list overlaid over /people/a.
         live.rt.update(|s, tx| {

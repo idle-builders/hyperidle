@@ -532,7 +532,6 @@ pub fn owner_name(task: &Value, people: &People<'_>, runs: &[Run<'_>]) -> String
 }
 
 /// A task handed off in a conversation that was there before it links back to it.
-#[cfg_attr(not(test), allow(dead_code))] // 7.3, the task box
 pub fn came_from(task: &Value, thread: &Value) -> bool {
     let made = |v| string(v, "createdAt").and_then(parse_iso_ms);
     matches!((made(thread), made(task)), (Some(thread), Some(task)) if thread < task)

@@ -57,8 +57,13 @@ fn checked(live: &Live, part: &str) -> Option<bool> {
 }
 
 fn reads(live: &Live, action: &str) -> usize {
-    let start = format!("{action} ");
+    let start = action.to_owned();
     live.sent().iter().filter(|r| r.starts_with(&start)).count()
+}
+
+/// The reads of one part's conversation. The box reads the picked part's own as well.
+fn talk(live: &Live, thread: &str) -> usize {
+    reads(live, &format!(r#"open_thread {{"id":"{thread}"}}"#))
 }
 
 fn around(live: &Live) {
@@ -124,7 +129,7 @@ fn a_change_to_the_parts_redraws_them_and_reads_their_counts_again() {
     live.answer("open_task", &view(&many(), ""));
     go(&mut live, "/work/root");
     says(&mut live, &["Title deep"]);
-    until(&mut live, |live| reads(live, "open_thread") == 1);
+    until(&mut live, |live| talk(live, "th-asks") == 1);
     live.settle();
     assert!(!ends(&live, " · 1 review"));
     let before = reads(&live, "search_documents");
@@ -141,7 +146,7 @@ fn a_change_to_the_parts_redraws_them_and_reads_their_counts_again() {
     assert_eq!(waits(&live), ["wait:asks>new"]);
     assert!(live.rt.find("work-part-next").is_none());
     assert!(reads(&live, "search_documents") > before);
-    assert_eq!(reads(&live, "open_thread"), 2);
+    assert_eq!(talk(&live, "th-asks"), 2);
 }
 
 fn hit(live: &mut Live, key: Key) {
@@ -288,11 +293,7 @@ fn around_deduplicates_shared_threads_degrades_on_refusal_holds_previous_and_nev
     until(&mut live, |live| {
         named(live, "p1").contains("1 doc · 1 review") && named(live, "p2").contains("1 review")
     });
-    assert_eq!(
-        reads(&live, "open_thread"),
-        1,
-        "shared thread fetched twice"
-    );
+    assert_eq!(talk(&live, "th-shared"), 1, "shared thread fetched twice");
 
     let around_docs = |live: &Live| {
         live.sent()
@@ -303,12 +304,14 @@ fn around_deduplicates_shared_threads_degrades_on_refusal_holds_previous_and_nev
             .count()
     };
     let docs_before = around_docs(&live);
-    let threads_before = reads(&live, "open_thread");
+    let threads_before = talk(&live, "th-shared");
     live.click("work-part-p1");
     live.poll();
-    live.settle();
+    // Only the box reads the picked part's conversation, for "Came from".
+    until(&mut live, |live| {
+        talk(live, "th-shared") == threads_before + 1
+    });
     assert_eq!(around_docs(&live), docs_before);
-    assert_eq!(reads(&live, "open_thread"), threads_before);
 
     // 2. Refused `search_documents` clears doc counts while still showing open reviews.
     live.refuse("search_documents", "No access");

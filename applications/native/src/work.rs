@@ -1,15 +1,15 @@
 mod around;
 mod graph;
-#[path = "lifecycle.rs"]
-mod lifecycle;
 #[cfg(test)]
 mod page_tests;
 #[cfg(test)]
 mod parts_tests;
+mod task_box;
+#[cfg(test)]
+mod task_box_tests;
 mod task_page;
 use crate::design::{
     self, content,
-    controls::{Css, button},
     graph::{Arrow, Branch},
     marks, page, surfaces, theme,
 };
@@ -18,79 +18,16 @@ use crate::route::{AppRef, Page, Route};
 use crate::{
     State,
     app::Session,
-    local::{Connection, json},
-    navigation::{self, Destination, Pending},
+    navigation::Destination,
     reader::{object, string},
     sidebar_data::{need, paused, task_state},
 };
 use graph::Slot;
 use hyperidle_domain::transitions::TaskState;
-use rune::{El, Key, Mods, Tx, col};
-use rune_http::{Client, Request as HttpRequest};
+use rune::{El, Tx, col};
 use rune_json::Value;
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 use task_page::{People, Tree};
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ApiError {
-    Access,
-    Stale,
-    Refused,
-    Unavailable,
-    Invalid,
-}
-
-pub(crate) fn action(
-    client: &Client,
-    link: &Connection,
-    name: &str,
-    body: Value,
-) -> Result<Value, ApiError> {
-    let request = HttpRequest::post(format!("{}/api/actions/{name}", link.endpoint))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(body.to_string().into_bytes());
-    let response = crate::transport::send(client, &request).map_err(|_| ApiError::Unavailable)?;
-    let status = response.status();
-    if matches!(status, 401 | 403) {
-        return Err(ApiError::Access);
-    }
-    if status == 400 {
-        return Err(ApiError::Refused);
-    }
-    if !matches!(status, 200 | 422) {
-        return Err(ApiError::Unavailable);
-    }
-    let bytes = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .map_err(|_| ApiError::Invalid)?;
-    let data = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(json)
-        .ok_or(ApiError::Invalid)?;
-    match (status, data.get("ok").and_then(Value::as_bool)) {
-        (200, Some(true)) => data.get("data").cloned().ok_or(ApiError::Invalid),
-        (422, Some(false)) => {
-            let problems = data
-                .get("problems")
-                .and_then(Value::as_array)
-                .filter(|p| !p.is_empty() && p.iter().all(|item| string(item, "code").is_some()))
-                .ok_or(ApiError::Invalid)?;
-            if problems
-                .iter()
-                .any(|p| string(p, "code") == Some("no_person"))
-            {
-                Err(ApiError::Access)
-            } else if problems.iter().any(|p| string(p, "code") == Some("stale")) {
-                Err(ApiError::Stale)
-            } else {
-                Err(ApiError::Refused)
-            }
-        }
-        _ => Err(ApiError::Invalid),
-    }
-}
 
 /// The open task page. Each read is one of the old page's, and reloads on the same topics.
 struct Open {
@@ -101,34 +38,42 @@ struct Open {
     users: Option<Load>,
     running: Option<Load>,
     workflow: Option<(String, Load)>,
+    /// Who you are and what you follow.
+    me: Option<Load>,
     picked: Option<Picked>,
     around: around::Around,
     /// Parents whose long row of finished parts was opened up.
     unfolded: HashSet<String>,
     tried: bool,
+    /// What the last change that was not made said.
+    problem: Option<String>,
+    /// Changes under way. They are made even after the page is left.
+    writes: Vec<task_box::Sent>,
 }
 
 /// What is read about the picked part.
 struct Picked {
     id: String,
     sessions: Load,
-    documents: Load,
+    thread: Load,
+    /// The documents made on its parts are unfolded.
+    more: bool,
 }
 
 impl Open {
-    /// `open_task`'s answer, once it is for a whole task (or kept visible while a write holds the page).
-    fn data(&self, held: bool) -> Option<&Value> {
-        self.view.data().filter(|d| held || top_of(d).is_none())
+    /// `open_task`'s answer, once it is for a whole task.
+    fn data(&self) -> Option<&Value> {
+        self.view.data().filter(|d| top_of(d).is_none())
     }
 
-    fn tree(&self, held: bool) -> Option<Tree<'_>> {
-        let data = self.data(held)?;
+    fn tree(&self) -> Option<Tree<'_>> {
+        let data = self.data()?;
         Some(Tree::new(data.get("task")?, rows(data.get("children"))))
     }
 
     /// The part in the address if the task has it, else the task.
-    fn selected(&self, held: bool) -> Option<&Value> {
-        Some(self.tree(held)?.selected(self.part.as_deref()))
+    fn selected(&self) -> Option<&Value> {
+        Some(self.tree()?.selected(self.part.as_deref()))
     }
 
     fn loads(&mut self) -> impl Iterator<Item = &mut Load> {
@@ -137,7 +82,8 @@ impl Open {
             .chain(self.users.iter_mut())
             .chain(self.running.iter_mut())
             .chain(self.workflow.iter_mut().map(|w| &mut w.1))
-            .chain(picked.flat_map(|p| [&mut p.sessions, &mut p.documents]))
+            .chain(self.me.iter_mut())
+            .chain(picked.flat_map(|p| [&mut p.sessions, &mut p.thread]))
             .chain(self.around.loads())
     }
 }
@@ -154,45 +100,13 @@ fn top_of(data: &Value) -> Option<&str> {
 #[derive(Default)]
 pub struct Panel {
     open: Option<Open>,
-    pub(crate) references: crate::references::Panel,
-    lifecycle: lifecycle::Panel,
-    followed: Option<bool>,
-    follow_pending: Option<Pending<crate::watching::FollowResult>>,
-    follow_notice: Option<&'static str>,
 }
 
 impl Panel {
-    /// A save is in flight or unconfirmed, so the screen stays.
-    pub(crate) fn held(&self) -> bool {
-        self.lifecycle.writing()
-    }
-
     /// The picked part, once the task is read.
     pub(crate) fn task_id(&self) -> Option<String> {
-        let task = self.open.as_ref()?.selected(self.held())?;
+        let task = self.open.as_ref()?.selected()?;
         string(task, "id").map(str::to_owned)
-    }
-
-    fn selected_task(&self) -> Option<&Value> {
-        self.open.as_ref()?.selected(self.held())
-    }
-
-    /// Whether the picked part's owner is a run that is still going.
-    fn active_run_owner(&self) -> bool {
-        let Some(open) = &self.open else {
-            return false;
-        };
-        let owner = open
-            .selected(self.held())
-            .and_then(|t| string(t, "ownerAgentId"));
-        rows(open.users.as_ref().and_then(Load::data))
-            .iter()
-            .any(|u| {
-                owner.is_some()
-                    && string(u, "id") == owner
-                    && u.get("run").and_then(Value::as_bool) == Some(true)
-                    && string(u, "status") != Some("retired")
-            })
     }
 
     pub(crate) fn reread(&mut self) {
@@ -211,23 +125,24 @@ impl Panel {
             "sessions:running".into(),
         ];
         // Once the task is loaded, follow only the part that actually resolved in the tree.
-        let part = if open.data(self.held()).is_some() {
+        let part = if open.data().is_some() {
             self.task_id().filter(|p| p != &open.id)
         } else {
             open.part.as_ref().filter(|p| **p != open.id).cloned()
         };
         topics.extend(part.map(|p| format!("task:{p}")));
+        let thread = open.selected().and_then(|t| string(t, "threadId"));
+        topics.extend(thread.map(|t| format!("thread:{t}")));
         topics
     }
 
     pub(crate) fn changed(&mut self, topic: &str) {
-        let held = self.held();
         let Some(open) = &mut self.open else {
             return;
         };
         // The people read also follows the picked part when it differs from the root.
         let picked_part = open
-            .selected(held)
+            .selected()
             .and_then(|t| string(t, "id"))
             .filter(|id| *id != open.id)
             .map(str::to_owned);
@@ -259,43 +174,8 @@ fn ids(list: &[&str]) -> Value {
 }
 
 impl State {
-    fn follow_work(&mut self) {
-        if self.navigation.destination != Destination::Work {
-            return;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return;
-        }
-        let p = &mut self.navigation.work;
-        if p.follow_pending.is_some() {
-            return;
-        }
-        p.follow_notice = None;
-        if let (Some(id), Ok(session), Some(commands)) = (p.task_id(), &self.status, &self.commands)
-        {
-            p.follow_pending = navigation::dispatch(
-                commands,
-                session,
-                crate::watching::Follow(id, p.followed.map(|f| !f)),
-            );
-        }
-        if p.follow_pending.is_none() {
-            p.follow_notice = Some("Following unavailable. Refresh and try again.");
-        }
-    }
-
-    pub(crate) fn reload_work(&mut self) {
-        if let Some(open) = &mut self.navigation.work.open {
-            open.view.reload();
-        }
-    }
-
     /// Opens `/work/<id>?part=<part>`. The same task keeps what was read.
     pub(crate) fn open_work_task(&mut self, id: String, part: Option<String>, tx: &mut Tx) {
-        if self.navigation.work.lifecycle.writing() {
-            return;
-        }
         if let Some(open) = &mut self.navigation.work.open
             && open.id == id
         {
@@ -316,17 +196,17 @@ impl State {
             users: None,
             running: None,
             workflow: None,
+            me: None,
             picked: None,
             around: Default::default(),
             unfolded: Default::default(),
             tried: false,
+            problem: None,
+            writes: Vec::new(),
             id,
             part,
         };
-        self.navigation.work = Panel {
-            open: Some(open),
-            ..Panel::default()
-        };
+        self.navigation.work.open = Some(open);
         tx.clear_text_selection();
     }
 
@@ -335,11 +215,10 @@ impl State {
         let Ok(session) = self.status.clone() else {
             return;
         };
-        let held = self.navigation.work.held();
         let Some(open) = &self.navigation.work.open else {
             return;
         };
-        let Some(tree) = open.tree(held) else {
+        let Some(tree) = open.tree() else {
             return;
         };
         let root_topic = format!("task:{}", open.id);
@@ -370,11 +249,16 @@ impl State {
                 let read = load(self, &session, "search_workflows", input, &[]);
                 (id.to_owned(), read)
             });
-        let picked = string(tree.selected(open.part.as_deref()), "id")
+        let me = open
+            .me
+            .is_none()
+            .then(|| load(self, &session, "open_user", object([]), &[]));
+        let selected = tree.selected(open.part.as_deref());
+        let picked = string(selected, "id")
             .filter(|id| open.picked.as_ref().is_none_or(|p| p.id != *id))
             .map(|id| {
                 let topic = format!("task:{id}");
-                let parent = object([("kind", "task".into()), ("ids", ids(&[id]))]);
+                let thread = string(selected, "threadId").unwrap_or_default();
                 Picked {
                     id: id.into(),
                     sessions: load(
@@ -384,13 +268,14 @@ impl State {
                         object([("taskId", id.into())]),
                         &[&topic],
                     ),
-                    documents: load(
+                    thread: load(
                         self,
                         &session,
-                        "search_documents",
-                        object([("parent", parent), ("limit", 500u64.into())]),
-                        &["documents", &topic],
+                        "open_thread",
+                        object([("id", thread.into())]),
+                        &[&format!("thread:{thread}")],
                     ),
+                    more: false,
                 }
             });
         let p = &mut self.navigation.work;
@@ -406,21 +291,13 @@ impl State {
             } else if let Some(workflow) = workflow {
                 open.workflow = Some(workflow);
             }
+            if let Some(me) = me {
+                open.me = Some(me);
+            }
+            if let Some(picked) = picked {
+                open.picked = Some(picked);
+            }
         }
-        let Some(picked) = picked else {
-            return;
-        };
-        let id = picked.id.clone();
-        if let Some(open) = &mut p.open {
-            open.picked = Some(picked);
-        }
-        p.lifecycle = Default::default();
-        p.references = Default::default();
-        p.followed = None;
-        p.follow_notice = None;
-        p.follow_pending = self.commands.as_ref().and_then(|commands| {
-            navigation::dispatch(commands, &session, crate::watching::Follow(id, None))
-        });
     }
 
     /// Reads again what is around the task, after `open_task` answered for it.
@@ -428,7 +305,6 @@ impl State {
         let Ok(session) = self.status.clone() else {
             return;
         };
-        let held = self.navigation.work.held();
         let Some(mut around) = self
             .navigation
             .work
@@ -439,7 +315,7 @@ impl State {
             return;
         };
         let open = self.navigation.work.open.as_ref();
-        if let Some(tree) = open.and_then(|o| o.tree(held)) {
+        if let Some(tree) = open.and_then(Open::tree) {
             around.read(&tree, |action, input| {
                 load(self, &session, action, input, &[])
             });
@@ -449,33 +325,8 @@ impl State {
         }
     }
 
-    /// The documents of the picked part: the one it came from, then what hangs on it.
-    fn show_documents(&mut self) {
-        let p = &self.navigation.work;
-        let Some(picked) = p.open.as_ref().and_then(|o| o.picked.as_ref()) else {
-            return;
-        };
-        let Some(found) = picked.documents.data() else {
-            return;
-        };
-        let attached: Vec<String> = rows(Some(found))
-            .iter()
-            .filter_map(|d| string(d, "id").map(str::to_owned))
-            .collect();
-        let source = p
-            .selected_task()
-            .and_then(|t| string(t, "sourceDocumentId"));
-        let ids = crate::references::ids(&attached, source);
-        if p.references.selected.is_none() && !p.references.lists(&ids) {
-            self.load_references(ids);
-        }
-    }
-
     /// A part's own address leads to its task.
     fn lead_to_top(&mut self, tx: &mut Tx) {
-        if self.navigation.work.held() {
-            return;
-        }
         let Some(open) = &self.navigation.work.open else {
             return;
         };
@@ -526,6 +377,7 @@ impl State {
         {
             // The old page goes, with what it had read.
             open.around = Default::default();
+            open.problem = None;
         }
         if answered
             && self
@@ -538,8 +390,6 @@ impl State {
             if let Some(open) = &mut self.navigation.work.open {
                 open.tried = false;
             }
-            // A read is safe after any refused or uncertain write; never replay the write.
-            self.navigation.work.lifecycle.read_again();
             self.lead_to_top(tx);
             self.read_around();
         }
@@ -548,33 +398,8 @@ impl State {
         }
         if changed {
             self.read_picked();
-            self.show_documents();
         }
-        let lifecycle_changed = lifecycle::poll(self);
-        changed |= self.poll_references() | lifecycle_changed;
-        if lifecycle_changed && !self.navigation.work.held() {
-            self.lead_to_top(tx);
-        }
-        let p = &mut self.navigation.work;
-        if let Some(follow) = Pending::poll(
-            &mut p.follow_pending,
-            "Follow may not have changed. Refresh and try again.",
-        ) {
-            changed = true;
-            match follow {
-                Ok(crate::watching::FollowResult::State(id, enabled)) => {
-                    if p.task_id().as_deref() == Some(id.as_str()) {
-                        p.followed = Some(enabled);
-                        p.follow_notice = None;
-                    }
-                }
-                Ok(crate::watching::FollowResult::AccessDenied) => {
-                    p.follow_notice = Some("Following unavailable. Refresh and try again.");
-                }
-                Err(message) => p.follow_notice = Some(message),
-            }
-        }
-        changed
+        changed | self.poll_task_writes()
     }
 }
 
@@ -767,17 +592,7 @@ fn parts<'a>(tree: &Tree<'a>, sel: &'a Value, open: &Open, said: &graph::Said<'a
 }
 
 pub fn view(state: &State, base: El) -> El {
-    let p = &state.navigation.work;
-    let base = base.on_key_preview(|s: &mut State, e, tx| {
-        let close = matches!(e.key, Key::Escape)
-            && e.mods == Mods::default()
-            && s.navigation.work.references.selected.is_some();
-        if close {
-            s.close_reference(tx);
-        }
-        close
-    });
-    let Some(open) = &p.open else {
+    let Some(open) = &state.navigation.work.open else {
         return base;
     };
     let chip = marks::chip(marks::Chip::Quiet, "Task").self_center();
@@ -797,7 +612,7 @@ pub fn view(state: &State, base: El) -> El {
         );
         return base.child(page::detail(Some(page::detail_head([chip])), [failed]));
     }
-    let Some(tree) = open.tree(p.held()) else {
+    let Some(tree) = open.tree() else {
         return base;
     };
     let root = tree.root;
@@ -923,36 +738,17 @@ pub fn view(state: &State, base: El) -> El {
     ));
     column = column.child(page::part(sel_id, sel_id != root_id, part));
 
-    // The task box, in a plain form until it is built.
-    let follow_busy = p.follow_pending.is_some();
-    let follow = match p.followed {
-        Some(true) => "Unfollow task",
-        Some(false) => "Follow task",
-        None if follow_busy => "Checking follow…",
-        None => "Retry follow",
+    let box_of = task_box::Part {
+        open,
+        tree: &tree,
+        task: sel,
+        people: &people,
+        running: &running,
+        runs: &runs,
+        owner: &owner,
+        now,
     };
-    let mut side = vec![
-        page::tbox_head(title_of(sel), &head_words(sel)),
-        button("work-follow", follow)
-            .off(follow_busy)
-            .focusable(!follow_busy)
-            .on_press(State::follow_work),
-    ];
-    side.extend(
-        p.follow_notice
-            .map(|m| page::none(m).key("work-follow-notice")),
-    );
-    side.extend(
-        p.lifecycle
-            .message()
-            .map(|m| page::none(m).key("work-lifecycle-notice")),
-    );
-    side.push(lifecycle::view(state, sel).key("work-lifecycle"));
-    side.push(
-        page::tbox_facts([page::fact(&format!("{} owns this", owner(sel)))]).key("work-facts"),
-    );
-    side.extend(crate::references::view(&p.references).map(|el| el.key("work-references")));
-    let side = page::tbox("About this task", side);
+    let side = box_of.view(&head_words(sel));
 
     let head = page::detail_head([chip, page::doc_state(&head_words(root))]);
     base.child(page::detail(Some(head), [page::page(column, side)]))
@@ -971,7 +767,7 @@ pub(crate) mod tests {
         io::{Read, Write},
         path::PathBuf,
         sync::mpsc,
-        time::Instant,
+        time::{Duration, Instant},
     };
 
     pub(crate) fn state() -> (State, mpsc::Receiver<Command>) {

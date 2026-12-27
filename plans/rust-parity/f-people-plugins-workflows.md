@@ -97,7 +97,7 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| F47 | HTML apps made in a conversation or attached to a task appear as `MadeCard` (`"Open beside →"`, `"Open as a page"`) and open in `AppPane` docked beside the thread or task | `layers/core-ui/src/Apps.tsx:58-194`, `layers/core-ui/__e2e__/app.spec.ts:15-55` | `applications/native/src/reader/cards.rs`, `applications/native/src/references.rs` | differs | In for conversations. Documents attached to a task come with 7.3. | high |
+| F47 | HTML apps made in a conversation or attached to a task appear as `MadeCard` (`"Open beside →"`, `"Open as a page"`) and open in `AppPane` docked beside the thread or task | `layers/core-ui/src/Apps.tsx:58-194`, `layers/core-ui/__e2e__/app.spec.ts:15-55` | `applications/native/src/reader/cards.rs`, `applications/native/src/work/task_box.rs` | same | Conversations and attached task documents open in the side pane. | — |
 | F48 | App rendering surface & cross-platform support: inline/docked sandboxed iframe inside the app window | `layers/core-ui/src/Apps.tsx:110-194`, `layers/core-ui/src/app-frame.ts:1-73` | `crates/viewer/src/lib.rs`, `crates/viewer/src/mac.rs`, `applications/native/src/pane.rs`, `applications/native/src/knowledge.rs` | differs | `?app=` apps run docked inside the workspace window in a macOS `WKWebView`; Knowledge document pages still open a separate macOS-only `NSWindow`, and non-macOS shows `"App previews require macOS."`. | high |
 | F49 | App sandbox isolation (double iframe / CSP blocking network, storage, popups, forms, WebRTC, mic/camera, parent DOM access while allowing local script/button state and in-page `#hash` links) | `layers/core-ui/src/app-frame.ts:1-73`, `layers/core-ui/src/app-frame.test.ts` | `crates/viewer/src/mac.rs`, `crates/viewer/src/webkit.rs` | same | | low |
 | F50 | Inline HTML page detection (`isInlinePage` — decodes HTML, wraps images, rejects non-HTML) and server `app_page` title/description extraction & ref masking | `layers/core-ui/src/app-ref.ts:1-22`, `layers/core-ui/src/Apps.tsx:1-56` | `applications/native/src/inline_page.rs:1-110`, `crates/server/src/app_page.rs:1-180` | same | | low |
@@ -122,7 +122,7 @@
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
 | F61 | `Loop` rendering of `"Decisions and assumptions"` (`reasons`) and `"Done when"` (`doneWhen`) with tallies, status glyphs, humanized labels, and stripping full/truncated UUIDs from `doneWhen.how` (`toClose`) | `layers/core-ui/src/Loop.tsx:1-160`, `layers/core-ui/src/loop.test.ts:1-41` | `applications/native/src/work.rs`, `applications/native/src/design/content.rs` | same |  | medium |
-| F62 | Task `"Runs"` history auto-loaded on task detail showing agent name, `Running`/`Queued`/`Ended`, failure reason or run notes, relative time `ago(r.when)`, and `"Stop session"` button | `layers/core-ui/src/Shift.tsx:1088-1110` | `applications/native/src/lifecycle.rs`, `applications/native/src/history.rs:10-16` | differs | Native requires clicking `"Session history"` on a task instead of showing `"Runs"` inline; `history::Entry` omits agent name, run notes, and relative timestamp, showing only `state`, `outcome`, `failure_reason`, and `"Stop session"`. Replaced in 7.3 | medium |
+| F62 | Task `"Runs"` history auto-loaded on task detail showing agent name, `Running`/`Queued`/`Ended`, failure reason or run notes, relative time `ago(r.when)`, and `"Stop session"` button | `layers/core-ui/src/Shift.tsx:1088-1110` | `applications/native/src/work/task_box.rs` | same | Inline with agent name, state, notes, failure and time | — |
 
 ### Native-only extras
 
@@ -230,7 +230,7 @@ Every old unit, component, and E2E test scenario in Area F, matched to the Rust 
 | Old E2E scenario | Rust test covering same scenario | Notes |
 |---|---|---|
 | HTML app document made in a thread shows `MadeCard` and opens in `AppPane` beside the thread | none | Native rejects HTML documents in threads (`task.rs:653-656`). |
-| HTML app document attached to a task opens in `AppPane` beside the task | none | Native rejects HTML documents attached to tasks (`references.rs:148-151`). |
+| HTML app document attached to a task opens in `AppPane` beside the task | `work/task_box_tests.rs` (`what_is_attached_opens_where_the_old_app_opens_it`) | Opens beside the task from the box |
 | Interactive controls inside the app work without leaking network, storage, or parent access | `crates/viewer/src/webkit.rs:2` `verify` | Covered on macOS when `HYPERIDLE_TEST_WEBKIT=1` is set. |
 | HTML message app opens from a conversation message | `applications/native/src/pane_tests.rs` `a_task_and_a_message_run_their_page`, `applications/native/src/reader.rs` `an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for` | Covered (beside the conversation; no card). |
 | HTML document opens from Knowledge | `applications/native/src/knowledge.rs:1341,1581,1922,1989` | Covered (opens in separate macOS `NSWindow`). |

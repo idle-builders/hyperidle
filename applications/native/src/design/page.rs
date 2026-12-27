@@ -1,11 +1,11 @@
 //! What a page is made of (app.css `.detail`, `.tk-page`, `.tbox`, `.who`, `.pair`): the frame
 //! with its fixed header, the titles and breadcrumbs, the two columns with the info box, and the
-//! rows. A button here is returned without its `.on_press`.
+//! rows. A button here is returned without its `.on_press`, but for [`att`]'s two.
 
 use super::controls::pressable;
-use super::{Theme, theme};
+use super::{Theme, icons, theme};
 use rune::{
-    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, col, el, rich,
+    Align, Current, Cursor, Cx, El, ScrollSpec, Span, SpanStyle, TextDecoration, Tx, col, el, rich,
     row, text,
 };
 
@@ -492,6 +492,129 @@ pub fn tbox_link(key: impl Into<String>, label: &str) -> El {
         )
 }
 
+/// app.css `.att-ic`: a document's or an app's icon, at the start of its [`att`].
+pub fn att_icon(kind: icons::Thing) -> El {
+    icons::thing(kind)
+        .mt(3.) // app.css .att-ic
+        .mx(4.) // app.css .att-ic
+}
+
+/// app.css `.att`: something attached, with its kind as an icon, its name and why it matters.
+/// `on` names the part it hangs on and goes there.
+pub fn att<S: 'static>(
+    key: &str,
+    icon: El,
+    title: &str,
+    why: &str,
+    on: Option<(&str, impl Fn(&mut S, &mut Tx) + 'static)>,
+    quiet: bool,
+    open: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let t = theme();
+    let ink = if quiet { t.ink_2 } else { t.ink };
+    let mut font = t.t_body;
+    font.line_height = font.size * 1.35; // app.css .att-title
+    let title = hover_underlined(title, font, ink, t.line_strong, t.ink_3);
+    let why = match on {
+        None => words(why, t.t_meta, t.ink_3),
+        // A button in running text: it moves to the next line whole and wraps inside it. The
+        // words before it are one item each, so that they wrap as text does.
+        Some((part, go)) => {
+            let said = format!("{why} · on");
+            let space = rune::text::measure(" ", &[], t.t_meta, None).0;
+            let underline = TextDecoration::underline(0..part.len()).offset(2.); // app.css .att-why
+            let button = pressable(format!("att-on-{key}"), part)
+                .justify_start()
+                .max_w_full()
+                .min_w(0.)
+                .shrink()
+                .radius(t.r_sm)
+                .child(
+                    words(part, t.t_meta, t.ink_2)
+                        .min_w(0.)
+                        .shrink()
+                        .text_decoration(underline),
+                )
+                .on_press(go);
+            row()
+                .key(format!("att-why-{key}"))
+                .role("group")
+                .label(said.clone())
+                .flex_wrap()
+                .items_baseline()
+                .gaps(0., space)
+                .children(
+                    said.split(' ')
+                        .filter(|word| !word.is_empty())
+                        .map(|word| words(word, t.t_meta, t.ink_3).max_w_full().a11y_hidden()),
+                )
+                .child(button)
+        }
+    };
+    row()
+        .key(format!("att-{key}"))
+        .items_start()
+        .gap(t.sp_2)
+        .child(
+            row()
+                .w(22.) // app.css .att
+                .child(icon),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(
+                    pressable(format!("att-open-{key}"), &title.0)
+                        .self_start()
+                        .justify_start()
+                        .max_w_full()
+                        .radius(t.r_sm)
+                        .hover_group_pointer()
+                        .child(title.1)
+                        .on_press(open),
+                )
+                .child(why.mt(1.)), // app.css .att-why
+        )
+}
+
+/// Underlined words whose underline alone changes under the pointer: two of the words, one for
+/// each. Answers with what they are called.
+fn hover_underlined(
+    said: &str,
+    font: rune::TextStyle,
+    ink: rune::Color,
+    line: rune::Color,
+    hover: rune::Color,
+) -> (String, El) {
+    let of = |color| {
+        words(said, font, ink).text_decoration(
+            TextDecoration::underline(0..said.len())
+                .offset(3.) // app.css .att-title, .pair--go .pair-what
+                .color(color),
+        )
+    };
+    let instant = rune::Anim::INSTANT;
+    let both = col()
+        .min_w(0.)
+        .shrink()
+        .child(
+            of(line)
+                .group_opacity(1., 0.)
+                .group_motion(instant, instant),
+        )
+        .child(
+            of(hover)
+                .a11y_hidden()
+                .absolute(0., 0.)
+                .w_full()
+                .group_opacity(0., 1.)
+                .group_motion(instant, instant),
+        );
+    (said.to_owned(), both)
+}
+
 /// app.css `.tbox-sec`: a part of the box under its own line.
 pub fn tbox_sec(parts: impl IntoIterator<Item = El>) -> El {
     let t = theme();
@@ -656,33 +779,13 @@ pub fn pair(what: &str, why: Option<&str>, there: bool) -> El {
 /// app.css `.pair--go`: a fact that opens a page of its own.
 pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
     let t = theme();
-    // The underline darkens under the pointer: two of the words, one for each.
-    let line = |color| {
-        pair_what(what, t.ink).text_decoration(
-            TextDecoration::underline(0..what.len())
-                .offset(3.) // app.css .pair--go .pair-what
-                .color(color),
-        )
-    };
     let label = match why {
         Some(why) => format!("{what} {why}"),
         None => what.to_owned(),
     };
-    let instant = rune::Anim::INSTANT;
-    let words_of_it = col()
-        .child(
-            line(t.line_strong)
-                .group_opacity(1., 0.)
-                .group_motion(instant, instant),
-        )
-        .child(
-            line(t.ink_3)
-                .a11y_hidden()
-                .absolute(0., 0.)
-                .w_full()
-                .group_opacity(0., 1.)
-                .group_motion(instant, instant),
-        );
+    let mut font = t.t_body;
+    font.line_height = 20.25; // app.css .pair-what
+    let (_, words_of_it) = hover_underlined(what, font, t.ink, t.line_strong, t.ink_3);
     pressable(key, &label)
         .justify_start()
         .radius(t.r_sm)

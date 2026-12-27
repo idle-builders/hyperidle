@@ -753,13 +753,12 @@ fn leaving_waits_for_the_server_before_reloading_and_malformed_roster_never_ends
     assert!(!told().iter().any(|t| t.contains("offer maya")));
 
     // Pressing Leave must NOT reload open_thread before adjust_thread(leave) runs.
-    app.asked();
+    until(&mut app, "changes read", |app| {
+        !app.rt.state.reader.reading()
+    });
     press(&mut app, "leave-huddle");
     app.poll();
-    assert!(
-        !app.asked().iter().any(|a| a == "open_thread"),
-        "reloaded before leave ran"
-    );
+    assert!(!app.rt.state.reader.reading(), "reloaded before leave ran");
     app.answer(
         "open_thread",
         &thread("t", &[huddle("h1", true, &[("maya", true), ("u", true)])]),

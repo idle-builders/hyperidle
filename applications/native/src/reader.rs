@@ -589,6 +589,11 @@ impl Reader {
         self.entries = timeline::timeline(&page.rows, &tasks, made, |_| String::new()).len();
     }
 
+    #[cfg(test)]
+    pub(crate) fn reading(&self) -> bool {
+        self.load.as_ref().is_some_and(Load::pending)
+    }
+
     /// Reads the open conversation again, keeping what is shown until the answer is here.
     pub fn refresh_now(&mut self) {
         if let Some(load) = &mut self.load {

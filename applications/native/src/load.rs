@@ -129,18 +129,24 @@ fn call(request: &Request) -> Option<Result<Value, String>> {
     let response = CLIENT.send(request).ok()?;
     let reason = response.reason().to_owned();
     let bytes = response.read_to_end_limited(usize::MAX).ok()?;
-    let mut body = json(std::str::from_utf8(&bytes).ok()?)?;
+    let answer = read(&reason, &bytes)?;
+    Some(answer.map_err(|why| why.unwrap_or_else(|| NO_REASON.into())))
+}
+
+/// An action's answer as `api.ts` reads it. A refusal may come without a reason.
+pub fn read(reason: &str, bytes: &[u8]) -> Option<Result<Value, Option<String>>> {
+    let mut body = json(std::str::from_utf8(bytes).ok()?)?;
     match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
-        Some(true) => body.remove("data").map(Ok),
+        Some(true) => Some(Ok(body.remove("data").unwrap_or(Value::Null))),
         Some(false) => {
             let problems = body.get("problems")?.as_array()?;
             let message = problems.first().and_then(|p| p.get("message")?.as_str());
-            Some(Err(message.unwrap_or(NO_REASON).into()))
+            Some(Err(message.map(str::to_owned)))
         }
         None => {
             body.as_object()?;
             let error = body.get("error").and_then(Value::as_str);
-            Some(Err(error.map_or(reason, str::to_owned)))
+            Some(Err(Some(error.unwrap_or(reason).to_owned())))
         }
     }
 }

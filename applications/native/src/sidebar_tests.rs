@@ -2307,6 +2307,8 @@ fn dragging_a_teams_work_keeps_the_hidden_teams_gaps() {
         ]
     );
     // Dropping on itself does nothing (no writes and no reload).
+    let reading = |s: &State| s.sidebar.as_ref().unwrap().data.reading_tasks();
+    wait(&mut live, |s| !reading(s));
     sent.lock().unwrap().clear();
     let (x, y) = centre(&live, "row-b");
     drag(&mut live, "row-b", x, y);
@@ -2314,7 +2316,7 @@ fn dragging_a_teams_work_keeps_the_hidden_teams_gaps() {
     release(&mut live, x, y);
     live.work();
     live.poll();
-    assert!(sent.lock().unwrap().is_empty());
+    assert!(writes(&sent).is_empty() && !reading(&live.rt.state));
 
     // The archived one under them cannot be dragged or dropped onto.
     let (x, y) = centre(&live, "row-old");
