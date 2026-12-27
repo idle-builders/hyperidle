@@ -1,4 +1,3 @@
-pub mod huddle;
 use axum::{
     Router,
     extract::Query,
@@ -155,10 +154,6 @@ fn random<const N: usize>() -> Result<String, Error> {
     let mut data = [0; N];
     getrandom::fill(&mut data).map_err(|_| Error::Unavailable)?;
     Ok(URL.encode(data))
-}
-
-async fn read(request: reqwest::RequestBuilder) -> Result<Value, Error> {
-    decode_response(request.send().await.map_err(|_| Error::Unavailable)?).await
 }
 
 async fn credential_read(request: reqwest::RequestBuilder) -> Result<Value, Error> {

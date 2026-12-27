@@ -577,6 +577,22 @@ pub fn banner(said: &str, action: Option<El>) -> El {
         .children(action)
 }
 
+/// app.css `.huddle-strip`: the line under a conversation's header while you are in its call.
+pub fn call_strip(said: &str, actions: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    row()
+        .w_full()
+        .items_center()
+        .gap(t.sp_3)
+        .px(t.sp_6)
+        .py(t.sp_3)
+        .border_sides([0., 0., t.line_w, 0.], t.accent_edge)
+        .border_layout()
+        .fill(t.accent_soft)
+        .child(words(said, t.t_strong, t.accent).grow(1.).min_w(0.))
+        .children(actions)
+}
+
 /// Failed.tsx: `what` did not load, why, and a way to try again. `tried` once it has been.
 pub fn failed<S: 'static>(
     key: &str,

@@ -14,7 +14,8 @@ mod imp {
         time::{Duration, Instant},
     };
 
-    const FAILURE: &str = "Dictation stopped unexpectedly. Your draft is still here.";
+    /// speech.ts, when the helper ends without saying why.
+    const STOPPED: &str = "The speech helper stopped unexpectedly.";
     const STOP_TIMEOUT: Duration = Duration::from_secs(6);
     static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -118,7 +119,7 @@ mod imp {
                             return;
                         }
                     }
-                    let _ = tx.send(Heard::Failed(FAILURE.into()));
+                    let _ = tx.send(Heard::Failed(STOPPED.into()));
                     wake();
                 })?;
             Ok(helper)
@@ -214,7 +215,7 @@ mod imp {
                 && !self.conversation.open
                 && !self.find.active
                 && !self.you.open
-                && !self.reader.in_huddle())
+                && !self.huddle.active())
             .then_some(scope)
         }
 
@@ -243,7 +244,10 @@ mod imp {
                         Selection::new(&self.composer.edit),
                     ));
                 }
-                Err(_) => self.composer.speech_problem = Some("Couldn’t start dictation.".into()),
+                Err(error) => {
+                    self.composer.speech_problem =
+                        Some(format!("The speech helper could not start: {error}"));
+                }
             }
         }
 
@@ -268,22 +272,24 @@ mod imp {
             }
         }
 
-        fn process_speech(&mut self) -> (bool, Option<Duration>) {
+        /// Whether anything changed, when to look again, and whether the last words arrived.
+        fn process_speech(&mut self) -> (bool, Option<Duration>, bool) {
             let Some(capture_scope) = self.composer.capture.as_ref().map(|c| &c.scope) else {
-                return (false, None);
+                return (false, None, false);
             };
             if self.speech_scope() != Some(capture_scope) {
                 self.composer.capture = None;
-                return (true, None);
+                return (true, None, false);
             }
-            let mut changed = false;
+            let (mut changed, mut said_all) = (false, false);
             while let Some(c) = &mut self.composer.capture {
                 let heard = match c.helper.rx.try_recv() {
                     Ok(h) => h,
                     Err(mpsc::TryRecvError::Empty) => break,
-                    Err(_) => Heard::Failed(FAILURE.into()),
+                    Err(_) => Heard::Failed(STOPPED.into()),
                 };
                 let done = !matches!(heard, Heard::Partial(_));
+                said_all = matches!(heard, Heard::Final(_));
                 match heard {
                     Heard::Failed(reason) => self.composer.speech_problem = Some(reason),
                     Heard::Partial(s) | Heard::Final(s) => {
@@ -309,7 +315,7 @@ mod imp {
                 let elapsed = stopped_at.elapsed();
                 if elapsed >= c.stop_timeout {
                     self.composer.capture = None;
-                    self.composer.speech_problem = Some(FAILURE.into());
+                    self.composer.speech_problem = Some(STOPPED.into());
                     changed = true;
                     None
                 } else {
@@ -318,15 +324,15 @@ mod imp {
             } else {
                 None
             };
-            (changed, wake_after)
+            (changed, wake_after, said_all)
         }
 
         pub(crate) fn poll_speech(&mut self, tx: &mut Tx) -> bool {
-            let (changed, wake_after) = self.process_speech();
+            let (changed, wake_after, said_all) = self.process_speech();
             if let Some(delay) = wake_after {
                 tx.wake_after(delay);
             }
-            if changed && self.composer.capture.is_none() && self.speech_scope().is_some() {
+            if said_all && self.speech_scope().is_some() {
                 tx.focus("message-draft", false);
             }
             changed
@@ -336,7 +342,7 @@ mod imp {
     /// Composer.tsx's Record, where this computer can write down speech.
     pub(in crate::composer) fn record_button(state: &State) -> Option<El> {
         // A huddle already writes down what you say.
-        if state.reader.in_huddle() && state.helper_path().is_some() {
+        if state.huddle.active() && state.helper_path().is_some() {
             return Some(
                 record("dictate", "Record", false)
                     .off(true)
@@ -369,6 +375,24 @@ mod imp {
     mod tests {
         use super::*;
         use rune::TextEdit;
+
+        /// spoken.test.ts
+        #[test]
+        fn spoken_words_get_the_spaces_around_them() {
+            for (before, said, after, text, caret) in [
+                ("", "Ship it", "", "Ship it", 7),
+                ("Hi", "ship it", "", "Hi ship it", 10),
+                ("Hi ", "ship it", "", "Hi ship it", 10),
+                ("", "Ship it", "today", "Ship it today", 7),
+                ("", "Ship it", ".", "Ship it.", 7),
+                ("Hi", "", " there", "Hi there", 2),
+            ] {
+                let mut edit = TextEdit::new(&format!("{before}{after}"));
+                edit.set_selection(before.len(), before.len());
+                Selection::new(&edit).replace(&mut edit, said);
+                assert_eq!((edit.text.as_str(), edit.range()), (text, (caret, caret)));
+            }
+        }
 
         #[test]
         fn selection_is_replaced_once_with_each_result() {
@@ -547,6 +571,7 @@ echo '{"kind":"final","text":"last"}'"#,
                 live: None,
                 sidebar: None,
                 wake: None,
+                huddle: Default::default(),
                 pane: None,
                 moment: None,
                 find: Default::default(),
@@ -676,7 +701,7 @@ exec cat"#,
             s.status.as_mut().unwrap().user = "ben".into();
             let other_scope = s.status.as_ref().unwrap().scope("thread");
             s.composer.set_test_scope(other_scope.clone());
-            let (changed, _) = s.process_speech();
+            let (changed, ..) = s.process_speech();
             assert!(changed);
             assert!(s.composer.capture.is_none());
             assert_eq!(s.composer.edit.text, "");
@@ -719,8 +744,9 @@ exec cat"#,
                 "speech problem should render below the action button row, not inline before Send: problem={problem_rect:?} send={:?}",
                 send.rect
             );
+            // Composer.tsx clears it only when Record is pressed again.
             rt.update(|st, _| st.submit_message());
-            assert!(rt.state.composer.speech_problem.is_none());
+            assert!(rt.state.composer.speech_problem.is_some());
         }
 
         #[test]
@@ -855,7 +881,7 @@ exec sleep 30"#,
                 scope.load(root.path()).unwrap().unwrap().text,
                 "saved so far"
             );
-            assert_eq!(rt.state.composer.speech_problem.as_deref(), Some(FAILURE));
+            assert_eq!(rt.state.composer.speech_problem.as_deref(), Some(STOPPED));
             assert!(rt.state.can_send());
             assert!(!process_alive(pid));
         }
@@ -960,21 +986,6 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             assert!(rt.state.can_send());
             assert!(rt.state.composer.edit.focused);
             assert!(rt.find("start-huddle").is_some());
-
-            // Starting a huddle hides dictation and cancels any capture.
-            let (hx, hy) = rt.find("start-huddle").unwrap();
-            rt.pointer_down(hx, hy);
-            rt.pointer_up(hx, hy);
-            rt.frame(1. / 60.);
-            assert!(rt.state.reader.in_huddle());
-            // Record stays, off: the huddle already writes down what is said.
-            assert!(
-                rt.elements()
-                    .iter()
-                    .any(|el| el.key.as_deref() == Some("dictate") && el.disabled)
-            );
-            rt.update(|st, _| st.start_speech(&scope));
-            assert!(rt.state.composer.capture.is_none());
         }
 
         #[test]
@@ -990,7 +1001,7 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             assert!(s.composer.capture.is_none());
             assert_eq!(
                 s.composer.speech_problem.as_deref(),
-                Some("Couldn’t start dictation.")
+                Some("The speech helper could not start: No such file or directory (os error 2)")
             );
             assert_eq!(s.composer.edit.text, "Keep me");
 
@@ -1023,7 +1034,7 @@ exit 1"#,
             s.start_speech(&scope);
             let pid_overlay = s.composer.capture.as_ref().unwrap().helper.child.id();
             s.find.active = true;
-            let (changed, _) = s.process_speech();
+            let (changed, ..) = s.process_speech();
             assert!(changed);
             assert!(s.composer.capture.is_none());
             assert!(!process_alive(pid_overlay));

@@ -163,6 +163,26 @@ fn btn_box(
     (button, font, ink)
 }
 
+/// app.css `.huddle-fold-btn`: a huddle's line in the messages, which opens what was said.
+pub fn fold(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    pressable(key, label)
+        .self_start()
+        .gap(t.sp_2)
+        .px(t.sp_3)
+        .py(t.sp_2)
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .hover_fill(t.sunk)
+        .child(
+            text(label.to_owned())
+                .font(t.t_meta)
+                .color(t.ink_3)
+                .group_color(t.ink_2)
+                .wrap(),
+        )
+}
+
 /// app.css `.composer-record`: a dot says the microphone is on.
 pub fn record(key: impl Into<String>, label: &str, on: bool) -> El {
     let t = theme();

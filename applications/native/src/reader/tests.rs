@@ -770,28 +770,21 @@ fn header_is_same_for_task_and_document_threads_and_huddle_notice_sits_above_mes
     let mut live = open_on(&with_huddle);
     assert!(live.rt.find("start-huddle").is_none());
 
-    // When both huddle notice and thread problem exist, order is header -> huddle-problem -> messages -> thread-problem -> composer.
+    // What went wrong with a call, then the messages, then why the last thing did not happen.
     #[cfg(target_os = "macos")]
     {
-        let session = live.rt.state.status.as_ref().unwrap().clone();
         live.rt.update(|s, _| {
-            s.reader
-                .set_test_huddle_notice(session, "t", "Huddle dropped");
+            s.reader.call_problem = Some("Huddle dropped".into());
             s.reader.problem = Some("Send refused".into());
         });
         live.poll();
         let y = |key: &str| live.rt.find(key).unwrap().1;
         assert!(
-            y("pin-thread") < y("huddle-problem")
+            y("pin-thread") < y("huddle-banner")
+                && y("huddle-banner") < y("huddle-problem")
                 && y("huddle-problem") < y("messages")
                 && y("messages") < y("thread-problem")
-                && y("thread-problem") < y("composer"),
-            "order: head={} huddle={} messages={} problem={} composer={}",
-            y("pin-thread"),
-            y("huddle-problem"),
-            y("messages"),
-            y("thread-problem"),
-            y("composer"),
+                && y("thread-problem") < y("composer")
         );
     }
 }
@@ -974,20 +967,6 @@ fn a_proposed_change_to_the_conversations_document_is_decided_once() {
 }
 
 #[test]
-fn a_huddle_folds_its_transcript() {
-    let data = thread(&[
-        r#"{"id":"h1","threadId":"t","senderId":"a","createdAt":"2026-10-20T10:00:00.000Z","type":"huddle","payload":{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z"}}"#.into(),
-        r#"{"id":"p1","threadId":"t","senderId":"a","createdAt":"2026-10-20T10:01:00.000Z","type":"plain","payload":{"text":"Said aloud","huddle":"h1"}}"#.into(),
-    ]);
-    let (mut rt, _jobs) = shows(&data);
-    assert!(rt.find("body-p1").is_none());
-    tap(&mut rt, "fold-h1");
-    assert!(rt.find("body-p1").is_some());
-    tap(&mut rt, "fold-h1");
-    assert!(rt.find("body-p1").is_none());
-}
-
-#[test]
 fn selected_words_stay_selected_while_the_conversation_is_read_again() {
     let data = one("plain", r#"{"text":"Read this sentence with care."}"#);
     let (mut rt, _jobs) = shows(&data);
@@ -1041,32 +1020,6 @@ fn element_link_requires_visible_review_comment() {
             element_link(&json(&wrong).unwrap()).is_none(),
             "expected reject for {wrong}"
         )
-    }
-}
-
-#[test]
-fn a_huddle_is_named_by_how_long_it_lasted() {
-    for (payload, words) in [
-        (r#"{}"#, "Huddle"),
-        (r#"{"startedAt":"2026-10-20T10:00:00.000Z"}"#, "Huddle"),
-        (
-            r#"{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":null}"#,
-            "Huddle · live",
-        ),
-        (
-            r#"{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z"}"#,
-            "Huddle · 12m",
-        ),
-        (
-            r#"{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T11:00:00.000Z"}"#,
-            "Huddle · 1h",
-        ),
-        (
-            r#"{"startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T14:20:00.000Z"}"#,
-            "Huddle · 4h 20m",
-        ),
-    ] {
-        assert_eq!(huddle_label(&json(payload).unwrap()), words, "{payload}");
     }
 }
 
@@ -1336,4 +1289,36 @@ fn changing_person_clears_reader_and_changing_address_reconnects() {
     live.poll();
     assert!(live.rt.state.reader.thread_id().is_none());
     assert!(!live.shows("On second server"));
+}
+
+/// thread-timeline.test.ts `huddleLabel` and `duration`.
+#[test]
+fn a_huddle_is_named_by_who_was_in_it_and_how_long_it_lasted() {
+    let people = r#""people":[{"id":"Maya"},{"id":"Finn"},{"id":"Maya"}]"#;
+    let start = r#""startedAt":"2026-10-20T10:00:00.000Z""#;
+    for (rest, words) in [
+        ("", "Huddle"),
+        (start, "Huddle · Maya, Finn · live"),
+        (
+            r#""startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T09:59:00.000Z""#,
+            "Huddle · Maya, Finn · 1m",
+        ),
+        (
+            r#""startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T10:12:00.000Z""#,
+            "Huddle · Maya, Finn · 12m",
+        ),
+        (
+            r#""startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T11:00:00.000Z""#,
+            "Huddle · Maya, Finn · 1h",
+        ),
+        (
+            r#""startedAt":"2026-10-20T10:00:00.000Z","endedAt":"2026-10-20T14:20:00.000Z""#,
+            "Huddle · Maya, Finn · 4h 20m",
+        ),
+    ] {
+        let comma = if rest.is_empty() { "" } else { "," };
+        let payload = format!("{{{people}{comma}{rest}}}");
+        let label = huddle_label(&json(&payload).unwrap(), &str::to_owned);
+        assert_eq!(label, words, "{payload}");
+    }
 }

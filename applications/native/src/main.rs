@@ -13,6 +13,8 @@ mod draft;
 mod find;
 mod follows;
 mod history;
+#[cfg(target_os = "macos")]
+mod huddle;
 mod inline_page;
 mod knowledge;
 mod live;
@@ -81,6 +83,9 @@ struct State {
     /// The signed-in person's sidebar.
     sidebar: Option<sidebar::Sidebar>,
     wake: Option<rune::Waker>,
+    /// The call, whatever screen is open.
+    #[cfg(target_os = "macos")]
+    huddle: huddle::Huddle,
     /// The app beside the page, while the address names one.
     pane: Option<pane::Pane>,
     /// The moment to show ages from, when not the Mac's own.
@@ -477,6 +482,8 @@ fn initial(profile: PathBuf) -> State {
         live: None,
         sidebar: None,
         wake: None,
+        #[cfg(target_os = "macos")]
+        huddle: Default::default(),
         pane: None,
         moment: sidebar::moment(),
     }
@@ -570,7 +577,12 @@ fn launch() -> Result<(), &'static str> {
         }
         false
     })
-    .on_close(|_: &mut State, _| window_state::keeper(|k| k.close()))
+    .on_close(|_s: &mut State, _| {
+        // Closing the window ended the old app's call.
+        #[cfg(target_os = "macos")]
+        _s.end_huddle();
+        window_state::keeper(|k| k.close())
+    })
     .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()));
     match (saved.x, saved.y) {
         (Some(x), Some(y)) => app.logical_position((x, y)),

@@ -6,18 +6,16 @@ mod mac {
         rc::Retained,
         runtime::{AnyObject, ProtocolObject},
     };
-    use objc2_app_kit::{
-        NSBackingStoreType, NSWindow, NSWindowDelegate, NSWindowStyleMask as Style,
-    };
+    use objc2_app_kit::{NSApplication, NSView, NSWindowOrderingMode};
     use objc2_foundation::{
-        NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+        NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
     };
     use objc2_web_kit::{
-        WKAudiovisualMediaTypes, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
-        WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationType, WKPermissionDecision,
-        WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
-        WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
-        WKWindowFeatures,
+        WKAudiovisualMediaTypes, WKFrameInfo, WKInactiveSchedulingPolicy, WKMediaCaptureType,
+        WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+        WKNavigationType, WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler,
+        WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
+        WKWebsiteDataStore, WKWindowFeatures,
     };
     use serde_json::{Value, json};
     use std::cell::{Cell, RefCell};
@@ -141,7 +139,6 @@ mod mac {
 
     #[derive(Default)]
     struct Events {
-        closed: Cell<bool>,
         loaded: Cell<bool>,
         torn_down: Cell<bool>,
         main_loads: Cell<u8>,
@@ -160,31 +157,11 @@ mod mac {
 
         unsafe impl NSObjectProtocol for Delegate {}
 
-        unsafe impl NSWindowDelegate for Delegate {
-            #[unsafe(method(windowWillClose:))]
-            fn close(&self, notification: &NSNotification) {
-                self.ivars().closed.set(true);
-                if let Some(obj) = notification.object()
-                    && let Ok(window) = obj.downcast::<NSWindow>()
-                {
-                    if let Some(view) = window.contentView()
-                        && let Ok(web) = view.downcast::<WKWebView>()
-                    {
-                        teardown_web(&web, self.ivars());
-                    }
-                    window.setContentView(None);
-                }
-                if let Some(wake) = self.ivars().wake.borrow_mut().take() {
-                    wake();
-                }
-            }
-        }
-
         unsafe impl WKNavigationDelegate for Delegate {
             #[unsafe(method(webView:didFinishNavigation:))]
             fn did_finish(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
                 let ivars = self.ivars();
-                if ivars.closed.get() || ivars.torn_down.get() {
+                if ivars.torn_down.get() {
                     return;
                 }
                 ivars.loaded.set(true);
@@ -215,7 +192,7 @@ mod mac {
                 message: &WKScriptMessage,
             ) {
                 let ivars = self.ivars();
-                if ivars.closed.get() || ivars.torn_down.get() {
+                if ivars.torn_down.get() {
                     return;
                 }
                 let name = unsafe { message.name() }.to_string();
@@ -228,6 +205,12 @@ mod mac {
                     && let Ok(event) = serde_json::from_str::<Value>(&text.to_string())
                     && event.is_object()
                 {
+                    // What a test drive hears of the other people.
+                    #[cfg(debug_assertions)]
+                    if event["type"] == "tone" && std::env::var_os("HYPERIDLE_TEST_CALL").is_some()
+                    {
+                        eprintln!("huddle tone {}", event["hz"]);
+                    }
                     let mut queue = ivars.queue.borrow_mut();
                     if queue.len() < MAX_QUEUED_EVENTS
                         && (event["type"] != "samples" || queue.len() < MAX_QUEUED_EVENTS / 2)
@@ -250,8 +233,7 @@ mod mac {
                 navigation_action: &WKNavigationAction,
                 decision_handler: *mut AnyObject,
             ) {
-                let policy = if !self.ivars().closed.get()
-                    && !self.ivars().torn_down.get()
+                let policy = if !self.ivars().torn_down.get()
                     && is_allowed_navigation(navigation_action, &self.ivars().main_loads)
                 {
                     WKNavigationActionPolicy::Allow
@@ -270,8 +252,7 @@ mod mac {
                 media_type: WKMediaCaptureType,
                 decision_handler: *mut AnyObject,
             ) {
-                let decision = if !self.ivars().closed.get()
-                    && !self.ivars().torn_down.get()
+                let decision = if !self.ivars().torn_down.get()
                     && is_trusted_frame(frame)
                     && is_trusted_origin(origin)
                     && media_type == WKMediaCaptureType::Microphone
@@ -285,29 +266,94 @@ mod mac {
         }
     );
 
-    /// A dedicated call page. Its only inputs are peer IDs and WebRTC signals.
+    // Inert subview that holds the hidden call page out of click, focus and accessibility trees.
+    define_class!(
+        // SAFETY: NSView has no extra subclassing requirements and AudioHost has no ivars or Drop.
+        #[unsafe(super(NSView))]
+        #[name = "HyperIdleAudioHost"]
+        #[thread_kind = MainThreadOnly]
+        pub(crate) struct AudioHost;
+
+        impl AudioHost {
+            #[unsafe(method_id(hitTest:))]
+            fn hit_test(&self, _point: NSPoint) -> Option<Retained<NSView>> {
+                None
+            }
+
+            #[unsafe(method(acceptsFirstResponder))]
+            fn accepts_first_responder(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(canBecomeKeyView))]
+            fn can_become_key_view(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(isAccessibilityElement))]
+            fn is_accessibility_element(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(accessibilityIsIgnored))]
+            fn accessibility_is_ignored(&self) -> bool {
+                true
+            }
+
+            #[unsafe(method_id(accessibilityChildren))]
+            fn accessibility_children(&self) -> Retained<NSArray<NSObject>> {
+                NSArray::new()
+            }
+
+            #[unsafe(method_id(accessibilityChildrenInNavigationOrder))]
+            fn accessibility_children_in_navigation_order(&self) -> Retained<NSArray<NSObject>> {
+                NSArray::new()
+            }
+
+            #[unsafe(method_id(accessibilityHitTest:))]
+            fn accessibility_hit_test(&self, _point: NSPoint) -> Option<Retained<NSObject>> {
+                None
+            }
+        }
+    );
+
+    /// The content of the app's window: the one on screen, or else one put away.
+    fn host(mtm: MainThreadMarker) -> Option<Retained<NSView>> {
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let main = || windows.iter().filter(|w| w.canBecomeMainWindow());
+        main()
+            .find(|w| w.isVisible())
+            .or_else(|| main().next())?
+            .contentView()
+    }
+
+    /// A call, in a web page nobody sees. Its only inputs are peer IDs and WebRTC signals.
     pub struct Call {
-        pub(crate) window: Retained<NSWindow>,
+        pub(crate) host: Retained<AudioHost>,
         pub(crate) web: Retained<WKWebView>,
         delegate: Retained<Delegate>,
     }
 
     impl Call {
         pub fn open() -> Option<Self> {
+            #[cfg(debug_assertions)]
+            if let Ok(fake) = std::env::var("HYPERIDLE_TEST_CALL") {
+                return Self::create(&crate::test_page(&fake));
+            }
             Self::create(include_str!("call.html"))
         }
 
         #[cfg(test)]
         pub(crate) fn synthetic(hz: u32) -> Option<Self> {
-            Self::create(&include_str!("call.html").replace(
-                "/*TEST*/",
-                &include_str!("tone.inc").replace("FREQ", &hz.to_string()),
-            ))
+            Self::create(&crate::test_page(&hz.to_string()))
         }
 
         pub(crate) fn create(page: &str) -> Option<Self> {
             let mtm = MainThreadMarker::new()?;
-            let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(360., 150.));
+            // WebKit does not run sound for a page in no window or in a hidden view. So the page
+            // sits in the app's window, outside what is drawn and fully clear.
+            let view = host(mtm)?;
+            let rect = NSRect::new(NSPoint::new(-2., -2.), NSSize::new(1., 1.));
             // SAFETY: all AppKit and WebKit objects are retained on the main thread.
             unsafe {
                 let delegate: Retained<Delegate> = msg_send![
@@ -321,58 +367,58 @@ mod mac {
                 let prefs = config.preferences();
                 prefs.setJavaScriptCanOpenWindowsAutomatically(false);
                 prefs.setFraudulentWebsiteWarningEnabled(false);
+                // Or macOS stops the page, and the call with it, seconds after it is out of sight.
+                prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
                 config.userContentController().addScriptMessageHandler_name(
                     ProtocolObject::from_ref(&*delegate),
                     &NSString::from_str(HANDLER_NAME),
                 );
-                let web =
-                    WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), rect, &config);
+                let web = WKWebView::initWithFrame_configuration(
+                    WKWebView::alloc(mtm),
+                    NSRect::new(NSPoint::new(0., 0.), NSSize::new(1., 1.)),
+                    &config,
+                );
                 web.setAllowsLinkPreview(false);
                 web.setAllowsBackForwardNavigationGestures(false);
                 web.unregisterDraggedTypes();
                 web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                 web.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                web.setAlphaValue(0.);
                 let Some(base) = NSURL::URLWithString(&NSString::from_str(TRUSTED_URL)) else {
                     teardown_web(&web, delegate.ivars());
                     return None;
                 };
+                let container: Retained<AudioHost> =
+                    msg_send![mtm.alloc::<AudioHost>(), initWithFrame: rect];
+                container.setAlphaValue(0.);
+                container.addSubview(&web);
+                view.addSubview_positioned_relativeTo(
+                    &container,
+                    NSWindowOrderingMode::Below,
+                    None,
+                );
                 if web
                     .loadHTMLString_baseURL(&NSString::from_str(page), Some(&base))
                     .is_none()
                 {
                     teardown_web(&web, delegate.ivars());
+                    web.removeFromSuperview();
+                    container.removeFromSuperview();
                     return None;
                 }
-                let window = NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    rect,
-                    Style::Titled | Style::Closable | Style::Miniaturizable,
-                    NSBackingStoreType::Buffered,
-                    false,
-                );
-                window.setReleasedWhenClosed(false);
-                window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-                window.setTitle(&NSString::from_str("HyperIdle · Huddle"));
-                window.setContentView(Some(&web));
-                window.center();
-                window.makeKeyAndOrderFront(None);
                 Some(Self {
-                    window,
+                    host: container,
                     web,
                     delegate,
                 })
             }
         }
 
-        pub fn closed(&self) -> bool {
-            self.delegate.ivars().closed.get()
-        }
-
         pub fn on_event(&self, wake: impl Fn() + 'static) {
             let ivars = self.delegate.ivars();
             let wake: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(wake);
-            let pending = ivars.closed.get() || !ivars.queue.borrow().is_empty();
-            *ivars.wake.borrow_mut() = (!ivars.closed.get()).then(|| wake.clone());
+            let pending = !ivars.queue.borrow().is_empty();
+            *ivars.wake.borrow_mut() = Some(wake.clone());
             if pending {
                 wake();
             }
@@ -383,7 +429,7 @@ mod mac {
 
         fn send(&self, data: Value) {
             let ivars = self.delegate.ivars();
-            if ivars.closed.get() || ivars.torn_down.get() {
+            if ivars.torn_down.get() {
                 return;
             }
             if ivars.loaded.get() {
@@ -423,14 +469,24 @@ mod mac {
 
     impl Drop for Call {
         fn drop(&mut self) {
-            self.window.setDelegate(None);
             teardown_web(&self.web, self.delegate.ivars());
-            self.window.setContentView(None);
-            if !self.closed() {
-                self.window.close();
-            }
+            self.web.removeFromSuperview();
+            self.host.removeFromSuperview();
         }
     }
+}
+
+/// The call page with a made sound for a microphone, played to a meter instead of the speakers;
+/// `refused` has the microphone turned down and `waiting` never answers. For tests and test
+/// drives, never in a release.
+#[cfg(any(debug_assertions, test))]
+fn test_page(fake: &str) -> String {
+    let source = match fake.parse::<u32>() {
+        Ok(hz) => include_str!("tone.inc").replace("FREQ", &hz.to_string()),
+        Err(_) if fake == "waiting" => "media.capture=()=>new Promise(()=>{});".into(),
+        Err(_) => include_str!("refused.inc").into(),
+    };
+    include_str!("call.html").replace("/*TEST*/", &source)
 }
 
 #[cfg(target_os = "macos")]

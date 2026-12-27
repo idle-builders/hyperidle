@@ -1,7 +1,7 @@
 //! What a conversation holds beside plain words (Thread.tsx `Body`, `Question`, `Review`,
 //! `WorkItem`; Apps.tsx `AppCard`, `MadeCard`).
 
-use super::{Page, change_words, element_link, huddle_label, object, redacted, rich, string};
+use super::{Page, change_words, element_link, object, redacted, rich, string};
 use crate::{
     State,
     app::Session,
@@ -111,7 +111,8 @@ impl<'a> Cards<'a> {
             item = item.child(content::msg_gone());
         } else if let Some(payload) = row.get("payload") {
             match string(row, "type") {
-                Some("huddle") => item = item.child(words(huddle_label(payload))),
+                // What a huddle says is its fold.
+                Some("huddle") => {}
                 Some("questionnaire") => {
                     lead = Lead::Card;
                     item = item.child(self.question(row, payload).mt(above));

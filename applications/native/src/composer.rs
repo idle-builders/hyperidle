@@ -455,7 +455,6 @@ impl State {
             return;
         }
         if self.composer.starts() {
-            self.composer.speech_problem = None;
             return self.start_conversation();
         }
         let composer = &mut self.composer;
@@ -473,7 +472,6 @@ impl State {
             return;
         }
         composer.pending = Some(record.clone());
-        composer.speech_problem = None;
         composer.notice = None;
         self.start_delivery(scope, record, false);
     }

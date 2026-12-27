@@ -5,7 +5,7 @@ mod huddle;
 mod thumbs;
 use crate::design::{
     compose, content,
-    controls::{button, button_in_words},
+    controls::{self, button, button_in_words},
     marks, page, surfaces, theme,
 };
 use crate::{
@@ -179,37 +179,40 @@ pub(crate) fn parse_iso_ms(raw: &str) -> Option<i64> {
     secs.checked_mul(1_000)?.checked_add(millis)
 }
 
-fn format_duration(ms: i64) -> Option<String> {
-    if ms < 0 {
-        return None;
-    }
-    let minutes = ((ms + 30_000) / 60_000).max(1);
+fn format_duration(ms: i64) -> String {
+    let minutes = ((ms.max(0) + 30_000) / 60_000).max(1);
     if minutes < 60 {
-        Some(format!("{minutes}m"))
+        format!("{minutes}m")
     } else if minutes % 60 == 0 {
-        Some(format!("{}h", minutes / 60))
+        format!("{}h", minutes / 60)
     } else {
-        Some(format!("{}h {}m", minutes / 60, minutes % 60))
+        format!("{}h {}m", minutes / 60, minutes % 60)
     }
 }
 
-fn huddle_label(payload: &Value) -> String {
-    let Some(started) = string(payload, "startedAt").filter(|s| !s.is_empty()) else {
+/// thread-timeline.ts `huddleLabel`: who was in, each once, and for how long.
+fn huddle_label(payload: &Value, who: &dyn Fn(&str) -> String) -> String {
+    let Some(started) = string(payload, "startedAt").and_then(parse_iso_ms) else {
         return "Huddle".into();
     };
-    match payload.get("endedAt") {
-        Some(Value::Null) => "Huddle · live".into(),
-        Some(Value::String(ended)) if !ended.is_empty() => {
-            match parse_iso_ms(started)
-                .zip(parse_iso_ms(ended))
-                .and_then(|(start, end)| format_duration(end - start))
-            {
-                Some(duration) => format!("Huddle · {duration}"),
-                None => "Huddle · ended".into(),
-            }
-        }
-        _ => "Huddle".into(),
-    }
+    let mut seen = BTreeSet::new();
+    let names: Vec<String> = payload
+        .get("people")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| string(p, "id"))
+        .filter(|id| seen.insert(*id))
+        .map(who)
+        .collect();
+    let lasted = string(payload, "endedAt")
+        .and_then(parse_iso_ms)
+        .map(|ended| format_duration(ended - started));
+    format!(
+        "Huddle · {} · {}",
+        names.join(", "),
+        lasted.as_deref().unwrap_or("live")
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -286,43 +289,54 @@ impl navigation::Request for Write {
         client: &Client,
         session: &crate::app::Session,
     ) -> navigation::Result<Self::Output> {
-        let request = Request::post(format!(
-            "{}/api/actions/{}",
-            session.link.endpoint, self.action
-        ))
-        .header("X-API-Key", &session.link.key)
+        let answered = ask(
+            client,
+            &session.link,
+            &format!("actions/{}", self.action),
+            &self.body,
+        )?;
+        Ok(answered
+            .err()
+            .map(|words| words.unwrap_or_else(|| self.refused.into())))
+    }
+}
+
+/// What the old page's `call` makes of an action: its data, or what a refusal says. Nothing at
+/// all when no answer can be read.
+pub(crate) fn ask(
+    client: &Client,
+    link: &Connection,
+    path: &str,
+    body: &Value,
+) -> navigation::Result<std::result::Result<Value, Option<String>>> {
+    let request = Request::post(format!("{}/api/{path}", link.endpoint))
+        .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
-        .body(self.body.to_string().into_bytes());
-        // As the old page: with no answer to read, nothing happens.
-        let response = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
-        let reason = response.reason().to_owned();
-        let bytes = response
-            .read_to_end_limited(8 * 1024 * 1024)
-            .map_err(|_| UNSENT)?;
-        let body = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(json)
-            .ok_or(UNSENT)?;
-        if !body.is_object() {
-            return Err(UNSENT);
-        }
-        match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
-            Some(true) => Ok(None),
-            Some(false) => {
-                let message = body
-                    .get("problems")
-                    .and_then(Value::as_array)
-                    .and_then(|p| string(p.first()?, "message"));
-                Ok(Some(message.unwrap_or(self.refused).into()))
-            }
-            None => {
-                let message = string(&body, "error")
-                    .or_else(|| (!reason.is_empty()).then_some(reason.as_str()));
-                Ok(Some(message.unwrap_or(self.refused).into()))
-            }
-        }
+        .body(body.to_string().into_bytes());
+    let response = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
+    let reason = response.reason().to_owned();
+    let bytes = response
+        .read_to_end_limited(8 * 1024 * 1024)
+        .map_err(|_| UNSENT)?;
+    let mut body = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(json)
+        .ok_or(UNSENT)?;
+    if !body.is_object() {
+        return Err(UNSENT);
     }
+    Ok(match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
+        Some(true) => Ok(body.remove("data").unwrap_or(Value::Null)),
+        Some(false) => Err(body
+            .get("problems")
+            .and_then(Value::as_array)
+            .and_then(|p| string(p.first()?, "message"))
+            .map(str::to_owned)),
+        None => Err(string(&body, "error")
+            .or_else(|| (!reason.is_empty()).then_some(reason.as_str()))
+            .map(str::to_owned)),
+    })
 }
 
 pub(crate) fn resolve_user_names(
@@ -432,8 +446,10 @@ impl Page {
 pub struct Reader {
     #[cfg(target_os = "macos")]
     pub(crate) wake: Option<rune::Waker>,
-    #[cfg(target_os = "macos")]
-    huddle: huddle::Panel,
+    /// What went wrong with a call, said under the header until another conversation is opened.
+    pub(crate) call_problem: Option<String>,
+    /// The live huddle you are in, once its fold has been opened for you.
+    in_live: Option<String>,
     pub(crate) document_discussion: bool,
     pub(crate) comment: crate::discussion::CommentPanel,
     folds: BTreeSet<String>,
@@ -482,6 +498,11 @@ impl Reader {
         let id = self.thread.clone().expect("a conversation is open");
         self.page = Some(Page::parse(&json(data).unwrap(), &id).expect("a conversation"));
         self.recount();
+    }
+
+    /// Which opening of a conversation this is.
+    pub(crate) fn visit(&self) -> u64 {
+        self.visit
     }
 
     pub fn can_compose(&self) -> bool {
@@ -770,6 +791,16 @@ impl State {
                 string(row, "id") == Some(huddle) && string(row, "type") == Some("huddle")
             })
         });
+        // Thread.tsx: the live huddle opens itself when you are in it.
+        #[cfg(target_os = "macos")]
+        {
+            let you = self.status.as_ref().map_or("", |s| s.user.as_str());
+            let mine = huddle::mine(&page, you).map(str::to_owned);
+            if reader.in_live != mine {
+                reader.folds.extend(mine.clone());
+                reader.in_live = mine;
+            }
+        }
         let empty = page.rows.is_empty();
         reader.page = Some(page);
         reader.recount();
@@ -1033,38 +1064,25 @@ fn log(state: &State, page: &Page) -> El {
                 Entry::Made(doc) => cards.made(doc),
                 Entry::Huddle { row, rows } => {
                     let id = string(row, "id").unwrap_or_default();
-                    let mut item = col()
+                    let label = row
+                        .get("payload")
+                        .filter(|_| !redacted(row))
+                        .map_or_else(|| "Huddle".into(), |p| huddle_label(p, &first_name));
+                    let fold = id.to_owned();
+                    let open = state.reader.folds.contains(id);
+                    let line = controls::fold(format!("fold-{id}"), &label).on_press(
+                        move |s: &mut State| {
+                            if !s.reader.folds.remove(&fold) {
+                                s.reader.folds.insert(fold.clone());
+                            }
+                        },
+                    );
+                    let said = open.then(|| rows.iter().map(|m| block(m)));
+                    col()
                         .key(format!("huddle-{id}"))
                         .w_full()
-                        .gap(t.sp_3)
-                        .child(block(row));
-                    if !rows.is_empty() {
-                        let fold = id.to_owned();
-                        let expanded = state.reader.folds.contains(id);
-                        let label = if expanded {
-                            "Hide transcript".to_owned()
-                        } else {
-                            format!("Show transcript in this window ({})", rows.len())
-                        };
-                        item = item.child(button(format!("fold-{id}"), &label).on_press(
-                            move |s: &mut State| {
-                                if !s.reader.folds.remove(&fold) {
-                                    s.reader.folds.insert(fold.clone());
-                                }
-                            },
-                        ));
-                        if expanded {
-                            item = item.child(
-                                col()
-                                    .key(format!("transcript-{id}"))
-                                    .w_full()
-                                    .gap(t.sp_3)
-                                    .px(t.sp_3)
-                                    .children(rows.iter().map(|m| block(m))),
-                            );
-                        }
-                    }
-                    item
+                        .child(line)
+                        .children(said.into_iter().flatten())
                 }
             };
             list = list.child(row);

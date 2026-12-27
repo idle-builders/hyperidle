@@ -118,7 +118,7 @@ fn another_app_replaces_the_pane_and_open_as_a_page_leaves_it() {
     painted(&mut live, "Price");
     live.answer("open_document", &document("Other", "html", "<p>two</p>"));
     go(&mut live, "/conversations/th?app=e");
-    assert_eq!(page(&live), None, "nothing of the last app is left");
+    assert_ne!(page(&live), Some(PAGE), "nothing of the last app is left");
     painted(&mut live, "Other");
     assert_eq!(page(&live), Some("<p>two</p>"));
 

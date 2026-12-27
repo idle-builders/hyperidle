@@ -637,6 +637,7 @@ mod tests {
             live: None,
             sidebar: None,
             wake: None,
+            huddle: Default::default(),
             pane: None,
             moment: None,
         }

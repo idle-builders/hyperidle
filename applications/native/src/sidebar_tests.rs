@@ -472,6 +472,8 @@ fn another_person_starts_with_an_empty_sidebar_and_the_same_one_keeps_it() {
     send(&mut live, moved.clone());
     assert_eq!(rows(&live), ["row-tk-a", "row-tk-b"]);
     moved.user = "other".into();
+    live.fail("search_tasks");
+    live.fail("search_threads");
     send(&mut live, moved.clone());
     let sidebar = live.rt.state.sidebar.as_ref().unwrap();
     assert!(sidebar.data.tasks().is_none() && sidebar.last.iter().all(Option::is_none));
@@ -910,6 +912,7 @@ fn ended_session_offline_and_workspace_switch_never_flash_former_rows() {
     // Switching workspace drops former rows immediately.
     let mut other_ws = status.clone();
     other_ws.link.workspace = "other-ws".into();
+    live.fail("search_threads");
     send(&mut live, Ok(other_ws));
     assert!(rows(&live).is_empty());
 
@@ -1073,7 +1076,9 @@ fn archive_resolves_then_reads_what_you_were_told_and_the_lists_again() {
     press_act(&mut live, "th-new");
     assert_eq!(address(&live), was, "the button never opens the row");
     assert_eq!(sidebar(&live).writes.len(), 1);
-    until(&mut live, &sent, |sent| at(sent, "open_user").is_some());
+    until(&mut live, &sent, |sent| {
+        at(sent, "open_user").is_some() && at(sent, "search_threads").is_some()
+    });
     let log = sent.lock().unwrap().clone();
     assert_eq!(
         sent_writes(&sent),
@@ -1432,6 +1437,7 @@ fn a_drag_keeps_on_while_the_list_changes_under_it() {
     let (x, y) = centre(&live, "row-p0");
     live.rt.pointer_move(x, y);
     live.rt.frame(1.);
+    sent.lock().unwrap().clear();
     release(&mut live, x, y);
     until(&mut live, &sent, |sent| {
         at(sent, "search_threads").is_some()
@@ -1520,7 +1526,9 @@ fn while_you_write_the_held_rows_are_archived_and_folded() {
     );
     live.answer("search_threads", &moved);
     press_act(&mut live, "th-new");
-    until(&mut live, &sent, |sent| at(sent, "open_user").is_some());
+    until(&mut live, &sent, |sent| {
+        at(sent, "open_user").is_some() && at(sent, "search_threads").is_some()
+    });
     wait(&mut live, |s| {
         let threads = s.sidebar.as_ref().unwrap().data.threads().unwrap();
         threads.iter().any(|t| t.id == "th-new" && t.resolved)

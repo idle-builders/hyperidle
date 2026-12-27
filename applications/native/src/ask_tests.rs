@@ -56,6 +56,7 @@ fn state_with(profile: PathBuf, status: Status, commands: Sender<Command>) -> St
         live: None,
         sidebar: None,
         wake: None,
+        huddle: Default::default(),
         pane: None,
         moment: None,
     }

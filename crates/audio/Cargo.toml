@@ -6,8 +6,8 @@ publish.workspace=true
 
 [target.'cfg(target_os="macos")'.dependencies]
 objc2="0.6"
-objc2-app-kit={version="0.3",default-features=false,features=["std","NSApplication","NSWindow","NSView","NSGraphics","NSResponder","NSRunningApplication"]}
-objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSDate","NSError","NSNotification","NSObject","NSRunLoop","NSString","NSURL","NSURLRequest","NSGeometry","objc2-core-foundation"]}
+objc2-app-kit={version="0.3",default-features=false,features=["std","NSApplication","NSWindow","NSView","NSGraphics","NSResponder","NSRunningApplication","objc2-core-foundation"]}
+objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSDate","NSEnumerator","NSError","NSNotification","NSObject","NSRunLoop","NSString","NSURL","NSURLRequest","NSGeometry","objc2-core-foundation"]}
 objc2-web-kit={version="0.3",default-features=false,features=["std","WKScriptMessage","WKScriptMessageHandler","WKWebView","WKPreferences","WKWebViewConfiguration","WKWebsiteDataStore","WKNavigation","WKNavigationAction","WKNavigationDelegate","WKUIDelegate","WKUserContentController","WKUserScript","WKFrameInfo","WKWindowFeatures","WKSecurityOrigin","objc2-app-kit","objc2-core-foundation"]}
 
 [dependencies]
@@ -15,7 +15,3 @@ serde_json="1"
 
 [lib]
 harness=false
-
-[dev-dependencies]
-hyperidle-connect={path="../connect"}
-tokio={version="1",features=["rt","time","net"]}

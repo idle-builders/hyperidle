@@ -115,6 +115,7 @@ fn state_for(profile: std::path::PathBuf, session: Session, commands: Sender<Com
         live: None,
         sidebar: None,
         wake: None,
+        huddle: Default::default(),
         pane: None,
         moment: None,
     }

@@ -1,6 +1,7 @@
 use super::*;
-use objc2::{MainThreadMarker, msg_send, runtime::AnyObject};
-use objc2_foundation::{NSDate, NSRunLoop, NSString, NSURL, NSURLRequest};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::WKMediaCaptureState;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -215,11 +216,6 @@ fn verify_early_commands_and_two_way_audio() {
     assert_non_persistent_and_no_real_capture(&a);
     assert_non_persistent_and_no_real_capture(&b);
 
-    // Hiding the window (Cmd+H / orderOut) must not mark the call closed.
-    a.window.orderOut(None);
-    assert!(!a.closed(), "orderOut must not mark call closed");
-    a.window.orderFront(None);
-
     // Issue mute(true) and offer("ben") IMMEDIATELY before didFinishNavigation / ready!
     // Both must be buffered and honored once the page loads.
     a.mute(true);
@@ -366,7 +362,7 @@ fn verify_early_commands_and_two_way_audio() {
     }
 }
 
-fn verify_window_close_stops_audio() {
+fn verify_dropping_stops_audio() {
     let a = Call::synthetic(440).unwrap();
     let b = Call::synthetic(880).unwrap();
     assert_non_persistent_and_no_real_capture(&a);
@@ -379,7 +375,7 @@ fn verify_window_close_stops_audio() {
         pump(0.02);
         assert!(
             start.elapsed() < Duration::from_secs(20),
-            "window-close setup timeout {heard_both:?}"
+            "drop setup timeout {heard_both:?}"
         );
         for (i, call) in [&a, &b].into_iter().enumerate() {
             let (other, from) = if i == 0 { (&b, "ada") } else { (&a, "ben") };
@@ -399,27 +395,18 @@ fn verify_window_close_stops_audio() {
         }
     }
 
-    // Close A's window WITHOUT calling a.end() and WITHOUT dropping a!
-    a.window.close();
-    assert!(a.closed(), "window close must set closed()");
-    assert!(
-        a.window.contentView().is_none(),
-        "window close must immediately detach WKWebView"
-    );
-
-    // B must promptly stop hearing A's 440Hz tone (drop to 0Hz) while `a` is still alive.
-    let close_start = Instant::now();
+    drop(a);
+    let dropped = Instant::now();
     let mut silent_count = 0;
     while silent_count < 3 {
         pump(0.02);
         assert!(
-            close_start.elapsed() < Duration::from_secs(5),
-            "closing window did not promptly stop audio to remote peer"
+            dropped.elapsed() < Duration::from_secs(10),
+            "dropping the call did not stop its sound at the other end"
         );
         for ev in b.drain() {
             if ev["type"] == "tone" {
-                let hz = ev["hz"].as_f64().unwrap();
-                if hz < 18. {
+                if ev["hz"].as_f64().unwrap() < 18. {
                     silent_count += 1;
                 } else {
                     silent_count = 0;
@@ -427,8 +414,7 @@ fn verify_window_close_stops_audio() {
             }
         }
     }
-    println!("window close audio stop verified");
-    drop(a);
+    println!("drop stops audio verified");
     b.end();
 }
 
@@ -487,7 +473,7 @@ fn verify_peer_remove_stops_audio() {
 }
 
 fn verify_on_event() {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     // 1. Events queued BEFORE on_event is registered must immediately fire the callback.
     let call = Call::synthetic(440).unwrap();
@@ -542,41 +528,289 @@ fn verify_on_event() {
     );
     drop(call);
 
-    // 3. windowWillClose must finish tearing down contentView BEFORE invoking on_event,
-    // and registering on_event on an already-closed window must fire immediately.
-    let call = Call::synthetic(440).unwrap();
-    assert_non_persistent_and_no_real_capture(&call);
-    let close_woke = Arc::new(AtomicBool::new(false));
-    let content_cleared_before_wake = Arc::new(AtomicBool::new(false));
-    let close_woke_cb = close_woke.clone();
-    let cleared_cb = content_cleared_before_wake.clone();
-    let win = call.window.clone();
-    call.on_event(move || {
-        close_woke_cb.store(true, Ordering::SeqCst);
-        if win.contentView().is_none() {
-            cleared_cb.store(true, Ordering::SeqCst);
+    println!("on_event verified");
+}
+
+/// Waits for events until `done` says so; every event goes past it.
+fn until(what: &str, calls: &[&Call], mut done: impl FnMut(usize, &Value) -> bool) {
+    let start = Instant::now();
+    loop {
+        pump(0.02);
+        assert!(start.elapsed() < Duration::from_secs(20), "never: {what}");
+        for (i, call) in calls.iter().enumerate() {
+            for event in call.drain() {
+                if done(i, &event) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// A call page whose microphone opens or fails only when `window.grant()`/`rejectMic()` says so.
+fn asking_page() -> String {
+    let ask = include_str!("tone.inc").replace("FREQ", "440")
+        + "const open=media.capture;media.capture=()=>new Promise((done,fail)=>{window.grant=async()=>done(await open());window.rejectMic=()=>{fail(new DOMException('Permission denied','NotAllowedError'));setTimeout(()=>report({type:'settled'}),250)};window.late=()=>{const s=new AudioContext().createMediaStreamDestination().stream;done(s);setTimeout(()=>report({type:'tracks',ended:s.getTracks().every(t=>t.readyState==='ended')}),300)};report({type:'asking'})});";
+    include_str!("call.html").replace("/*TEST*/", &ask)
+}
+
+fn run(call: &Call, script: &str) {
+    let script = NSString::from_str(script);
+    unsafe {
+        let _: () = msg_send![
+            &*call.web,
+            evaluateJavaScript: &*script,
+            completionHandler: std::ptr::null::<AnyObject>()
+        ];
+    }
+}
+
+/// huddle-call.ts: a microphone granted after the call ended is closed, and no offer goes out.
+fn verify_end_while_asking() {
+    let call = Call::create(&asking_page()).unwrap();
+    until("asking", &[&call], |_, e| e["type"] == "asking");
+    call.offer("ben");
+    call.transcribe(true);
+    call.end();
+    run(&call, "late()");
+    until("tracks closed", &[&call], |_, e| {
+        assert!(
+            !["signal", "ready", "samples"].contains(&e["type"].as_str().unwrap()),
+            "after the end: {e}"
+        );
+        if e["type"] == "tracks" {
+            assert_eq!(e["ended"], true);
+        }
+        e["type"] == "tracks"
+    });
+    println!("end while asking verified");
+}
+
+/// huddle-call.ts: a call that ends while the speech worklet loads closes its audio context and
+/// sends no sound.
+fn verify_end_while_the_worklet_loads() {
+    let gate = include_str!("tone.inc").replace("FREQ", "440")
+        + "AudioWorklet.prototype.addModule=()=>new Promise(done=>{window.load=()=>{done();setTimeout(()=>report({type:'loaded'}),300)};report({type:'loading'})});const close=AudioContext.prototype.close;AudioContext.prototype.close=function(){report({type:'closed',rate:this.sampleRate});return close.call(this)};";
+    let call = Call::create(&include_str!("call.html").replace("/*TEST*/", &gate)).unwrap();
+    until("ready", &[&call], |_, e| e["type"] == "ready");
+    call.transcribe(true);
+    until("loading", &[&call], |_, e| e["type"] == "loading");
+    call.end();
+    run(&call, "load()");
+    let mut closed = false;
+    until("loaded", &[&call], |_, e| {
+        assert!(
+            !["samples", "speech_failed"].contains(&e["type"].as_str().unwrap()),
+            "after the end: {e}"
+        );
+        closed |= e["type"] == "closed" && e["rate"] == 16000;
+        e["type"] == "loaded"
+    });
+    assert!(closed, "the speech context is closed");
+    println!("end while the worklet loads verified");
+}
+
+/// huddle-call.ts: a previous call's mic rejection after end leaves a replacement call alone.
+fn verify_reject_after_end_leaves_replacement_alone() {
+    let first = Call::create(&asking_page()).unwrap();
+    until("asking", &[&first], |_, e| e["type"] == "asking");
+    first.end();
+    let replacement = Call::synthetic(440).unwrap();
+    until("replacement ready", &[&replacement], |_, e| {
+        e["type"] == "ready"
+    });
+    run(&first, "rejectMic()");
+    until("settled", &[&first, &replacement], |i, e| {
+        if i == 0 {
+            assert_ne!(
+                e["type"], "microphone_failed",
+                "ended call must not report late mic rejection"
+            );
+            e["type"] == "settled"
+        } else {
+            assert_ne!(e["type"], "ended", "replacement call must stay alive");
+            false
         }
     });
-    call.window.close();
-    assert!(
-        close_woke.load(Ordering::SeqCst),
-        "window close must invoke on_event"
-    );
-    assert!(
-        content_cleared_before_wake.load(Ordering::SeqCst),
-        "window close must detach WKWebView before invoking on_event"
-    );
-    let after_close_wakes = Arc::new(AtomicUsize::new(0));
-    let w3 = after_close_wakes.clone();
-    call.on_event(move || {
-        w3.fetch_add(1, Ordering::SeqCst);
+    println!("reject after end leaves replacement alone verified");
+}
+
+/// huddle-call.ts: an offer whose createOffer finishes after end never sets local description or
+/// sends a signal.
+fn verify_offer_completed_after_end() {
+    let stub = include_str!("tone.inc").replace("FREQ", "440")
+        + "const origCreate=RTCPeerConnection.prototype.createOffer;const origSet=RTCPeerConnection.prototype.setLocalDescription;let setCount=0;RTCPeerConnection.prototype.setLocalDescription=function(d){setCount++;return origSet.call(this,d)};RTCPeerConnection.prototype.createOffer=function(){return new Promise(done=>{window.finishOffer=()=>{done({type:'offer',sdp:'v=0'});setTimeout(()=>report({type:'offer_done',setCount}),250)};report({type:'creating_offer'})})};";
+    let call = Call::create(&include_str!("call.html").replace("/*TEST*/", &stub)).unwrap();
+    until("ready", &[&call], |_, e| e["type"] == "ready");
+    call.offer("ben");
+    until("creating offer", &[&call], |_, e| {
+        e["type"] == "creating_offer"
     });
-    assert_eq!(
-        after_close_wakes.load(Ordering::SeqCst),
-        1,
-        "on_event on an already-closed window must wake immediately"
-    );
-    println!("on_event verified");
+    call.end();
+    run(&call, "finishOffer()");
+    until("offer done", &[&call], |_, e| {
+        assert_ne!(
+            e["type"], "signal",
+            "must not send offer completed after hangup"
+        );
+        if e["type"] == "offer_done" {
+            assert_eq!(
+                e["setCount"], 0,
+                "must not call setLocalDescription after hangup"
+            );
+            true
+        } else {
+            false
+        }
+    });
+    println!("offer completed after end verified");
+}
+
+/// huddle-call.ts: an offer that came while macOS asked is answered once the microphone opens,
+/// and offering to already-joined peers on `ready` does not send a duplicate offer over it.
+fn verify_offer_while_asking() {
+    let asking = Call::create(&asking_page()).unwrap();
+    let other = Call::synthetic(880).unwrap();
+    until("asking", &[&asking], |_, e| e["type"] == "asking");
+    other.offer("ada");
+    let mut offered = false;
+    until("the offer", &[&other], |_, e| {
+        if e["type"] == "signal" {
+            asking.receive("ben", &e["data"]);
+            offered |= e["data"]["type"] == "offer";
+        }
+        offered
+    });
+    run(&asking, "grant()");
+    let mut sent_offer = false;
+    let mut answered = false;
+    let mut heard = false;
+    until("the answer and its sound", &[&asking, &other], |i, e| {
+        if i == 0 && e["type"] == "ready" && !sent_offer {
+            sent_offer = true;
+            asking.offer("ben");
+        }
+        if e["type"] == "signal" {
+            let data = &e["data"];
+            if i == 0 {
+                assert_ne!(data["type"], "offer", "offered over an offer");
+                answered |= data["type"] == "answer";
+                other.receive("ada", data);
+            } else {
+                asking.receive("ben", data);
+            }
+        }
+        heard |= i == 1 && e["type"] == "tone" && (e["hz"].as_f64().unwrap() - 440.).abs() < 18.;
+        sent_offer && answered && heard
+    });
+    println!("offer while asking verified");
+}
+
+fn verify_refused() {
+    let call = Call::create(&crate::test_page("refused")).unwrap();
+    until("refused", &[&call], |_, e| {
+        assert_ne!(e["type"], "ready");
+        if e["type"] == "microphone_failed" {
+            assert_eq!(e["name"], "NotAllowedError");
+            assert_eq!(e["message"], "Permission denied");
+        }
+        e["type"] == "microphone_failed"
+    });
+    println!("refused microphone verified");
+}
+
+/// The window every call here sits in, as in the app's. Small, and it takes no focus.
+fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+    let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
+    let window = unsafe {
+        let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            rect,
+            NSWindowStyleMask::Titled,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        window.setReleasedWhenClosed(false);
+        window
+    };
+    window.orderFrontRegardless();
+    window
+}
+
+/// The page shows nothing and counts as on screen, and its sound goes on when the window is put
+/// away.
+fn verify_in_the_apps_window(window: &NSWindow) {
+    let page = |hz: &str| {
+        include_str!("call.html").replace(
+            "/*TEST*/",
+            &(include_str!("tone.inc").replace("FREQ", hz)
+                + "setInterval(()=>report({type:'seen',state:document.visibilityState}),100);"),
+        )
+    };
+    let a = Call::create(&page("440")).unwrap();
+    let b = Call::create(&page("880")).unwrap();
+    assert!(unsafe { a.host.superview() }.is_some(), "not in the window");
+    assert_eq!(a.host.alphaValue(), 0.);
+    assert_eq!(a.web.alphaValue(), 0.);
+    // Hidden host must never take clicks, keyboard focus, or accessibility focus.
+    unsafe {
+        let hit: Option<Retained<objc2_app_kit::NSView>> =
+            msg_send![&*a.host, hitTest: NSPoint::new(0., 0.)];
+        assert!(hit.is_none(), "hidden call host must reject hitTest");
+        let accepts: bool = msg_send![&*a.host, acceptsFirstResponder];
+        let key_view: bool = msg_send![&*a.host, canBecomeKeyView];
+        let a11y_el: bool = msg_send![&*a.host, isAccessibilityElement];
+        let a11y_ignored: bool = msg_send![&*a.host, accessibilityIsIgnored];
+        let a11y_children: Retained<objc2_foundation::NSArray<objc2_foundation::NSObject>> =
+            msg_send![&*a.host, accessibilityChildren];
+        let a11y_hit: Option<Retained<objc2_foundation::NSObject>> =
+            msg_send![&*a.host, accessibilityHitTest: NSPoint::new(0., 0.)];
+        assert!(!accepts, "hidden call host must not accept first responder");
+        assert!(!key_view, "hidden call host must not become key view");
+        assert!(
+            !a11y_el,
+            "hidden call host must not be an accessibility element"
+        );
+        assert!(
+            a11y_ignored,
+            "hidden call host must be accessibility ignored"
+        );
+        assert!(
+            a11y_children.is_empty(),
+            "hidden call host must hide a11y children"
+        );
+        assert!(
+            a11y_hit.is_none(),
+            "hidden call host must reject a11y hit test"
+        );
+    }
+    until("on screen", &[&a], |_, e| e["state"] == "visible");
+    let flow = |what: &str| {
+        let mut heard = [false; 2];
+        until(what, &[&a, &b], |i, e| {
+            if e["type"] == "signal" {
+                let (other, from) = if i == 0 { (&b, "ada") } else { (&a, "ben") };
+                other.receive(from, &e["data"]);
+            }
+            let target = if i == 0 { 880. } else { 440. };
+            if e["type"] == "tone" && (e["hz"].as_f64().unwrap() - target).abs() < 18. {
+                heard[i] = true;
+            }
+            heard == [true, true]
+        });
+    };
+    a.offer("ben");
+    flow("sound in the window");
+    window.orderOut(None);
+    pump(1.);
+    a.drain();
+    b.drain();
+    // macOS stops a hidden page within seconds unless it is told not to.
+    let put_away = Instant::now();
+    while put_away.elapsed() < Duration::from_secs(20) {
+        flow("sound with the window put away");
+    }
+    println!("app window verified");
 }
 
 pub fn verify() {
@@ -590,92 +824,24 @@ pub fn verify() {
     let app = objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
     app.finishLaunching();
 
+    let mtm = MainThreadMarker::new().unwrap();
+    assert!(Call::open().is_none(), "no window, no call");
+    let window = window(mtm);
     verify_speech_samples();
     verify_constraints();
     verify_untrusted_isolation();
     verify_early_commands_and_two_way_audio();
-    verify_window_close_stops_audio();
+    verify_dropping_stops_audio();
+    verify_end_while_asking();
+    verify_reject_after_end_leaves_replacement_alone();
+    verify_offer_completed_after_end();
+    verify_end_while_the_worklet_loads();
+    verify_offer_while_asking();
+    verify_refused();
     verify_peer_remove_stops_audio();
     verify_on_event();
-    if let Ok(port) = std::env::var("HYPERIDLE_TEST_AUDIO_PORT") {
-        verify_workspace(port.parse().unwrap());
-    }
-}
-
-// The fixture uses a disposable local workspace and synthetic tracks only.
-fn verify_workspace(port: u16) {
-    use hyperidle_connect::huddle::Channel;
-    let base = format!("http://127.0.0.1:{port}");
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    rt.block_on(async {
-        // The workspace says who is in the call; signals are handed across here.
-        let (to_a, heard_a) = tokio::sync::mpsc::unbounded_channel();
-        let (to_b, heard_b) = tokio::sync::mpsc::unbounded_channel();
-        let mut a = Channel::open(&base, "ada", "ada", "call", None, heard_a)
-            .await
-            .unwrap();
-        let mut b = Channel::open(&base, "ben", "ben", "call", Some(a.id()), heard_b)
-            .await
-            .unwrap();
-        let left = Call::synthetic(440).unwrap();
-        let right = Call::synthetic(880).unwrap();
-        right.offer("ada");
-        let start = Instant::now();
-        let mut heard = [false; 2];
-        let mut wake_count = 0;
-        let (send, recv) = std::sync::mpsc::channel();
-        left.on_event(move || {
-            let _ = send.send(());
-        });
-        while heard != [true, true] {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "signalling timeout {heard:?}"
-            );
-            pump(0.015);
-            wake_count += recv.try_iter().count();
-            for (i, window, channel, peer, me, hz) in [
-                (0, &left, &mut a, &to_b, "ada", 880.),
-                (1, &right, &mut b, &to_a, "ben", 440.),
-            ] {
-                for e in window.drain() {
-                    match e["type"].as_str().unwrap() {
-                        "ready" => {}
-                        "signal" => {
-                            let mut frame = channel
-                                .signal(e["to"].as_str().unwrap(), &e["data"])
-                                .unwrap();
-                            frame["from"] = me.into();
-                            peer.send(frame).unwrap();
-                        }
-                        "tone" => {
-                            if (e["hz"].as_f64().unwrap() - hz).abs() < 18. {
-                                heard[i] = true
-                            }
-                        }
-                        _ => panic!("unexpected call event"),
-                    }
-                }
-                if let Ok(frame) =
-                    tokio::time::timeout(Duration::from_millis(20), channel.next()).await
-                {
-                    let frame = frame.unwrap().unwrap();
-                    if frame["type"] == "signal" {
-                        window.receive(frame["from"].as_str().unwrap(), &frame["data"])
-                    }
-                }
-            }
-        }
-        assert!(wake_count > 0);
-        right.end();
-        b.leave().await.unwrap();
-        left.end();
-        a.leave().await.unwrap();
-        println!("Real workspace exchanged both synthetic tones and received leave requests");
-    });
+    verify_in_the_apps_window(&window);
+    window.close();
 }
 
 fn decode_base64(input: &str) -> Vec<u8> {

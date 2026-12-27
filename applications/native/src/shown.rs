@@ -85,6 +85,8 @@ impl State {
         if let Some(pane) = &self.pane {
             topics.extend(pane.topics().iter().cloned());
         }
+        #[cfg(target_os = "macos")]
+        topics.extend(self.huddle_topic());
         topics
     }
 
@@ -141,6 +143,8 @@ impl State {
                     if let Some(pane) = &mut self.pane {
                         pane.reload();
                     }
+                    #[cfg(target_os = "macos")]
+                    self.read_roster();
                     for (part, _) in self.parts() {
                         self.reread_part(part);
                     }

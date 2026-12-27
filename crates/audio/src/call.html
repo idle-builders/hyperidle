@@ -1,18 +1,10 @@
 <!doctype html>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<style>
-body{font:15px system-ui;background:#fcfaf5;color:#292822;text-align:center;margin:25px}
-button{font:inherit;padding:8px 18px;border-radius:10px;background:white;border:1px solid #ccc;margin:6px}
-#leave{background:#ad362c;color:white;border-color:transparent}
-</style>
-<p id="status" role="status">Waiting for microphone access…</p>
-<button type="button" id="mute" disabled>Mute</button><button type="button" id="leave">Leave</button>
 <script>
 (()=>{
 "use strict";
 const report=event=>window.webkit?.messageHandlers?.call?.postMessage(JSON.stringify(event));
-const statusLine=document.querySelector("#status"), mute=document.querySelector("#mute");
 const peers=new Map(), waiting=new Map();
 let local, ended=false, muted=false, sequence=Promise.resolve();
 const media={};
@@ -21,23 +13,17 @@ media.capture=()=>navigator.mediaDevices.getUserMedia({video:false,audio:{echoCa
 media.play=stream=>{
   const audio=new Audio();
   audio.srcObject=stream;
-  audio.play().catch(()=>{if(!ended)statusLine.textContent="Couldn’t play huddle audio."});
+  audio.play().catch(()=>undefined);
   return ()=>{audio.pause();audio.srcObject=null};
 };
 
 /*TEST*/
-function update(){
-  if(ended)return;
-  const count=[...peers.values()].filter(p=>p.pc.connectionState==="connected").length;
-  statusLine.textContent=count?`In huddle · ${count+1} people`:"Waiting for others…";
-}
 function remove(id){
   if(typeof id!=="string"||!id)return;
   const p=peers.get(id);
   peers.delete(id);
   waiting.delete(id);
   if(p){p.stop?.();p.pc.close()}
-  update();
 }
 let speech, requested=false;
 async function updateSpeech(){
@@ -92,8 +78,6 @@ function finish(){
   waiting.clear();
   for(const track of local?.getTracks()??[])track.stop();
   media.cleanup?.();
-  mute.disabled=true;
-  statusLine.textContent="Huddle ended";
   report({type:"ended",clean:connections.every(p=>p.pc.signalingState==="closed")&&(!local||local.getTracks().every(t=>t.readyState==="ended"))});
 }
 function setMute(value){
@@ -101,15 +85,11 @@ function setMute(value){
   muted=Boolean(value);
   for(const t of local?.getAudioTracks()??[])t.enabled=!muted;
   void updateSpeech();
-  mute.textContent=muted?"Unmute":"Mute";
 }
-mute.onclick=()=>setMute(!muted);
-document.querySelector("#leave").onclick=finish;
 window.addEventListener("pagehide",finish);
 function makePeer(id){
   const pc=new RTCPeerConnection(media.config), p={pc,pendingTrack:null};
   for(const track of local.getAudioTracks())pc.addTrack(track,local);
-  pc.onconnectionstatechange=update;
   pc.ontrack=e=>{
     if(e.track.kind!=="audio")return;
     if(peers.get(id)===p){p.stop?.();p.stop=media.play(new MediaStream([e.track]))}
@@ -139,7 +119,9 @@ async function signal(cmd){
     pc=p.pc;
     peers.set(id,p);
     try{
-      await pc.setLocalDescription(await pc.createOffer());
+      const offer=await pc.createOffer();
+      if(ended||peers.get(id)!==p)return;
+      await pc.setLocalDescription(offer);
     }catch{
       if(peers.get(id)===p)peers.delete(id);
       pc.close();
@@ -180,7 +162,9 @@ async function signal(cmd){
     await flushCandidates(id,next.pc);
     if(ended||peers.get(id)!==next)return;
     try{
-      await next.pc.setLocalDescription(await next.pc.createAnswer());
+      const answer=await next.pc.createAnswer();
+      if(ended||peers.get(id)!==next)return;
+      await next.pc.setLocalDescription(answer);
     }catch{
       if(peers.get(id)===next)remove(id);
       return;
@@ -209,9 +193,7 @@ sequence=Promise.resolve().then(media.capture).then(stream=>{
   local=stream;
   if(muted)for(const t of local.getAudioTracks())t.enabled=false;
   void updateSpeech();
-  mute.disabled=false;
-  update();
   report({type:"ready"});
-}).catch(()=>{report({type:"microphone_failed"});finish()});
+}).catch(e=>{if(ended)return;report({type:"microphone_failed",name:String(e?.name??""),message:String(e?.message??e)});finish()});
 })();
 </script>

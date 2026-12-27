@@ -118,14 +118,17 @@ fn marked(ids: &str) -> (String, rune_json::Value) {
     )
 }
 
-fn asked_titles(sent: &Mutex<Vec<String>>) -> Vec<(String, rune_json::Value)> {
-    let sent = sent.lock().unwrap();
+fn titles_in(sent: &[String]) -> Vec<(String, rune_json::Value)> {
     let mut asked: Vec<_> = sent
         .iter()
         .filter(|line| line.starts_with("search_") && line.contains(r#""ids""#))
         .collect();
     asked.sort();
     asked.into_iter().map(|line| parsed(line)).collect()
+}
+
+fn asked_titles(sent: &Mutex<Vec<String>>) -> Vec<(String, rune_json::Value)> {
+    titles_in(&sent.lock().unwrap())
 }
 
 #[test]
@@ -211,6 +214,7 @@ fn titles_are_read_on_each_opening_for_tasks_documents_and_threads() {
     assert_eq!(label(&live, "note-n-task"), "4m Task done · Maya");
     assert_eq!(label(&live, "note-n-user"), "Maya 3h Maya changed it");
     says(&mut live, "note-n-task", "First 4m Task done · Maya");
+    until(&mut live, &sent, |s| titles_in(s).len() == 3);
     assert_eq!(
         asked_titles(&sent),
         [
@@ -226,6 +230,7 @@ fn titles_are_read_on_each_opening_for_tasks_documents_and_threads() {
     live.click("bell");
     assert_eq!(label(&live, "note-n-task"), "4m Task done · Maya");
     says(&mut live, "note-n-task", "Renamed 4m Task done · Maya");
+    until(&mut live, &sent, |s| titles_in(s).len() == 3);
     assert_eq!(asked_titles(&sent).len(), 3);
     // A reply that lands after closing changes nothing.
     live.click("bell");
@@ -275,11 +280,9 @@ fn a_refused_title_read_keeps_the_others_and_new_things_are_read_while_open() {
     says(&mut live, "note-n-b", "Second 1m New task · Maya");
     assert_eq!(label(&live, "note-n-task"), "First 4m Task done · Maya");
     // The first answer named tk-b too, so the row can have its title before the read is sent.
-    settle(&mut live);
-    assert!(
-        asked_titles(&sent).contains(&call("search_tasks", r#"{"ids":["tk-a","tk-b"]}"#)),
-        "{sent:?}"
-    );
+    until(&mut live, &sent, |s| {
+        titles_in(s).contains(&call("search_tasks", r#"{"ids":["tk-a","tk-b"]}"#))
+    });
 }
 
 #[test]
@@ -290,7 +293,9 @@ fn an_emptied_list_forgets_its_titles_and_asks_for_none() {
     sent.lock().unwrap().clear();
     live.answer("open_user", &me(&[]));
     live.rt.update(|s, _| s.changed("user:u"));
-    settle(&mut live);
+    wait(&mut live, |s| {
+        s.sidebar.as_ref().unwrap().cache.notes.is_empty()
+    });
     assert!(notes(&live).is_empty());
     assert!(asked_titles(&sent).is_empty(), "{sent:?}");
     // The titles of the same rows back are read again.
