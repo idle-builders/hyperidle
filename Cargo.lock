@@ -1043,6 +1043,7 @@ dependencies = [
  "icu_collator",
  "native-tls",
  "percent-encoding",
+ "pulldown-cmark",
  "rcgen",
  "rune",
  "rune-http",

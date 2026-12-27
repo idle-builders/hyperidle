@@ -21,7 +21,7 @@ use rune::{Color, El, ScrollSpec, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
@@ -351,32 +351,6 @@ pub(crate) fn ask(
             .or_else(|| (!reason.is_empty()).then_some(reason.as_str()))
             .map(str::to_owned)),
     })
-}
-
-pub(crate) fn resolve_user_names(
-    client: &Client,
-    link: &Connection,
-    raw: &[&str],
-) -> HashMap<String, String> {
-    let (mut ids, mut seen) = (Vec::new(), HashSet::new());
-    for id in raw.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        if ids.len() < 16 && seen.insert(id) {
-            ids.push(id);
-        }
-    }
-    if ids.is_empty() {
-        return HashMap::new();
-    }
-    let arr = Value::Array(ids.iter().map(|&i| i.into()).collect());
-    let body = object([("ids", arr), ("limit", (ids.len() as u64).into())]);
-    let Ok(Value::Array(ref rows)) = post(client, link, "/api/actions/search_users", body) else {
-        return HashMap::new();
-    };
-    let name = |r: &Value| {
-        let (id, n) = (string(r, "id")?.trim(), string(r, "name")?.trim());
-        (seen.contains(id) && !n.is_empty()).then(|| (id.into(), n.into()))
-    };
-    rows.iter().filter_map(name).collect()
 }
 
 /// A message that proposes a change to a document, with the change spelled out.

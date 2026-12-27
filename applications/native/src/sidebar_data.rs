@@ -161,6 +161,15 @@ impl SidebarData {
         self.tasks.pending()
     }
 
+    #[cfg(test)]
+    pub(crate) fn loading(&self) -> bool {
+        self.me.pending()
+            || self.users.pending()
+            || self.threads.pending()
+            || self.tasks.pending()
+            || self.docs.pending()
+    }
+
     fn loads(&mut self) -> [&mut Load; 5] {
         [
             &mut self.me,

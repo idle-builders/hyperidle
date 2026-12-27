@@ -102,13 +102,16 @@ fn says(live: &mut Live, key: &str, words: &str) {
     }
 }
 
-/// Lets anything under way arrive.
+/// Waits until every sidebar read, title read and write under way has finished.
 fn settle(live: &mut Live) {
-    for _ in 0..20 {
-        live.work();
-        live.poll();
-        thread::sleep(Duration::from_millis(5));
-    }
+    wait(live, |s| {
+        let Some(sb) = s.sidebar.as_ref() else {
+            return true;
+        };
+        !sb.data.loading() && sb.writes.is_empty() && sb.notes.as_ref().is_none_or(|n| !n.loading())
+    });
+    live.work();
+    live.poll();
 }
 
 fn marked(ids: &str) -> (String, rune_json::Value) {

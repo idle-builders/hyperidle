@@ -1399,9 +1399,6 @@ pub(crate) mod tests {
             rt.state.navigation.knowledge.selected.as_deref(),
             Some("doc-exact-1")
         );
-        assert_eq!(focused_key(&rt).as_deref(), Some("knowledge-close-doc"));
-        // Drain the document's read and the read of where it can move to.
-        assert_eq!(jobs.try_iter().count(), 2);
 
         // 5. Uncertain failure clears detail, hides start button, and shows Retry details.
         rt.update(|s, tx| s.open_people(tx));
@@ -2145,7 +2142,7 @@ pub(crate) mod tests {
         rt.frame(1. / 60.);
         assert!(
             rt.state.navigation.destination == Destination::Knowledge
-                && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
+                && rt.state.navigation.knowledge.selected.as_deref() == Some("identity")
         );
     }
 
@@ -3551,16 +3548,13 @@ pub(crate) mod tests {
 
     #[test]
     fn agent_page_opens_exactly_the_prompt_pressed() {
-        let (mut rt, answer, server) = agent_page(vec![(
-            "open_document",
-            r#"{"id":"prompt1"}"#.into(),
-            "422 Unprocessable Entity",
-            r#"{"ok":false,"problems":[{"code":"not_found","message":"No"}]}"#.into(),
-        )]);
+        let (mut rt, _answer, server) = agent_page(vec![]);
         click(&mut rt, "routine-prompt-w1-0");
         assert_eq!(rt.state.navigation.destination, Destination::Knowledge);
-        assert!(shown(&rt, "knowledge-close-doc").is_some());
-        answer(&mut rt);
+        assert_eq!(
+            rt.state.navigation.knowledge.selected.as_deref(),
+            Some("prompt1")
+        );
         server.join().unwrap();
     }
 

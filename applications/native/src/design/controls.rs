@@ -495,3 +495,34 @@ pub fn code(words: &str) -> El {
                 .select_text(),
         )
 }
+
+/// app.css `.for-btn`: who a document is for, which opens the list.
+pub fn for_pick(key: impl Into<String>, label: &str, open: bool) -> El {
+    let t = theme();
+    let ink = if open { t.ink } else { t.ink_2 };
+    let arrow = super::icons::chevron().color(ink);
+    let text_el = words(label, t.t_meta, ink);
+    let (text_el, arrow) = if open {
+        (text_el, arrow)
+    } else {
+        (
+            text_el
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+            arrow
+                .group_color(t.ink)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+        )
+    };
+    let button = pressable(key, label)
+        .expanded(open)
+        .gap(t.sp_1)
+        .min_h(26.) // app.css .for-btn
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .hover_fill(t.sunk)
+        .child(text_el)
+        .child(arrow);
+    if open { button.fill(t.sunk) } else { button }
+}

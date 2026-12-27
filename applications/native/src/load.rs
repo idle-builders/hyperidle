@@ -108,10 +108,15 @@ impl Load {
 
     /// Takes an answer that has arrived. Returns whether there was one.
     pub fn poll(&mut self) -> bool {
-        let Some(answer) = self.answer.as_ref().and_then(|a| a.try_recv().ok()) else {
-            return false;
+        let answer = match self.answer.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(answer) => answer,
         };
         self.answer = None;
+        // The server did not answer: what was read before stays.
+        let Ok(answer) = answer else {
+            return false;
+        };
         match answer {
             Ok(data) => {
                 self.data = Some(data);

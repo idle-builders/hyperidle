@@ -73,7 +73,8 @@ fn app_with(threads: &str, tasks: &str) -> Live {
     });
     wait(&mut live, |s| {
         let data = &s.sidebar.as_ref().unwrap().data;
-        data.threads().is_some()
+        !data.loading()
+            && data.threads().is_some()
             && data.tasks().is_some()
             && data.docs().is_some()
             && !data.you().is_empty()
@@ -671,10 +672,7 @@ fn section_memory_handles_teams_workflows_query_addresses_deleted_pages_and_acti
         s.moment = parse_iso_ms(MOMENT);
         s.sync_sidebar();
     });
-    for _ in 0..5 {
-        broken.poll();
-        thread::sleep(Duration::from_millis(10));
-    }
+    wait(&mut broken, |s| !s.sidebar.as_ref().unwrap().data.loading());
     assert_eq!(address(&broken), "/conversations");
     assert!(rows(&broken).is_empty());
 }
@@ -1020,7 +1018,12 @@ fn recorded(threads: &str, me: &str) -> (Live, Arc<Mutex<Vec<String>>>) {
     });
     wait(&mut live, |s| {
         let data = &s.sidebar.as_ref().unwrap().data;
-        data.threads().is_some() && !data.you().is_empty() && !data.teams().is_empty()
+        !data.loading()
+            && data.threads().is_some()
+            && data.tasks().is_some()
+            && data.docs().is_some()
+            && !data.you().is_empty()
+            && !data.teams().is_empty()
     });
     live.rt.frame(1.);
     sent.lock().unwrap().clear();
@@ -1103,11 +1106,10 @@ fn an_archive_the_server_refuses_reads_the_list_again_and_nothing_else() {
     until(&mut live, &sent, |sent| {
         at(sent, "search_threads").is_some()
     });
-    for _ in 0..5 {
-        live.work();
-        live.poll();
-        thread::sleep(Duration::from_millis(5));
-    }
+    wait(&mut live, |s| {
+        let sb = s.sidebar.as_ref().unwrap();
+        sb.writes.is_empty() && !sb.data.loading()
+    });
     assert_eq!(
         sent_writes(&sent),
         [call("adjust_thread", r#"{"id":"th-new","resolved":true}"#)]
@@ -1240,10 +1242,7 @@ fn opening_an_archived_conversation_unfolds_far_enough_once() {
     live.click("archived-fold");
     live.poll();
     live.rt.update(|s, _| s.changed("conversations"));
-    for _ in 0..5 {
-        live.work();
-        live.poll();
-    }
+    wait(&mut live, |s| !s.sidebar.as_ref().unwrap().data.loading());
     assert!(!fold(&live).open);
     // Another page of the fold opens it again, and never shortens it.
     live.rt.update(|s, tx| s.follow("/conversations/th-02", tx));
@@ -1608,10 +1607,7 @@ fn archiving_open_row_keeps_it_open_captures_unread_before_write_and_handles_rep
     let (mut live, _) = recorded(&demo_threads(), UNREAD_REPLY);
     live.rt.state.status.as_mut().unwrap().link.endpoint = Endpoint::Local(1);
     press_act(&mut live, "th-old");
-    for _ in 0..5 {
-        live.work();
-        live.poll();
-    }
+    wait(&mut live, |s| s.sidebar.as_ref().unwrap().writes.is_empty());
     assert!(!live.rt.state.lost);
     assert_eq!(rows(&live), ["row-th-ask", "row-th-new", "row-th-old"]);
 }

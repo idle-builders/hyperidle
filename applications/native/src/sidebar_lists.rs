@@ -168,7 +168,7 @@ pub struct Doc {
 pub type Names = HashMap<String, String>;
 
 /// `localeCompare`, as the browser orders names and titles.
-fn compare_words(a: &str, b: &str) -> Ordering {
+pub(crate) fn compare_words(a: &str, b: &str) -> Ordering {
     static COLLATOR: LazyLock<Option<CollatorBorrowed<'static>>> =
         LazyLock::new(|| Collator::try_new(Default::default(), Default::default()).ok());
     COLLATOR

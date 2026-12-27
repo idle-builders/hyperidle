@@ -14,6 +14,27 @@ pub fn placeholder() -> Color {
     Color::srgb(0x757575)
 }
 
+/// The browser's own disabled-free checkbox, which the old app's checklists never restyle:
+/// white with a grey edge, or its blue with a white tick. The same in light and dark.
+pub mod checkbox {
+    use rune::Color;
+
+    pub fn blue() -> Color {
+        Color::srgb(0x0075ff)
+    }
+    pub fn white() -> Color {
+        Color::srgb(0xffffff)
+    }
+    pub fn edge() -> Color {
+        Color::srgb(0x767676)
+    }
+}
+
+/// The browser's own `<hr>`: the two greys of its sunken border.
+pub fn rule() -> [Color; 2] {
+    [Color::srgb(0x9a9a9a), Color::srgb(0xeeeeee)]
+}
+
 /// splash.html `.status`: 13px of the Mac's own font at its natural line height.
 pub fn splash_status() -> TextStyle {
     TextStyle::new(13., 400.)

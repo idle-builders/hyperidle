@@ -37,7 +37,7 @@ use std::{
 use task_page::{People, Tree};
 
 /// A number no state of a task page has had before, for what is drawn from it.
-fn next_rev() -> u64 {
+pub(crate) fn next_rev() -> u64 {
     static REVS: AtomicU64 = AtomicU64::new(1);
     REVS.fetch_add(1, Ordering::Relaxed)
 }

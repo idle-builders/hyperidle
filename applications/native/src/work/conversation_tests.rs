@@ -74,6 +74,12 @@ fn open(live: &mut Live, address: &str) {
         live.rt.find("message-draft").is_some()
             && !live.rt.state.navigation.work.reading_thread()
             && !live.rt.state.navigation.work.reading_users()
+            && !live
+                .rt
+                .state
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| s.data.loading())
     });
     live.settle();
 }

@@ -24,8 +24,8 @@ pub struct Pane {
 
 /// The running page and the place in the window it runs in.
 #[cfg(target_os = "macos")]
-struct Frame {
-    html: String,
+pub(crate) struct Frame {
+    pub(crate) html: String,
     /// Above `slot`, so that it goes before the place it runs in.
     running: Option<hyperidle_viewer::Embedded>,
     slot: rune::NativeView,
@@ -33,7 +33,7 @@ struct Frame {
 
 #[cfg(target_os = "macos")]
 impl Frame {
-    fn new(html: String) -> Self {
+    pub(crate) fn new(html: String) -> Self {
         use rune::raw_window_handle::HasWindowHandle;
         let slot = rune::NativeView::new();
         let running = slot
@@ -286,7 +286,7 @@ pub fn view(state: &State) -> Option<El> {
     } else if let Some(none) = &held.none {
         content::app_pane_none(none).key("app-none")
     } else if held.page.is_some() {
-        running(pane)
+        pane_app(pane)
     } else {
         el().key("app-loading")
     };
@@ -297,25 +297,20 @@ pub fn view(state: &State) -> Option<El> {
     )
 }
 
-/// app.css `.app-frame`: the place the web view fills.
+/// app.css `.app-frame`: the place the web view fills. `retry` starts it over once it did not.
 #[cfg(target_os = "macos")]
-fn running(pane: &Pane) -> El {
-    let Some(frame) = &pane.frame else {
-        return el().key("app-loading");
-    };
+pub(crate) fn running(
+    frame: &Frame,
+    tried: bool,
+    retry: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
     if frame.running.is_none() && frame.slot.is_backed() {
         return surfaces::failed(
             "app-failed",
             "This app",
             crate::load::NO_REASON,
-            pane.tried,
-            |s: &mut State, _| {
-                if let Some(pane) = &mut s.pane {
-                    pane.tried = true;
-                    pane.frame = None;
-                    pane.run();
-                }
-            },
+            tried,
+            retry,
         );
     }
     el().key("app-frame")
@@ -327,8 +322,23 @@ fn running(pane: &Pane) -> El {
         .native_view_under(&frame.slot)
 }
 
+/// The pane's own app.
+#[cfg(target_os = "macos")]
+fn pane_app(pane: &Pane) -> El {
+    let Some(frame) = &pane.frame else {
+        return el().key("app-loading");
+    };
+    running(frame, pane.tried, |s: &mut State, _| {
+        if let Some(pane) = &mut s.pane {
+            pane.tried = true;
+            pane.frame = None;
+            pane.run();
+        }
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
-fn running(_: &Pane) -> El {
+fn pane_app(_: &Pane) -> El {
     content::app_pane_none("App previews require macOS.")
 }
 

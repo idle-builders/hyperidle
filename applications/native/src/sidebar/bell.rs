@@ -126,6 +126,11 @@ impl Notes {
             .collect();
         true
     }
+
+    #[cfg(test)]
+    pub(super) fn loading(&self) -> bool {
+        self.reads.iter().any(|(load, _)| load.pending())
+    }
 }
 
 pub(super) fn view(sidebar: &Sidebar, notes: &Notes) -> El {

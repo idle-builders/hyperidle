@@ -426,7 +426,7 @@ mod tests {
     fn rune_find_back_focus_and_denial_across_categories() {
         use crate::{app::Command, app::Session, local::Connection};
         use rune::{Env, Runtime};
-        use std::{io::Write, net::TcpListener, path::PathBuf, sync::mpsc, thread};
+        use std::{path::PathBuf, sync::mpsc};
 
         let (commands, jobs) = mpsc::channel();
         let state = State {
@@ -521,38 +521,6 @@ mod tests {
         assert_eq!(address(&rt), "/conversations");
         assert!(!rt.state.find.active && rt.state.navigation.is_home());
         while jobs.try_recv().is_ok() {}
-
-        // Knowledge 422 denial focuses knowledge-back and hides the empty notice.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        rt.state.status.as_mut().unwrap().link.endpoint =
-            crate::local::Endpoint::Local(listener.local_addr().unwrap().port());
-        let server = thread::spawn(move || {
-            let (mut s, _) = listener.accept().unwrap();
-            let _ = crate::follows::tests::read_http(&mut s);
-            let b = r#"{"ok":false,"problems":[{"code":"not_found","message":"nope"}]}"#;
-            write!(s, "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).unwrap();
-            let _ = s.flush();
-        });
-        rt.update(|s, tx| s.open_find_hit(Target::Document("d".into()), tx));
-        let Command::Screen(session, job) = jobs.try_recv().unwrap() else {
-            panic!()
-        };
-        job(
-            &Client::with_config(
-                rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None),
-            ),
-            &session,
-            &|| true,
-        );
-        server.join().unwrap();
-        rt.update(|s, tx| assert!(s.poll_screen(tx)));
-        rt.frame(1. / 60.);
-        assert_eq!(focused(&rt).as_deref(), Some("knowledge-back"));
-        assert!(
-            !rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("knowledge-empty"))
-        );
     }
 
     #[test]

@@ -311,6 +311,7 @@ mod tests {
         });
         let session = crate::work::tests::state().0.status.unwrap();
         let told = |writes| {
+            let (ran, wait_ran) = mpsc::channel();
             commands
                 .send(Command::Screen(
                     session.clone(),
@@ -318,14 +319,26 @@ mod tests {
                         if writes {
                             crate::transport::begin_write();
                         }
+                        let _ = ran.send(());
                         // The screen that asked has gone.
                         true
                     }),
                 ))
                 .unwrap();
-            // The answer to the state before the command, then the one after it.
-            commands.send(Command::Check).unwrap();
-            thread::sleep(Duration::from_millis(200));
+            wait_ran.recv_timeout(Duration::from_secs(10)).unwrap();
+            // A second queued command runs only after the worker finishes the loop iteration
+            // that reports the state following the first command.
+            let (after, wait_after) = mpsc::channel();
+            commands
+                .send(Command::Screen(
+                    session.clone(),
+                    Box::new(move |_, _, _| {
+                        let _ = after.send(());
+                        false
+                    }),
+                ))
+                .unwrap();
+            wait_after.recv_timeout(Duration::from_secs(10)).unwrap();
             updates.try_iter().any(|(_, lost, ..)| lost == Some(LOST))
         };
         assert!(!told(false), "a read is not a change");

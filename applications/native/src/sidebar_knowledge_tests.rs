@@ -70,7 +70,12 @@ fn shelf(people: &str, docs: &str, inbox: &str) -> (Live, Arc<Mutex<Vec<String>>
     });
     wait(&mut live, |s| {
         let data = &s.sidebar.as_ref().unwrap().data;
-        data.docs().is_some() && !data.you().is_empty() && !data.names().is_empty()
+        !data.loading()
+            && data.docs().is_some()
+            && data.threads().is_some()
+            && data.tasks().is_some()
+            && !data.you().is_empty()
+            && !data.names().is_empty()
     });
     live.poll();
     sent.lock().unwrap().clear();
@@ -764,7 +769,7 @@ fn opening_knowledge_reopens_remembered_deleted_document() {
     assert_eq!(address(&live), "/knowledge/guide");
 }
 
-/// The page offers where a document can move to, however you reach it.
+/// The page reads every document for the disciplines offered in `For …`, however you reach it.
 #[test]
 fn a_document_opened_from_the_list_reads_where_it_can_move() {
     let (mut live, sent) = knowledge();

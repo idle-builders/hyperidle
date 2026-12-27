@@ -2,6 +2,7 @@ use super::*;
 use crate::design::controls::{Css, accent, button, input};
 use crate::local::{Connection, json};
 use crate::reader::note;
+use rune::{TextEdit, TextStyle};
 use rune_http::Request as HttpRequest;
 use std::time::Duration;
 
@@ -143,7 +144,7 @@ impl Save {
     fn ack(&self, data: &Value) -> navigation::Result<DocumentView> {
         let (id, old) = &self.target;
         let doc = DocumentView::parse(data, id)?;
-        if doc.format != Format::Markdown || doc.version != old + 1 {
+        if doc.version != old + 1 {
             return Err(UNEXPECTED);
         }
         Ok(doc)
@@ -174,19 +175,6 @@ impl Request for Save {
         let body = self.payload()?;
         let data = self.key.write(|| post_edit(client, &session.link, body))?;
         self.ack(&data).map_err(|_| UNCERTAIN)
-    }
-}
-
-fn preserve_names(doc: &mut DocumentView, prev: Option<&DocumentView>) {
-    let Some(prev) = prev else { return };
-    if doc.author_name.is_none() && prev.updated_by == doc.updated_by {
-        doc.author_name = prev.author_name.clone();
-    }
-    if doc.scope_name.is_none()
-        && prev.scope_kind == doc.scope_kind
-        && prev.scope_id == doc.scope_id
-    {
-        doc.scope_name = prev.scope_name.clone();
     }
 }
 
@@ -252,6 +240,20 @@ impl Request for Compare {
 }
 
 impl Editor {
+    /// A change made from the header moves the draft of the same text to the new version.
+    pub(super) fn follow(&mut self, id: &str, from: u64, to: u64) {
+        if self.active
+            && !self.blocked
+            && self.saving.is_none()
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|(t, v)| t == id && *v == from)
+        {
+            self.target = Some((id.into(), to));
+        }
+    }
+
     fn comparable(&self) -> bool {
         self.active
             && self.blocked
@@ -319,7 +321,7 @@ impl State {
         if p.selected.as_deref() != Some(target_id.as_str()) {
             return;
         }
-        let Some(mut doc) = e.latest.take() else {
+        let Some(doc) = e.latest.take() else {
             return;
         };
         if doc.id != target_id {
@@ -331,9 +333,6 @@ impl State {
         e.compare = None;
         e.notice =
             Some("Review your draft before saving. It will replace the latest title and body.");
-        preserve_names(&mut doc, p.opened.as_ref());
-        p.sync_saved_document(&doc);
-        p.sharing.opened(&doc);
         p.opened = Some(doc);
         tx.focus("document-edit-body", false);
     }
@@ -354,9 +353,6 @@ impl State {
         let Some(doc) = &p.opened else {
             return;
         };
-        if doc.format != Format::Markdown {
-            return;
-        }
         if let Some(mut draft) = p.drafts.remove(&doc.id) {
             if draft.target.as_ref().is_some_and(|(_, v)| *v < doc.version) {
                 draft.compare = Some(CompareReason::Conflict);
@@ -364,6 +360,7 @@ impl State {
                 draft.notice = Some(CONFLICT);
             }
             p.editor = draft;
+            p.sync_frame();
             tx.focus("document-edit-body", false);
             return;
         }
@@ -375,6 +372,7 @@ impl State {
         editor.title.text = doc.title.clone();
         editor.body.text = doc.body.clone();
         p.editor = editor;
+        p.sync_frame();
         tx.focus("document-edit-title", false);
     }
     pub fn save_knowledge(&mut self, tx: &mut Tx) {
@@ -429,7 +427,7 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
             && let Some((target_id, target_version)) = p.editor.target.clone()
         {
             match result {
-                Ok(CompareOutcome::Opened(mut doc))
+                Ok(CompareOutcome::Opened(doc))
                     if doc.id == target_id && p.selected.as_deref() == Some(target_id.as_str()) =>
                 {
                     let version_ok = match p.editor.compare {
@@ -438,14 +436,11 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                         None => false,
                     };
                     if doc.status.as_deref() == Some("archived") {
-                        preserve_names(&mut doc, p.opened.as_ref());
-                        p.sync_saved_document(&doc);
-                        p.sharing.opened(&doc);
                         p.opened = Some(doc);
                         p.editor.compare = None;
                         p.editor.notice = Some(COMPARE_ARCHIVED);
                         tx.focus("document-discard", false);
-                    } else if doc.format == Format::Markdown && version_ok {
+                    } else if version_ok {
                         p.editor.latest = Some(doc);
                         p.editor.notice = Some(
                             "Compare the latest revision below with your draft. You can edit your draft here.",
@@ -457,17 +452,15 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                 }
                 Ok(CompareOutcome::Denied(id)) if id == target_id => {
                     if p.selected.as_deref() == Some(id.as_str()) {
-                        p.drop_denied_document(&id, tx);
+                        p.drop_denied_document(&id);
                     } else {
-                        p.rows.retain(|row| row.id != id);
                         p.editor.deny(&id);
                     }
                 }
                 Ok(CompareOutcome::AccessDenied(id)) if id == target_id => {
                     if p.selected.as_deref() == Some(id.as_str()) {
-                        p.drop_denied_document(&id, tx);
+                        p.drop_denied_document(&id);
                     } else {
-                        p.rows.retain(|row| row.id != id);
                         p.editor.deny(&id);
                     }
                     p.editor.notice = Some(COMPARE_ACCESS);
@@ -484,10 +477,9 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
     if let Some(result) = Pending::poll(&mut p.editor.saving, UNCERTAIN) {
         match result {
             Ok(mut doc) => {
-                preserve_names(&mut doc, p.opened.as_ref());
-                p.sync_saved_document(&doc);
                 if p.selected.as_deref() == Some(doc.id.as_str()) {
-                    p.sharing.opened(&doc);
+                    // The answer to a save names no followers.
+                    doc.followers = p.opened.as_ref().map_or(0, |had| had.followers);
                     p.opened = Some(doc);
                 }
                 p.editor = Editor {
@@ -508,9 +500,8 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
                     && let Some((id, _)) = p.editor.target.clone()
                 {
                     if p.selected.as_deref() == Some(id.as_str()) {
-                        p.drop_denied_document(&id, tx);
+                        p.drop_denied_document(&id);
                     } else {
-                        p.rows.retain(|row| row.id != id);
                         p.editor.deny(&id);
                     }
                     p.editor.notice = Some(NOT_FOUND);
@@ -524,14 +515,16 @@ pub fn poll(state: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
+/// What the editor says once it is closed.
+pub fn notice(panel: &Panel) -> Option<El> {
+    panel.editor.notice.map(note)
+}
+
 pub fn view(panel: &Panel) -> El {
     let e = &panel.editor;
     let mut page = col().key("document-editor").gap(8.).w_full();
     if let Some(message) = e.notice {
         page = page.child(note(message));
-    }
-    if !e.active {
-        return page;
     }
     if e.saving.is_some() {
         return page.child(note("Saving… Draft kept until confirmed."));
@@ -613,12 +606,8 @@ pub fn view(panel: &Panel) -> El {
                 }
                 let p = &mut s.navigation.knowledge;
                 p.editor = Editor::default();
-                let focus = if p.selected.is_some() || p.opened.is_some() {
-                    "knowledge-close-doc"
-                } else {
-                    "knowledge-back"
-                };
-                tx.focus(focus, false);
+                p.sync_frame();
+                tx.focus(crate::design::page::SCROLL, false);
             },
         ),
     )
@@ -661,8 +650,8 @@ mod tests {
         );
         // Edit must never send format so an HTML doc cannot be overwritten as markdown.
         assert!(payload.get("format").is_none());
-        // Ack must reject HTML document responses.
-        assert!(save.ack(&doc_view("d", "html", 5)).is_err());
+        // An app's page is written the same way.
+        assert!(save.ack(&doc_view("d", "html", 5)).is_ok());
     }
 }
 
@@ -673,7 +662,7 @@ mod behavior {
     };
     use super::*;
     use crate::app::Command;
-    use rune::{Env, KeyEvent, Runtime};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::{net::TcpListener, sync::mpsc, thread};
 
     fn doc_view(id: &str, title: &str, body: &str, format: &str, version: u64) -> String {
@@ -716,8 +705,8 @@ mod behavior {
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
         rt.update(|s, _| {
+            s.navigation.knowledge.selected = Some("doc".into());
             let e = &mut s.navigation.knowledge.editor;
             e.active = true;
             e.target = Some(("doc".into(), 4));
@@ -845,10 +834,9 @@ mod behavior {
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
         rt.update(|s, _| {
             let p = &mut s.navigation.knowledge;
-            let mut opened = DocumentView::parse(
+            let opened = DocumentView::parse(
                 json(&doc_view("doc", "Old title", "Old body", "markdown", 4))
                     .unwrap()
                     .get("data")
@@ -856,13 +844,6 @@ mod behavior {
                 "doc",
             )
             .unwrap();
-            opened.author_name = Some("Ada".into());
-            p.rows.push(Document {
-                id: "doc".into(),
-                title: "Old title".into(),
-                parent: None,
-                position: 0,
-            });
             p.selected = Some("doc".into());
             p.opened = Some(opened);
             let e = &mut p.editor;
@@ -940,11 +921,6 @@ mod behavior {
             assert!(jobs.try_recv().is_err());
             let p = &rt.state.navigation.knowledge;
             assert_eq!(p.opened.as_ref().unwrap().version, v);
-            assert_eq!(
-                p.opened.as_ref().unwrap().author_name.as_deref(),
-                Some("Ada")
-            );
-            assert_eq!(p.rows[0].title, srv_title);
             // User edits draft and manually saves against the rebased version.
             rt.update(|s, _| s.navigation.knowledge.editor.body.text = "Combined".into());
             rt.update(State::save_knowledge);
@@ -956,8 +932,6 @@ mod behavior {
             (opened.version, opened.title.as_str(), opened.body.as_str()),
             (8, "Mine", "Combined")
         );
-        assert_eq!(opened.author_name.as_deref(), Some("Ada"));
-        assert_eq!(rt.state.navigation.knowledge.rows[0].title, "Mine");
         server.join().unwrap();
     }
 
@@ -1006,16 +980,9 @@ mod behavior {
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
         let seed_conflict = |rt: &mut Runtime<State>, id: &str| {
             rt.update(|s, _| {
                 let p = &mut s.navigation.knowledge;
-                p.rows.push(Document {
-                    id: id.into(),
-                    title: "Doc".into(),
-                    parent: None,
-                    position: 0,
-                });
                 p.selected = Some(id.into());
                 let e = &mut p.editor;
                 e.target = Some((id.into(), 4));
@@ -1034,7 +1001,7 @@ mod behavior {
         run_job(&jobs, &current);
         rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
         let p = &rt.state.navigation.knowledge;
-        assert!(p.selected.is_none() && p.rows.is_empty() && p.editor.latest.is_none());
+        assert!(p.opened.is_none() && p.editor.latest.is_none());
         assert!(p.editor.blocked && !p.editor.comparable());
         assert_eq!(p.editor.body.text, "Draft");
         rt.update(State::apply_revision);
@@ -1048,7 +1015,7 @@ mod behavior {
         run_job(&jobs, &current);
         rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
         let p = &rt.state.navigation.knowledge;
-        assert!(p.selected.is_none() && p.rows.is_empty() && p.editor.latest.is_none());
+        assert!(p.opened.is_none() && p.editor.latest.is_none());
         assert!(p.editor.blocked && !p.editor.comparable());
         assert_eq!(p.editor.body.text, "Draft");
         assert_eq!(p.editor.notice, Some(COMPARE_ACCESS));
@@ -1063,7 +1030,7 @@ mod behavior {
         run_job(&jobs, &current);
         rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
         let p = &rt.state.navigation.knowledge;
-        assert!(p.selected.is_none() && p.rows.is_empty() && p.editor.blocked);
+        assert!(p.opened.is_none() && p.editor.blocked);
         assert!(!p.editor.comparable());
         assert_eq!(p.editor.body.text, "Draft");
 
@@ -1104,7 +1071,6 @@ mod behavior {
             s.status = Ok(current.clone());
             s.go_new(crate::route::Page::Knowledge.into(), tx);
         });
-        let _ = jobs.recv().unwrap();
         seed_conflict(&mut rt, "doc");
         rt.update(|s, tx| {
             s.status = Ok(session("other-ws", "u", port));
@@ -1121,18 +1087,7 @@ mod behavior {
         let port = listener.local_addr().unwrap().port();
         let current = session("w", "u", port);
         let server = thread::spawn(move || {
-            // Only the active Compare for doc-b and an Uncertain Compare for doc-c should reach the server.
-            let (mut stream, _) = listener.accept().unwrap();
-            let req = read_http_request(&mut stream);
-            assert!(req.starts_with("POST /api/actions/open_document ") && req.contains("doc-b"));
-            write_http(
-                &mut stream,
-                "200 OK",
-                &doc_view("doc-b", "Doc B", "Body B", "markdown", 2),
-            );
-            let (mut stream, _) = listener.accept().unwrap();
-            assert!(read_http_request(&mut stream).starts_with("POST /api/actions/search_users "));
-            write_http(&mut stream, "200 OK", r#"{"ok":true,"data":[]}"#);
+            // Only the Uncertain Compare for doc-c should reach the server.
             let (mut stream, _) = listener.accept().unwrap();
             let req = read_http_request(&mut stream);
             assert!(req.starts_with("POST /api/actions/open_document ") && req.contains("doc-c"));
@@ -1151,7 +1106,6 @@ mod behavior {
         );
         let mut rt = Runtime::new(state, crate::view, (720., 800.), Env::new(false, 2.));
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
 
         // Start comparing doc-a, then switch to doc-b before doc-a's Compare finishes.
         rt.update(|s, _| {
@@ -1171,18 +1125,18 @@ mod behavior {
         };
 
         // Switching to doc-b resets doc-a's editor and cancels its in-flight Compare.
-        rt.update(|s, tx| s.open_knowledge_document("doc-b".into(), tx));
+        select(
+            &mut rt,
+            parsed(
+                &doc_view("doc-b", "Doc B", "Body B", "markdown", 2),
+                "doc-b",
+            ),
+        );
         assert!(!rt.state.navigation.knowledge.editor.active);
         assert!(rt.state.navigation.knowledge.editor.latest.is_none());
         stale_compare_a(&no_proxy_client(), &current, &|| {
             panic!("cancelled doc-a compare must not hit server")
         });
-        run_job(&jobs, &current);
-        rt.update(|s, tx| assert!(s.poll_knowledge(tx)));
-        assert_eq!(
-            rt.state.navigation.knowledge.opened.as_ref().unwrap().id,
-            "doc-b"
-        );
         assert!(!rt.state.navigation.knowledge.editor.active);
 
         // Closing the document while a comparison is loaded clears editor & comparison.
@@ -1203,7 +1157,7 @@ mod behavior {
                 .unwrap(),
             );
         });
-        rt.update(|s, tx| s.close_knowledge_document(tx));
+        rt.update(|s, tx| s.close_knowledge_panel(tx));
         assert!(!rt.state.navigation.knowledge.editor.active);
         assert!(rt.state.navigation.knowledge.editor.latest.is_none());
 
@@ -1226,7 +1180,7 @@ mod behavior {
         assert_eq!(e.body.text, "Body A");
         assert_eq!(e.title.text, "Draft A");
         assert!(e.blocked && e.comparing.is_none() && e.latest.is_none());
-        rt.update(|s, tx| s.close_knowledge_document(tx));
+        rt.update(|s, tx| s.close_knowledge_panel(tx));
 
         // After an uncertain save at v4, comparing may accept the same server v4.
         rt.update(|s, _| {
@@ -1289,7 +1243,7 @@ mod behavior {
     }
 
     #[test]
-    fn real_edit_contract_updates_opened_version_and_protects_html() {
+    fn real_edit_contract_updates_the_opened_version() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let session = session("w", "u", listener.local_addr().unwrap().port());
         let server = thread::spawn(move || {
@@ -1306,15 +1260,6 @@ mod behavior {
             );
         });
         let (mut rt, jobs) = knowledge(&session);
-        // An HTML document has no Edit Markdown and refuses the editor.
-        select(
-            &mut rt,
-            parsed(&doc_view("h1", "App", "<h1>Hi</h1>", "html", 3), "h1"),
-        );
-        assert!(!shown(&rt, "document-edit"));
-        rt.update(|s, tx| s.edit_knowledge(tx));
-        assert!(!rt.state.navigation.knowledge.editor.active);
-
         // Edit advances opened version to 2 without sending format.
         select(
             &mut rt,
@@ -1344,12 +1289,6 @@ mod behavior {
             p.opened = Some(doc);
         });
         rt.frame(1.);
-    }
-
-    fn shown(rt: &Runtime<State>, key: &str) -> bool {
-        rt.elements()
-            .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
 
     fn click(rt: &mut Runtime<State>, key: &str) {
@@ -1386,8 +1325,6 @@ mod behavior {
         );
         let mut rt = Runtime::new(state, crate::view, (900., 1800.), Env::new(false, 2.));
         rt.update(|s, tx| s.go_new(crate::route::Page::Knowledge.into(), tx));
-        let _ = jobs.recv().unwrap();
-        rt.state.navigation.knowledge.pending = None;
         (rt, jobs)
     }
 

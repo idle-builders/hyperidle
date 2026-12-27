@@ -9,6 +9,7 @@ pub mod content;
 mod content_tests;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod controls;
+pub mod doc;
 #[cfg(any(debug_assertions, test))]
 pub mod gallery;
 #[cfg(any(debug_assertions, test))]

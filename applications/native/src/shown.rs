@@ -15,7 +15,6 @@ enum Part {
     Person,
     Plugins,
     Workflows,
-    Knowledge,
     Document,
 }
 
@@ -63,16 +62,7 @@ impl State {
             }
             Destination::Plugins => vec![(Part::Plugins, named(&["users"]))],
             Destination::Workflows => vec![(Part::Workflows, named(&["users"]))],
-            Destination::Knowledge => {
-                let mut parts = vec![(Part::Knowledge, named(&["documents"]))];
-                if let Some(id) = self.navigation.knowledge.opened_id() {
-                    parts.push((
-                        Part::Document,
-                        vec![format!("document:{id}"), "users".into()],
-                    ));
-                }
-                parts
-            }
+            Destination::Knowledge => vec![(Part::Document, self.navigation.knowledge.topics())],
         }
     }
 
@@ -100,8 +90,7 @@ impl State {
             Part::Person => self.navigation.people.reread_person(),
             Part::Plugins => self.navigation.plugins.reread(),
             Part::Workflows => self.navigation.routines.reread(),
-            Part::Knowledge => self.navigation.knowledge.reread_list(),
-            Part::Document => self.navigation.knowledge.reread_document(),
+            Part::Document => self.navigation.knowledge.reread(),
         }
     }
 
@@ -125,6 +114,7 @@ impl State {
                     // Each of its reads has topics of its own.
                     Part::Reader => self.reader.changed(topic),
                     Part::Work => self.navigation.work.changed(topic),
+                    Part::Document => self.navigation.knowledge.changed(topic),
                     _ => self.reread_part(part),
                 }
             }

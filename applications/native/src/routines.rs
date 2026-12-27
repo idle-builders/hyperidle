@@ -1176,6 +1176,9 @@ mod tests {
             rt.state.navigation.destination == Destination::Workflows
                 && focused_key(&rt).as_deref() == Some("workflow-remove-wf-1")
         );
+        // The document's page reads on threads of its own: they must not take this server's turns.
+        let endpoint = rt.state.status.as_ref().unwrap().link.endpoint.clone();
+        rt.state.status.as_mut().unwrap().link.endpoint = crate::local::Endpoint::Local(1);
         act(
             &mut rt,
             Some("workflow-prompt-wf-1-0"),
@@ -1183,11 +1186,9 @@ mod tests {
         );
         assert!(
             rt.state.navigation.destination == Destination::Knowledge
-                && focused_key(&rt).as_deref() == Some("knowledge-close-doc")
-                && jobs.try_recv().is_ok()
+                && rt.state.navigation.knowledge.selected.as_deref() == Some("doc-1")
         );
-        // And the read of where the document can move to.
-        assert!(jobs.try_recv().is_ok());
+        rt.state.status.as_mut().unwrap().link.endpoint = endpoint;
         let saved = r#"[{"id":"wf-1","teamId":"t1","name":"Build!","paused":false,"steps":[{"id":"s1","who":{"type":"person","userId":"u"},"event":null,"filter":null,"schedule":null,"nextRunAt":null,"prompt":"Go","documentId":"doc-1"}]}]"#;
         rt.update(|s, tx| {
             s.open_destination(Destination::Workflows, "workflows-refresh", tx);

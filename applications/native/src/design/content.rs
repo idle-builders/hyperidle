@@ -200,7 +200,7 @@ pub fn parse_rich(text: &str, mentions: &[&str]) -> Vec<Block> {
 
 /// One block's words as they are drawn: white space collapsed as the browser does.
 #[derive(Default)]
-struct Line {
+pub(super) struct Line {
     body: String,
     spans: Vec<Span>,
     codes: Vec<std::ops::Range<usize>>,
@@ -224,11 +224,11 @@ fn collapse_space(words: &str) -> String {
 
 impl Line {
     /// Adds words and returns where they went.
-    fn push(&mut self, words: &str) -> std::ops::Range<usize> {
+    pub(super) fn push(&mut self, words: &str) -> std::ops::Range<usize> {
         let start = self.body.len();
         for c in words.chars() {
             if matches!(c, ' ' | '\t' | '\r' | '\n') {
-                if !self.body.is_empty() && !self.body.ends_with(' ') {
+                if !self.body.is_empty() && !self.body.ends_with([' ', '\n']) {
                     self.body.push(' ');
                 }
             } else {
@@ -236,6 +236,58 @@ impl Line {
             }
         }
         start..self.body.len()
+    }
+
+    /// A `<br>`: what is typed next starts a line.
+    pub(super) fn hard_break(&mut self) {
+        let kept = self.body.trim_end_matches(' ').len();
+        self.body.truncate(kept);
+        self.body.push('\n');
+    }
+
+    /// A piece in `code`, app.css `code`.
+    pub(super) fn code(&mut self, words: &str, t: Theme) {
+        let range = self.push(words);
+        if !range.is_empty() {
+            // app.css `code` sets its whole font, so bold and italic stop here.
+            let mut span = Span::new(range.start, range.end)
+                .mono()
+                .size(t.t_data.size)
+                .weight(t.t_data.weight);
+            span.italic = false;
+            self.spans.push(span);
+            self.codes.push(range);
+        }
+    }
+
+    /// Words, bold, italic, and a link to `href`.
+    pub(super) fn words(
+        &mut self,
+        words: &str,
+        bold: bool,
+        italic: bool,
+        href: Option<&str>,
+        t: Theme,
+    ) -> std::ops::Range<usize> {
+        let range = self.push(words);
+        if range.is_empty() {
+            return range;
+        }
+        let mut span = Span::new(range.start, range.end);
+        if bold {
+            span = span.weight(700.); // app.css b, the browser's bold
+        }
+        if italic {
+            span = span.italic();
+        }
+        if let Some(href) = href {
+            span = span.color(t.accent);
+            self.links.push((range.clone(), href.to_owned()));
+        }
+        if span != Span::new(span.start as usize, span.end as usize) {
+            self.spans.push(span);
+        }
+        range
     }
 
     fn pieces(&mut self, of: &[Inline], emphasis: Emphasis, t: Theme) {
@@ -264,17 +316,7 @@ impl Line {
                     continue;
                 }
                 Inline::Code(words) => {
-                    let range = self.push(words);
-                    if !range.is_empty() {
-                        // app.css `code` sets its whole font, so bold and italic stop here.
-                        let mut span = Span::new(range.start, range.end)
-                            .mono()
-                            .size(t.t_data.size)
-                            .weight(t.t_data.weight);
-                        span.italic = false;
-                        self.spans.push(span);
-                        self.codes.push(range);
-                    }
+                    self.code(words, t);
                     continue;
                 }
                 Inline::Mention(words) => (
@@ -286,26 +328,11 @@ impl Line {
                 ),
                 Inline::Text(words) | Inline::Link { text: words, .. } => (words, emphasis),
             };
-            let range = self.push(words);
-            if range.is_empty() {
-                continue;
-            }
-            let mut span = Span::new(range.start, range.end);
-            if emphasis.bold {
-                let mut strong = t.t_strong;
-                strong.weight = 700.; // the browser's `strong`
-                span = span.weight(strong.weight);
-            }
-            if emphasis.italic {
-                span = span.italic();
-            }
-            if let Inline::Link { href, .. } = piece {
-                span = span.color(t.accent);
-                self.links.push((range, href.clone()));
-            }
-            if span != Span::new(span.start as usize, span.end as usize) {
-                self.spans.push(span);
-            }
+            let href = match piece {
+                Inline::Link { href, .. } => Some(href.as_str()),
+                _ => None,
+            };
+            self.words(words, emphasis.bold, emphasis.italic, href, t);
         }
     }
 
@@ -315,9 +342,20 @@ impl Line {
         ink: Color,
         on_press: impl Fn(&mut S, &str, &mut Tx) + 'static,
     ) -> El {
-        let t = theme();
         let mut line = Line::default();
-        line.pieces(of, Emphasis::default(), t);
+        line.pieces(of, Emphasis::default(), theme());
+        line.finish(style, ink, on_press)
+    }
+
+    /// The words as one element.
+    pub(super) fn finish<S: 'static>(
+        self,
+        style: TextStyle,
+        ink: Color,
+        on_press: impl Fn(&mut S, &str, &mut Tx) + 'static,
+    ) -> El {
+        let t = theme();
+        let mut line = self;
         let kept = line.body.trim_end_matches(' ').len();
         line.body.truncate(kept);
         line.spans.retain_mut(|span| {

@@ -566,9 +566,13 @@ fn topics_per_screen_match_what_each_screen_shows() {
     assert_eq!(state.topics(), topics(&["users"]));
 
     // 11. Knowledge list and open document
-    state.navigation.destination = Destination::Knowledge;
-    assert_eq!(state.topics(), topics(&["documents"]));
-    state.navigation.knowledge.set_test_opened("doc-1");
+    state.open_destination(
+        Destination::Knowledge,
+        "detail-scroll",
+        &mut Default::default(),
+    );
+    assert_eq!(state.topics(), topics(&[]));
+    state.open_knowledge_document("doc-1".into(), &mut Default::default());
     assert_eq!(
         state.topics(),
         topics(&["documents", "document:doc-1", "users"])

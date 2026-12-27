@@ -1,3 +1,4 @@
+use crate::design::page;
 use crate::{
     State,
     app::{Command, Session, Status},
@@ -606,7 +607,7 @@ impl State {
             Page::Team { .. } => self.open_people(tx),
             Page::Task { id, part } => {
                 if left != Destination::Work
-                    && !self.open_destination(Destination::Work, "detail-scroll", tx)
+                    && !self.open_destination(Destination::Work, page::SCROLL, tx)
                 {
                     return;
                 }
@@ -616,22 +617,20 @@ impl State {
                 if left == Destination::Knowledge {
                     self.restore_doc_drafts();
                     self.close_knowledge_panel(tx);
-                    self.load_knowledge_list(tx);
                 } else {
-                    self.open_knowledge_list(tx);
+                    self.open_destination(Destination::Knowledge, page::SCROLL, tx);
                 }
             }
             Page::Document { id, .. } => {
                 if left != Destination::Knowledge
-                    && !self.open_destination(Destination::Knowledge, "knowledge-close-doc", tx)
+                    && !self.open_destination(Destination::Knowledge, page::SCROLL, tx)
                 {
                     return;
                 }
                 self.restore_doc_drafts();
-                if self.navigation.knowledge.opened_id() != Some(&id) {
+                if !self.navigation.knowledge.showing(&id) {
                     self.open_knowledge_document(id, tx);
                 }
-                self.load_knowledge_list(tx);
             }
             Page::Workflow { id } => self.open_workflow_source(id, tx),
             Page::Plugin { team, .. } => {
@@ -644,12 +643,6 @@ impl State {
     pub fn open_plugins(&mut self, tx: &mut Tx) {
         if self.open_destination(Destination::Plugins, "plugins-query", tx) {
             self.refresh_plugins();
-        }
-    }
-
-    fn open_knowledge_list(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Knowledge, "knowledge-back", tx) {
-            self.load_knowledge_list(tx);
         }
     }
 
@@ -1146,7 +1139,8 @@ mod walk_tests {
         live.rt.update(|s, tx| {
             s.go(Route::document("d1"), tx);
         });
-        live.settle();
+        let read = |live: &Live| live.rt.find("document-edit").is_some();
+        crate::work::tests::until(&mut live, read);
         live.rt.update(|s, tx| {
             s.edit_knowledge(tx);
             s.navigation.knowledge.edit_body_for_test("Unsaved notes");
@@ -1155,7 +1149,7 @@ mod walk_tests {
         live.rt.update(|s, tx| assert!(s.back(tx)));
         assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
         live.rt.update(|s, tx| assert!(s.forward(tx)));
-        live.settle();
+        crate::work::tests::until(&mut live, read);
         live.rt.update(|s, tx| s.edit_knowledge(tx));
         assert_eq!(
             live.rt.state.navigation.knowledge.edit_body_text_for_test(),
@@ -1184,19 +1178,6 @@ mod walk_tests {
     #[test]
     fn back_cancels_in_flight_reads_and_people_list_is_overlaid() {
         let mut live = Live::new();
-        live.answer(
-            "open_document",
-            r#"{"document":{"id":"d1","title":"Late doc","body":"x","format":"markdown","version":1,"updatedBy":"u","scopeKind":"factory","scopeId":null},"ancestors":[],"children":[]}"#,
-        );
-        // Back while a dispatched read is queued cancels it before it touches the network.
-        live.rt.update(|s, tx| {
-            s.go(Route::document("d1"), tx);
-            assert!(s.back(tx));
-        });
-        live.settle();
-        assert_eq!(at(&live), ("/conversations".into(), Destination::Home));
-        assert!(live.asked().is_empty());
-
         // Back while a task's Load is in flight drops its loader so the late answer never lands.
         live.answer(
             "open_task",
