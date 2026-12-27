@@ -5,6 +5,7 @@
 
 use super::content::{self, Msg, Place};
 use super::controls::{self, Css, Kind, Size};
+use super::graph::{Arrow, Branch, Way, graph};
 use super::icons::{self, Format, Thing};
 use super::marks::{self, AvatarSize, Chip, Dot, Face, Need, NeedBox, Node, NodeMark};
 use super::surfaces::{self, Dialog};
@@ -785,6 +786,46 @@ fn mark_states(t: Theme) -> El {
         .child(avatars)
         .child(dots)
         .child(nodes)
+        .child(graph_states())
+}
+
+/// Parts that wait for one another: straight down where nothing is between, a curve to a part.
+fn graph_states() -> El {
+    let part = |key: &str, mark, title, words| {
+        let node = Node {
+            mark,
+            title,
+            words,
+            done: matches!(mark, NodeMark::Done),
+            pressed: Some(false),
+            ..Node::default()
+        };
+        Branch {
+            key: key.to_owned(),
+            chip: marks::node(key, node),
+            kids: vec![],
+        }
+    };
+    let wait = |from: &str, to: &str, way, open| Arrow {
+        from: from.into(),
+        to: to.into(),
+        way,
+        open,
+    };
+    let price = part("g-price", NodeMark::Done, "Set the price", "Done");
+    let mut page = part("g-page", NodeMark::Half, "Build the page", "1 of 2 done");
+    page.kids = vec![
+        part("g-copy", NodeMark::Open, "Write the words", "to do"),
+        part("g-check", NodeMark::Open, "Check the numbers", "to do"),
+    ];
+    let waits = vec![
+        wait("g-price", "g-page", Way::Down, false),
+        wait("g-page", "g-check", Way::Right, true),
+    ];
+    col()
+        .key("m-graph")
+        .w(700.)
+        .child(graph(false, vec![price, page], waits))
 }
 
 fn choice(t: Theme, look: Look, chosen: bool) -> El {

@@ -15,6 +15,7 @@ pub mod gallery;
 mod gallery_nav;
 #[cfg(any(debug_assertions, test))]
 mod gallery_page;
+pub mod graph;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod icons;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]

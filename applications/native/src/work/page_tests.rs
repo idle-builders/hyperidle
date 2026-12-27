@@ -3,18 +3,18 @@ use super::tests::until;
 use crate::{navigation::Destination, navigation::refresh_tests::Live, route::Route};
 use std::time::{Duration, Instant};
 
-const MOMENT: &str = "2030-01-07T10:00:00Z";
+pub(super) const MOMENT: &str = "2030-01-07T10:00:00Z";
 const USERS: &str = r#"[{"id":"man","name":"Maya Lin","kind":"human"},{"id":"run","name":"Claude for Finn","kind":"ai","run":true,"status":"active"}]"#;
 
 /// A task as the server gives it, with `more` fields after the usual ones.
-fn task(id: &str, more: &str, children: &[String]) -> String {
+pub(super) fn task(id: &str, more: &str, children: &[String]) -> String {
     format!(
         r#"{{"id":"{id}","title":"Title {id}","ownerAgentId":"man","state":"in_progress","threadId":"th-{id}","createdAt":"2029-12-29T10:00:00Z","updatedAt":"2030-01-07T09:00:00Z"{more},"children":[{}]}}"#,
         children.join(",")
     )
 }
 
-fn view(task: &str, ancestors: &str) -> String {
+pub(super) fn view(task: &str, ancestors: &str) -> String {
     let children = task.find(r#""children":["#).unwrap();
     let children = &task[children..task.len() - 1];
     format!(r#"{{"task":{task},{children},"ancestors":[{ancestors}]}}"#)
@@ -46,12 +46,12 @@ fn launch() -> String {
     )
 }
 
-fn address(live: &Live) -> String {
+pub(super) fn address(live: &Live) -> String {
     let history = &live.rt.state.navigation.places.history;
     history.current().to_string()
 }
 
-fn app() -> Live {
+pub(super) fn app() -> Live {
     let live = Live::new();
     live.answer("search_users", USERS);
     live.answer("search_sessions", "[]");
@@ -65,7 +65,7 @@ fn app() -> Live {
     live
 }
 
-fn go(live: &mut Live, address: &str) {
+pub(super) fn go(live: &mut Live, address: &str) {
     let route = Route::parse(address);
     live.rt.update(move |s, tx| {
         s.moment = crate::reader::parse_iso_ms(MOMENT);
@@ -75,7 +75,7 @@ fn go(live: &mut Live, address: &str) {
 }
 
 /// Waits for every one of `words` to be on screen.
-fn says(live: &mut Live, words: &[&str]) {
+pub(super) fn says(live: &mut Live, words: &[&str]) {
     until(live, |live| words.iter().all(|w| live.shows(w)));
 }
 

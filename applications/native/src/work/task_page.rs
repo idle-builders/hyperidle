@@ -14,6 +14,16 @@ use std::collections::{HashMap, HashSet};
 
 pub type People<'a> = HashMap<&'a str, Sender<'a>>;
 
+/// What the ends of the tree below a task add up to, counted once for every task.
+#[derive(Clone, Copy, Default)]
+struct Stats {
+    leaves: usize,
+    done: usize,
+    input: usize,
+    review: usize,
+    stuck: usize,
+}
+
 /// A task of the tree by its id. The root's parts come beside it, every other task holds its own.
 pub struct Tree<'a> {
     pub root: &'a Value,
@@ -22,6 +32,7 @@ pub struct Tree<'a> {
     order: Vec<&'a Value>,
     by_id: HashMap<&'a str, &'a Value>,
     parent_of: HashMap<&'a str, &'a str>,
+    stats: HashMap<*const Value, Stats>,
 }
 
 fn id(task: &Value) -> &str {
@@ -44,18 +55,39 @@ impl<'a> Tree<'a> {
             order: vec![],
             by_id: HashMap::new(),
             parent_of: HashMap::new(),
+            stats: HashMap::new(),
         };
         tree.walk(root, parts);
         tree
     }
 
-    fn walk(&mut self, task: &'a Value, parts: &'a [Value]) {
+    fn walk(&mut self, task: &'a Value, parts: &'a [Value]) -> Stats {
         self.order.push(task);
         self.by_id.insert(id(task), task);
-        for part in parts {
-            self.parent_of.insert(id(part), id(task));
-            self.walk(part, list(part, "children"));
-        }
+        let stats = if parts.is_empty() {
+            let n = need(task);
+            Stats {
+                leaves: 1,
+                done: usize::from(task_state(task) == Some(TaskState::Done)),
+                input: usize::from(n == Some(Need::Input)),
+                review: usize::from(n == Some(Need::Review)),
+                stuck: usize::from(n == Some(Need::Stuck)),
+            }
+        } else {
+            let mut sum = Stats::default();
+            for part in parts {
+                self.parent_of.insert(id(part), id(task));
+                let s = self.walk(part, list(part, "children"));
+                sum.leaves += s.leaves;
+                sum.done += s.done;
+                sum.input += s.input;
+                sum.review += s.review;
+                sum.stuck += s.stuck;
+            }
+            sum
+        };
+        self.stats.insert(std::ptr::from_ref(task), stats);
+        stats
     }
 
     pub fn tasks(&self) -> &[&'a Value] {
@@ -105,54 +137,48 @@ impl<'a> Tree<'a> {
     }
 
     pub fn finished(&self, task: &'a Value) -> bool {
-        let mut all_done = true;
-        self.visit_leaves(task, &mut |l| {
-            all_done &= task_state(l) == Some(TaskState::Done);
-        });
-        all_done
+        let s = self.stats(task);
+        s.done == s.leaves
     }
 
     /// How many parts at the ends of the tree below need it; a parent counts them.
-    #[cfg(test)]
     pub fn needs_below(&self, task: &'a Value, kind: Need) -> usize {
         if self.children(task).is_empty() {
             return 0;
         }
-        let mut count = 0;
-        self.visit_leaves(task, &mut |l| {
-            if need(l) == Some(kind) {
-                count += 1;
-            }
-        });
-        count
+        let s = self.stats(task);
+        match kind {
+            Need::Input => s.input,
+            Need::Review => s.review,
+            Need::Stuck => s.stuck,
+        }
+    }
+
+    fn stats(&self, task: &'a Value) -> Stats {
+        self.stats
+            .get(&std::ptr::from_ref(task))
+            .copied()
+            .unwrap_or_default()
     }
 
     fn counts(&self, task: &'a Value, running: &HashSet<&str>) -> Counts {
         let has_children = !self.children(task).is_empty();
-        let mut c = Counts {
-            done: 0,
-            all: 0,
-            input: 0,
-            review: 0,
-            running: 0,
-        };
-        self.visit_leaves(task, &mut |l| {
-            c.all += 1;
-            if task_state(l) == Some(TaskState::Done) {
-                c.done += 1;
-            }
-            if has_children {
-                match need(l) {
-                    Some(Need::Input) => c.input += 1,
-                    Some(Need::Review) => c.review += 1,
-                    _ => {}
+        let s = self.stats(task);
+        let mut active = 0;
+        if !running.is_empty() {
+            self.visit_leaves(task, &mut |l| {
+                if running.contains(id(l)) {
+                    active += 1;
                 }
-            }
-            if running.contains(id(l)) {
-                c.running += 1;
-            }
-        });
-        c
+            });
+        }
+        Counts {
+            done: s.done,
+            all: s.leaves,
+            input: if has_children { s.input } else { 0 },
+            review: if has_children { s.review } else { 0 },
+            running: active,
+        }
     }
 }
 
@@ -515,7 +541,6 @@ pub fn came_from(task: &Value, thread: &Value) -> bool {
 /// Parts share their task's conversation, so one open question or review is found from each of
 /// them. Each shows once: at the part it names, or else at the first task it was found at. An ask
 /// is the task it was found at and its message.
-#[cfg_attr(not(test), allow(dead_code))] // 7.3, the task box
 pub fn one_per_ask<'a>(asks: &[(&'a str, &'a Value)]) -> Vec<(&'a str, &'a Value)> {
     let named = |message: &'a Value| string(message.get("payload")?, "taskId");
     let mut kept: Vec<(&str, &Value)> = vec![];

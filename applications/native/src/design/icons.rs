@@ -149,7 +149,7 @@ svg!(
 );
 
 /// Where a person is needed.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need {
     Input,
     Review,
@@ -256,6 +256,7 @@ pub fn thing(kind: Thing) -> El {
 /// The dashed arrow of a wait, small.
 pub fn wait() -> El {
     el().size(18., 8.) // app.css .nd-wait
+        .a11y_hidden()
         .child(
             icon(&WAIT, 18.) // app.css .nd-wait
                 .color(theme().ink_3)

@@ -192,6 +192,14 @@ const marks = () =>
 			nd("n-pressed", "○", "Write the launch note", "Ada · to do", { pressed: true }),
 			nd("n-more", "✓", "4 earlier, done", "Show them", { cls: "nd--more" }),
 		].join("")}</div>`,
+		// The arrows are set once the chips are laid out, as Shift.tsx `Graph` does.
+		`<div id="m-graph" style="width: 700px; align-self: flex-start"><div class="mp"><svg class="waits" aria-hidden="true"><defs><marker id="wait-end" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1l5 3-5 3" fill="none" stroke="context-stroke" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></marker></defs></svg><div class="st-kids st-kids--first">${[
+			`<div class="st-kid"><div class="st">${nd("g-price", "✓", "Set the price", "Done", { cls: "nd--done" })}</div></div>`,
+			`<div class="st-kid"><div class="st">${nd("g-page", "◐", "Build the page", "1 of 2 done")}<div class="st-kids">${[
+				nd("g-copy", "○", "Write the words", "to do"),
+				nd("g-check", "○", "Check the numbers", "to do"),
+			].map((chip) => `<div class="st-kid"><div class="st">${chip}</div></div>`).join("")}</div></div></div>`,
+		].join("")}</div></div></div>`,
 	].join("")}</div>`;
 sections.push(["Marks", marks]);
 
@@ -573,3 +581,19 @@ document.body.insertAdjacentHTML(
 	el("g-page", "", row("var(--sp-2)", looks) +
 		sections.map(([title, content]) => el("g-section", "", el("g-title", "", title) + content())).join("")),
 );
+
+const mp = document.querySelector("#m-graph .mp");
+const origin = mp.getBoundingClientRect();
+const boxOf = (id) => {
+	const r = document.getElementById(id).getBoundingClientRect();
+	return [r.left - origin.left, r.top - origin.top, r.right - origin.left, r.bottom - origin.top];
+};
+const [price, built, check] = ["g-price", "g-page", "g-check"].map(boxOf);
+for (const [d, cls] of [
+	[`M${price[0] + 23} ${price[3] + 2}V${built[1] - 4}`, "wait"],
+	[`M${built[2] + 3} ${built[1] + 20}C${built[2] + 40} ${built[1] + 20} ${check[0] - 40} ${check[1] + 20} ${check[0] - 7} ${check[1] + 20}`, "wait wait--open"],
+]) {
+	const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
+	for (const [name, value] of Object.entries({ d, class: cls, "marker-end": "url(#wait-end)" })) line.setAttribute(name, value);
+	mp.querySelector("svg").append(line);
+}

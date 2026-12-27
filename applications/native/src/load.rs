@@ -52,6 +52,11 @@ impl Load {
         load
     }
 
+    /// A read is under way.
+    pub fn pending(&self) -> bool {
+        self.answer.is_some()
+    }
+
     /// The last good answer.
     pub fn data(&self) -> Option<&Value> {
         self.data.as_ref()

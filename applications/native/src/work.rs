@@ -1,12 +1,16 @@
+mod around;
+mod graph;
 #[path = "lifecycle.rs"]
 mod lifecycle;
 #[cfg(test)]
 mod page_tests;
+#[cfg(test)]
+mod parts_tests;
 mod task_page;
 use crate::design::{
-    content,
+    self, content,
     controls::{Css, button},
-    icons::Need as Icon,
+    graph::{Arrow, Branch},
     marks, page, surfaces, theme,
 };
 use crate::load::{Load, NO_REASON};
@@ -19,11 +23,12 @@ use crate::{
     reader::{object, string},
     sidebar_data::{need, paused, task_state},
 };
-use hyperidle_domain::{needs::Need, transitions::TaskState};
+use graph::Slot;
+use hyperidle_domain::transitions::TaskState;
 use rune::{El, Key, Mods, Tx, col};
 use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use task_page::{People, Tree};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -97,6 +102,9 @@ struct Open {
     running: Option<Load>,
     workflow: Option<(String, Load)>,
     picked: Option<Picked>,
+    around: around::Around,
+    /// Parents whose long row of finished parts was opened up.
+    unfolded: HashSet<String>,
     tried: bool,
 }
 
@@ -130,6 +138,7 @@ impl Open {
             .chain(self.running.iter_mut())
             .chain(self.workflow.iter_mut().map(|w| &mut w.1))
             .chain(picked.flat_map(|p| [&mut p.sessions, &mut p.documents]))
+            .chain(self.around.loads())
     }
 }
 
@@ -308,6 +317,8 @@ impl State {
             running: None,
             workflow: None,
             picked: None,
+            around: Default::default(),
+            unfolded: Default::default(),
             tried: false,
             id,
             part,
@@ -412,6 +423,32 @@ impl State {
         });
     }
 
+    /// Reads again what is around the task, after `open_task` answered for it.
+    fn read_around(&mut self) {
+        let Ok(session) = self.status.clone() else {
+            return;
+        };
+        let held = self.navigation.work.held();
+        let Some(mut around) = self
+            .navigation
+            .work
+            .open
+            .as_mut()
+            .map(|o| std::mem::take(&mut o.around))
+        else {
+            return;
+        };
+        let open = self.navigation.work.open.as_ref();
+        if let Some(tree) = open.and_then(|o| o.tree(held)) {
+            around.read(&tree, |action, input| {
+                load(self, &session, action, input, &[])
+            });
+        }
+        if let Some(open) = &mut self.navigation.work.open {
+            open.around = around;
+        }
+    }
+
     /// The documents of the picked part: the one it came from, then what hangs on it.
     fn show_documents(&mut self) {
         let p = &self.navigation.work;
@@ -484,6 +521,13 @@ impl State {
             }
         }
         if answered
+            && let Some(open) = &mut self.navigation.work.open
+            && open.view.problem().is_some()
+        {
+            // The old page goes, with what it had read.
+            open.around = Default::default();
+        }
+        if answered
             && self
                 .navigation
                 .work
@@ -497,6 +541,10 @@ impl State {
             // A read is safe after any refused or uncertain write; never replay the write.
             self.navigation.work.lifecycle.read_again();
             self.lead_to_top(tx);
+            self.read_around();
+        }
+        if let Some(open) = &mut self.navigation.work.open {
+            open.around.finish();
         }
         if changed {
             self.read_picked();
@@ -534,21 +582,13 @@ fn people(open: &Open) -> People<'_> {
     crate::reader::people_of(rows(open.users.as_ref().and_then(Load::data)))
 }
 
-/// Shift.tsx `iconOf`: stuck waits on an answer too.
-fn icon_of(need: Need) -> Icon {
-    match need {
-        Need::Review => Icon::Review,
-        Need::Stuck | Need::Input => Icon::Input,
-    }
-}
-
 /// Where one task or part of the page stands, with its mark.
 fn stand<'a>(tree: &Tree<'a>, task: &'a Value, said: &str) -> El {
     let need = need(task).filter(|_| {
         paused(task).is_none() && !tree.finished(task) && tree.children(task).is_empty()
     });
     page::stand(
-        need.map(|n| marks::need(icon_of(n), marks::NeedBox::Plain)),
+        need.map(|n| marks::need(graph::icon_of(n), marks::NeedBox::Plain)),
         said,
     )
 }
@@ -635,27 +675,95 @@ fn title_of(task: &Value) -> &str {
     string(task, "title").unwrap_or_default()
 }
 
-/// The parts below `task` as a plain list, until the graph draws them.
-fn part_rows<'a>(
-    mut list: El,
+/// One chip for each slot, with the chips of its parts.
+fn branches<'a>(
+    slots: &[Slot<'a>],
     tree: &Tree<'a>,
-    task: &'a Value,
-    depth: usize,
-    said: &dyn Fn(&'a Value) -> String,
-) -> El {
+    focus: &graph::Focus<'a>,
+    said: &graph::Said<'a, '_>,
+    index: &graph::Index<'a, '_>,
+) -> Vec<Branch> {
     let root = string(tree.root, "id").unwrap_or_default();
-    for part in tree.children(task) {
-        let id = string(part, "id").unwrap_or_default();
-        let indent = if depth == 0 {
-            String::new()
-        } else {
-            format!("{}↳ ", "  ".repeat(depth))
-        };
-        let label = format!("{indent}{} · {}", title_of(part), said(part));
-        list = list.child(button(format!("work-part-{id}"), &label).on_press(pick(root, id)));
-        list = part_rows(list, tree, part, depth + 1, said);
-    }
-    list
+    slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Part(task, below) => {
+                let id = string(task, "id").unwrap_or_default();
+                let chip = index.chip(tree, task, focus, said);
+                let away = index.away(tree, task);
+                let away: Vec<&str> = away.iter().map(String::as_str).collect();
+                let mark = match &chip.mark {
+                    graph::Mark::Need(kind) => marks::NodeMark::Need(*kind),
+                    graph::Mark::Running(who) => marks::NodeMark::Running(who),
+                    graph::Mark::Done => marks::NodeMark::Done,
+                    graph::Mark::Stopped => marks::NodeMark::Stopped,
+                    graph::Mark::Half => marks::NodeMark::Half,
+                    graph::Mark::Open => marks::NodeMark::Open,
+                };
+                let node = marks::Node {
+                    mark,
+                    title: title_of(task),
+                    words: &chip.words,
+                    head: chip.head,
+                    done: chip.done,
+                    path: chip.path,
+                    more: false,
+                    pressed: Some(focus.picked(task)),
+                    inside: &chip.inside,
+                    away: &away,
+                    hidden: chip.hidden,
+                };
+                Branch {
+                    key: format!("part-{id}"),
+                    chip: marks::node(format!("work-part-{id}"), node).on_press(pick(root, id)),
+                    kids: branches(below, tree, focus, said, index),
+                }
+            }
+            Slot::Folded { parent, count } => {
+                let title = format!("{count} earlier, done");
+                let node = marks::Node {
+                    mark: marks::NodeMark::Done,
+                    title: &title,
+                    words: "Show them",
+                    more: true,
+                    ..Default::default()
+                };
+                let parent = (*parent).to_owned();
+                let chip = marks::node(format!("work-more-{parent}"), node).on_press(
+                    move |s: &mut State, _: &mut Tx| {
+                        if let Some(open) = &mut s.navigation.work.open {
+                            open.unfolded.insert(parent.clone());
+                        }
+                    },
+                );
+                Branch {
+                    key: "earlier".to_owned(),
+                    chip,
+                    kids: vec![],
+                }
+            }
+        })
+        .collect()
+}
+
+/// The parts of the task as a graph, around the picked one.
+fn parts<'a>(tree: &Tree<'a>, sel: &'a Value, open: &Open, said: &graph::Said<'a, '_>) -> El {
+    let focus = graph::Focus::new(tree, sel);
+    let slots = graph::slots(tree, focus.from, &focus, &open.unfolded);
+    let drawn = graph::drawn(&slots);
+    let index = graph::Index::new(tree, &drawn, said);
+    let arrows = index
+        .arrows(tree, &drawn)
+        .into_iter()
+        .map(|(from, to, way, open)| Arrow {
+            from: format!("work-part-{from}"),
+            to: format!("work-part-{to}"),
+            way,
+            open,
+        })
+        .collect();
+    let chips = branches(&slots, tree, &focus, said, &index);
+    design::graph::graph(focus.columns > 2, chips, arrows)
 }
 
 pub fn view(state: &State, base: El) -> El {
@@ -770,8 +878,17 @@ pub fn view(state: &State, base: El) -> El {
                 title_of(sel),
             ));
         }
-        let said = |t| task_page::chip_words(&tree, t, &running, &owner);
-        column = column.child(part_rows(map, &tree, root, 0, &said));
+        let said = graph::Said {
+            running: &running,
+            owner: &owner,
+            documents: &open.around.documents,
+            asks: &open.around.asks,
+        };
+        column = column.child(
+            map.child(parts(&tree, sel, open, &said))
+                .role("region")
+                .label("Parts of this task"),
+        );
     }
 
     let mut part = Vec::new();
