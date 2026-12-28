@@ -1,4 +1,7 @@
-use hyperidle_menu::{Icon, Stop};
+use hyperidle_menu::{
+    Icon, Stop, log,
+    update::{self, Updater},
+};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -10,6 +13,7 @@ use objc2_foundation::{NSBundle, NSObject, NSObjectNSThreadPerformAdditions, NSS
 use std::{
     cell::OnceCell,
     fs,
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -177,8 +181,63 @@ fn show(actions: &Actions, mtm: MainThreadMarker) -> (Retained<NSStatusItem>, Re
     (item, menu)
 }
 
+/// Starts the process that installs a loaded update once the app has ended. It outlives this
+/// one, however this one ends; a second one leaves at once.
+fn start_installer(root: &Path) {
+    if !Updater::waiting(root) {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut installer = Command::new(exe);
+    installer
+        .arg("--install")
+        .arg(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        installer.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if let Ok(mut child) = installer.spawn() {
+        thread::spawn(move || child.wait());
+    }
+}
+
+/// Looks for updates beside the menu, for as long as the app runs.
+fn keep_up_to_date(root: PathBuf, app: PathBuf) {
+    thread::spawn(move || {
+        if !update::released(&app) {
+            return;
+        }
+        let say = |line: &str| log(&root, line);
+        let updater = match Updater::new(&root, &app, &say) {
+            Ok(updater) => updater,
+            Err(why) => return say(&format!("[desktop] auto-update failed: {why}")),
+        };
+        // One loaded before, which a restart or a forced end kept from being installed.
+        start_installer(&root);
+        let every = std::env::var("HYPERIDLE_UPDATE_INTERVAL_MS").ok();
+        let pause = |every| {
+            thread::sleep(every);
+            true
+        };
+        update::check_on(update::interval(every.as_deref()), pause, || {
+            updater.round();
+            start_installer(&root);
+        });
+    });
+}
+
 pub fn run() {
-    let Some(root) = std::env::args_os().nth(1).map(PathBuf::from) else {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let install = args.next_if(|arg| arg == "--install").is_some();
+    let Some(root) = args.next().map(PathBuf::from) else {
         return;
     };
     // The icon sits in HyperIdle.app/Contents/Helpers/<its own>.app.
@@ -189,6 +248,14 @@ pub fn run() {
     else {
         return;
     };
+    if install {
+        let say = |line: &str| log(&root, line);
+        match Updater::new(&root, &app, &say) {
+            Ok(updater) => updater.install(),
+            Err(why) => say(&format!("[desktop] auto-update failed: {why}")),
+        }
+        return;
+    }
     let Some(icon) = Icon::claim_running(&root) else {
         return;
     };
@@ -199,6 +266,11 @@ pub fn run() {
     ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     let stop = Arc::new(Stop::default());
     let reply = Arc::new(Mutex::new(None));
+    let test = std::env::var_os("HYPERIDLE_MENU_TEST").is_some();
+    // The bundle smoke test runs the released binary offline.
+    if !test || option_env!("HYPERIDLE_UPDATE_URL").is_some() {
+        keep_up_to_date(root.clone(), app.clone());
+    }
     let actions = Actions::alloc(mtm).set_ivars(App {
         root,
         app,
@@ -208,7 +280,6 @@ pub fn run() {
     });
     let actions: Retained<Actions> = unsafe { msg_send![super(actions), init] };
     let _ = actions.ivars().shown.set(show(&actions, mtm));
-    let test = std::env::var_os("HYPERIDLE_MENU_TEST").is_some();
     // Lives as long as the process, which the watcher ends.
     let target = Retained::as_ptr(&actions) as usize;
     thread::spawn(move || {

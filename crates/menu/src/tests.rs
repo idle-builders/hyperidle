@@ -275,3 +275,28 @@ fn menu_socket_is_private_and_refuses_symlink_lock() {
     );
     assert!(Icon::claim_running(root).is_none());
 }
+
+#[test]
+fn a_line_about_the_app_goes_to_the_log_written_last_a_running_workspace_first() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let [first, second] = ["First", "Second"].map(|name| {
+        let profile = root.join(name);
+        fs::create_dir_all(profile.join("logs")).unwrap();
+        fs::write(profile.join("workspace-id"), name).unwrap();
+        profile
+    });
+    fs::create_dir(root.join(".update")).unwrap();
+    fs::write(second.join("logs/server.log"), "").unwrap();
+    super::log(root, "one");
+    assert_eq!(
+        fs::read_to_string(second.join("logs/server.log")).unwrap(),
+        "one\n"
+    );
+    let (_, _lock) = host(root, "First");
+    super::log(root, "two");
+    assert_eq!(
+        fs::read_to_string(first.join("logs/server.log")).unwrap(),
+        "two\n"
+    );
+}

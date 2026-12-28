@@ -214,4 +214,7 @@ grep -Fq 'Database is locked by another process.' "$root/failed" || fail "Missin
 grep -Fq 'startup failed' "$profile/logs/server.log" || fail "The failed start is not in the log"
 kill "$holder"; wait "$holder" 2>/dev/null || :
 codesign --verify --deep --strict "$moved"
+if grep -Fq '[desktop] auto-update: checking' "$profile/logs/server.log"; then
+    fail "The bundle test must stay offline"
+fi
 echo "Relocated app opened twice with one host and stopped cleanly. Menu bar icon opened and stopped two workspaces."

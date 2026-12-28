@@ -20,6 +20,7 @@ use std::{
 use std::os::fd::AsRawFd;
 
 mod app_menu;
+pub mod update;
 pub use app_menu::tidy_menu_bar;
 
 /// Brings another HyperIdle process forward.
@@ -140,7 +141,7 @@ pub fn locked(path: &Path) -> bool {
         };
         // SAFETY: valid fd and initialized flock struct; F_GETLK never acquires a lock.
         let ok = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &raw mut fl) == 0 };
-        ok && fl.l_type == libc::F_WRLCK as _
+        ok && fl.l_type == libc::F_WRLCK as libc::c_short
     }
 }
 
@@ -159,6 +160,43 @@ pub fn running(root: &Path) -> Vec<PathBuf> {
         .collect();
     found.sort();
     found
+}
+
+/// The folder of the workspace whose log was written last, a running one first: where lines
+/// about the app as a whole go.
+fn log_folder(root: &Path) -> Option<PathBuf> {
+    std::iter::once(root.to_path_buf())
+        .chain(
+            fs::read_dir(root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path()),
+        )
+        .filter(|profile| profile.join("workspace-id").is_file())
+        .max_by_key(|profile| {
+            let written = fs::metadata(profile.join("logs/server.log")).and_then(|m| m.modified());
+            (locked(&profile.join("host.lock")), written.ok())
+        })
+        .map(|profile| profile.join("logs"))
+}
+
+/// Adds a line about the app as a whole to that log. One short write, so it stays whole beside
+/// the workspace's own writer, which rotates the file.
+pub fn log(root: &Path, line: &str) {
+    let Some(folder) = log_folder(root) else {
+        return;
+    };
+    let _ = fs::create_dir_all(&folder);
+    let file = File::options()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(folder.join("server.log"));
+    if let Ok(mut file) = file {
+        let _ = file.write_all(format!("{line}\n").as_bytes());
+    }
 }
 
 /// The one icon of a support folder.
