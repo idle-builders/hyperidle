@@ -80,6 +80,8 @@ else
 fi
 
 echo "==> Building the app"
+# Rust panic locations can include the releasing Mac's home directory.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
 APP_OUTPUT_DIR="$work" tools/app-mac/build.sh "$pg"
 MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked -p hyperidle --features distribution
 app="$work/$name.app"
@@ -91,6 +93,13 @@ plutil -replace CFBundleIdentifier -string "$id" "$contents/Info.plist"
 plutil -replace CFBundleDisplayName -string "$name" "$contents/Info.plist"
 plutil -replace Label -string "$id.login" "$contents/Library/LaunchAgents/login.plist"
 plutil -replace CFBundleIdentifier -string "$id.menu" "$menu/Contents/Info.plist"
+
+# The app goes out without symbols. They stay on this Mac, to read crash reports with.
+mkdir "$work/symbols"
+for item in "$contents"/MacOS/hyperidle* "$menu"/Contents/MacOS/*; do
+    dsymutil "$item" -o "$work/symbols/${item##*/}.dSYM"
+    strip "$item"
+done
 
 echo "==> Signing"
 for item in "$contents"/Resources/postgres/{lib/*.dylib,bin/*} "$contents"/MacOS/*; do
@@ -126,7 +135,7 @@ printf '{\n\t"version": "%s",\n\t"zipName": "%s",\n\t"size": %s,\n\t"sha512": "%
     "$version" "${zip##*/}" "$(stat -f %z "$zip")" "$(shasum -a 512 "$zip" | cut -d' ' -f1)" > "$feed"
 
 if [[ -n $dry ]]; then
-    mv "$dmg" "$zip" "$feed" "$out/"
+    mv "$dmg" "$zip" "$feed" "$work/symbols" "$out/"
     echo "Dry run of $tag done. Nothing was sent anywhere. The files are in $out."
     exit 0
 fi
@@ -138,6 +147,6 @@ check_source
 gh release create "$tag" "$dmg" "$zip" "$feed" --repo "$repo" --draft $prerelease \
     --target "$commit" --title "HyperIdle $tag" --notes "HyperIdle $version for Apple silicon Macs with macOS 14 or later." ||
     die "Staging failed. Check GitHub for an incomplete draft of $tag before retrying."
-mv "$dmg" "$zip" "$feed" "$out/"
+mv "$dmg" "$zip" "$feed" "$work/symbols" "$out/"
 echo "Staged $tag as a draft. Try the DMG in $out, then publish it:"
 echo "  gh release edit $tag --repo $repo --draft=false"

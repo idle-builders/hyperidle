@@ -10,3 +10,9 @@ publish = false
 # Unoptimised Rune dependencies push hyperidle-native's __eh_frame past macOS ld's 16 MiB limit.
 [profile.dev.package."*"]
 opt-level = 2
+
+# What ships is optimised across all crates at once: a fifth smaller, at the price of a slower
+# release build. Keep unwinding so a panicking request can leave the server running.
+[profile.release]
+lto = "fat"
+codegen-units = 1

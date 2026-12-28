@@ -21,6 +21,7 @@ jobs:
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       MACOSX_DEPLOYMENT_TARGET: "14.0"
+      CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - uses: actions/checkout@v7
       - run: test -x /usr/bin/lockf

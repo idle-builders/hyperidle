@@ -42,3 +42,11 @@ A dry run signs ad hoc, sends nothing to Apple or GitHub and leaves the files in
 ```sh
 tools/app-mac/release.sh --dry-run "$PWD/target/rehearsal"
 ```
+
+## Read a crash report
+
+The release folder keeps the stripped Rust programs’ function names in `symbols`, including on a dry run. Keep this folder private. From that release folder, run `atos -o symbols/<program>.dSYM/Contents/Resources/DWARF/<program> -l <load-address> <address>` with the program’s load address and frame address from the crash report. Names may be mangled and have no source lines.
+
+## Size
+
+A release is about 22 MB as DMG, 31 MB as ZIP and 67 MB installed. In the ZIP, the window program is 17 MB (most of it the Rune UI library), PostgreSQL 5 MB, the server 3.5 MB, the runner 3 MB and the host 1.5 MB.

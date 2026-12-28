@@ -20,5 +20,5 @@ perl "$here/layout.pl" "$mount" "$(basename "$app")" "$title" > "$mount/.DS_Stor
 xcrun SetFile -a C "$mount"
 rm -rf "$mount/.fseventsd"
 hdiutil detach -quiet "$mount"
-hdiutil convert -quiet "$scratch/writable.dmg" -format UDZO -o "$dmg"
+hdiutil convert -quiet "$scratch/writable.dmg" -format ULMO -o "$dmg"
 rm -rf "$volume" "$mount" "$scratch/writable.dmg"

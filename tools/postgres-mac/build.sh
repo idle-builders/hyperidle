@@ -32,11 +32,12 @@ cp COPYRIGHT "$runtime/"
 [[ -s $runtime/COPYRIGHT ]]
 cp -R "$prefix/share" "$runtime/"
 pq=libpq.5.dylib
-# Include server modules and the client library. Exclude replication and ECPG clients.
+# Include server modules and the client library. Exclude replication and ECPG clients, and the
+# conversions between character sets: the databases and everything that reads them use UTF-8.
 for module in "$prefix"/lib/*.dylib; do
     case ${module##*/} in
         "$pq") ;;
-        lib*) continue ;;
+        lib*|*_and_*|euc2004_sjis2004.dylib) continue ;;
     esac
     cp "$module" "$runtime/lib/"
 done
@@ -44,7 +45,7 @@ old_pq=$(otool -D "$prefix/lib/$pq" | sed -n '2p')
 [[ -n $old_pq ]]
 install_name_tool -id "@rpath/$pq" "$runtime/lib/$pq"
 codesign --force --sign - "$runtime/lib/$pq"
-tools=(postgres initdb pg_ctl pg_dump pg_restore psql)
+tools=(postgres initdb pg_ctl pg_dump pg_restore)
 for name in "${tools[@]}"; do
     tool=$runtime/bin/$name
     cp "$prefix/bin/$name" "$tool"
