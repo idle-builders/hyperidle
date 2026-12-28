@@ -414,11 +414,23 @@ fn it_is_read_out_as_a_list_of_choices_with_the_chosen_one() {
             .iter()
             .any(|(_, n)| n.role() == Role::ListBox && n.label() == Some(label))
     };
+    // As the old rows: the chosen one is selected, not ticked.
+    let chosen = |live: &Live| {
+        let tree = live.rt.accessibility_tree();
+        let rows = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::ListBoxOption);
+        rows.filter(|(_, n)| n.is_selected() == Some(true) && n.toggled().is_none())
+            .count()
+    };
     assert!(listed(&live, "Add a block"));
+    assert_eq!(chosen(&live), 1);
     assert!(live.shows("Add a block") && !live.shows("agents and people, same list"));
     let mut live = page("");
     put(&mut live, "@");
     assert!(listed(&live, "Mention"));
+    assert_eq!(chosen(&live), 1);
     for words in [
         "agents and people, same list",
         "Your agent · Engineering",

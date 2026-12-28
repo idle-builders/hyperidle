@@ -5,6 +5,7 @@ use super::controls::{Css, pressable, tap};
 use super::icons::{self, Format};
 use super::surfaces::glass;
 use super::{content::js_space, theme};
+use crate::spelling::marked;
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
 
 /// FormatBar.tsx `DOC_FORMATS`.
@@ -237,7 +238,7 @@ pub fn apply_format(edit: &mut TextEdit, kind: Format) {
 /// app.css `.composer-box textarea`: the text of a message box. The caller binds it and its keys.
 pub fn message_field(edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
     let t = theme();
-    text_input(edit, t.t_body)
+    let field = text_input(edit, t.t_body)
         .highlight()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -250,7 +251,8 @@ pub fn message_field(edit: &TextEdit, key: &str, label: &str, placeholder: &str)
         .wrap_anywhere()
         .return_inserts_newline(true)
         .indent_with_tab(false)
-        .no_focus_ring()
+        .no_focus_ring();
+    marked(field, edit, t.t_body, false)
 }
 
 /// What a [`message_box`] holds.
@@ -271,7 +273,7 @@ pub struct MessageBox {
 /// [`super::surfaces::doc_link_box`].
 pub fn link_field(edit: &TextEdit, key: &str) -> El {
     let t = theme();
-    text_input(edit, t.t_meta)
+    let field = text_input(edit, t.t_meta)
         .highlight()
         .key(key.to_owned())
         .label("Link address")
@@ -279,7 +281,8 @@ pub fn link_field(edit: &TextEdit, key: &str) -> El {
         .color(t.ink_3)
         .w_full()
         .single_line()
-        .no_focus_ring()
+        .no_focus_ring();
+    marked(field, edit, t.t_meta, true)
 }
 
 /// app.css `.composer`: the message on top, the format bar, Record and Send under it. It grows

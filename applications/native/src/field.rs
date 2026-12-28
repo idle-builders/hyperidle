@@ -8,7 +8,7 @@ pub(crate) mod menu;
 use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
-use crate::spelling::Spelling;
+use crate::spelling::{Spelling, now};
 use hyperidle_editor::{Active, Clip, Editor, Format, Frame, Hold, Kind, Pos};
 use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
@@ -20,8 +20,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The key of the field's element, the one that takes focus.
 pub(crate) const KEY: &str = "document-text";
@@ -37,12 +36,6 @@ const DRAG_TICK: Duration = Duration::from_millis(16);
 const DRAG_STEP: f32 = 15.;
 /// How far from the edge the caret is kept when typing scrolls (ProseMirror `scrollMargin`).
 const MARGIN: f32 = 5.;
-
-/// Seconds since the app first asked.
-fn now() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
 
 /// The text of a document being written.
 pub(crate) struct Field {

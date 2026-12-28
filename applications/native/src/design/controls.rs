@@ -4,6 +4,7 @@
 //! A `select` opens the Mac’s own menu and calls back only on a change.
 
 use super::{Theme, theme};
+use crate::spelling::marked;
 use rune::{
     Align, Cursor, Curve, Cx, Easing, El, ScrollSpec, SelectionStyle, Shape, Spring,
     TextDecoration, TextEdit, TextStyle, col, el, row, text, text_input,
@@ -366,7 +367,7 @@ fn field_text(edit: &TextEdit, key: &str, label: &str, t: Theme) -> El {
 /// app.css `.pop-reply input`: one line in the small type, to reply beside a pin.
 pub fn reply(edit: &TextEdit, key: &str, label: &str, hint: &str) -> El {
     let t = theme();
-    text_input(edit, t.t_meta)
+    let field = text_input(edit, t.t_meta)
         .highlight()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -384,11 +385,17 @@ pub fn reply(edit: &TextEdit, key: &str, label: &str, hint: &str) -> El {
         .fill(t.canvas)
         // app.css :focus-visible, which a field shows however it got the keyboard.
         .focus_ring(2. * t.line_w, 2. * t.line_w, t.accent)
-        .focus_ring_always()
+        .focus_ring_always();
+    marked(field, edit, t.t_meta, true)
 }
 
 /// app.css `.in`: one line of text.
 pub fn input(edit: &TextEdit, key: &str, label: &str) -> El {
+    marked(unspelled(edit, key, label), edit, theme().t_body, true)
+}
+
+/// An [`input`] whose words the browser does not check, as `type="time"`.
+pub fn unspelled(edit: &TextEdit, key: &str, label: &str) -> El {
     let t = theme();
     let (edge, fill) = field_colors(edit.focused, t);
     field_text(edit, key, label, t)
@@ -466,7 +473,7 @@ pub fn growing(
     let min_h = if one { 36. } else { 64. }; // app.css .fld-in
     let (edge, fill) = field_colors(edit.focused, t);
     let field = bind(
-        field_text(edit, key, label, t)
+        marked(field_text(edit, key, label, t), edit, t.t_body, false)
             .return_inserts_newline(true)
             .min_h(min_h - 2. * t.line_w)
             .px(t.sp_3)
@@ -492,7 +499,7 @@ pub fn growing(
 /// an [`area_box`].
 pub fn area(edit: &TextEdit, key: &str, label: &str, hint: &str, height: f32) -> El {
     let t = theme();
-    field_text(edit, key, label, t)
+    marked(field_text(edit, key, label, t), edit, t.t_body, false)
         .placeholder(hint, super::tokens::placeholder())
         .return_inserts_newline(true)
         .min_h(height - 2. * t.line_w)

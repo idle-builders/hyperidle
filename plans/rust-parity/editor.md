@@ -62,8 +62,8 @@ of marks, spaces and addresses are written differently.
   Rune reports separate lists, tables, checkboxes and rules alongside the editable text.
   Chromium includes checkbox labels and extra breaks in the value. Joined emoji and combining
   accents can have zero-width boxes for individual characters, and mixed right-to-left text
-  can have negative widths. Past 64 KiB Rune uses its own layout and drops headings. Menu rows
-  report checked instead of selected (`surfaces.rs`). Checked in Rune's tree and updates.
+  can have negative widths. Past 64 KiB Rune uses its own layout and drops headings. The `/` and `@` rows
+  report selected, as the old ones. Checked in Rune's tree and updates.
   The Mac denied a test client access, so VoiceOver still needs a hand check.
 - **Input methods:** Marked text is underlined, stays out of the document until committed, works
   in formatted text and tables, and places the candidate window at the caret.
@@ -136,14 +136,27 @@ Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, �
 
 ## Gaps and spelling findings
 
-- **Spelling:** words the Mac's checker marks are dotted red in a document being written, as the old
-  app's Chromium does (`applications/native/src/spelling.rs`, `crates/spell`). No suggestions menu:
-  the old app has none. Each block is asked about once per text, only when on screen, without the
-  window waiting. A checklist shows marks in the item with the caret. Leaving the field while
-  typing pauses the check until focus returns. Rune can start the dots 1px further right.
-  Electron and Rune draw round dots. Software-rendered Chromium draws squares. Other fields
-  (message box, comment box, title, review reason) are not underlined, because Rune's
-  `El::spellcheck` draws 3pt solid dots and adds a suggestions menu.
+- **Spelling:** words the Mac's checker marks are dotted red as the old app's Chromium does
+  (`applications/native/src/spelling.rs`, `crates/spell`), in a document being written and in the
+  shared text fields (`design/`, the document's title). No suggestions menu: the old app has none.
+  A text is asked about once, without the window waiting. A checklist shows marks in the item with
+  the caret. Leaving a field while typing pauses the check until focus returns. Rune can start the
+  dots 1px further right. Electron and Rune draw round dots; software-rendered Chromium draws
+  squares. `El::spellcheck` is not used: it draws 3pt solid dots and adds a suggestions menu.
+
+  Settled in the old app under Electron 43 (the app's own window settings):
+
+  | Old field | Marked |
+  |---|---|
+  | Message box, comment, proposed text, review reason, workflow prompt | yes; kept after it loses focus |
+  | Title, link address, pin, Find and Ask, names, plugin's Where, setup and first-start fields | yes; only while it has focus |
+  | App's page (`spellCheck={false}`), workflow time (`type="time"`) | no |
+
+  Chromium also leaves `number` and `password` inputs and read-only text unmarked; the old app has
+  none it matters for. Marks come when a person clicks or tabs into a field or types, not from a
+  script's `focus()` alone, and text the app puts into an unfocused field waits for that. Words are
+  the Mac checker's: `@name`, addresses and words in capitals are not marked, `/word`, `#word`
+  and words in backticks are.
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
   (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
   earlier there. Rune's text layout has no such setting.

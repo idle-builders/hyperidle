@@ -176,11 +176,6 @@ fn connect(state: &mut State, wake: rune::Waker) {
     thread::spawn(move || app::run(profile, rx, tx, move || wake()));
 }
 
-/// The checker answered about the document being written.
-fn spelled(state: &mut State) -> bool {
-    state.navigation.knowledge.spelled()
-}
-
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if local::asked() {
         tx.unhide_app();
@@ -191,11 +186,12 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     #[cfg(target_os = "macos")]
     hyperidle_menu::tidy_menu_bar();
+    let mut changed = spelling::tick(tx);
     #[cfg(target_os = "macos")]
     if state.navigation.welcome.is_some() {
-        return onboarding::poll(state, tx);
+        return onboarding::poll(state, tx) | changed;
     }
-    let mut changed = field::tick(state, tx) | spelled(state);
+    changed |= field::tick(state, tx) | state.navigation.knowledge.spelled();
     while let Some((status, notice, finished, first)) = state
         .updates
         .as_ref()
@@ -297,6 +293,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    spelling::begin_frame();
     let theme = design::apply(
         state.look,
         cx.system_dark(),

@@ -5,6 +5,7 @@ use super::*;
 use crate::design::content::js_space;
 use crate::design::{compose, icons, page};
 use crate::field::{self, Field};
+use crate::spelling::marked;
 use hyperidle_editor::Active;
 use rune::{TextEdit, text_input};
 use std::borrow::Cow;
@@ -191,7 +192,8 @@ pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
         .no_focus_ring()
         .grow(1.)
         .shrink()
-        .min_w(0.)
+        .min_w(0.);
+    let field = marked(field, &editor.title, style, true)
         .on_edit_opt(|s: &mut State| editor_title(s))
         .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.titled = true))
         .on_submit(|s: &mut State, tx: &mut Tx| {

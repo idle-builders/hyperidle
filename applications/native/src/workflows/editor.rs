@@ -490,10 +490,11 @@ fn starts_line(open: &Editor, wf: &Value, saving: bool) -> Option<El> {
                 ));
             }
             if open.often.is_some() {
-                let time = controls::unhinted(controls::input(&open.time, "wf-time", "Time (UTC)"))
-                    .on_edit_opt(|s: &mut State| editor(s).map(|e| &mut e.time))
-                    .on_submit(State::save_step)
-                    .disabled(saving);
+                let time =
+                    controls::unhinted(controls::unspelled(&open.time, "wf-time", "Time (UTC)"))
+                        .on_edit_opt(|s: &mut State| editor(s).map(|e| &mut e.time))
+                        .on_submit(State::save_step)
+                        .disabled(saving);
                 let time = controls::time::<State>(&open.time, "wf-time", time).disabled(saving);
                 line = line.child(said("at")).child(time).child(said("UTC"));
             }

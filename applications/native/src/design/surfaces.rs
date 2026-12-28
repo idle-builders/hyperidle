@@ -4,6 +4,7 @@
 
 use super::controls::{self, Css};
 use super::{Theme, theme};
+use crate::spelling::marked;
 use rune::{
     BackdropBlur, Current, Cursor, Drag, El, Key, KeyEvent, Phase, ScrollSpec, Shadow, TextEdit,
     Tx, col, el, row, text, text_input,
@@ -327,7 +328,7 @@ pub fn reject<S: 'static>(
     let mut heading = t.t_strong;
     heading.weight = 600.; // app.css .reject-h
     let field = bind(
-        text_input(reason, t.t_body)
+        marked(text_input(reason, t.t_body), reason, t.t_body, false)
             .highlight()
             .key("reject-reason")
             .label(ask)
@@ -541,7 +542,7 @@ fn option_row(key: impl Into<String>, selected: bool) -> El {
     let entry = row()
         .key(key.into())
         .role("option")
-        .checked(selected)
+        .a11y_selected(selected)
         .focusable(true)
         .press_on_return()
         .preserve_focus_on_press(true)

@@ -482,7 +482,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
 
 /// Chromium's dots: 2 across, every 4, their top a point under the baseline. Rune places a line
 /// from the font's own underline, which the two fonts put at these parts of their size.
-fn misspelled(range: Range<usize>, style: TextStyle, code: bool) -> TextDecoration {
+pub(crate) fn misspelled(range: Range<usize>, style: TextStyle, code: bool) -> TextDecoration {
     let under = if code {
         theme().t_data.size * 0.075
     } else {

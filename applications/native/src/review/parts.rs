@@ -481,11 +481,9 @@ impl Shown {
         let alt = string(part, "alt")
             .or_else(|| string(part, "title"))
             .unwrap_or_default();
-        let image = self
-            .pictures
-            .get(&(id.to_owned(), url.to_owned()))?
-            .image
-            .as_ref();
+        let picture = self.pictures.get(&(id.to_owned(), url.to_owned()))?;
+        // Only once `poll` has told: the version says nothing of it before.
+        let image = picture.image.as_ref().filter(|_| picture.drawn);
         let size = image.and_then(Image::intrinsic_size);
         let shot = col()
             .key(format!("review-shot-{slot}"))

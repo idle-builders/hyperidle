@@ -7,6 +7,7 @@ use hyperidle_editor::Frame;
 use rune::clipboard::{ClipboardContent, MemoryClipboard};
 use rune::{App, AppSpec, Cx, Env, Runtime};
 use serde_json::{Value, json};
+use std::time::Instant;
 
 struct Page {
     zoom: f32,

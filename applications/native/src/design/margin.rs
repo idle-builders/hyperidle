@@ -4,6 +4,7 @@
 
 use super::controls::{self, Css, pressable};
 use super::{theme, tokens};
+use crate::spelling::marked;
 use rune::{Align, El, TextDecoration, TextEdit, col, el, row, text, text_input};
 
 /// app.css `.mg`: a card stands this much above its line's box (the old page took 6 from the top
@@ -399,6 +400,7 @@ pub fn line_typed(edit: &TextEdit, bind: impl FnOnce(El) -> El) -> El {
         .no_focus_ring()
         .return_inserts_newline(true)
         .animate_edit_layout();
+    let input = marked(input, edit, t.t_body, false);
     let typed = col().child(bind(input));
     let line = change_line("+", t.diff_in_ink, Some(t.diff_in), typed);
     if edit.focused {
