@@ -692,7 +692,7 @@ impl State {
         }
         self.decide_writing(tx);
         self.save_when_due(tx);
-        read
+        read | writing::reader(self, tx)
     }
 
     /// Finds the comments' words in the text as it stands, then where they are drawn.

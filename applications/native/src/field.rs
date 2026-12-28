@@ -2,6 +2,7 @@
 //! DocEditor.tsx): the model is `hyperidle_editor`, the drawing is `design::doc`, and the caret,
 //! keys, pointer and input methods are here. A page owns a [`Field`] and shows it with [`view`].
 
+pub(crate) mod assist;
 pub(crate) mod menu;
 
 use crate::State;
@@ -63,7 +64,11 @@ pub(crate) struct Field {
     pressed: (f64, [f32; 2], u32),
     focused: bool,
     /// A screen reader is at work.
-    assisted: bool,
+    reader: doc::Reader,
+    /// Where it was told the letters are.
+    drawn: assist::Drawn,
+    /// The next layout must report fresh letter positions.
+    measure: bool,
     /// When the caret last began to show.
     blink: f64,
     /// The block menu and the mention picker.
@@ -85,7 +90,9 @@ impl Default for Field {
             from: None,
             pressed: (-1., [0.; 2], 0),
             focused: false,
-            assisted: false,
+            reader: doc::Reader::Off,
+            drawn: Default::default(),
+            measure: false,
             blink: 0.,
             menu_choice: Default::default(),
             menu: Default::default(),
@@ -99,6 +106,8 @@ impl Field {
     pub(crate) fn set_text(&mut self, markdown: &str) {
         self.pastes.clear();
         self.editor.open(markdown);
+        self.drawn = Default::default();
+        self.measure = true;
         self.spelling.borrow_mut().reset();
         self.preedit.clear();
         self.goal = None;
@@ -107,6 +116,8 @@ impl Field {
     /// Takes `markdown` as the text while it is written, as one step that can be undone.
     pub(crate) fn replace(&mut self, markdown: &str) {
         self.editor.replace_all(markdown);
+        self.drawn = Default::default();
+        self.measure = true;
         self.preedit.clear();
         self.goal = None;
     }
@@ -366,6 +377,7 @@ fn edit<S: 'static>(
     let before = field.editor.blocks().to_vec();
     act(field, tx);
     if field.changed(&before) {
+        field.measure = true;
         (target.changed)(state, tx);
     }
 }
@@ -403,7 +415,6 @@ pub(crate) fn view<S: Writes>(
     let blocks = of.editor.blocks();
     let tick = move |mark: El, n: usize| {
         mark.key(format!("{PREFIX}check{n}"))
-            .label("Done")
             .cursor(Cursor::Default)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 // The old box takes the focus to the editor as it ticks.
@@ -420,7 +431,7 @@ pub(crate) fn view<S: Writes>(
         caret: (((now() - of.blink) / of.blink_time().as_secs_f64()) as u64).is_multiple_of(2),
         preedit: of.preedit.clone(),
         preedit_at: of.preedit_at,
-        hidden: of.assisted,
+        reader: of.reader,
         comments,
         menu: of.typed_from(),
         tick: Box::new(tick),
@@ -437,46 +448,30 @@ pub(crate) fn view<S: Writes>(
             .anchored_flip(false)
             .anchored_shift(false)
     });
-    let text = col()
-        .key(KEY)
-        .w_full()
+    let text = doc::region(KEY)
         .focusable(true)
         .no_focus_ring()
         .cursor(Cursor::Text)
         .on_key(move |s: &mut S, event, tx| key(s, target, event, tx))
         .on_focus_change(move |s: &mut S, on, tx| focus_changed(s, target, on, tx))
         .on_drag(move |s: &mut S, drag, tx| pointer(s, target, drag, tx))
+        .children((of.reader != doc::Reader::Off).then(|| assist::hidden(of, target)))
         .child(doc::written::<S>(
             ROWS,
             blocks.to_vec(),
             doc::piece_ranges(blocks),
             write,
         ))
-        .children(input)
-        .children(of.assisted.then(|| hidden(of, target)));
+        .children(input);
+    // What scrolls or changes size moves the letters.
+    let text = if of.reader == doc::Reader::Letters {
+        text.on_layout_tx(move |_: &mut S, _, tx: &mut Tx| assist::measure(tx, field))
+    } else {
+        text
+    };
     let menu = menu::view(of, target, || state.people());
     let reach = if menu.is_some() { of.menu.reach } else { 0. };
     (col().w_full().child(text).children(menu), reach)
-}
-
-/// The whole document as one editable text field for assistive programs. It is not seen.
-fn hidden<S: Writes>(of: &Field, target: Target<S>) -> El {
-    let texts: Vec<String> = of.editor.blocks().iter().map(|b| b.text()).collect();
-    let mut all = TextEdit::new(texts.join("\n"));
-    let sel = of.editor.selection();
-    all.set_selection(of.flat(sel.anchor), of.flat(sel.head));
-    let field = text_input(&all, theme().t_lead)
-        .key(format!("{PREFIX}all"))
-        .label("The document's text")
-        .color(Color::TRANSPARENT)
-        .pin(Some(0.), Some(0.), Some(0.), Some(0.))
-        .a11y_text_actions(&[Action::SetTextSelection, Action::ReplaceSelectedText])
-        .on_a11y_text_action(move |s: &mut S, action, tx| assist(s, target, action, tx));
-    if of.focused {
-        field.a11y_focused()
-    } else {
-        field
-    }
 }
 
 /// What a screen reader or another assistive program asks of the text.
@@ -505,7 +500,6 @@ fn assist<S: Writes>(
 }
 
 fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut Tx) {
-    let assisted = tx.assistive_technology();
     if !on {
         *state.writing() = None;
     }
@@ -519,8 +513,8 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     } else {
         field.spelling.borrow_mut().blurred();
     }
-    field.assisted = assisted;
     field.blink = now();
+    field.measure |= !field.preedit.is_empty();
     field.preedit.clear();
     let blink = field.blink_time();
     *state.writing() = on.then_some(target);
@@ -581,6 +575,7 @@ pub(crate) fn ime<S: Writes>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
                 return;
             }
         }
+        f.measure = true;
         f.blink = now();
         follow(tx, target, true);
     });
@@ -719,10 +714,8 @@ fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut T
         .filter(|f| f.preedit.is_empty() && f.typed_from().is_some())
         .is_some()
         .then(|| state.people());
-    let assisted = tx.assistive_technology();
     let mut taken = true;
     edit(state, target, tx, |f, tx| {
-        f.assisted = assisted;
         if let Some(paste) = f.pastes.back()
             && waits(event)
         {
@@ -1205,7 +1198,7 @@ fn probe<S: Writes>(
     let [x, y, h] = at;
     let off = h * (0.5 + f32::from(lines));
     let to_y = if down { y + h + off } else { y - off };
-    tx.text_at_in(KEY, x, to_y, true, move |s: &mut S, hit, tx| {
+    tx.text_at_in(ROWS, x, to_y, true, move |s: &mut S, hit, tx| {
         let found = hit.and_then(|hit| {
             let found = block_of(hit.key()?)?;
             let [_, top, _, height] = hit.rect();
@@ -1356,7 +1349,7 @@ fn point<S: 'static>(
     y: f32,
     then: impl FnOnce(&mut S, Option<(usize, usize)>, &mut Tx) + 'static,
 ) {
-    tx.text_at_in(KEY, x, y, true, move |s: &mut S, hit, tx| {
+    tx.text_at_in(ROWS, x, y, true, move |s: &mut S, hit, tx| {
         let found = hit.and_then(|hit| Some((block_of(hit.key()?)?, hit)));
         let Some((block, hit)) = found else {
             return then(s, None, tx);
@@ -1452,7 +1445,7 @@ fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mu
 /// A first press picks a rule or a gap. Further presses and drags extend the text selection.
 fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
     let cmd = tx.mods().cmd;
-    tx.element_at_in(KEY, x, y, move |s: &mut S, picked, tx| {
+    tx.element_at_in(ROWS, x, y, move |s: &mut S, picked, tx| {
         // Where the press is, and for the room beside a piece on which side of it.
         let spot = picked.and_then(|p| match *p.data::<doc::Spot>()? {
             doc::Spot::Rule(i) => Some((i, None)),

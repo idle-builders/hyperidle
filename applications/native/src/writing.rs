@@ -216,8 +216,12 @@ pub(super) fn body(state: &State, editor: &Editor, comments: Rc<[doc::Comment]>)
     field::view(state, &editor.text, text_field, text_changed, comments)
 }
 
+pub(super) fn reader(s: &mut State, tx: &mut Tx) -> bool {
+    field::assist::poll(s, tx, text_field)
+}
+
 fn text_field(s: &mut State) -> Option<&mut Field> {
-    writing(s).map(|e| &mut e.text)
+    writing(s).filter(|e| !e.app).map(|e| &mut e.text)
 }
 
 fn text_changed(s: &mut State, tx: &mut Tx) {

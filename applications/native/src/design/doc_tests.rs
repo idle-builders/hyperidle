@@ -119,3 +119,36 @@ fn a_read_text_copies_with_its_shape() {
     assert!(html.contains("<h2 data-pm-slice"), "{html}");
     assert!(html.contains("<strong>one</strong>"), "{html}");
 }
+
+#[test]
+fn a_reader_is_told_the_page_read_as_the_old_one_was() {
+    use rune::a11y::Role;
+    fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+        let blocks =
+            parse("## Head\n\n- [x] done\n\nbetween\n\n---\n\n[site](https://example.com)");
+        body::<()>("doc", 0, &blocks, |_, _, _| {})
+    }
+    let app =
+        rune::App::new(rune::AppSpec::without_init("Read", (600., 600.), view)).with_state(());
+    let mut rt = app.headless_runtime((600., 600.), rune::Env::new(false, 1.));
+    let mut link = rune::AccessibilityLink::new();
+    link.activate();
+    for n in 0..3 {
+        rt.frame(f64::from(n) / 20.);
+        link.service(&mut rt, "Window");
+    }
+    let tree = rt.accessibility_tree();
+    let of = |role| {
+        let found = tree.nodes.iter().filter(move |n| n.1.role() == role);
+        found.map(|n| n.1.clone()).collect::<Vec<_>>()
+    };
+    // Levels count from 0 here.
+    assert_eq!(of(Role::Heading)[0].level(), Some(1));
+    assert_eq!(
+        of(Role::CheckBox)[0].label(),
+        Some("Task item checkbox for done")
+    );
+    assert_eq!(of(Role::Splitter).len(), 1);
+    assert_eq!(of(Role::Link)[0].label(), Some("site"));
+    assert_eq!(of(Role::Region)[0].label(), Some("The document's text"));
+}

@@ -9,6 +9,7 @@ use rune::{App, AppSpec, Cx, Env, Runtime};
 use serde_json::{Value, json};
 
 struct Page {
+    zoom: f32,
     field: Field,
     writing: Option<Target<Page>>,
     changes: u32,
@@ -29,6 +30,7 @@ fn changed(page: &mut Page, _: &mut Tx) {
 }
 
 fn page_view(page: &Page, cx: &mut Cx<Page>) -> El {
+    cx.zoom(page.zoom);
     let theme = design::apply(Look::Light, false, false);
     design::controls::defaults(cx, theme);
     page::detail(
@@ -51,11 +53,13 @@ fn app(markdown: &str) -> App<Page> {
 
 fn app_of(field: Field) -> App<Page> {
     App::new(AppSpec {
+        poll: Some(|s, _, tx| assist::poll(s, tx, the_field)),
         fonts: design::FONTS,
         families: (design::FONT_UI, design::FONT_MONO),
         ..AppSpec::without_init("Field", (900., 600.), page_view)
     })
     .with_state(Page {
+        zoom: 1.,
         field,
         writing: None,
         changes: 0,
@@ -822,6 +826,391 @@ fn a_screen_reader_sees_one_text_field_with_text_and_selection() {
     assert_eq!(w.head(), ("item".into(), 4));
 }
 
+/// The window as an assistive program sees it: the field's text, and where it says every
+/// letter is (`[x, y, w]` and the line's height).
+struct Told {
+    tree: rune::a11y::TreeUpdate,
+    text: String,
+    letters: Vec<[f32; 4]>,
+}
+
+impl Told {
+    fn node(&self, id: rune::a11y::NodeId) -> &rune::a11y::Node {
+        &self
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.0 == id)
+            .expect("a node")
+            .1
+    }
+
+    fn field(&self) -> &rune::a11y::Node {
+        let role = rune::a11y::Role::MultilineTextInput;
+        &self
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.1.role() == role)
+            .expect("the field")
+            .1
+    }
+
+    /// Where the field's own coordinates start in the window: a node's are its parents'.
+    fn origin(&self, id: rune::a11y::NodeId, at: [f32; 2]) -> Option<[f32; 2]> {
+        let node = self.node(id);
+        let [x, y] = node.transform().map_or([0., 0.], |t| {
+            let c = t.as_coeffs();
+            [c[4] as f32, c[5] as f32]
+        });
+        let at = [at[0] + x, at[1] + y];
+        if node.role() == rune::a11y::Role::MultilineTextInput {
+            return Some(at);
+        }
+        node.children().iter().find_map(|&c| self.origin(c, at))
+    }
+
+    fn walk(&self, node: &rune::a11y::Node, text: &mut String, letters: &mut Vec<[f32; 4]>) {
+        if node.role() == rune::a11y::Role::TextRun {
+            let value = node.value().unwrap_or_default();
+            let bounds = node.bounds().unwrap_or_default();
+            let at = node.character_positions().unwrap_or_default();
+            let wide = node.character_widths().unwrap_or_default();
+            let mut from = 0;
+            for (k, &len) in node.character_lengths().iter().enumerate() {
+                text.push_str(&value[from..from + len as usize]);
+                from += len as usize;
+                let x = bounds.x0 as f32 + at.get(k).copied().unwrap_or(0.);
+                let w = wide.get(k).copied().unwrap_or(0.);
+                let h = (bounds.y1 - bounds.y0) as f32;
+                letters.push([x, bounds.y0 as f32, w, h]);
+            }
+        }
+        for &child in node.children() {
+            self.walk(self.node(child), text, letters);
+        }
+    }
+
+    /// The nodes of one role, as the reader meets them.
+    fn all(&self, role: rune::a11y::Role) -> Vec<&rune::a11y::Node> {
+        let found = self.tree.nodes.iter().filter(|n| n.1.role() == role);
+        found.map(|n| &n.1).collect()
+    }
+
+    /// The box of the letter at char `n` of the first `words`.
+    fn letter(&self, words: &str, n: usize) -> [f32; 4] {
+        let at = self
+            .text
+            .find(words)
+            .unwrap_or_else(|| panic!("{words:?} is not told"));
+        self.letters[self.text[..at].chars().count() + n]
+    }
+}
+
+impl Window {
+    fn reader(&mut self) -> rune::AccessibilityLink {
+        let mut link = rune::AccessibilityLink::new();
+        link.activate();
+        link.service(&mut self.rt, "Window");
+        link
+    }
+
+    fn told(&mut self, link: &mut rune::AccessibilityLink) -> Told {
+        self.settle();
+        link.service(&mut self.rt, "Window");
+        self.settle();
+        let tree = self.rt.accessibility_tree();
+        let mut told = Told {
+            tree,
+            text: String::new(),
+            letters: Vec::new(),
+        };
+        let (mut text, mut letters) = (String::new(), Vec::new());
+        let origin = told
+            .origin(rune::a11y::NodeId(1), [0., 0.])
+            .expect("the field");
+        told.walk(told.field(), &mut text, &mut letters);
+        for letter in &mut letters {
+            (letter[0], letter[1]) = (letter[0] + origin[0], letter[1] + origin[1]);
+        }
+        (told.text, told.letters) = (text, letters);
+        told
+    }
+
+    /// Every letter of the drawn blocks the reader is told of lies on that letter.
+    fn letters_lie_on_their_letters(&self, told: &Told, at_least: usize) {
+        let mut start = 0;
+        let mut found = 0;
+        for (i, block) in self.editor().blocks().iter().enumerate() {
+            let text = block.text();
+            let key = format!("{PREFIX}t{i}");
+            for (b, c) in text.char_indices() {
+                if c.is_whitespace() {
+                    continue;
+                }
+                let n = told.text[..start + b].chars().count();
+                let [x, y, w, h] = told.letters[n];
+                let at = self.rt.text_offset_at(&key, x + w * 0.25, y + h / 2.);
+                if y < 0. || y > 600. || at.is_none() {
+                    continue;
+                }
+                let shown = doc::shown_offset(block, b);
+                assert_eq!(at, Some(shown), "{c:?} of {text:?} at {x} {y}");
+                found += 1;
+            }
+            start += text.len() + 1;
+        }
+        assert!(found >= at_least, "only {found} letters found");
+    }
+}
+
+const READ: &str = "## A heading\n\nA paragraph with **bold**, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page, and more.\n\n- first\n  - nested\n\nthen\n\n- [ ] a task\n\n| Name | Owner |\n|---|---|\n| Editor | Finn |\n\n```\nlet\tx = 1;\nnext\n```\n\n---\n\nomega";
+
+#[test]
+fn a_reader_is_told_where_each_letter_is_drawn() {
+    let mut w = Window::open(READ);
+    let mut link = w.reader();
+    w.start_of("A heading");
+    let told = w.told(&mut link);
+    w.letters_lie_on_their_letters(&told, 150);
+    // The wrapped paragraph is told on two lines, the cells side by side.
+    assert!(told.letter("A paragraph", 0)[1] < told.letter("more.", 0)[1]);
+    assert!(told.letter("Finn", 0)[0] > told.letter("Editor", 0)[0] + 100.);
+    assert_eq!(told.letter("Finn", 0)[1], told.letter("Editor", 0)[1]);
+}
+
+#[test]
+fn what_is_told_moves_with_scrolling_and_a_narrow_window() {
+    let long = (0..80)
+        .map(|n| format!("Line {n} of many."))
+        .collect::<Vec<_>>();
+    let mut w = Window::open(&long.join("\n\n"));
+    let mut link = w.reader();
+    w.start_of("Line 0 of many.");
+    let before = w.told(&mut link).letter("Line 3", 0);
+    w.rt.wheel(450., 300., -200.);
+    w.settle();
+    assert!(w.scrolled() > 100., "{}", w.scrolled());
+    let told = w.told(&mut link);
+    assert!(told.letter("Line 3", 0)[1] < before[1] - 100., "{before:?}");
+    w.letters_lie_on_their_letters(&told, 100);
+    w.rt.set_viewport((420., 600.), 1.);
+    let told = w.told(&mut link);
+    w.letters_lie_on_their_letters(&told, 50);
+}
+
+#[test]
+fn a_reader_is_told_headings_links_boxes_and_rules() {
+    use rune::a11y::Role;
+    let mut w = Window::open(READ);
+    let mut link = w.reader();
+    w.start_of("A heading");
+    let told = w.told(&mut link);
+    let regions = told.all(Role::Region);
+    assert_eq!(regions.len(), 1);
+    assert_eq!(regions[0].label(), Some("The document's text"));
+    assert!(
+        regions[0]
+            .children()
+            .iter()
+            .any(|&child| told.node(child).role() == Role::MultilineTextInput)
+    );
+    assert_eq!(told.field().label(), None);
+    let headings = told.all(Role::Heading);
+    assert_eq!(headings.len(), 1);
+    assert_eq!(headings[0].label(), Some("A heading"));
+    let links = told.all(Role::Link);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].label(), Some("a link"));
+    assert_eq!(links[0].url(), Some("https://example.com"));
+    let boxes = told.all(Role::CheckBox);
+    assert_eq!(boxes[0].label(), Some("Task item checkbox for a task"));
+    assert_eq!(told.all(Role::Splitter).len(), 1);
+    assert_eq!(told.all(Role::Table).len(), 1);
+    assert_eq!(told.all(Role::List).len(), 3);
+    let (x, y) = w.rt.find(&format!("{PREFIX}check0")).unwrap();
+    w.click((x, y));
+    let told = w.told(&mut link);
+    assert_eq!(
+        told.all(Role::CheckBox)[0].toggled(),
+        Some(rune::a11y::Toggled::True)
+    );
+}
+
+#[test]
+fn what_is_typed_is_a_change_of_the_same_text() {
+    let mut w = Window::open("Hello\n\nworld");
+    let mut link = w.reader();
+    w.start_of("Hello");
+    let field = |told: &Told| {
+        let role = Role::MultilineTextInput;
+        let found = told.tree.nodes.iter().find(|n| n.1.role() == role);
+        let found = found.expect("the field");
+        (found.0, found.1.value().unwrap_or_default().to_owned())
+    };
+    use rune::a11y::Role;
+    let (id, _) = field(&w.told(&mut link));
+    w.write("A ");
+    assert_eq!(field(&w.told(&mut link)), (id, "A Hello\nworld".into()));
+    w.command('z');
+    assert_eq!(field(&w.told(&mut link)), (id, "Hello\nworld".into()));
+    w.rt.ime(Ime::Preedit("にほ".into(), Some((6, 6)), Vec::new()));
+    let told = w.told(&mut link);
+    assert_eq!(field(&told), (id, "にほHello\nworld".into()));
+    assert!(told.letter("にほHello", 2)[0] > told.letter("にほHello", 1)[0] + 5.);
+    w.rt.ime(Ime::Commit("日本".into()));
+    assert_eq!(field(&w.told(&mut link)), (id, "日本Hello\nworld".into()));
+    w.board.set_text("paste");
+    w.command('v');
+    assert_eq!(
+        field(&w.told(&mut link)),
+        (id, "日本pasteHello\nworld".into())
+    );
+    w.key_with(Key::Left, shift());
+    w.command('b');
+    assert_eq!(
+        field(&w.told(&mut link)),
+        (id, "日本pasteHello\nworld".into())
+    );
+}
+
+#[test]
+fn the_selection_a_reader_is_told_follows_keys_pointer_and_held_pieces() {
+    let mut w = Window::open("one\n\n---\n\n| a |\n|---|\n| b |\n\ntwo");
+    let mut link = w.reader();
+    w.start_of("one");
+    let selection = |told: &Told| {
+        let sel = told.field().text_selection().expect("a selection");
+        let at = |p: rune::a11y::TextPosition| {
+            let mut before = 0;
+            for &child in told.field().children() {
+                if child == p.node {
+                    return before + p.character_index;
+                }
+                before += told.node(child).character_lengths().len();
+            }
+            panic!("a selection outside the text");
+        };
+        (at(sel.anchor), at(sel.focus))
+    };
+    // "one\n" + the rule's empty line + "a\nb\ntwo"
+    w.key_with(Key::Right, shift());
+    assert_eq!(selection(&w.told(&mut link)), (0, 1));
+    let rule = w.block("");
+    w.rt.update(|s, _| s.field.editor.pick(rule));
+    assert_eq!(selection(&w.told(&mut link)), (4, 4));
+    // A picked line is told selected whole.
+    w.rt.update(|s, _| s.field.editor.pick(0));
+    assert_eq!(selection(&w.told(&mut link)), (0, 3));
+    // The caret beside the table: before it, and after it.
+    w.rt.update(|s, _| s.field.editor.pick(rule));
+    w.key(Key::Right);
+    assert!(matches!(
+        w.editor().selection().hold,
+        Hold::Gap { after: false, .. }
+    ));
+    assert_eq!(selection(&w.told(&mut link)), (5, 5));
+    w.rt.update(|s, _| s.field.set_text("| a |\n|---|\n| b |\n\n---"));
+    w.rt.update(|s, _| assert!(s.field.editor.press_beside(0, true)));
+    // The gap after the table is the start of the following rule.
+    assert_eq!(selection(&w.told(&mut link)), (4, 4));
+}
+
+#[test]
+fn reader_switches_before_focus_and_during_composition() {
+    let mut w = Window::open("Hello");
+    let mut link = w.reader();
+    assert_eq!(w.told(&mut link).text, "Hello");
+    w.start_of("Hello");
+    w.rt.ime(Ime::Preedit("にほ".into(), Some((3, 3)), Vec::new()));
+    link.deactivate();
+    link.service(&mut w.rt, "Window");
+    w.settle();
+    assert!(w.rt.state.field.reader == doc::Reader::Off);
+    link.activate();
+    link.service(&mut w.rt, "Window");
+    let told = w.told(&mut link);
+    assert_eq!(told.text, "にほHello");
+    assert_eq!(
+        told.field().text_selection().unwrap().focus.character_index,
+        1
+    );
+}
+
+#[test]
+fn a_reader_receives_the_measured_letters_after_an_edit() {
+    let mut w = Window::open("abc");
+    let mut link = w.reader();
+    w.start_of("abc");
+    w.told(&mut link);
+    w.rt.key(KeyEvent {
+        key: Key::Text("X".into()),
+        mods: Mods::default(),
+    });
+    // Check updates to a connected reader. A fresh tree can be right even when
+    // the reader has only received the temporary zero-width boxes.
+    for _ in 0..5 {
+        w.clock += 1. / 60.;
+        w.rt.frame(w.clock);
+        if let Some(update) = link.service(&mut w.rt, "Window")
+            && update.nodes.iter().any(|(_, node)| {
+                node.value() == Some("Xabc")
+                    && node
+                        .character_widths()
+                        .is_some_and(|w| w.len() == 4 && w.iter().all(|&n| n > 0.))
+            })
+        {
+            return;
+        }
+    }
+    panic!("the reader never got the new letter positions");
+}
+
+#[test]
+fn a_reader_keeps_only_the_current_layout_and_clicks_reach_the_drawn_words() {
+    use rune::a11y::Role;
+    let mut w =
+        Window::open("## 日本語\n\n- [x] parent\n  - [ ] child\n- [ ] next  \n  line\n\nlast");
+    let mut link = w.reader();
+    let told = w.told(&mut link);
+    let labels: Vec<_> = told
+        .all(Role::CheckBox)
+        .into_iter()
+        .map(|n| n.label().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Task item checkbox for parentchild",
+            "Task item checkbox for child",
+            "Task item checkbox for nextline"
+        ]
+    );
+    w.start_of("last");
+    assert_eq!(w.head(), ("last".into(), 0));
+    w.write("several edits");
+    assert!(w.rt.state.field.drawn.len() <= w.editor().blocks().len());
+    w.rt.update(|s, _| s.field.replace("inserted above\n\nlast"));
+    let told = w.told(&mut link);
+    w.letters_lie_on_their_letters(&told, 17);
+    w.rt.update(|s, _| s.field.set_text("new"));
+    let told = w.told(&mut link);
+    w.letters_lie_on_their_letters(&told, 3);
+    assert_eq!(w.rt.state.field.drawn.len(), 1);
+}
+
+#[test]
+fn what_is_told_follows_page_zoom_and_widening() {
+    let mut w = Window::open(READ);
+    let mut link = w.reader();
+    w.start_of("A heading");
+    for zoom in [1.25, 1.5, 1.] {
+        w.rt.update(|s, _| s.zoom = zoom);
+        let told = w.told(&mut link);
+        w.letters_lie_on_their_letters(&told, 80);
+    }
+}
+
 /// The time of one key press in a long document: the key, the view, layout and the draw list,
 /// but not the graphics card.
 ///
@@ -829,16 +1218,22 @@ fn a_screen_reader_sees_one_text_field_with_text_and_selection() {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn a_key_press_in_a_long_document() {
-    const PART: &str = "## A heading\n\nA paragraph with **bold**, *italic*, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page.\n\n- first\n  - nested\n- [ ] a task\n\n| A | B | C |\n|---|---|---|\n| one | two | three |\n\n> a quote\n\n```\nlet x = 1;\n```\n\n";
+    const PART: &str = "## A heading\n\nA paragraph with **bold**, *italic*, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page.\n\n- first\n  - nested\n\nthen\n\n- [ ] a task\n\n| A | B | C |\n|---|---|---|\n| one | two | three |\n\n> a quote\n\n```\nlet x = 1;\n```\n\n";
     let mut long = String::new();
     while long.lines().count() < 5000 {
         long.push_str(PART);
     }
     let row = "| cell | another cell | and a third |\n";
     let table = format!("| A | B | C |\n|---|---|---|\n{}", row.repeat(200));
-    for (name, document) in [("long document", long), ("200 row table", table)] {
+    for (name, document, reader) in [
+        ("long document", long.clone(), false),
+        ("200 row table", table.clone(), false),
+        ("long document, read aloud", long, true),
+        ("200 row table, read aloud", table, true),
+    ] {
         let start = Instant::now();
         let mut w = Window::open(&document);
+        let mut link = reader.then(|| w.reader());
         let blocks = w.editor().blocks().len();
         println!(
             "{name}: {} lines, {blocks} blocks, open {:.1} ms",
@@ -861,6 +1256,13 @@ fn a_key_press_in_a_long_document() {
                     });
                     w.clock += 1. / 60.;
                     w.rt.frame(w.clock);
+                    // With a reader, also the frame that hears where the letters went, and
+                    // the tree it is given.
+                    if let Some(link) = &mut link {
+                        w.clock += 1. / 60.;
+                        w.rt.frame(w.clock);
+                        link.service(&mut w.rt, "Window");
+                    }
                     start.elapsed().as_secs_f64() * 1000.
                 })
                 .collect();
@@ -869,7 +1271,12 @@ fn a_key_press_in_a_long_document() {
                 "  key press at the {place}: median {:.2} ms, 95th {:.2} ms, worst {:.2} ms",
                 times[30], times[57], times[59]
             );
-            assert!(times[30] < 8., "{name} at the {place}: {:.2} ms", times[30]);
+            // With a reader the whole text is laid out again for it: told, not held to this.
+            assert!(
+                reader || times[30] < 8.,
+                "{name} at the {place}: {:.2} ms",
+                times[30]
+            );
         }
     }
 }

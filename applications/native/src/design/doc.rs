@@ -41,6 +41,14 @@ pub(crate) const REACH: f32 = 4.;
 /// What a pressed link does.
 pub type Press<S> = fn(&mut S, &str, &mut Tx);
 
+/// How much of the document the reader takes from the unseen field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Reader {
+    Off,
+    Text,
+    Letters,
+}
+
 /// What the person writing sees over the text.
 pub(crate) struct Writing {
     /// Block `i`'s text is keyed `{prefix}t{i}`.
@@ -55,8 +63,7 @@ pub(crate) struct Writing {
     pub preedit_at: usize,
     /// Where a `/word` or `@name` being typed begins: the menu for it stands there.
     pub menu: Option<Pos>,
-    /// A screen reader reads the field's hidden text instead of these.
-    pub hidden: bool,
+    pub reader: Reader,
     /// The comments' words, by block.
     pub comments: Rc<[Comment]>,
     /// Makes the `n`th checklist box one to tick.
@@ -443,11 +450,30 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         let mark = TextHighlight::caret(at, Color::TRANSPARENT);
         highlights.push(mark.caret_width(1.).key(MENU_AT));
     }
+    if write.reader == Reader::Letters {
+        let key: Arc<str> = crate::field::assist::letters_key(i).into();
+        // A caret before each letter of the block's own text and of what is composed, and one
+        // at the end.
+        let mut text = block.text();
+        if composing.is_some() {
+            text.insert_str(write.selection.head.offset, &write.preedit);
+        }
+        let mut offset = 0;
+        let stops = text.chars().map(|ch| {
+            offset += if code && ch == '\t' { 8 } else { ch.len_utf8() };
+            offset
+        });
+        highlights.extend(std::iter::once(0).chain(stops).map(|at| {
+            TextHighlight::caret(at, Color::TRANSPARENT)
+                .caret_width(1.)
+                .key(key.clone())
+        }));
+    }
     let mut words = words.key(format!("{}t{i}", write.prefix));
     if !highlights.is_empty() {
         words = words.text_highlights(highlights);
     }
-    if write.hidden {
+    if write.reader != Reader::Off {
         words.a11y_hidden()
     } else {
         words
@@ -674,13 +700,22 @@ fn list<S: 'static, B: Borrow<Block>>(
                     Some(Frame::Item { id, checked }) => (*id, *checked),
                     _ => (0, false),
                 };
-                let mut mark = checkbox(done, t);
+                let said: String = (from..to)
+                    .map(|i| blocks[i].borrow().text().replace('\n', ""))
+                    .collect();
+                let said = if said.is_empty() {
+                    "empty task item"
+                } else {
+                    &said
+                };
+                let mut mark = checkbox(done, t).label(format!("Task item checkbox for {said}"));
                 if let Mode::Write(write, boxes) = look.mode {
                     let n = boxes.get(&id).copied().unwrap_or(0);
                     mark = (write.tick)(mark, n);
                 }
                 return col()
                     .role("listitem")
+                    .level(u32::from(lists) + 1)
                     .child(row().h(look.style.line_height).child(mark))
                     .child(inside);
             }
@@ -695,6 +730,7 @@ fn list<S: 'static, B: Borrow<Block>>(
             };
             col()
                 .role("listitem")
+                .level(u32::from(lists) + 1)
                 .child(marker.a11y_hidden())
                 .child(inside)
         });
@@ -816,6 +852,7 @@ fn rule(t: Theme, top: bool) -> El {
         .h(t.line_w)
         .fill(light);
     let rule = el()
+        .role("separator")
         .border_sides([t.line_w, 0., 0., t.line_w], dark)
         .child(line);
     if top {
@@ -954,13 +991,12 @@ fn tops<B: Borrow<Block>>(blocks: &[B]) -> impl Iterator<Item = (usize, usize)> 
     groups(blocks, 0, blocks.len(), 0)
 }
 
-fn frame(key: &str) -> El {
+pub(crate) fn region(key: &str) -> El {
     col()
         .key(key.to_owned())
-        .role("group")
+        .role("region")
         .label("The document's text")
         .w_full()
-        .gap(theme().sp_2)
 }
 
 fn look<'a, S>(mode: &'a Mode<'a, S>) -> Look<'a, S> {
@@ -1038,20 +1074,22 @@ fn read<S: 'static>(
     let mode = Mode::Read(press, marks, picks);
     let comments = picks.map_or(&[][..], |p| p.comments);
     let look = look(&mode);
-    frame(key).children(tops(blocks).enumerate().map(|(n, (from, to))| {
-        let id = format!("{key}-{n}");
-        let mut about = DefaultHasher::new();
-        in_blocks(comments, from, to).hash(&mut about);
-        // The ink stands for light or dark.
-        let version = (rev, look.ink.r.to_bits(), about.finish());
-        rune::memo(id.clone(), version, || {
-            let piece = top(blocks, from, to, look).key(id.clone());
-            match picks {
-                Some(picks) => (picks.over)(piece, n),
-                None => piece,
-            }
-        })
-    }))
+    region(key)
+        .gap(theme().sp_2)
+        .children(tops(blocks).enumerate().map(|(n, (from, to))| {
+            let id = format!("{key}-{n}");
+            let mut about = DefaultHasher::new();
+            in_blocks(comments, from, to).hash(&mut about);
+            // The ink stands for light or dark.
+            let version = (rev, look.ink.r.to_bits(), about.finish());
+            rune::memo(id.clone(), version, || {
+                let piece = top(blocks, from, to, look).key(id.clone());
+                match picks {
+                    Some(picks) => (picks.over)(piece, n),
+                    None => piece,
+                }
+            })
+        }))
 }
 
 /// The checklist items `block` is in, outermost first.
@@ -1093,52 +1131,61 @@ pub(crate) fn written<S: 'static>(
     let name = key.to_owned();
     let count = pieces.len();
     let boxes = numbered(&blocks);
-    frame(key).growth(GrowthSpec::default()).virtual_rows(
-        count,
-        40.,
-        move |_: &S, n| row_key(&name, n).into(),
-        move |_: &S, n| {
-            let mode = Mode::<S>::Write(&write, &boxes);
-            let look = look(&mode);
-            let sel = write.selection;
-            let (from, to) = pieces[n];
-            let mut hasher = DefaultHasher::new();
-            (from, &blocks[from..to]).hash(&mut hasher);
-            write.spelled.hash(&mut hasher);
-            // What a box is counted as depends on the blocks above.
-            in_blocks(&write.comments, from, to).hash(&mut hasher);
-            first_task(&blocks[from..to])
-                .map(|id| boxes[&id])
-                .hash(&mut hasher);
-            if write.focused && !sel.is_empty() && sel.start().block < to && sel.end().block >= from
-            {
-                let (start, end) = (sel.start(), sel.end());
-                (start.block, start.offset, end.block, end.offset).hash(&mut hasher);
-            }
-            if (from..to).contains(&sel.head.block) {
-                (sel.head.block, sel.head.offset, sel.is_empty(), sel.hold).hash(&mut hasher);
-                (write.focused, write.caret, &write.preedit, write.preedit_at).hash(&mut hasher);
-                write.menu.map(|at| at.offset).hash(&mut hasher);
-            }
-            let version = (hasher.finish(), look.ink.r.to_bits(), write.hidden);
-            let id = row_key("written", n);
-            rune::memo(id, version, || {
-                let piece = (write.over)(top(&blocks, from, to, look), n);
-                let Some((after, line)) = gap(from, to, 0, look) else {
-                    return piece;
-                };
-                // At the top it is a piece of its own, with a piece's room.
-                let t = theme();
-                let line = handled(holder(t).child(line.absolute(t.sp_2, -2.)), t);
-                let pair = col().gap(t.sp_2);
-                if after {
-                    pair.child(piece).child(line)
-                } else {
-                    pair.child(line).child(piece)
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(theme().sp_2)
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            count,
+            40.,
+            move |_: &S, n| row_key(&name, n).into(),
+            move |_: &S, n| {
+                let mode = Mode::<S>::Write(&write, &boxes);
+                let look = look(&mode);
+                let sel = write.selection;
+                let (from, to) = pieces[n];
+                let mut hasher = DefaultHasher::new();
+                (from, &blocks[from..to]).hash(&mut hasher);
+                write.spelled.hash(&mut hasher);
+                // What a box is counted as depends on the blocks above.
+                in_blocks(&write.comments, from, to).hash(&mut hasher);
+                first_task(&blocks[from..to])
+                    .map(|id| boxes[&id])
+                    .hash(&mut hasher);
+                if write.focused
+                    && !sel.is_empty()
+                    && sel.start().block < to
+                    && sel.end().block >= from
+                {
+                    let (start, end) = (sel.start(), sel.end());
+                    (start.block, start.offset, end.block, end.offset).hash(&mut hasher);
                 }
-            })
-        },
-    )
+                if (from..to).contains(&sel.head.block) {
+                    (sel.head.block, sel.head.offset, sel.is_empty(), sel.hold).hash(&mut hasher);
+                    (write.focused, write.caret, &write.preedit, write.preedit_at)
+                        .hash(&mut hasher);
+                    write.menu.map(|at| at.offset).hash(&mut hasher);
+                }
+                let version = (hasher.finish(), look.ink.r.to_bits(), write.reader);
+                let id = row_key("written", n);
+                rune::memo(id, version, || {
+                    let piece = (write.over)(top(&blocks, from, to, look), n);
+                    let Some((after, line)) = gap(from, to, 0, look) else {
+                        return piece;
+                    };
+                    // At the top it is a piece of its own, with a piece's room.
+                    let t = theme();
+                    let line = handled(holder(t).child(line.absolute(t.sp_2, -2.)), t);
+                    let pair = col().gap(t.sp_2);
+                    if after {
+                        pair.child(piece).child(line)
+                    } else {
+                        pair.child(line).child(piece)
+                    }
+                })
+            },
+        )
 }
 
 /// The key of the `n`th piece of a document being written.

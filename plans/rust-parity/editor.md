@@ -54,13 +54,17 @@ of marks, spaces and addresses are written differently.
 
 ## Screen readers and input methods
 
-- **Screen readers:** Rune's tree exposes one `MultilineTextInput` ("Document") that updates live
-  while typing and handles `SetTextSelection` and `ReplaceSelectedText`. Its hidden `text_input`
-  lays out flat 15pt lines stacked vertically with no scroll offset, headings, indents, or table
-  columns (e.g. table cell `B` is drawn at `x > 300`, while the hidden field reports `x = 0`
-  local / `40` window). Accurate letter rects need Rune to accept per-run bounds from the drawn
-  text elements (which also avoids rebuilding one flat string on every key). Checkboxes also need
-  focusability and ≥ 24×24 pt hit targets. Not tested with VoiceOver by hand.
+- **Screen readers (T-7548a6)** get one unseen `MultilineTextInput` in the region “The document's
+  text” while an assistive program runs. It keeps its identity through edits and composition.
+  `field/assist.rs` measures clear carets on the drawn text and sends their positions through
+  `El::text_geometry`. The field is busy until the next layout supplies the new boxes. Only the
+  current layout is kept. Offscreen blocks have estimated positions.
+  Rune reports separate lists, tables, checkboxes and rules alongside the editable text.
+  Chromium includes checkbox labels and extra breaks in the value. Joined emoji and combining
+  accents can have zero-width boxes for individual characters, and mixed right-to-left text
+  can have negative widths. Past 64 KiB Rune uses its own layout and drops headings. Menu rows
+  report checked instead of selected (`surfaces.rs`). Checked in Rune's tree and updates.
+  The Mac denied a test client access, so VoiceOver still needs a hand check.
 - **Input methods:** Marked text is underlined, stays out of the document until committed, works
   in formatted text and tables, and places the candidate window at the caret.
 
@@ -140,8 +144,6 @@ Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, �
   Electron and Rune draw round dots. Software-rendered Chromium draws squares. Other fields
   (message box, comment box, title, review reason) are not underlined, because Rune's
   `El::spellcheck` draws 3pt solid dots and adds a suggestions menu.
-- **Not built yet:** `/`
-  menu, screen-reader letter places.
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
   (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
   earlier there. Rune's text layout has no such setting.
@@ -161,7 +163,5 @@ Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, �
 
 1. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
    navigation) and **`@` mention** picker (people/agents) anchored to the caret.
-2. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
-   drawn `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden
-   `text_input`), then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in
-   `applications/native`.
+2. **VoiceOver/IME hand test** (8.11): VoiceOver, Japanese/dead-key IME and Edit menu shortcuts
+   in `applications/native`, by hand.
