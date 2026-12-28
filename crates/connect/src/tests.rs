@@ -158,7 +158,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
 
     assert!(matches!(
-        Login::start("ftp://example.org", "1.0", |_| panic!()).await,
+        Login::start("ftp://example.org", |_| panic!()).await,
         Err(Error::Address)
     ));
     let outdated = |server: &str| Error::Outdated {
@@ -166,15 +166,15 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         server: server.into(),
     };
     assert_eq!(
-        Login::start(&base, "2.0", |_| panic!()).await.err(),
-        Some(outdated("1.1"))
+        Login::start(&base, |_| Err(Error::Busy)).await.err(),
+        Some(Error::Busy)
     );
 
     // Direct future drop (not just task abort) immediately frees the fixed callback port.
     let stale = {
         let seen = Arc::new(Mutex::new(None));
         let capture = seen.clone();
-        let mut fut = pin!(Login::start(&base, "1.0", move |url| {
+        let mut fut = pin!(Login::start(&base, move |url| {
             *capture.lock().unwrap() = Some(url);
             Ok(())
         }));
@@ -203,7 +203,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         .into_owned();
     let callback_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let task_slot = callback_task.clone();
-    let login = Login::start(&base, "1.0", move |url| {
+    let login = Login::start(&base, move |url| {
         let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
         assert_eq!(q["response_type"], "code");
         assert_eq!(q["client_id"], "desktop");
@@ -274,8 +274,11 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     callback_task.lock().unwrap().take().unwrap().await.unwrap();
 
     // Retry needsTeam: omitted or blank company returns Company, then trimmed name succeeds.
-    assert!(matches!(login.join(None).await, Err(Error::Company)));
-    assert!(matches!(login.join(Some("   ")).await, Err(Error::Company)));
+    assert!(matches!(login.join(None).await, Err(Error::Company(_))));
+    assert!(matches!(
+        login.join(Some("   ")).await,
+        Err(Error::Company(_))
+    ));
     let account = login.join(Some("  Studio  ")).await.unwrap();
     verify(&base, "1.0", "person-key", "ada", "global")
         .await
@@ -306,7 +309,7 @@ async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
     let padded = spawn_router(joinable(ok_health(" 2.0 "))).await;
     for app in ["1.0", " 1.0 "] {
         assert_eq!(
-            Login::start(&padded, app, |_| panic!()).await.err(),
+            verify(&padded, app, "key", "ada", "global").await.err(),
             Some(Error::Outdated {
                 app: "1.0".into(),
                 server: "2.0".into()
@@ -335,7 +338,7 @@ async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
     )))
     .await;
     assert!(matches!(
-        Login::start(&bad_status, "1.0", |_| panic!()).await,
+        verify(&bad_status, "1.0", "key", "ada", "global").await,
         Err(Error::Unavailable)
     ));
 
@@ -351,7 +354,7 @@ async fn version_checks_reject_whitespace_padded_mismatch_and_bad_health() {
     )))
     .await;
     assert!(matches!(
-        Login::start(&conflict_health, "1.0", |_| panic!()).await,
+        verify(&conflict_health, "1.0", "key", "ada", "global").await,
         Err(Error::Unavailable)
     ));
 }
@@ -408,7 +411,7 @@ async fn malformed_provider_fails_before_opening_browser() {
     for (payload, expected) in cases {
         let router = ok_health("1.0").route("/api/join", get(move || async move { Json(payload) }));
         let base = spawn_router(router).await;
-        let err = Login::start(&base, "1.0", |_| panic!("browser must not open")).await;
+        let err = Login::start(&base, |_| panic!("browser must not open")).await;
         assert!(
             matches!(err, Err(ref e) if e == &expected),
             "got {:?}",
@@ -427,7 +430,7 @@ async fn malformed_provider_fails_before_opening_browser() {
         );
         let base = spawn_router(router).await;
         assert_eq!(
-            Login::start(&base, "1.0", |_| panic!()).await.err(),
+            Login::start(&base, |_| panic!()).await.err(),
             Some(expected)
         );
     }
@@ -480,17 +483,14 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     // Busy fixed callback port fails with Busy and does not open browser.
     let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
     assert!(matches!(
-        Login::start(&base, "1.0", |_| panic!(
-            "browser must not open when port is busy"
-        ))
-        .await,
+        Login::start(&base, |_| panic!("browser must not open when port is busy")).await,
         Err(Error::Busy)
     ));
     drop(blocker);
 
     // Browser launch error frees the callback port immediately.
     assert!(matches!(
-        Login::start(&base, "1.0", |_| Err(Error::Unavailable)).await,
+        Login::start(&base, |_| Err(Error::Unavailable)).await,
         Err(Error::Unavailable)
     ));
     drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
@@ -506,7 +506,7 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     ] {
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let slot = task.clone();
-        let res = Login::start(&base, "1.0", move |url| {
+        let res = Login::start(&base, move |url| {
             let state = url
                 .query_pairs()
                 .find(|(k, _)| k == "state")
@@ -551,7 +551,7 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         *token_reply.lock().unwrap() = (status, body);
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let slot = task.clone();
-        let res = Login::start(&base, "1.0", move |url| {
+        let res = Login::start(&base, move |url| {
             let state = url
                 .query_pairs()
                 .find(|(k, _)| k == "state")
@@ -756,11 +756,11 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         base,
         token: "signed".into(),
     };
-    for words in ["That did not work.", "expired"] {
-        assert_eq!(
-            login.join(None).await.err(),
-            Some(Error::Refused(words.into()))
-        );
+    for error in [
+        Error::Refused("That did not work.".into()),
+        Error::Expired("expired".into()),
+    ] {
+        assert_eq!(login.join(None).await.err(), Some(error));
     }
 }
 
@@ -1027,47 +1027,60 @@ async fn sign_out_only_accepts_confirmed_revocation() {
     );
 }
 
-async fn words(base: &str, version: &str) -> String {
-    let result = Login::start(base, version, |_| panic!("browser must not open")).await;
+async fn words(base: &str) -> String {
+    let result = Login::start(base, |_| panic!("browser must not open")).await;
     result.err().expect("join must fail").to_string()
 }
 
 #[tokio::test]
 async fn a_server_that_cannot_be_joined_is_told_in_the_old_words() {
     assert_eq!(
-        words("ftp://example.org", "1.0").await,
+        words("ftp://example.org").await,
         "That is not a server address."
     );
 
     let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", gone.local_addr().unwrap());
     drop(gone);
-    assert_eq!(words(&base, "1.0").await, format!("{base} did not answer."));
+    assert_eq!(words(&base).await, format!("{base} did not answer."));
 
     let nothing = spawn_router(ok_health("1.0")).await;
     assert_eq!(
-        words(&nothing, "1.0").await,
+        words(&nothing).await,
         "This server has no sign-in, so nobody can join it."
     );
 
     for status in [StatusCode::UNAUTHORIZED, StatusCode::BAD_GATEWAY] {
         let router = ok_health("1.0").route("/api/join", get(move || async move { status }));
         assert_eq!(
-            words(&spawn_router(router).await, "1.0").await,
+            words(&spawn_router(router).await).await,
             "The server's sign-in service did not answer."
         );
     }
 
+    let path = spawn_router(Router::new().route(
+        "/team///api/join",
+        get(|| async { StatusCode::BAD_GATEWAY }),
+    ))
+    .await;
+    assert_eq!(
+        words(&format!("{path}/team//")).await,
+        "The server's sign-in service did not answer."
+    );
+
     let newer = ok_health("2.3.0").route("/api/join", get(|| async { Json(json!({})) }));
     assert_eq!(
-        words(&spawn_router(newer).await, "1.0.0").await,
+        verify(&spawn_router(newer).await, "1.0.0", "key", "ada", "global")
+            .await
+            .unwrap_err()
+            .to_string(),
         "Please update HyperIdle to work with this server. (desktop: 1.0.0, server: 2.3.0)"
     );
 }
 
 /// Signs in against a service whose sign-in page answers with `callback`.
 async fn signed_in(base: &str, callback: &'static str) -> Result<Login, Error> {
-    Login::start(base, "1.0", move |url| {
+    Login::start(base, move |url| {
         let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
         let url = format!("{CALLBACK}?state={state}{callback}");
         tokio::spawn(async move {
@@ -1156,7 +1169,7 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
 
     let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
     assert_eq!(
-        words(&base, "1.0").await,
+        words(&base).await,
         "Another program is using the port HyperIdle needs to sign you in. Close it and try again."
     );
     drop(blocker);

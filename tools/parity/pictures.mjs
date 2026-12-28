@@ -214,6 +214,18 @@ async function site() {
 	});
 	await new Promise((done) => server.listen(47611, "127.0.0.1", done));
 	closers.push(() => new Promise((done) => server.close(done)));
+	// Servers to join: one that never answers, one with no sign-in.
+	for (const [port, answer] of [
+		[47612, () => {}],
+		[47613, (_, res) => res.writeHead(404).end()],
+	]) {
+		const join = http.createServer(answer);
+		await new Promise((done) => join.listen(port, "127.0.0.1", done));
+		closers.push(() => {
+			join.closeAllConnections();
+			return new Promise((done) => join.close(done));
+		});
+	}
 }
 
 /* The old app: the built web app, in front of its server. */
@@ -323,12 +335,15 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		);
 		// main.tsx sets data-shell="desktop" when this bridge exists, giving the desktop top inset.
 		await context.addInitScript(
-			([apiKey, { state, take, folders, add }, appVersion]) => {
+			([apiKey, { state, take, folders, add }, appVersion, join]) => {
 				window.__HYPERIDLE__ = {
 					apiKey,
 					// What the desktop app tells the page about itself.
 					appVersion,
 					platform: "darwin",
+					// The join page's desktop half: the screen says what comes back, or nothing does.
+					join: () => (join ? Promise.resolve(join) : new Promise(() => {})),
+					cancelJoin: async () => {},
 					runner: { state: async () => state, moveHere: async () => take },
 					folders: {
 						pick: async () => "/work/picked",
@@ -338,7 +353,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					},
 				};
 			},
-			[FINN_KEY, device(screen), VERSION],
+			[FINN_KEY, device(screen), VERSION, screen.join ?? null],
 		);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>
@@ -636,7 +651,7 @@ async function nativePicture(dir, screen, look) {
 				fs.rmSync(outFile, { force: true });
 				throw new Error(`Native screen showed "${error[0]}"`);
 			}
-			const setup = raw.includes("Set up your workspace");
+			const setup = raw.includes("Start talking") || raw.includes("Sign in and join") || raw.includes("Signing in…");
 			if (Boolean(screen.empty) !== setup) {
 				fs.rmSync(outFile, { force: true });
 				throw new Error(setup ? "Landed on setup screen" : "Expected setup screen");

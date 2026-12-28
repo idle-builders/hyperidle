@@ -14,7 +14,7 @@ fn sample_account() -> Account {
 }
 
 #[test]
-fn stale_presses_are_ignored_across_onboarding_steps() {
+fn stale_presses_are_ignored_while_a_workspace_opens() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("support");
     let mut s = crate::initial(root.clone());
@@ -23,53 +23,12 @@ fn stale_presses_are_ignored_across_onboarding_steps() {
     w.step = Step::Opening;
     w.updates = Some(rx);
     s.navigation.welcome = Some(w);
-
-    // Stale Create / Existing / Back / Cancel during Opening must not replace the worker or step.
     open(&mut s, Choice::Create);
     assert!(matches!(
         s.navigation.welcome.as_ref().unwrap().step,
         Step::Opening
     ));
     assert!(!root.exists());
-    leave_form(&mut s);
-    cancel_sign_in(&mut s);
-    assert!(matches!(
-        s.navigation.welcome.as_ref().unwrap().step,
-        Step::Opening
-    ));
-    assert!(s.navigation.welcome.as_ref().unwrap().updates.is_some());
-
-    // Cross-step submit: Address submit must not fire during Company, and vice versa.
-    let (cancel, _cancel_rx) = oneshot::channel();
-    let (company_tx, mut company_rx) = oneshot::channel();
-    s.navigation.welcome.as_mut().unwrap().step = Step::Company(cancel, company_tx);
-    s.company.text = "Studio".into();
-    submit(&mut s, false);
-    assert!(matches!(
-        s.navigation.welcome.as_ref().unwrap().step,
-        Step::Company(..)
-    ));
-    assert_eq!(
-        company_rx.try_recv(),
-        Err(oneshot::error::TryRecvError::Empty)
-    );
-
-    // Cancel is ignored on Company; only Back leaves Company.
-    cancel_sign_in(&mut s);
-    assert!(matches!(
-        s.navigation.welcome.as_ref().unwrap().step,
-        Step::Company(..)
-    ));
-
-    // Stale Company submit must not fire on Address.
-    s.navigation.welcome.as_mut().unwrap().step = Step::Address;
-    s.name.text = "http://insecure.example".into();
-    submit(&mut s, true);
-    assert!(s.notice.is_none());
-    assert!(matches!(
-        s.navigation.welcome.as_ref().unwrap().step,
-        Step::Address
-    ));
 }
 
 #[test]
@@ -98,39 +57,6 @@ fn failed_shared_save_cleans_up_reserved_profile_so_discover_lists_no_ghost() {
     );
     assert!(!root.join("Shared").exists());
     assert!(discover(&root).is_empty());
-}
-
-#[test]
-fn poll_drains_coalesced_company_and_error_and_reports_join_on_disconnect() {
-    let home = tempfile::tempdir().unwrap();
-    let root = home.path().join("support");
-    let mut s = crate::initial(root.clone());
-    let mut w = Welcome::new(&root);
-    let (updates, rx) = mpsc::channel();
-    let (cancel, _cancel_rx) = oneshot::channel();
-    w.step = Step::SigningIn(cancel);
-    w.updates = Some(rx);
-    s.navigation.welcome = Some(w);
-    let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-
-    let (company, _rx) = oneshot::channel();
-    updates.send(Ok(Update::Company(company))).unwrap();
-    drop(updates);
-    rt.update(|s, tx| assert!(poll(s, tx)));
-    assert!(matches!(
-        rt.state.navigation.welcome.as_ref().unwrap().step,
-        Step::Address
-    ));
-    assert_eq!(rt.state.notice, Some(JOIN));
-    assert!(
-        rt.state
-            .navigation
-            .welcome
-            .as_ref()
-            .unwrap()
-            .updates
-            .is_none()
-    );
 }
 
 #[test]
@@ -399,11 +325,9 @@ fn stopping_step_ignores_stale_actions_and_updates_current_and_refresh() {
     w.updates = Some(rx);
     state.navigation.welcome = Some(w);
 
-    // Stale open, stop, back, and cancel must be ignored while stopping.
+    // Stale open and stop must be ignored while stopping.
     open(&mut state, Choice::Create);
     stop(&mut state, a.clone(), None);
-    leave_form(&mut state);
-    cancel_sign_in(&mut state);
     assert!(matches!(
         state.navigation.welcome.as_ref().unwrap().step,
         Step::Stopping
@@ -621,7 +545,7 @@ fn signed_out_row_prefills_address_with_caret_at_end_skips_resume_and_detects_da
         Step::Choose
     ));
 
-    // 2. Clicking the signed-out row enters Step::Address with the address and caret at the end.
+    // 2. Clicking the signed-out row opens the join page with the address and caret at the end.
     let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
     rt.frame(1. / 60.);
     let [x, y, w, h] = rt
@@ -633,12 +557,12 @@ fn signed_out_row_prefills_address_with_caret_at_end_skips_resume_and_detects_da
     rt.pointer_down(x + w / 2., y + h / 2.);
     rt.pointer_up(x + w / 2., y + h / 2.);
     rt.frame(1. / 60.);
-    assert!(matches!(
-        rt.state.navigation.welcome.as_ref().unwrap().step,
-        Step::Address
-    ));
-    assert_eq!(rt.state.name.text, "https://team.example.org");
-    assert_eq!(rt.state.name.focus, "https://team.example.org".len());
+    assert!(rt.state.join.shown);
+    assert_eq!(rt.state.join.address.text, "https://team.example.org");
+    assert_eq!(
+        rt.state.join.address.focus,
+        "https://team.example.org".len()
+    );
 
     // 3. A dangling symlink at `signed-out` must still be treated as signed-out by list().
     fs::remove_file(path.join("signed-out")).unwrap();
@@ -695,8 +619,6 @@ fn sign_out_holds_window_lock_uses_distinct_step_and_save_shared_revokes_unused_
     w.updates = Some(rx);
     state.navigation.welcome = Some(w);
     open(&mut state, Choice::Create);
-    leave_form(&mut state);
-    cancel_sign_in(&mut state);
     assert!(matches!(
         state.navigation.welcome.as_ref().unwrap().step,
         Step::SigningOut

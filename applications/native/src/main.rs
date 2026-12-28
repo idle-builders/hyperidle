@@ -37,6 +37,9 @@ mod sidebar;
 mod sidebar_data;
 mod sidebar_lists;
 mod spelling;
+mod start;
+#[cfg(all(test, target_os = "macos"))]
+mod start_tests;
 mod timeline;
 mod transport;
 mod window_state;
@@ -44,7 +47,7 @@ mod work;
 mod workflows;
 mod workspaces;
 
-use crate::design::controls::{Css, accent, button, input};
+use crate::design::controls::button;
 use app::{Command, Status};
 use design::splash;
 #[cfg(target_os = "macos")]
@@ -84,6 +87,9 @@ struct State {
     pending: bool,
     name: TextEdit,
     company: TextEdit,
+    first: start::Start,
+    #[cfg(target_os = "macos")]
+    join: onboarding::Join,
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
     find: find::Find,
@@ -121,39 +127,14 @@ impl State {
     fn signed_in(&self) -> bool {
         self.status.as_ref().is_ok_and(|s| !s.user.is_empty())
     }
-
-    fn ready(&self) -> bool {
-        !self.pending
-            && self.status.as_ref().is_ok_and(|s| s.user.is_empty())
-            && [&self.name, &self.company].iter().all(|field| {
-                field.preedit().is_none()
-                    && (1..=80).contains(&field.text.trim().encode_utf16().count())
-            })
-    }
-
-    fn submit(&mut self) {
-        if self.ready()
-            && let (Ok(session), Some(tx)) = (&self.status, &self.commands)
-        {
-            self.pending = tx
-                .send(Command::Bind((
-                    session.clone(),
-                    self.name.text.trim().into(),
-                    self.company.text.trim().into(),
-                )))
-                .is_ok();
-            if self.pending {
-                self.notice = None;
-            }
-        }
-    }
 }
 
 fn setup(state: &mut State, wake: rune::Waker) {
     local::wake_with(wake.clone());
     #[cfg(target_os = "macos")]
     if let Some(welcome) = &mut state.navigation.welcome {
-        welcome.wake = wake;
+        welcome.wake = wake.clone();
+        state.wake = Some(wake);
         onboarding::resume(state);
         return;
     }
@@ -188,8 +169,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     hyperidle_menu::tidy_menu_bar();
     let mut changed = spelling::tick(tx);
     #[cfg(target_os = "macos")]
-    if state.navigation.welcome.is_some() {
-        return onboarding::poll(state, tx) | changed;
+    {
+        changed |= onboarding::poll_join(state, tx);
+        if state.navigation.welcome.is_some() {
+            return onboarding::poll(state, tx) | changed;
+        }
     }
     changed |= field::tick(state, tx) | state.navigation.knowledge.spelled();
     while let Some((status, notice, finished, first)) = state
@@ -211,6 +195,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         } else {
             notice
         };
+        // What a press of Start talking was answered, kept until the next press.
+        if finished && notice.is_some() {
+            state.first.problem = notice;
+            changed = true;
+        }
         if !finished && first.is_none() && state.status == status && state.notice == next_notice {
             continue;
         }
@@ -220,12 +209,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             && !splash::is_waiting(message)
         {
             failure::window_error(message);
-        }
-        if state.status.is_err()
-            && status.as_ref().is_ok_and(|s| s.user.is_empty())
-            && state.name.text.is_empty()
-        {
-            tx.focus("name", false);
         }
         // Only another person, or nobody, takes what is open away.
         if state.status != status && !app::same_person(&state.status, &status) {
@@ -297,6 +280,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     design::controls::defaults(cx, theme);
     cx.zoom(menus::factor() as f32);
     #[cfg(target_os = "macos")]
+    if state.join.shown {
+        return onboarding::join_view(state);
+    }
+    #[cfg(target_os = "macos")]
     if let Some(w) = &state.navigation.welcome {
         return onboarding::view(state, w, cx);
     }
@@ -363,43 +350,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 reader::view(state, page)
             }
         }
-        Ok(_) => {
-            let enabled = state.ready();
-            let label = if state.pending {
-                "Setting up…"
-            } else {
-                "Start workspace"
-            };
-            // app.css `.first` / `.first-card`: the page moves the window, the form does not.
-            make_base(false).window_drag().child(
-                col()
-                    .w_full()
-                    .gap(theme.sp_2)
-                    .no_window_drag()
-                    .child(
-                        text("Set up your workspace")
-                            .font(TextStyle::new(18., 550.))
-                            .color(ink),
-                    )
-                    .child(
-                        input(&state.name, "name", "Your name")
-                            .on_edit(|s: &mut State| &mut s.name)
-                            .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("company", false)),
-                    )
-                    .child(
-                        input(&state.company, "company", "Company name")
-                            .on_edit(|s: &mut State| &mut s.company)
-                            .on_submit(|s: &mut State, _| s.submit()),
-                    )
-                    .child(
-                        accent("start", label)
-                            .focusable(enabled)
-                            .off(!enabled)
-                            .on_press(|s: &mut State| s.submit()),
-                    )
-                    .child(text(state.notice.unwrap_or("")).color(muted).wrap()),
-            )
-        }
+        Ok(_) => start::view(state),
     };
     let screen = if state.sidebar.is_some() && state.signed_in() {
         frame(state, screen, theme, cx.window_size().0)
@@ -504,6 +455,9 @@ fn initial(profile: PathBuf) -> State {
         pending: false,
         name: TextEdit::default(),
         company: TextEdit::default(),
+        first: Default::default(),
+        #[cfg(target_os = "macos")]
+        join: Default::default(),
         commands: None,
         find: Default::default(),
         reader: reader::Reader::default(),
@@ -527,6 +481,8 @@ fn parse_launch(
         [flag, profile] => Ok((flag.to_str().ok_or(local::PROFILE)?, profile, &[])),
         #[cfg(debug_assertions)]
         [flag, profile, rune @ ..] if flag == "--profile" => Ok(("--profile", profile, rune)),
+        #[cfg(debug_assertions)]
+        [flag, profile, rune @ ..] if flag == "--welcome" => Ok(("--welcome", profile, rune)),
         _ => Err(local::PROFILE),
     }
 }
@@ -711,7 +667,7 @@ mod launch_tests {
         assert!(parse_launch(&[os("--login"), os("/tmp/p")]).is_ok());
         assert!(parse_launch(&[os("--welcome"), os("/tmp/p")]).is_ok());
         assert!(parse_launch(&[os("--login"), os("/tmp/p"), os("--snap")]).is_err());
-        assert!(parse_launch(&[os("--welcome"), os("/tmp/p"), os("--snap")]).is_err());
+        assert!(parse_launch(&[os("--welcome"), os("/tmp/p"), os("--snap")]).is_ok());
         assert!(parse_launch(&[os("--profile")]).is_err());
         assert!(parse_launch(&[]).is_err());
     }

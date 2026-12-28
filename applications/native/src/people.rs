@@ -78,6 +78,9 @@ pub(crate) mod tests {
             pending: false,
             name: Default::default(),
             company: Default::default(),
+            first: Default::default(),
+            #[cfg(target_os = "macos")]
+            join: Default::default(),
             commands: Some(commands),
             reader,
             find: Default::default(),

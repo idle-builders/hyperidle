@@ -126,7 +126,7 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| F63 | First-start screen for creating or joining a workspace, keep awake, start at login, list of active workspaces with Stop, and keeping mutations safe to repeat after a lost connection (accepted extras per `index.md`) | none | `applications/native/src/onboarding.rs`, `applications/native/src/workspaces.rs`, `applications/native/src/send.rs`, `applications/native/src/draft.rs` | extra | Accepted differences requested by the owner (`plans/rust-parity/index.md`). | low |
+| F63 | First-start screen for creating or joining a workspace, keep awake, start at login, list of active workspaces with Stop, and keeping mutations safe to repeat after a lost connection (accepted extras per `index.md`) | none | `applications/native/src/onboarding.rs`, `applications/native/src/workspaces.rs`, `applications/native/src/design/first.rs`, `applications/native/src/send.rs`, `applications/native/src/draft.rs` | extra | Accepted differences requested by the owner (`plans/rust-parity/index.md`). | low |
 | F64 | Inline team creation and team membership add/remove controls on person/agent detail | none | none | same | Team creation and membership controls are removed. | low |
 | F65 | `Role` text field in profile and agent editor, and `Rule` document links on agent detail | none | none | same | The `Role` field and `Rule` links went with the old forms. | low |
 | F66 | Inline `"Add criterion, reason or note"` form on task detail (adding check criterion, review criterion, decision, assumption, or note directly) | `layers/core-ui/src/Shift.tsx:1021-1042` (only `"Ask for a review"` button) | `applications/native/src/work.rs` | same | Forms removed | low |

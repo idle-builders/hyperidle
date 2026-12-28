@@ -34,6 +34,9 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         pending: false,
         name: TextEdit::default(),
         company: TextEdit::default(),
+        first: Default::default(),
+        #[cfg(target_os = "macos")]
+        join: Default::default(),
         commands: Some(commands),
         updates: None,
         live: None,
@@ -231,6 +234,9 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         pending: false,
         name: TextEdit::default(),
         company: TextEdit::default(),
+        first: Default::default(),
+        #[cfg(target_os = "macos")]
+        join: Default::default(),
         commands: Some(commands),
         updates: None,
         live: None,
@@ -961,6 +967,9 @@ mod box_and_picker {
             pending: false,
             name: TextEdit::default(),
             company: TextEdit::default(),
+            first: Default::default(),
+            #[cfg(target_os = "macos")]
+            join: Default::default(),
             commands: Some(commands),
             updates: None,
             live: None,

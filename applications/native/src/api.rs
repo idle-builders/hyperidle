@@ -5,7 +5,8 @@ use std::time::Duration;
 
 pub const SIGNED_OUT: &str = "Signed out. Open Workspaces to sign in again.";
 pub const OFFLINE: &str = "Workspace unavailable. Reconnecting…";
-pub const BAD_START: &str = "Check your name and company name, then try again.";
+pub const BAD_START: &str = "Give your name and your company's name.";
+pub const STARTED: &str = "HyperIdle has already started here.";
 pub const OTHER_PERSON: &str = "Workspace identity changed. Sign in again.";
 const INVALID: &str = "Unexpected workspace response. Checking again…";
 
@@ -41,6 +42,7 @@ pub fn request(
     match response.status() {
         200 => {}
         400 if start.is_some() => return Err(BAD_START),
+        409 if start.is_some() => return Err(STARTED),
         401 if matches!(base, crate::local::Endpoint::Joined { .. }) => return Err(SIGNED_OUT),
         401 | 403 => return Err("Workspace access denied. Checking again…"),
         _ => return Err(OFFLINE),
@@ -293,7 +295,7 @@ mod tests {
                 "",
                 "",
                 Some(("Ada", "Studio")),
-                Err(OFFLINE),
+                Err(STARTED),
             ),
             (
                 "500 Internal Server Error",

@@ -93,6 +93,10 @@ pub fn run(
                 return Err(IDENTITY_CHANGED);
             }
             if !session.user.is_empty() {
+                // Somebody is in it: it is a workspace of this Mac now.
+                if expected.is_none() && crate::workspaces::unstarted(&profile) {
+                    let _ = crate::workspaces::started(&profile);
+                }
                 expected = Some((session.link.workspace.clone(), session.user.clone()));
                 notice = None;
             }
@@ -129,24 +133,31 @@ pub fn run(
             Ok(Command::Check) => {}
             Ok(Command::Bind((session, name, company))) => {
                 finished = true;
-                notice = Some(
-                    if !session.user.is_empty()
-                        || status.as_ref() != Ok(&session)
-                        || connection(&profile).as_ref() != Ok(&session.link)
-                    {
-                        "Connection changed. Check the workspace before trying again."
-                    } else {
-                        match api::request(&client, &session.link, Some((&name, &company))) {
-                            Ok(thread) => {
-                                first = Some(thread);
-                                crate::workspaces::remember_name(&profile, &company);
-                                "Opening workspace…"
-                            }
-                            Err(api::BAD_START) => api::BAD_START,
-                            _ => "Checking whether setup finished. If this stays here, try again.",
+                notice = if !session.user.is_empty()
+                    || status.as_ref() != Ok(&session)
+                    || connection(&profile).as_ref() != Ok(&session.link)
+                {
+                    Some("Connection changed. Check the workspace before trying again.")
+                } else if let Ok(marked) = crate::workspaces::started(&profile) {
+                    // Once the request leaves, quitting or losing its reply must never hide a person.
+                    match api::request(&client, &session.link, Some((&name, &company))) {
+                        Ok(thread) => {
+                            first = Some(thread);
+                            crate::workspaces::remember_name(&profile, &company);
+                            None
                         }
-                    },
-                );
+                        Err(api::BAD_START) if marked => {
+                            let _ = crate::workspaces::mark_unstarted(&profile);
+                            Some(api::BAD_START)
+                        }
+                        Err(e @ (api::BAD_START | api::STARTED)) => Some(e),
+                        _ => {
+                            Some("Checking whether setup finished. If this stays here, try again.")
+                        }
+                    }
+                } else {
+                    Some("Couldn’t remember this workspace. Check storage and try again.")
+                };
             }
             Ok(Command::Screen(session, job)) => {
                 let verified = || {
@@ -288,6 +299,9 @@ mod tests {
         let user = Arc::new(Mutex::new(String::new()));
         let start_mode = Arc::new(Mutex::new("400"));
         let start_hits = Arc::new(AtomicUsize::new(0));
+        let checked = Arc::new(AtomicUsize::new(0));
+        let observed = checked.clone();
+        let folder = profile.clone();
         let (u_srv, m_srv, h_srv) = (user.clone(), start_mode.clone(), start_hits.clone());
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -310,6 +324,9 @@ mod tests {
                             let _ = stream.write_all(&http("500 Internal Server Error", "{}"));
                         }
                         "drop_after_bind" => {
+                            if !crate::workspaces::unstarted(&folder) {
+                                observed.store(1, Ordering::SeqCst);
+                            }
                             *u_srv.lock().unwrap() = "u-ada".into();
                             drop(stream);
                         }
@@ -331,12 +348,26 @@ mod tests {
         let s1 = status.expect("initial unbound session");
         assert!(s1.user.is_empty() && notice.is_none() && !finished);
 
+        // An unremovable mark must not let a hidden workspace be created.
+        let mark = profile.with_extension("unstarted");
+        fs::create_dir(&mark).unwrap();
+        cmd_tx
+            .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
+            .unwrap();
+        let (_, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(finished && notice.is_some());
+        assert_eq!(start_hits.load(Ordering::SeqCst), 0);
+        fs::remove_dir(mark).unwrap();
+
         // 2. Failed bind: 400 validation error
+        crate::workspaces::mark_unstarted(&profile).unwrap();
         cmd_tx
             .send(Command::Bind((s1.clone(), "Ada".into(), "Studio".into())))
             .unwrap();
         let (status, notice, finished, _) = upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(status.is_ok() && finished && notice == Some(api::BAD_START));
+
+        assert!(crate::workspaces::unstarted(&profile));
 
         // 3. Failed bind: 500 server error leaves unbound with uncertain notice
         *start_mode.lock().unwrap() = "500";
@@ -374,6 +405,7 @@ mod tests {
         assert!(status.is_ok_and(|s| s.user.is_empty()) && first.is_none());
 
         // 5. Dropped reply after server bound recovers via health check to connected
+        crate::workspaces::mark_unstarted(&profile).unwrap();
         *start_mode.lock().unwrap() = "drop_after_bind";
         cmd_tx
             .send(Command::Bind((s2, "Ada".into(), "Studio".into())))
@@ -381,6 +413,11 @@ mod tests {
         let (status, notice, finished, first) =
             upd_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let s3 = status.expect("bound session after dropped reply");
+        assert_eq!(
+            checked.load(Ordering::SeqCst),
+            1,
+            "already visible when the server commits"
+        );
         assert_eq!(s3.user, "u-ada");
         assert!(finished && notice.is_none());
         assert_eq!(first.as_deref(), Some("t-1"));

@@ -16,6 +16,7 @@ use tokio::{net::TcpListener, sync::oneshot};
 
 const CALLBACK: &str = "http://127.0.0.1:52817/callback";
 
+#[derive(Clone)]
 pub struct Login {
     http: Client,
     base: String,
@@ -37,7 +38,10 @@ pub enum Error {
     Denied,
     Revoked,
     Timeout,
-    Company,
+    /// A new server asks for its company's name, in its own words.
+    Company(String),
+    /// The server no longer takes the sign-in.
+    Expired(String),
     Identity,
     /// The server at this address could not be reached.
     Unanswered(String),
@@ -65,7 +69,7 @@ impl std::fmt::Display for Error {
                     "Please update HyperIdle to work with this server. (desktop: {app}, server: {server})"
                 );
             }
-            Self::Refused(words) => words,
+            Self::Refused(words) | Self::Company(words) | Self::Expired(words) => words,
             Self::Address => "That is not a server address.",
             Self::NoSignIn => "This server has no sign-in, so nobody can join it.",
             Self::SignInService => "The server's sign-in service did not answer.",
@@ -79,7 +83,6 @@ impl std::fmt::Display for Error {
             Self::Denied => "Sign-in was declined. Try again.",
             Self::Unavailable
             | Self::Revoked
-            | Self::Company
             | Self::Identity => "Couldn’t sign in. Check the address and try again.",
         })
     }
@@ -252,17 +255,18 @@ async fn authorize(
 impl Login {
     pub async fn start(
         server: &str,
-        version: &str,
         browser: impl FnOnce(Url) -> Result<(), Error>,
     ) -> Result<Self, Error> {
-        let (http, base) = client(server)?;
+        let (http, mut base) = client(server)?;
+        // The desktop removed one slash. Any left belong to the join path.
+        base.push_str(&server[server.trim_end_matches('/').len()..]);
         let found = ask(http.get(format!("{base}/api/join")), &base).await?;
         let provider: Value = match found.status() {
             StatusCode::OK => found.json().await.map_err(|_| Error::SignInService)?,
             StatusCode::NOT_FOUND => return Err(Error::NoSignIn),
             _ => return Err(Error::SignInService),
         };
-        check_version(&http, &base, version).await?;
+        // The desktop checks the version on opening the signed-in workspace.
         let (client, auth, token_url) = provider_config(&base, &provider)?;
         let verifier = random::<32>()?;
         let code = authorize(auth, client, &verifier, browser).await?;
@@ -277,7 +281,8 @@ impl Login {
             ])
             .send()
             .await
-            .map_err(|_| Error::Unavailable)?
+            // The old app showed its runtime's own words here.
+            .map_err(|_| Error::Refused("fetch failed".into()))?
             .json()
             .await
             .unwrap_or_default();
@@ -306,23 +311,27 @@ impl Login {
         let status = reply.status();
         let joined: Value = reply.json().await.unwrap_or_default();
         let Some(key) = non_empty(&joined, "key").filter(|_| status == StatusCode::OK) else {
+            let words = joined["error"].as_str().unwrap_or("That did not work.");
             return Err(if joined["details"]["needsTeam"] == true {
-                Error::Company
+                Error::Company(words.to_owned())
+            } else if status == StatusCode::UNAUTHORIZED {
+                Error::Expired(words.to_owned())
             } else {
-                let words = joined["error"].as_str().unwrap_or("That did not work.");
                 Error::Refused(words.to_owned())
             });
         };
         if !valid_key(key) {
             return Err(Error::Unavailable);
         }
-        account(&self.http, base, key).await.map_err(|e| {
-            if e == Error::Revoked {
-                Error::Denied
-            } else {
-                e
-            }
-        })
+        account(&self.http, base.trim_end_matches('/'), key)
+            .await
+            .map_err(|e| {
+                if e == Error::Revoked {
+                    Error::Denied
+                } else {
+                    e
+                }
+            })
     }
 }
 fn client(server: &str) -> Result<(Client, String), Error> {

@@ -13,6 +13,39 @@ pub(crate) fn root_path(raw: &Path) -> Option<PathBuf> {
     (normalized != Path::new("/")).then_some(normalized)
 }
 
+/// The mark of a local workspace made for the first-start page, until somebody is in it. It
+/// lies beside the folder, which the host wants empty before it starts.
+fn unstarted_mark(profile: &Path) -> PathBuf {
+    let mut name = profile.file_name().unwrap_or_default().to_owned();
+    name.push(".unstarted");
+    profile.with_file_name(name)
+}
+
+pub fn mark_unstarted(profile: &Path) -> std::io::Result<()> {
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(unstarted_mark(profile))
+        .map(drop)
+}
+
+pub fn unstarted(profile: &Path) -> bool {
+    unstarted_mark(profile)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file())
+        && !profile.join("workspace-name").is_file()
+        && !profile.join("joined.json").is_file()
+}
+
+pub fn started(profile: &Path) -> std::io::Result<bool> {
+    match fs::remove_file(unstarted_mark(profile)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn remember_name(profile: &Path, company: &str) {
     let trimmed = company.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -114,7 +147,13 @@ mod tests {
         }
         fs::write(root.join("key"), "private").unwrap();
         fs::write(local.join("key"), "private").unwrap();
+        mark_unstarted(&local).unwrap();
+        assert!(unstarted(&local));
         remember_name(&local, " Studio ");
+        assert!(
+            !unstarted(&local),
+            "a stale mark cannot hide a named workspace"
+        );
         fs::write(root.join("Project/Local/key"), "private").unwrap();
         fs::write(
             shared.join("joined.json"),

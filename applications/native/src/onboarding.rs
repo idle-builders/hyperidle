@@ -1,10 +1,10 @@
-use crate::design::controls::{Css, accent, button, fact_switch, input};
-use crate::design::{marks::meta, splash, theme};
+use crate::design::controls::{Css, Kind, Size, accent, btn, button, fact_switch, pressable};
+use crate::design::{first, splash, theme};
 use crate::{State, failure, local::WindowLock, workspaces::discover};
-use hyperidle_connect::{Account, Error, Login};
+use hyperidle_connect::Account;
 use hyperidle_domain::startup::StartFailure;
 use hyperidle_login::{self as login, Login as AtLogin};
-use rune::{Cx, El, ScrollSpec, TextStyle, Tx, Waker, col, text};
+use rune::{Cx, El, Tx, Waker, col, text};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -18,30 +18,27 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
+#[path = "join.rs"]
+mod join;
+#[cfg(test)]
+pub(crate) use join::{Answer, server_url};
+pub(crate) use join::{Join, join_view, poll_join, show_join};
 
 #[cfg(test)]
 #[path = "onboarding_review_tests.rs"]
 mod review_tests;
 
-const ADDRESS: &str = "That is not a server address.";
 const OPEN: &str = "Couldn’t open this workspace. Check its location and try again.";
-const JOIN: &str = "Couldn’t sign in. Check the address and try again.";
 const CHOICE: &str = "Couldn’t save this choice. Try again.";
 type Result<T> = std::result::Result<T, &'static str>;
 
 enum Step {
     Choose,
-    Address,
-    SigningIn(oneshot::Sender<()>),
-    Company(oneshot::Sender<()>, oneshot::Sender<String>),
     Opening,
     Stopping,
     SigningOut,
 }
 enum Update {
-    Company(oneshot::Sender<String>),
-    Joined(Account),
     Opened(PathBuf, WindowLock),
     Stopped(PathBuf),
     /// The workspace did not start, for a reason the old app had a message for.
@@ -56,6 +53,8 @@ struct Workspace {
     running: bool,
     joined: Option<(String, hyperidle_profile::Identity)>,
     signed_out: bool,
+    /// Only the first-start page was shown in it.
+    unstarted: bool,
 }
 
 fn list(root: &Path) -> Vec<Workspace> {
@@ -67,6 +66,7 @@ fn list(root: &Path) -> Vec<Workspace> {
                 .zip(hyperidle_profile::joined_identity(&path).ok().flatten());
             Workspace {
                 signed_out: joined.is_some() && path.join("signed-out").symlink_metadata().is_ok(),
+                unstarted: crate::workspaces::unstarted(&path),
                 joined,
                 name,
                 path,
@@ -150,7 +150,11 @@ fn start_with(
     mut again: impl FnMut() -> bool,
     mut tell: impl FnMut(&Path, StartFailure),
 ) -> Result<()> {
-    let mut left: Vec<_> = list(root).into_iter().map(|w| (w.path, None)).collect();
+    let mut left: Vec<_> = list(root)
+        .into_iter()
+        .filter(|w| !w.unstarted)
+        .map(|w| (w.path, None))
+        .collect();
     let mut failed = false;
     loop {
         left.retain_mut(|(path, silent)| match start(path) {
@@ -254,24 +258,46 @@ fn choose(s: &mut State, tx: &mut Tx) {
     if !can_switch(s) {
         return;
     }
-    let mut w = Welcome::new(root);
-    let focus = w
-        .list
-        .iter()
-        .position(|row| row.path == s.profile)
-        .map(|i| format!("workspace-{i}"))
-        .unwrap_or_else(|| "create".into());
+    let root = root.clone();
+    let current = s.profile.clone();
+    switch(s, tx, root);
+    let focus = s
+        .navigation
+        .welcome
+        .as_ref()
+        .and_then(|w| w.list.iter().position(|row| row.path == current))
+        .map_or_else(|| "create".into(), |i| format!("workspace-{i}"));
+    tx.focus(focus, false);
+}
+
+/// The window leaves its workspace for the screen that chooses one.
+fn switch(s: &mut State, tx: &mut Tx, root: PathBuf) {
+    let mut w = Welcome::new(&root);
     w.current = Some(s.profile.clone());
-    if let Some(wake) = &s.reader.wake {
+    if let Some(wake) = &s.wake {
         w.wake = wake.clone();
     }
-    let mut next = crate::initial(root.clone());
+    let mut next = crate::initial(root);
+    next.wake = s.wake.clone();
+    next.join = std::mem::take(&mut s.join);
     next.navigation.welcome = Some(w);
     *s = next;
     failure::watch(&s.profile);
     crate::menus::switch_folder(&s.profile);
     tx.clear_text_selection();
-    tx.focus(focus, false);
+}
+
+/// Back to the list from a first-start page, whose workspace nobody is in.
+pub fn to_list(s: &mut State, tx: &mut Tx) {
+    let Some((root, _)) = &s.navigation.finder else {
+        return;
+    };
+    let (root, left) = (root.clone(), s.profile.clone());
+    let pending = s.pending;
+    switch(s, tx, root);
+    if !pending && crate::workspaces::unstarted(&left) {
+        stop(s, left, None);
+    }
 }
 
 fn reserve(root: &Path, prefix: &str) -> Result<PathBuf> {
@@ -304,7 +330,7 @@ fn reserve(root: &Path, prefix: &str) -> Result<PathBuf> {
     unreachable!()
 }
 
-fn save_shared_with(
+pub(super) fn save_shared_with(
     root: &Path,
     account: Account,
     save: impl FnOnce(&Path, &hyperidle_profile::Identity, &str) -> std::io::Result<()>,
@@ -368,31 +394,29 @@ pub(crate) fn save_last(root: &Path, id: &str) -> std::io::Result<()> {
 enum Choice {
     Create,
     Existing(PathBuf),
-    Shared(Account),
 }
 pub fn resume(s: &mut State) {
     let last = s.profile.join("last-workspace");
-    if !last
+    let id = last
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() == 36)
-    {
-        return;
-    }
-    let Ok(id) = fs::read_to_string(last) else {
-        return;
-    };
+        .then(|| fs::read_to_string(last).ok())
+        .flatten();
     let Some(w) = &s.navigation.welcome else {
         return;
     };
     let mut matches = w
         .list
         .iter()
-        .filter(|row| crate::local::marker(&row.path).as_ref() == Some(&id));
+        .filter(|row| id.is_some() && crate::local::marker(&row.path) == id);
     if let Some(row) = matches.next()
         && matches.next().is_none()
         && !row.signed_out
     {
         open(s, Choice::Existing(row.path.clone()));
+    } else if w.list.iter().all(|row| row.unstarted) {
+        // A Mac without a workspace starts as the old app does, on the first-start page.
+        open(s, Choice::Create);
     }
 }
 
@@ -410,7 +434,6 @@ fn launcher(op: &str, path: &Path) -> bool {
 const STOP: &str = "Couldn’t stop this workspace. Try again.";
 const SIGN_OUT: &str = "Sign-out unconfirmed. Check your connection and Keychain.";
 
-#[cfg(test)]
 fn stop_with(root: &Path, path: &Path, run_stop: impl FnOnce(&Path) -> bool) -> Result<()> {
     stop_and_then(root, path, run_stop, |_| Ok(()))
 }
@@ -533,11 +556,7 @@ fn open(s: &mut State, choice: Choice) {
     let Some(w) = s.navigation.welcome.as_mut() else {
         return;
     };
-    let allowed = match &choice {
-        Choice::Create | Choice::Existing(_) => matches!(w.step, Step::Choose),
-        Choice::Shared(_) => matches!(w.step, Step::SigningIn(_)),
-    };
-    if !allowed {
+    if !matches!(w.step, Step::Choose) {
         return;
     }
     let root = s.profile.clone();
@@ -546,11 +565,25 @@ fn open(s: &mut State, choice: Choice) {
     w.splash = match &choice {
         Choice::Create => splash::STARTING,
         Choice::Existing(path) => splash::waiting(path),
-        Choice::Shared(_) => splash::CONNECTING,
     };
     w.worker(move |_| {
+        // A first-start page nobody finished is used again, not another beside it.
+        let choice = match choice {
+            Choice::Create => match list(&root).into_iter().find(|w| w.unstarted) {
+                Some(left) => Choice::Existing(left.path),
+                None => Choice::Create,
+            },
+            choice => choice,
+        };
         let (path, created_local) = match choice {
-            Choice::Create => (reserve(&root, "Local")?, true),
+            Choice::Create => {
+                let path = reserve(&root, "Local")?;
+                if crate::workspaces::mark_unstarted(&path).is_err() {
+                    let _ = fs::remove_dir(&path);
+                    return Err(OPEN);
+                }
+                (path, true)
+            }
             Choice::Existing(path) => {
                 if !discover(&root).iter().any(|(_, p)| p == &path) {
                     return Err(OPEN);
@@ -560,11 +593,10 @@ fn open(s: &mut State, choice: Choice) {
                 }
                 (path, false)
             }
-            Choice::Shared(a) => (save_shared(&root, a)?, false),
         };
         if let Err(failure) = failure::start(&path, "start") {
-            if created_local {
-                let _ = fs::remove_dir(&path);
+            if created_local && fs::remove_dir(&path).is_ok() {
+                let _ = crate::workspaces::started(&path);
             }
             return match failure {
                 Some(failure) => Ok(Update::Failed(path, failure)),
@@ -581,78 +613,6 @@ fn open(s: &mut State, choice: Choice) {
     });
 }
 
-async fn join(address: &str, notify: &dyn Fn(Update)) -> std::result::Result<Account, Error> {
-    let login = Login::start(address, crate::version(), |url| {
-        Command::new("/usr/bin/open")
-            .arg(url.as_str())
-            .status()
-            .is_ok_and(|s| s.success())
-            .then_some(())
-            .ok_or(Error::Unavailable)
-    })
-    .await?;
-    let mut company = None;
-    loop {
-        match login.join(company.as_deref()).await {
-            Err(Error::Company) => {
-                let (tx, rx) = oneshot::channel();
-                notify(Update::Company(tx));
-                company = Some(rx.await.map_err(|_| Error::Denied)?);
-            }
-            result => return result,
-        }
-    }
-}
-
-fn submit(s: &mut State, for_company: bool) {
-    let Some(w) = s.navigation.welcome.as_mut() else {
-        return;
-    };
-    match &w.step {
-        Step::Address if !for_company && s.name.preedit().is_none() => {
-            s.notice = None;
-            let Ok(address) = hyperidle_connect::address(&s.name.text) else {
-                s.notice = Some(ADDRESS);
-                return;
-            };
-            s.company = Default::default();
-            let (cancel, rx) = oneshot::channel();
-            w.step = Step::SigningIn(cancel);
-            w.worker(move |notify| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| JOIN)?;
-                let result = runtime.block_on(async {
-                    tokio::select! {
-                        _ = rx => Err(Error::Denied),
-                        result = join(&address, notify) => result,
-                    }
-                });
-                result.map(Update::Joined).map_err(|e| match e {
-                    Error::Unavailable | Error::Revoked | Error::Company | Error::Identity => JOIN,
-                    // Some sentences name the address or quote the server; a failed
-                    // attempt is rare enough to keep its few bytes.
-                    e => e.to_string().leak(),
-                })
-            })
-        }
-        Step::Company(..) if for_company && s.company.preedit().is_none() => {
-            s.notice = None;
-            let name = s.company.text.trim();
-            if !(1..=80).contains(&name.encode_utf16().count()) {
-                s.notice = Some("Enter a company name up to 80 characters.");
-                return;
-            }
-            if let Step::Company(cancel, send) = std::mem::replace(&mut w.step, Step::Address) {
-                w.step = Step::SigningIn(cancel);
-                let _ = send.send(name.into());
-            }
-        }
-        _ => {}
-    }
-}
-
 fn back(s: &mut State) {
     if let Some(w) = &mut s.navigation.welcome {
         w.step = Step::Choose;
@@ -660,26 +620,6 @@ fn back(s: &mut State) {
         w.list = list(&s.profile);
         w.refresh = Instant::now() + Duration::from_secs(2);
         s.notice = None;
-        s.name = Default::default();
-        s.company = Default::default();
-    }
-}
-fn leave_form(s: &mut State) {
-    if s.navigation
-        .welcome
-        .as_ref()
-        .is_some_and(|w| matches!(w.step, Step::Address | Step::Company(..)))
-    {
-        back(s);
-    }
-}
-fn cancel_sign_in(s: &mut State) {
-    if s.navigation
-        .welcome
-        .as_ref()
-        .is_some_and(|w| matches!(w.step, Step::SigningIn(_)))
-    {
-        back(s);
     }
 }
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -696,34 +636,19 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         };
         match next {
             Err(mpsc::TryRecvError::Empty) => break,
-            Ok(Ok(Update::Company(send))) => {
-                if let Some(w) = s.navigation.welcome.as_mut()
-                    && matches!(w.step, Step::SigningIn(_))
-                    && let Step::SigningIn(cancel) = std::mem::replace(&mut w.step, Step::Address)
-                {
-                    w.step = Step::Company(cancel, send);
-                    tx.focus("company", false);
-                    changed = true;
-                }
-            }
-            Ok(Ok(Update::Joined(account))) => {
-                if s.navigation
-                    .welcome
-                    .as_ref()
-                    .is_some_and(|w| matches!(w.step, Step::SigningIn(_)))
-                {
-                    open(s, Choice::Shared(account));
-                    changed = true;
-                }
-            }
             Ok(Ok(Update::Opened(profile, lock))) => {
                 if let Some(w) = s.navigation.welcome.as_ref()
                     && matches!(w.step, Step::Opening)
                 {
                     let wake = w.wake.clone();
+                    let others = w
+                        .list
+                        .iter()
+                        .any(|row| !row.unstarted && row.path != profile);
                     let root = s.profile.clone();
                     failure::watch(&profile);
                     *s = crate::initial(profile);
+                    s.first.others = others;
                     s.navigation.finder = Some((root, lock));
                     crate::menus::switch_folder(&s.profile);
                     tx.clear_text_selection();
@@ -778,15 +703,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
                     _ if opening => OPEN,
                     _ if signing_out => SIGN_OUT,
                     _ if stopping => STOP,
-                    _ => JOIN,
+                    _ => OPEN,
                 };
-                if opening || stopping || signing_out {
-                    back(s);
-                } else if let Some(w) = s.navigation.welcome.as_mut() {
-                    w.step = Step::Address;
-                    w.updates = None;
-                    tx.focus("address", false);
-                }
+                back(s);
                 s.notice = Some(error);
                 changed = true;
             }
@@ -816,189 +735,134 @@ pub fn view(s: &State, w: &Welcome, cx: &mut Cx<State>) -> El {
     if matches!(w.step, Step::Opening) {
         return splash::view(cx, w.splash);
     }
-    let muted = theme().ink_2;
-    let ink = theme().ink;
-    let mut page = col()
-        .w_full()
-        .h_full()
-        .padding(36.)
-        .gap(14.)
-        .fill(theme().canvas)
-        .window_drag()
-        .child(text("HyperIdle").font(TextStyle::new(32., 650.)).color(ink));
-    let title = |label: &'static str| text(label).font(TextStyle::new(18., 550.)).color(ink);
+    let mut parts = Vec::new();
     match &w.step {
         Step::Choose => {
-            if !w.list.is_empty() {
-                page = page.child(title("Open a workspace"));
-                let mut list = col()
-                    .w_full()
-                    .gap(6.)
-                    .grow(1.)
-                    .scroll(ScrollSpec::default())
-                    .no_window_drag();
-                for (i, entry) in w.list.iter().enumerate() {
-                    let path = entry.path.clone();
-                    let current = if w.current.as_ref() == Some(&path) {
-                        "Current · "
-                    } else {
-                        ""
-                    };
-                    let status = if entry.signed_out {
-                        "Signed out · Sign in"
-                    } else if entry.running {
-                        "Running"
-                    } else {
-                        "Stopped"
-                    };
-                    let label = format!("{current}{status} · {}", entry.name);
-                    let address = entry
-                        .joined
-                        .as_ref()
-                        .filter(|_| entry.signed_out)
-                        .map(|(_, who)| who.address.clone());
-                    let mut row = rune::row().w_full().gap(8.).child(
-                        button(format!("workspace-{i}"), &label)
-                            .grow(1.)
-                            .shrink()
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                if let Some(server) = &address {
-                                    if let Some(w) = &mut s.navigation.welcome
-                                        && matches!(w.step, Step::Choose)
-                                    {
-                                        w.step = Step::Address;
-                                        s.name = rune::TextEdit::new(server.clone());
-                                        s.notice = None;
-                                        tx.focus("address", false);
-                                    }
-                                } else {
-                                    open(s, Choice::Existing(path.clone()))
-                                }
-                            }),
-                    );
-                    if entry.running {
-                        let path = entry.path.clone();
-                        row = row.child(
-                            button(format!("stop-workspace-{i}"), "Stop")
-                                .label(format!("Stop {}", entry.name))
-                                .on_press(move |s: &mut State| stop(s, path.clone(), None)),
-                        );
-                    }
-                    if let Some(joined) = entry.joined.clone()
-                        && !entry.signed_out
-                    {
-                        let path = entry.path.clone();
-                        row = row.child(
-                            button(format!("sign-out-{i}"), "Sign out this Mac")
-                                .label(format!("Sign out this Mac from {}", entry.name))
-                                .on_press(move |s: &mut State| {
-                                    stop(s, path.clone(), Some(joined.clone()))
-                                }),
-                        );
-                    }
-                    list = list.child(row);
-                }
-                page = page
-                    .child(list)
-                    .child(
-                        fact_switch(
-                            "keep-awake",
-                            "Keep this Mac awake while agents work",
-                            w.awake,
-                        )
-                        .on_press(toggle_awake),
+            let rows: Vec<_> = w
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| !row.unstarted)
+                .map(|(i, entry)| workspace_row(w, i, entry))
+                .collect();
+            if !rows.is_empty() {
+                parts.push(first::found("Open a workspace", rows));
+                parts.push(
+                    fact_switch(
+                        "keep-awake",
+                        "Keep this Mac awake while agents work",
+                        w.awake,
                     )
-                    .child(meta(
-                        "Uses more battery. Closing the lid still puts it to sleep.",
-                    ));
-                if let Some(login) = w.login {
-                    page = page
-                        .child(
-                            fact_switch("at-login", "Start at login", login == AtLogin::On)
-                                .on_press(toggle_login),
-                        )
-                        .child(meta(if login == AtLogin::Blocked {
-                            "Turned off in System Settings. Press to open Login Items."
-                        } else {
-                            "Agents work in the background. Workspaces you stopped stay stopped."
-                        }));
-                }
-            } else {
-                page = page.child(title("How would you like to get started?"))
-            }
-            page = page
-                .child(
-                    accent("create", "Create a workspace")
-                        .on_press(|s: &mut State| open(s, Choice::Create)),
-                )
-                .child(text("Start a new workspace on this Mac.").color(muted))
-                .child(button("join", "Join a shared workspace").on_press(
-                    |s: &mut State, tx: &mut Tx| {
-                        if let Some(w) = &mut s.navigation.welcome
-                            && matches!(w.step, Step::Choose)
-                        {
-                            w.step = Step::Address;
-                            s.notice = None;
-                            tx.focus("address", false);
-                        }
-                    },
-                ))
-                .child(
-                    text("Use your team’s server address to sign in.")
-                        .color(muted)
-                        .wrap(),
+                    .on_press(toggle_awake),
                 );
-        }
-        Step::Address | Step::Company(..) => {
-            let company = matches!(w.step, Step::Company(..));
-            page = page
-                .child(title(if company {
-                    "What’s your company called?"
-                } else {
-                    "Join a shared workspace"
-                }))
-                .child(
-                    if company {
-                        input(&s.company, "company", "Company name")
-                            .on_edit(|s: &mut State| &mut s.company)
+                parts.push(first::note(
+                    "Uses more battery. Closing the lid still puts it to sleep.",
+                ));
+                if let Some(login) = w.login {
+                    parts.push(
+                        fact_switch("at-login", "Start at login", login == AtLogin::On)
+                            .on_press(toggle_login),
+                    );
+                    parts.push(first::note(if login == AtLogin::Blocked {
+                        "Turned off in System Settings. Press to open Login Items."
                     } else {
-                        input(
-                            &s.name,
-                            "address",
-                            "Workspace address, e.g. team.example.com",
-                        )
-                        .on_edit(|s: &mut State| &mut s.name)
-                    }
-                    .on_submit(move |s: &mut State, _| submit(s, company)),
-                )
-                .child(
-                    accent(
-                        "continue",
-                        if company {
-                            "Join workspace"
-                        } else {
-                            "Continue in browser"
-                        },
-                    )
-                    .on_press(move |s: &mut State| submit(s, company)),
-                )
-                .child(button("back", "Back").on_press(leave_form));
+                        "Agents work in the background. Workspaces you stopped stay stopped."
+                    }));
+                }
+            }
+            parts.push(first::acts([accent("create", "Create a workspace")
+                .on_press(|s: &mut State| open(s, Choice::Create))]));
+            parts.push(first::note("Start a new workspace on this Mac."));
+            parts.push(first::acts([button("join", "Join a shared workspace")
+                .on_press(|s: &mut State| show_join(s, String::new()))]));
+            parts.push(first::note("Use your team’s server address to sign in."));
         }
-        Step::SigningIn(_) => {
-            page = page
-                .child(title("Complete sign-in in your browser."))
-                .child(button("cancel", "Cancel").on_press(cancel_sign_in))
-        }
-        Step::Stopping => page = page.child(title("Stopping workspace…")),
-        Step::SigningOut => page = page.child(title("Signing out…")),
+        Step::Stopping => parts.push(first::lead("Stopping workspace…")),
+        Step::SigningOut => parts.push(first::lead("Signing out…")),
         // The splash above.
         Step::Opening => {}
     }
-    page.child(
-        text(s.notice.unwrap_or(""))
-            .color(theme().diff_out_ink)
-            .wrap(),
+    if let Some(notice) = s.notice {
+        parts.push(first::said(notice));
+    }
+    first::page(parts)
+}
+
+/// A `.found-row`: the workspace, how it stands, and what can be done with it.
+fn workspace_row(w: &Welcome, i: usize, entry: &Workspace) -> El {
+    let t = theme();
+    let path = entry.path.clone();
+    let current = if w.current.as_ref() == Some(&path) {
+        "Current · "
+    } else {
+        ""
+    };
+    let status = if entry.signed_out {
+        "Signed out · Sign in"
+    } else if entry.running {
+        "Running"
+    } else {
+        "Stopped"
+    };
+    let address = entry
+        .joined
+        .as_ref()
+        .filter(|_| entry.signed_out)
+        .map(|(_, who)| who.address.clone());
+    let open_row = pressable(
+        format!("workspace-{i}"),
+        &format!("{current}{status} · {}", entry.name),
     )
+    .grow(1.)
+    .shrink()
+    .min_w(0.)
+    .justify_start()
+    .radius(t.r_sm)
+    .on_press(move |s: &mut State| match &address {
+        Some(server) => show_join(s, server.clone()),
+        None => open(s, Choice::Existing(path.clone())),
+    })
+    .child(
+        col()
+            .w_full()
+            .child(
+                text(entry.name.clone())
+                    .font(t.t_strong)
+                    .color(t.ink)
+                    .wrap(),
+            )
+            .child(first::note(&format!("{current}{status}"))),
+    );
+    let mut parts = vec![open_row];
+    if entry.running {
+        let path = entry.path.clone();
+        parts.push(
+            btn(
+                Kind::Plain,
+                Size::Small,
+                format!("stop-workspace-{i}"),
+                "Stop",
+            )
+            .label(format!("Stop {}", entry.name))
+            .on_press(move |s: &mut State| stop(s, path.clone(), None)),
+        );
+    }
+    if let Some(joined) = entry.joined.clone()
+        && !entry.signed_out
+    {
+        let path = entry.path.clone();
+        parts.push(
+            btn(
+                Kind::Plain,
+                Size::Small,
+                format!("sign-out-{i}"),
+                "Sign out this Mac",
+            )
+            .label(format!("Sign out this Mac from {}", entry.name))
+            .on_press(move |s: &mut State| stop(s, path.clone(), Some(joined.clone()))),
+        );
+    }
+    first::found_row(parts)
 }
 #[cfg(test)]
 mod tests {
@@ -1060,66 +924,6 @@ mod tests {
             id
         );
         assert!(WindowLock::acquire(&dir).is_ok());
-    }
-    #[test]
-    fn invalid_join_and_cancel_return_to_choices_without_starting_a_workspace() {
-        let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("support");
-        let mut s = crate::initial(root.clone());
-        s.navigation.welcome = Some(Welcome::new(&root));
-        crate::setup(&mut s, std::sync::Arc::new(|| {}));
-        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.frame(1. / 60.);
-        click(&mut rt, "join");
-        rt.paste("ftp://insecure.example");
-        rt.frame(1. / 60.);
-        click(&mut rt, "continue");
-        assert_eq!(rt.state.notice, Some(ADDRESS));
-        click(&mut rt, "back");
-        click(&mut rt, "join");
-        assert!(rt.state.notice.is_none());
-        let (cancel, mut rx) = tokio::sync::oneshot::channel();
-        rt.update(|s, _| s.navigation.welcome.as_mut().unwrap().step = Step::SigningIn(cancel));
-        rt.frame(1. / 60.);
-        click(&mut rt, "cancel");
-        assert_eq!(
-            rx.try_recv(),
-            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
-        );
-        click(&mut rt, "join");
-        assert!(rt.state.commands.is_none());
-        assert!(!root.exists());
-    }
-    #[test]
-    fn company_is_sent_to_the_same_sign_in_and_failed_login_allows_retry() {
-        let home = tempfile::tempdir().unwrap();
-        let mut s = crate::initial(home.path().join("support"));
-        let mut w = Welcome::new(&s.profile);
-        let (updates, rx) = mpsc::channel();
-        let (cancel, mut cancelled) = oneshot::channel();
-        w.step = Step::SigningIn(cancel);
-        w.updates = Some(rx);
-        s.navigation.welcome = Some(w);
-        let mut rt = Runtime::new(s, crate::view, (720., 580.), Env::new(false, 2.));
-        let (company, mut name) = oneshot::channel();
-        updates.send(Ok(Update::Company(company))).unwrap();
-        rt.update(|s, tx| assert!(poll(s, tx)));
-        rt.frame(1. / 60.);
-        rt.paste(" Studio ");
-        rt.frame(1. / 60.);
-        click(&mut rt, "continue");
-        assert_eq!(name.try_recv().unwrap(), "Studio");
-        assert_eq!(
-            cancelled.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        );
-        updates.send(Err(JOIN)).unwrap();
-        rt.update(|s, tx| assert!(poll(s, tx)));
-        rt.frame(1. / 60.);
-        assert_eq!(rt.state.notice, Some(JOIN));
-        click(&mut rt, "back");
-        click(&mut rt, "join");
-        assert!(rt.state.notice.is_none());
     }
     #[test]
     fn new_profiles_never_reuse_an_existing_workspace() {

@@ -1021,7 +1021,7 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
     let ver = version()?;
     validate_join_target(&path, &server)?;
     let account = wait_for_login(async {
-        let login = Login::start(&server, &ver, |url| {
+        let login = Login::start(&server, |url| {
             if Command::new("/usr/bin/open")
                 .arg(url.as_str())
                 .status()
@@ -1034,14 +1034,14 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
         })
         .await?;
         match login.join(company).await {
-            Err(Error::Company) => {
+            Err(Error::Company(words)) => {
                 eprintln!("Enter your company name");
                 let mut name = String::new();
                 io::stdin()
                     .read_line(&mut name)
-                    .map_err(|_| Error::Company)?;
+                    .map_err(|_| Error::Company(words.clone()))?;
                 if name.trim().is_empty() {
-                    return Err(Error::Company);
+                    return Err(Error::Company(words));
                 }
                 login.join(Some(&name)).await
             }
