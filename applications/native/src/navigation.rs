@@ -958,6 +958,36 @@ mod walk_tests {
             live.rt.update(|s, tx| s.follow(href, tx));
             assert_eq!(at(&live), (address.into(), screen), "{href}");
         }
+        // A team's name is whatever was typed: spaces, slashes, emoji.
+        live.rt
+            .update(|s, tx| s.follow("/teams/R%26D%2FOps%20%F0%9F%8E%89", tx));
+        assert_eq!(
+            at(&live),
+            ("/teams/R%26D%2FOps%20%F0%9F%8E%89".into(), Team)
+        );
+        let team = &live.rt.state.navigation.places.history.current().page;
+        assert_eq!(
+            team,
+            &Page::Team {
+                name: "R&D/Ops 🎉".into()
+            }
+        );
+        // Back and Forward walk the pages of people, teams, plugins and workflows too.
+        for (back, screen) in [
+            ("/conversations", Home),
+            ("/conversations", Home),
+            ("/conversations", Home),
+            ("/conversations/th?app=task%3At1", Home),
+            ("/people/me?open=start", Person),
+            ("/plugins/notes?team=t1", Plugin),
+            ("/workflows/w1", Workflow),
+            ("/teams/Olsen%20Labs", Team),
+        ] {
+            live.rt.update(|s, tx| assert!(s.back(tx)));
+            assert_eq!(at(&live), (back.into(), screen));
+        }
+        live.rt.update(|s, tx| assert!(s.forward(tx)));
+        assert_eq!(at(&live), ("/workflows/w1".into(), Workflow));
         // A link to where you are takes its place.
         live.rt.update(|s, tx| {
             s.follow("/work/t1", tx);

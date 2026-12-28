@@ -312,7 +312,7 @@ impl State {
     }
 
     /// Cancel, Escape and a press outside. An address that asked for the dialog no longer does.
-    pub(crate) fn close_dialog(&mut self, tx: &mut Tx) {
+    fn close_dialog(&mut self, tx: &mut Tx) {
         if self.navigation.dialog.take().is_some_and(|d| d.focused) {
             // Do not let Rune move focus to a neighbouring page button when the form disappears.
             tx.blur();

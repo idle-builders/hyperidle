@@ -233,6 +233,27 @@ fn a_team_without_agents_says_how_to_get_one() {
 }
 
 #[test]
+fn a_renamed_team_leaves_its_old_address_open() {
+    let mut live = app();
+    go(&mut live, "/teams/Product");
+    says(&mut live, &["2 people and 3 agents."]);
+
+    live.answer("search_users", &USERS.replace("Product", "50% / 🎉"));
+    live.rt.update(|s, _| s.changed("users"));
+    says(&mut live, &["There is no team called Product."]);
+    assert_eq!(address(&live), "/teams/Product");
+    assert!(!has(&live, "team-add-someone"));
+
+    go(&mut live, "/teams/50%25%20%2F%20%F0%9F%8E%89");
+    says(
+        &mut live,
+        &["Add someone to 50% / 🎉", "2 people and 3 agents."],
+    );
+    back(&mut live);
+    says(&mut live, &["There is no team called Product."]);
+}
+
+#[test]
 fn a_team_that_is_not_there_or_did_not_load_says_so() {
     let mut live = app();
     go(&mut live, "/teams/nope");

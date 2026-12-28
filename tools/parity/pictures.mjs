@@ -538,7 +538,7 @@ async function host(dir) {
 }
 
 /** The steps as Rune's `--script`: each waits, on the real clock, for the element it needs. */
-function script(steps, dt = 0.1) {
+function script(steps, look, dt = 0.1) {
 	let t = 0;
 	const next = () => (t = Number((t + dt).toFixed(3)));
 	return steps.flatMap((step) => {
@@ -550,7 +550,8 @@ function script(steps, dt = 0.1) {
 		if (verb === "hover") return [{ ...keyed, type: "move" }];
 		// Letting go of a key that is not held does nothing; the element may be scrolled away.
 		if (verb === "wait") return [{ ...keyed, type: "key-up", name: "a" }];
-		if (verb === "scroll") {
+		if (verb === "scroll" || verb === "narrowScroll") {
+			if (verb === "narrowScroll" && look !== "narrow") return [];
 			const [x, y, dy] = value;
 			return [{ t: at, type: "scroll", x, y, dy }];
 		}
@@ -655,7 +656,7 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 	// So is an unsent message, and the old browser starts each picture without one.
 	fs.rmSync(path.join(dir, "thread-drafts"), { recursive: true, force: true });
 	const steps = path.join(TEMP, "steps.json");
-	const events = script(screen.native, take > 1 ? 0.25 : 1);
+	const events = script(screen.native, look, take > 1 ? 0.25 : 1);
 	const last = events.at(-1)?.t ?? 0;
 	const tail = take === 1 ? 2 : 0.4 * take;
 	const end = { t: Number((last + tail).toFixed(3)), type: "mark", name: "end" };

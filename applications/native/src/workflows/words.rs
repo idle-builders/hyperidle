@@ -144,7 +144,7 @@ pub fn cron_of(often: Often, day: &str, time: &str) -> String {
 }
 
 /// What a follow event is about, in the order it is offered.
-pub const EVENT_WORDS: [(&str, &str); 13] = [
+const EVENT_WORDS: [(&str, &str); 13] = [
     ("task.created", "A task is created"),
     ("task.changed", "A task changes"),
     ("thread.created", "A thread starts"),
