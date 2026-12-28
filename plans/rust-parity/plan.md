@@ -36,6 +36,7 @@ Two packages run at once only when they share no files. Builders and reviewers f
 | 12 | Mac app: menu bar icon, menus, notifications, logs, error dialogs, hourly backups | B42-47, J5-14, J17-21, J29, J30, J32, J37-39, J46, J52 |
 | 13 | Updates, release, hosting files, website | J22, J45, J53-61 |
 | 14 | Walk through every screen and feature against the old app, then daily use on a signed build | all |
+| 15 | Make the repo fast and hard to get wrong for the AI agents that write it: shared builds across worktrees, one check command, guards against repeated agent mistakes (T-668s2g) | none, not parity |
 
 ## What only the native app has
 

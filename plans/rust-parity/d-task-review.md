@@ -12,7 +12,7 @@ Conversely, the native app adds substantial extra functionality not in the old U
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| D1 | Persistent sidebar with `Conversations`, `Work`, and `Knowledge` spines, plus bell notifications popover and `You · N waiting for you` footer | `layers/core-ui/src/Sidebar.tsx:813-1188` | `applications/native/src/sidebar.rs` | differs | Sidebar, spines, bell list and footer are in | high |
+| D1 | Persistent sidebar with `Conversations`, `Work`, and `Knowledge` spines, plus bell notifications popover and `You · N waiting for you` footer | `layers/core-ui/src/Sidebar.tsx:813-1188` | `applications/native/src/sidebar.rs` | differs | Sidebar, spines, bell list and footer are in. Cut-title dots differ (SH22). Drag image unverified (SH79) | high |
 | D2 | `/work` landing auto-redirects to the first open task, or shows `Tasks and their progress show up here.` when none exist | `layers/core-ui/src/Work.tsx:9-17`, `layers/core-ui/src/Sidebar.tsx:669-706` | `applications/native/src/sidebar.rs` | same | | medium |
 | D3 | Work list Inbox priority order: unread (`fresh`) first, then needing attention (`input`/`review`/`stuck`/blocked/review), then active/paused, then `done` last; archived collapsed below | `layers/core-ui/src/sidebar-lists.ts:52-60, 297-350` | `applications/native/src/sidebar_lists.rs` | same | | low |
 | D4 | Work list `Inbox` vs `My order` mode switch, persisted in local storage | `layers/core-ui/src/Sidebar.tsx:46-61, 933-942` | `applications/native/src/sidebar.rs` | same | | medium |
