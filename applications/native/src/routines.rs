@@ -13,13 +13,11 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, post, string},
 };
-use rune::{Color, El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
+use rune::{El, Key, Mods, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_http::Client;
 use rune_json::Value;
 use std::collections::HashSet;
 
-const INK: u32 = 0x282622;
-const MUTED: u32 = 0x655e53;
 const ERROR: &str = "Workflows unavailable. Refresh to check current state.";
 
 #[derive(Debug, PartialEq)]
@@ -353,8 +351,8 @@ pub fn view(state: &State, base: El) -> El {
     let busy = panel.pending.is_some();
     let author_busy = panel.editor.pending();
     let uncertain = panel.editor.uncertain;
-    let ink = Color::srgb(INK);
-    let muted = Color::srgb(MUTED);
+    let ink = crate::design::theme().ink;
+    let muted = crate::design::theme().ink_2;
     let mut page = base
         .on_key_preview(|s: &mut State, event, tx| {
             if event.key == Key::Escape && event.mods == Mods::default() {
@@ -610,7 +608,6 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            you: Default::default(),
             composer: Default::default(),
             deliveries: Vec::new(),
             updates: None,

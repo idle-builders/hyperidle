@@ -1,6 +1,6 @@
 //! splash.html: what the window shows while the workspace starts. Its second, migration line
 //! was never filled by the old app, so it is not here.
-use super::{theme, tokens};
+use super::{Look, apply, tokens};
 use rune::{Cx, El, Icon, col, el, icon, text};
 use std::path::Path;
 
@@ -39,7 +39,11 @@ ring!(TOP, "M4.808 4.808A13 13 0 0 1 23.192 4.808");
 ring!(REST, "M23.192 4.808A13 13 0 1 1 4.808 4.808");
 
 pub fn view<S>(cx: &mut Cx<S>, status: &'static str) -> El {
-    let theme = theme();
+    let theme = apply(
+        Look::System,
+        cx.system_dark(),
+        cx.system_reduced_transparency(),
+    );
     // The old page's spinner turns whatever the Mac's Reduce Motion says.
     cx.reduced_motion(false);
     let part = |part: &'static Icon, color| {

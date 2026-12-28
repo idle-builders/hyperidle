@@ -495,17 +495,10 @@ fn topics_per_screen_match_what_each_screen_shows() {
     assert_eq!(state.topics(), open);
     state.find.active = false;
 
-    // 4. Your own page (You list)
-    state.you.open = true;
-    assert_eq!(
-        state.topics(),
-        topics(&["users", "conversations", "tasks", "user:ada"])
-    );
-
-    // 5. A task opened from Work
+    // 4. A task opened from Work
     state.navigation.destination = Destination::Work;
 
-    // 6. Work task detail and task part (with root ancestor)
+    // 5. Work task detail and task part (with root ancestor)
     state.open_work_task(
         "root-1".into(),
         Some("part-2".into()),
@@ -516,20 +509,20 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["task:part-2", "task:root-1", "users", "sessions:running"])
     );
 
-    // 8. A team's page
+    // 7. A team's page
     state.navigation.destination = Destination::Team;
     assert_eq!(
         state.topics(),
         topics(&["users", "tasks", "sessions:running", "conversations"])
     );
 
-    // 10. Plugins and Workflows
+    // 9. Plugins and Workflows
     state.navigation.destination = Destination::Plugins;
     assert_eq!(state.topics(), topics(&["users"]));
     state.navigation.destination = Destination::Workflows;
     assert_eq!(state.topics(), topics(&["users"]));
 
-    // 11. Knowledge list and open document
+    // 10. Knowledge list and open document
     state.open_destination(
         Destination::Knowledge,
         "detail-scroll",

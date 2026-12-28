@@ -624,7 +624,7 @@ fn state_choices() -> impl Iterator<Item = (&'static str, String, Option<Filter>
 
 pub(super) fn view(state: &State) -> El {
     let e = &state.navigation.routines.editor;
-    let (locked, muted, mark) = (!can_edit(state), Color::srgb(MUTED), |on| {
+    let (locked, muted, mark) = (!can_edit(state), crate::design::theme().ink_2, |on| {
         if on { "✓ " } else { "" }
     });
     let mut form = col().gap(8.).w_full();
@@ -1048,7 +1048,6 @@ mod tests {
                 reader: Default::default(),
                 find: Default::default(),
                 conversation: Default::default(),
-                you: Default::default(),
                 composer: Default::default(),
                 deliveries: Vec::new(),
                 updates: None,

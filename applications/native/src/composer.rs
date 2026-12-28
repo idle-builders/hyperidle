@@ -358,9 +358,7 @@ impl State {
         }
         match self.navigation.destination {
             crate::navigation::Destination::Home => {
-                if self.you.open {
-                    None
-                } else if let Some(review) = &self.navigation.review {
+                if let Some(review) = &self.navigation.review {
                     review.has_box().then(|| BoxPage::Review(&review.thread))
                 } else if self.on_new_page() {
                     Some(BoxPage::New)

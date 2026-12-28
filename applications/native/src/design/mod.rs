@@ -109,7 +109,6 @@ impl Look {
 
     /// Without a profile, or when the write fails, the choice holds until the app closes, as
     /// in a browser that keeps nothing.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn save(self, profile: &Path) {
         if profile.is_absolute() {
             let _ = fs::write(profile.join("look"), self.label());

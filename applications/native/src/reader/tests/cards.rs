@@ -2,6 +2,7 @@
 //! `AppCard` and `MadeCard`, and thread.spec.ts's two scenarios on them.
 
 use super::*;
+use crate::work::tests::until;
 use rune::a11y::Toggled;
 
 /// The conversation `t` with these rows, and what its other reads answer.
@@ -183,6 +184,52 @@ fn a_refused_pick_says_why_one_with_no_answer_changes_nothing_and_each_click_sen
     settle(&mut live);
     assert_eq!(sends(&live).len(), 5);
     assert!(live.rt.find("thread-problem").is_none());
+}
+
+#[test]
+fn an_answer_that_got_lost_or_came_from_another_person_shows_on_the_next_read() {
+    let answered = |by| [question("q", "maya", true), answer("q", by, "Not me")];
+    for (by, said) in [("u", "chosen by you"), ("maya", "chosen by Maya Chen")] {
+        let mut live = opened(&[question("q", "maya", false)], &[]);
+        // The server took it, or someone else got there first: nothing comes back.
+        live.answer("send_message", "@500 Error\nnot json");
+        live.click("opt-q-0");
+        until(&mut live, |l| {
+            sends(l).len() == 1 && l.rt.state.reader.writes.is_empty()
+        });
+        live.answer("open_thread", &thread(&answered(by)));
+        live.rt.update(|s, _| s.changed("thread:t"));
+        until(&mut live, |l| l.shows(said));
+        live.click("opt-q-0");
+        assert!(live.rt.state.reader.writes.is_empty());
+        live.work();
+        assert_eq!(sends(&live).len(), 1);
+    }
+}
+
+#[test]
+fn a_pending_answer_does_not_follow_a_sign_out_or_workspace_change() {
+    for sign_out in [true, false] {
+        let mut live = opened(&[question("q", "maya", false)], &[]);
+        let mut other = live.rt.state.status.clone();
+        if sign_out {
+            other = Err(crate::api::SIGNED_OUT);
+        } else {
+            other.as_mut().unwrap().link.workspace = "elsewhere".into();
+        }
+        live.refuse("send_message", "Late refusal");
+        live.click("opt-q-0");
+        assert_eq!(live.rt.state.reader.writes.len(), 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        live.rt.state.updates = Some(rx);
+        tx.send((other, None, false, None)).unwrap();
+        live.poll();
+        until(&mut live, |l| sends(l).len() == 1);
+        assert!(live.rt.state.reader.writes.is_empty());
+        assert!(live.rt.state.reader.thread_id().is_none());
+        assert!(!live.shows("Late refusal"));
+        assert!(live.rt.find("opt-q-0").is_none());
+    }
 }
 
 fn review(id: &str, resolved: bool, reviewer: Option<&str>, sender: &str) -> String {

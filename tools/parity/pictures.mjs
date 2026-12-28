@@ -14,6 +14,10 @@ const bin = path.join(target, "debug");
 // Both apps are pictured as of this moment. It is years ahead, so no schedule of the demo
 // company falls due while its server runs; only the browser's clock has to be told.
 const MOMENT = "2030-01-07T10:00:00Z";
+// Electron passes app.getVersion() from the packaged desktop app.
+const VERSION = JSON.parse(
+	fs.readFileSync(path.join(old, "applications/desktop/package.json"), "utf-8"),
+).version;
 const LOOKS = [
 	{ look: "light", width: 1440, height: 900, scheme: "light" },
 	{ look: "dark", width: 1440, height: 900, scheme: "dark" },
@@ -319,9 +323,12 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		);
 		// main.tsx sets data-shell="desktop" when this bridge exists, giving the desktop top inset.
 		await context.addInitScript(
-			([apiKey, { state, take, folders, add }]) => {
+			([apiKey, { state, take, folders, add }, appVersion]) => {
 				window.__HYPERIDLE__ = {
 					apiKey,
+					// What the desktop app tells the page about itself.
+					appVersion,
+					platform: "darwin",
 					runner: { state: async () => state, moveHere: async () => take },
 					folders: {
 						pick: async () => "/work/picked",
@@ -331,7 +338,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					},
 				};
 			},
-			[FINN_KEY, device(screen)],
+			[FINN_KEY, device(screen), VERSION],
 		);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>

@@ -10,7 +10,7 @@ use crate::{
     local::Connection,
     reader::{object, post, string},
 };
-use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::Client;
 use rune_json::Value;
 use std::{
@@ -457,9 +457,6 @@ impl State {
             Ok(Output::Created(id)) => {
                 let ask_text = self.conversation.ask_message();
                 self.adopt_history();
-                if self.you.open {
-                    self.close_you(tx);
-                }
                 if !self.navigation.is_home() {
                     self.leave_screens();
                 }
@@ -527,16 +524,16 @@ impl State {
 
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.conversation;
-    let mut base = base.child(text("Ask an agent or program").color(Color::srgb(0x282622)));
+    let mut base = base.child(text("Ask an agent or program").color(crate::design::theme().ink));
     if panel.creating {
-        return base.child(text("Starting question…").color(Color::srgb(0x655e53)));
+        return base.child(text("Starting question…").color(crate::design::theme().ink_2));
     }
     base = base.child(button("cancel-conversation", "Cancel").on_press(State::cancel_conversation));
     if let Some(notice) = panel.notice {
         base = base.child(
             text(notice)
                 .key("conversation-notice")
-                .color(Color::srgb(0x655e53))
+                .color(crate::design::theme().ink_2)
                 .wrap(),
         );
     }
@@ -551,7 +548,7 @@ pub fn view(state: &State, base: El) -> El {
         if !panel.question.text.trim().is_empty() {
             base = base.child(
                 text(panel.question.text.clone())
-                    .color(Color::srgb(0x282622))
+                    .color(crate::design::theme().ink)
                     .wrap()
                     .select_text(),
             );
@@ -576,7 +573,7 @@ pub fn view(state: &State, base: El) -> El {
         base = base.child(
             text("Question is too long.")
                 .key("ask-question-too-long")
-                .color(Color::srgb(0x655e53))
+                .color(crate::design::theme().ink_2)
                 .wrap(),
         );
     }
@@ -616,7 +613,7 @@ pub fn view(state: &State, base: El) -> El {
         base = base.child(
             text("Use 512 characters or fewer for the title.")
                 .key("conversation-title-too-long")
-                .color(Color::srgb(0x655e53))
+                .color(crate::design::theme().ink_2)
                 .wrap(),
         );
     }
@@ -632,7 +629,7 @@ pub fn view(state: &State, base: El) -> El {
         );
     }
     if panel.pending.is_some() {
-        list = list.child(text("Searching…").color(Color::srgb(0x655e53)));
+        list = list.child(text("Searching…").color(crate::design::theme().ink_2));
     }
     for member in &panel.results {
         if panel
@@ -699,7 +696,6 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            you: Default::default(),
             composer: Default::default(),
             deliveries: Vec::new(),
             updates: None,

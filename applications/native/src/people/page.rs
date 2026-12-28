@@ -3,8 +3,9 @@
 
 use super::device::{self, Ask, Device};
 use super::words::{self, Doing, Job, Own, Pair, RunnerButton, SelfRow};
-use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
+use crate::design::{Look, controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::{Answer, Call, Load, NO_REASON};
+use crate::local::Endpoint;
 use crate::route::{Page, Route};
 use crate::routines::words::first_cased;
 use crate::sidebar_lists::Clock;
@@ -61,6 +62,8 @@ enum Write {
     File,
     /// Pause, or let it work.
     Status,
+    /// A switch of what you are told about.
+    Follow,
 }
 
 /// What the old page reads besides the user.
@@ -202,14 +205,7 @@ impl Panel {
         let listed = if agent {
             words::start_rows_for_agent(name, id, workflows)
         } else {
-            words::told_rows(list(open.view.data()?, "follows"))
-                .into_iter()
-                .map(|follow| Pair {
-                    id: string(follow, "id").map(str::to_owned),
-                    paused: flag(follow, "paused"),
-                    ..Pair::new(words::reason_words(follow), "")
-                })
-                .collect()
+            told(list(open.view.data()?, "follows"))
         };
         let team = list(user, "teams").first().and_then(|t| string(t, "id"));
         let ids = workflows.iter().filter_map(|w| string(w, "id"));
@@ -265,6 +261,18 @@ fn flag(value: &Value, field: &str) -> bool {
     value.get(field).and_then(Value::as_bool) == Some(true)
 }
 
+/// The switches of what you are told about, in the old order.
+fn told(follows: &[Value]) -> Vec<Pair> {
+    words::told_rows(follows)
+        .into_iter()
+        .map(|follow| Pair {
+            id: string(follow, "id").map(str::to_owned),
+            paused: flag(follow, "paused"),
+            ..Pair::new(words::reason_words(follow), "")
+        })
+        .collect()
+}
+
 /// What the page says, worked out from what was read.
 struct Model {
     id: String,
@@ -292,6 +300,9 @@ struct Model {
     direct: Option<String>,
     talked: Option<String>,
     starts: Vec<Pair>,
+    /// Your own switches, and the sentence about what you follow.
+    told: Vec<Pair>,
+    follows: String,
     about: Vec<SelfRow>,
     /// Your own About is not there.
     no_file: bool,
@@ -407,6 +418,12 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         direct: direct.and_then(|t| string(t, "id")).map(str::to_owned),
         talked: direct.map(|t| words::last_talked(t, clock)),
         starts,
+        told: if me {
+            told(list(view, "follows"))
+        } else {
+            Vec::new()
+        },
+        follows: words::follow_words(list(view, "follows")),
         about: own.rows(clock),
         no_file: file_doc.is_none(),
         file: file.map(|f| (f.to_owned(), empty)),
@@ -632,13 +649,23 @@ impl State {
             return false;
         }
         for (visit, write, answer) in done {
+            // The old switch says nothing: the page reads again when the server answered at all.
+            if matches!(write, Write::Follow) {
+                if let Some(open) = &mut self.navigation.person.open
+                    && open.visit == visit
+                    && matches!(answer, Ok(Some(_)))
+                {
+                    open.view.reload();
+                }
+                continue;
+            }
             let problem = match answer {
                 Err(unsent) => unsent.to_owned(),
                 // The server did not answer: the old page stays as it is.
                 Ok(None) => continue,
                 Ok(Some(Err(why))) => why.unwrap_or_else(|| match write {
-                    Write::Talk | Write::Status => FAILED.into(),
                     Write::File => NOT_MADE.into(),
+                    _ => FAILED.into(),
                 }),
                 Ok(Some(Ok(_))) if matches!(write, Write::Status) => {
                     if let Some(open) = &mut self.navigation.person.open
@@ -651,7 +678,7 @@ impl State {
                 }
                 Ok(Some(Ok(data))) => {
                     let made = match write {
-                        Write::Status => None,
+                        Write::Status | Write::Follow => None,
                         Write::Talk => data
                             .get("thread")
                             .and_then(|t| string(t, "id"))
@@ -674,8 +701,8 @@ impl State {
                             continue;
                         }
                         None => match write {
-                            Write::Talk | Write::Status => FAILED.into(),
                             Write::File => NOT_MADE.into(),
+                            _ => FAILED.into(),
                         },
                     }
                 }
@@ -992,7 +1019,70 @@ fn folders(title: El, device: &Device, mine: bool) -> El {
     .key("folders")
 }
 
-fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device) -> El {
+/// People.tsx: a switch for each thing you are told about.
+fn notifications(m: &Model) -> El {
+    let switches = m.told.iter().map(|r| {
+        let (id, follow, paused) = (m.id.clone(), r.id.clone().unwrap_or_default(), r.paused);
+        // Stretched across the box, as the old column stretches its buttons.
+        let switch = controls::fact_switch(format!("told-{follow}"), &r.what, !paused).w_full();
+        switch.on_press(move |s: &mut State| {
+            let change = object([("id", follow.as_str().into()), ("paused", (!paused).into())]);
+            let change = object([("change", Value::Array(vec![change]))]);
+            let input = object([("id", id.as_str().into()), ("follows", change)]);
+            s.write_person(Write::Follow, "edit_user", input);
+        })
+    });
+    let change =
+        controls::link("told-change", "Change what you are told about").on_press(State::open_start);
+    page::tbox_sec(
+        std::iter::once(page::tbox_title("Notifications", "tell me when"))
+            .chain(switches)
+            .chain([change, page::none(&m.follows)]),
+    )
+    .key("notifications")
+}
+
+/// People.tsx `ThisAppSection`.
+fn this_app(app: Pair) -> El {
+    let version = crate::version();
+    let report = page::pair_go(
+        "report-problem",
+        "Report a problem",
+        Some("Opens GitHub with your version and OS"),
+    )
+    .href(words::report_problem_url(version, "darwin"));
+    page::tbox_sec([
+        page::tbox_title("This app", ""),
+        page::pair(&app.what, Some(&app.why), true),
+        page::pair(&format!("Version {version}"), None, true),
+        report,
+    ])
+    .key("this-app")
+}
+
+fn looks(chosen: Look) -> El {
+    let chips = Look::ALL.map(|look| {
+        let key = format!("look-{}", look.label());
+        controls::chip(key, look.label(), look == chosen).on_press(move |s: &mut State| {
+            s.look = look;
+            look.save(&s.profile);
+        })
+    });
+    page::tbox_sec([
+        page::tbox_title("Looks", ""),
+        controls::chips().children(chips),
+    ])
+    .key("looks")
+}
+
+/// What your box says of this Mac.
+#[derive(Clone, Copy, PartialEq)]
+struct Here<'a> {
+    look: Look,
+    endpoint: &'a Endpoint,
+}
+
+fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -> El {
     let mut parts = vec![page::tbox_head(&m.name, m.state)];
     let mut acts = Vec::new();
     if !m.me {
@@ -1075,6 +1165,9 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device) -> El {
             add,
         ));
     }
+    if m.me {
+        parts.push(notifications(m));
+    }
     let title = if m.agent {
         "Instructions, skills and memory"
     } else {
@@ -1101,6 +1194,10 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device) -> El {
     if m.agent {
         parts.push(folders(page::tbox_title("Folders", ""), device, m.mine));
     }
+    if m.me {
+        parts.push(this_app(words::lives(here.endpoint)));
+        parts.push(looks(here.look));
+    }
     parts.extend(bridges(m));
     page::tbox(&format!("How {} is set up", m.name), parts)
 }
@@ -1109,12 +1206,9 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device) -> El {
 fn bridges(m: &Model) -> Option<El> {
     let t = theme();
     let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    // 10.6 takes the requests, 10.7 Plugins, 10.8 Workflows.
+    // 10.7 takes Plugins, 10.8 Workflows.
     let buttons = m.me.then(|| {
         [
-            button("you-requests", "Requests").on_press(|s: &mut State, tx: &mut Tx| {
-                s.go(Route::requests(), tx);
-            }),
             button("you-plugins", "Plugins").on_press(State::open_plugins),
             button("you-workflows", "Workflows").on_press(State::open_routines),
         ]
@@ -1181,9 +1275,18 @@ pub fn view(state: &State, base: El) -> El {
     let kind = if model.agent { "Agent" } else { "Person" };
     let what = (!model.what.is_empty()).then(|| page::doc_state(&model.what));
     let head = page::detail_head(std::iter::once(chip(kind)).chain(what));
+    let Ok(session) = &state.status else {
+        return base;
+    };
+    let here = Here {
+        look: state.look,
+        endpoint: &session.link.endpoint,
+    };
     // The accent stands for light or dark.
     let version = (
         theme().accent.r.to_bits(),
+        state.look.label(),
+        &session.link.endpoint,
         stamp,
         open.show_done,
         &open.problem,
@@ -1191,7 +1294,7 @@ pub fn view(state: &State, base: El) -> El {
     let body = rune::memo("tk-page", version, || {
         page::page(
             main_column(model, open.show_done),
-            info_box(model, open.problem.as_deref(), &open.device),
+            info_box(model, open.problem.as_deref(), &open.device, here),
         )
     });
     base.child(page::detail(Some(head), [body]))

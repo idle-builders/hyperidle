@@ -2,11 +2,9 @@
 mod api;
 mod app;
 mod ask;
-mod asks;
 mod comments;
 mod composer;
 mod conversation;
-mod decision;
 mod design;
 mod draft;
 #[cfg(target_os = "macos")]
@@ -43,14 +41,13 @@ mod transport;
 mod window_state;
 mod work;
 mod workspaces;
-mod you;
 
 use crate::design::controls::{Css, accent, button, input};
 use app::{Command, Status};
 use design::splash;
 #[cfg(target_os = "macos")]
 use hyperidle_domain::startup::StartFailure;
-use rune::{AppSpec, Color, Cx, El, TextEdit, TextStyle, Titlebar, Tx, col, text};
+use rune::{AppSpec, Cx, El, TextEdit, TextStyle, Titlebar, Tx, col, text};
 #[cfg(target_os = "macos")]
 use std::path::Path;
 use std::{
@@ -89,7 +86,6 @@ struct State {
     reader: reader::Reader,
     find: find::Find,
     conversation: conversation::Panel,
-    you: you::Panel,
     composer: composer::Composer,
     deliveries: Vec<composer::Delivery>,
     updates: Option<Receiver<Update>>,
@@ -232,7 +228,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         // Only another person, or nobody, takes what is open away.
         if state.status != status && !app::same_person(&state.status, &status) {
             state.suspend_conversation();
-            state.suspend_you();
             state.suspend_reader();
             state.suspend_screens();
             state.navigation.places = Default::default();
@@ -270,7 +265,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         changed |= state.poll_find();
         if state.navigation.is_home() {
-            changed |= state.poll_you(tx);
             changed |= state.poll_conversation(tx);
             changed |= state.poll_reader(tx);
             changed |= state.poll_review();
@@ -312,7 +306,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         return splash::view(cx, status);
     }
     let ink = theme.ink;
-    let muted = Color::srgb(0x655e53);
+    let muted = theme.ink_2;
     let make_base = |edge: bool| {
         let base = col().w_full().h_full().fill(theme.canvas);
         let base = if edge {
@@ -367,9 +361,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 Work | Knowledge | Person | Team
             );
             navigation::view(state, make_base(edge))
-        }
-        Ok(session) if !session.user.is_empty() && state.you.open => {
-            you::view(state, make_base(false))
         }
         Ok(session) if !session.user.is_empty() => {
             // A conversation's page, sent or not, is its own from edge to edge, and so is a
@@ -457,7 +448,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     // One part of a review may lie over the whole window.
     let screen = match review::wide(state, cx) {
-        Some(wide) if state.signed_in() && !state.find.active && !state.you.open => col()
+        Some(wide) if state.signed_in() && !state.find.active => col()
             .w_full()
             .h_full()
             .child(screen.hidden(true))
@@ -556,7 +547,6 @@ fn initial(profile: PathBuf) -> State {
         find: Default::default(),
         conversation: Default::default(),
         reader: reader::Reader::default(),
-        you: Default::default(),
         composer: composer::Composer::default(),
         deliveries: Vec::new(),
         updates: None,
@@ -630,7 +620,6 @@ fn launch() -> Result<(), &'static str> {
             let Some(root) = workspaces::root_path(&state.profile) else {
                 return Err(local::PROFILE);
             };
-            state.look = design::Look::load(&root);
             state.profile = root;
             state.navigation.welcome = Some(onboarding::Welcome::new(&state.profile));
             None

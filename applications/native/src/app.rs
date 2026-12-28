@@ -43,7 +43,6 @@ pub enum Command {
     /// Look again whether the workspace and person are still the same.
     Check,
     Screen(Session, crate::navigation::Job),
-    You(Session, crate::you::Request, crate::you::Reply),
     Bind((Session, String, String)),
     Find(
         Session,
@@ -167,26 +166,6 @@ pub fn run(
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
                 left = job(&client, &session, &verified);
-                wake();
-            }
-            Ok(Command::You(session, request, reply)) => {
-                use crate::you::Output;
-                let verified = || {
-                    !session.user.is_empty()
-                        && status.as_ref() == Ok(&session)
-                        && health(&client, &profile).as_ref() == Ok(&session)
-                };
-                let result = if verified() {
-                    let result = request.run(&profile, &session, &client, verified);
-                    if verified() {
-                        result
-                    } else {
-                        Ok(Output::Authentication)
-                    }
-                } else {
-                    Ok(Output::Authentication)
-                };
-                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Conversation(session, request, reply)) => {

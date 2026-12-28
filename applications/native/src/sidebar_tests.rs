@@ -2350,3 +2350,42 @@ fn bare_work_and_task_navigation_keep_the_conversation_and_live_updates() {
     live.poll();
     assert_eq!(address(&live), "/work/tk-a");
 }
+
+#[test]
+fn the_footer_opens_your_page_and_back_and_forward_keep_the_address() {
+    let mut live = app();
+    live.rt
+        .verify_memos(rune::memo::MemoVerifyMode::Strict { every: 1 });
+    for href in [
+        "/conversations/th-ask",
+        "/conversations/new",
+        "/work/tk-a",
+        "/knowledge",
+        "/knowledge/d1",
+        "/people/m",
+        "/teams/Product",
+        "/plugins/notes",
+        "/workflows/w1",
+    ] {
+        live.rt.update(|s, tx| s.follow(href, tx));
+        live.poll();
+        live.rt.set_system_dark(true);
+        live.poll();
+        live.rt.set_system_dark(false);
+        live.poll();
+        live.click("open-you");
+        assert_eq!(address(&live), "/people/me", "{href}");
+        assert!(!live.rt.state.overlaid());
+        live.rt.update(|s, tx| assert!(s.back(tx)));
+        assert_eq!(address(&live), href);
+        live.rt.update(|s, tx| assert!(s.forward(tx)));
+        assert_eq!(address(&live), "/people/me");
+    }
+    live.rt.update(|s, tx| {
+        s.status = Err(crate::api::SIGNED_OUT);
+        s.suspend_screens();
+        s.navigation.places = Default::default();
+        s.open_your_page(tx);
+    });
+    assert_eq!(address(&live), "/conversations");
+}

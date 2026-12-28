@@ -17,7 +17,7 @@ use crate::{
     sidebar_lists::short_name,
     timeline::{self, Entry},
 };
-use rune::{Color, El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -26,7 +26,6 @@ use std::{
     time::Duration,
 };
 
-pub const INK: u32 = 0x282622;
 /// Thread.tsx: a refused pin or archive that gives no reason.
 const NOT_UPDATED: &str = "Could not update the thread.";
 /// Thread.tsx: a refused answer that gives no reason.
@@ -747,10 +746,8 @@ impl State {
         reader.page = Some(page);
         reader.recount();
         reader.tried = false;
-        let on_conversation = self.navigation.is_home()
-            && !self.you.open
-            && !self.on_new_page()
-            && self.reader.is_thread(thread);
+        let on_conversation =
+            self.navigation.is_home() && !self.on_new_page() && self.reader.is_thread(thread);
         let greeted = if on_conversation {
             let fresh = self.composer.text().is_empty() && self.first_start(thread);
             let unopened = !self.composer.is_open();
@@ -778,7 +775,7 @@ impl State {
 
     /// Thread.tsx: goes to the newest message when entries or people arrive.
     pub(crate) fn follow_newest(&mut self, tx: &mut Tx) -> bool {
-        let listed = self.navigation.is_home() && !self.you.open;
+        let listed = self.navigation.is_home();
         let filled = match &self.reader.page {
             Some(_) if listed && self.reader.failure().is_none() => {
                 // The system is one of the people.
@@ -848,7 +845,7 @@ fn first_name(people: &HashMap<&str, marks::Sender<'_>>, you: &str, id: &str) ->
 
 /// Plain words on the page. Without a colour Rune draws them white.
 pub fn note(words: impl Into<String>) -> El {
-    text(words.into()).color(Color::srgb(INK)).wrap()
+    text(words.into()).color(crate::design::theme().ink).wrap()
 }
 
 /// Thread.tsx `ThreadPage`, filling `base`.

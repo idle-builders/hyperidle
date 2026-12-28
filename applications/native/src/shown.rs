@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 #[derive(Clone, Copy)]
 enum Part {
     Reader,
-    You,
     Work,
     Team,
     Person,
@@ -27,22 +26,8 @@ impl State {
         if session.user.is_empty() {
             return Vec::new();
         }
-        let me = format!("user:{}", session.user);
         let named = |topics: &[&str]| topics.iter().map(|t| t.to_string()).collect::<Vec<_>>();
         match self.navigation.destination {
-            Destination::Home if self.you.open => {
-                let mut topics = named(&["users"]);
-                match self.you.card_thread() {
-                    Some(thread) => {
-                        topics.push(format!("thread:{thread}"));
-                    }
-                    None => {
-                        topics.extend(named(&["conversations", "tasks"]));
-                        topics.push(me);
-                    }
-                }
-                vec![(Part::You, topics)]
-            }
             Destination::Home if let Some(review) = &self.navigation.review => {
                 vec![(Part::Review, review.topics())]
             }
@@ -79,7 +64,6 @@ impl State {
     fn reread_part(&mut self, part: Part) {
         match part {
             Part::Reader => self.reader.reread(),
-            Part::You => self.you.refresh_now(),
             Part::Work => self.navigation.work.reread(),
             Part::Team => self.navigation.team.reread(),
             Part::Person => self.navigation.person.reread(),

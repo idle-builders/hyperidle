@@ -333,7 +333,6 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
             setup_case(s, tx);
             let offline = Err(crate::api::SIGNED_OUT);
             s.suspend_conversation();
-            s.suspend_you();
             s.suspend_reader();
             s.suspend_screens();
             s.suspend_composer();

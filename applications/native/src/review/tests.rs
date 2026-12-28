@@ -1,5 +1,6 @@
 //! A review's page through the real screen: what it shows, what it sends and how it follows.
 
+use crate::navigation::Destination;
 use crate::navigation::refresh_tests::Live;
 use crate::route::Route;
 use crate::work::tests::until;
@@ -496,7 +497,6 @@ fn a_card_opens_the_page_and_back_returns_to_the_conversation() {
             .to_string(),
         "/conversations/t?review=r1"
     );
-    assert!(!live.rt.state.you.open);
     live.rt.update(|s, tx| {
         s.back(tx);
     });
@@ -529,9 +529,20 @@ fn verdict_double_press_no_answer_and_leaving_while_in_flight() {
     // No answer / non-JSON 500 says nothing and leaves Approve visible.
     live.answer("send_message", "@500 Error\nnot json");
     click(live, "review-approve");
-    live.settle();
+    until(live, |l| {
+        let review = l.rt.state.navigation.review.as_ref().unwrap();
+        sends(l).len() == 3 && review.sending.is_empty()
+    });
     assert!(!has(live, "review-problem"));
     assert!(has(live, "review-approve"));
+
+    // A lost reply can still be confirmed by the next thread update.
+    now(
+        live,
+        &[review("r1", FINNS), verdict("r1", "u", "approve", "")],
+    );
+    until(live, |l| !has(l, "review-approve") && l.shows("Approved"));
+    assert_eq!(sends(live).len(), 3);
 
     // Leaving while a verdict succeeds clears UNSAVED so no false LOST banner appears.
     live.answer("send_message", "{}");
@@ -665,17 +676,17 @@ fn opening_from_you_or_task_and_signing_out_follow_the_old_router() {
     let mut page = app(&rows);
     let live = &mut page.live;
 
-    // From You -> review -> Back returns to You.
-    go(live, "/people/me?open=requests");
-    assert!(live.rt.state.you.open);
+    // From your page -> review -> Back returns to your page.
+    go(live, "/people/me");
+    assert_eq!(live.rt.state.navigation.destination, Destination::Person);
     go(live, "/conversations/t?review=r1");
     ready(live);
-    assert!(!live.rt.state.you.open);
+    assert_eq!(live.rt.state.navigation.destination, Destination::Home);
     live.rt.update(|s, tx| {
         s.back(tx);
     });
     live.poll();
-    assert!(live.rt.state.you.open);
+    assert_eq!(live.rt.state.navigation.destination, Destination::Person);
     assert!(live.rt.state.navigation.review.is_none());
 
     // From a task sharing the same thread -> review: overall box has Overall comment label and empty draft.

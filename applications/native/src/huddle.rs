@@ -310,7 +310,7 @@ impl State {
     /// What went wrong during a call: under the strip of whichever conversation is open. With
     /// none open nobody is told.
     fn call_problem(&mut self, words: String) {
-        if self.navigation.is_home() && !self.you.open && self.reader.thread_id().is_some() {
+        if self.navigation.is_home() && self.reader.thread_id().is_some() {
             self.reader.call_problem = Some(words);
         }
     }

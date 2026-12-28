@@ -152,14 +152,10 @@ impl Places {
 }
 
 /// The screen of today that shows a page.
-fn screen_of(page: &Page, me: &str) -> Destination {
+fn screen_of(page: &Page) -> Destination {
     match page {
         Page::Task { .. } => Destination::Work,
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
-        Page::Person { id, open } if id == "me" || id == me => match open.as_deref() {
-            Some("requests") => Destination::Home,
-            _ => Destination::Person,
-        },
         Page::Person { .. } => Destination::Person,
         Page::Team { .. } => Destination::Team,
         Page::Workflow { .. } => Destination::Workflows,
@@ -398,35 +394,19 @@ impl State {
         moved
     }
 
-    /// Back to a list: through history when that is where we came from.
-    pub(crate) fn leave_to(&mut self, list: Route, tx: &mut Tx) {
-        if self.navigation.places.history.previous() == Some(&list) {
-            self.back(tx);
-        } else {
-            self.go(list, tx);
-        }
-    }
-
-    /// The page Back would show.
-    pub(crate) fn previous_page(&self) -> Option<&Page> {
-        Some(&self.navigation.places.history.previous()?.page)
-    }
-
     pub(crate) fn open_your_page(&mut self, tx: &mut Tx) {
         self.go_new(Route::person("me"), tx);
     }
 
     /// Whether the screen is one without an address, lying over the current one.
     pub(crate) fn overlaid(&self) -> bool {
-        let Ok(session) = &self.status else {
+        if self.status.is_err() {
             return false;
-        };
-        let page = &self.navigation.places.history.current().page;
-        let screen = screen_of(page, &session.user);
+        }
+        let screen = screen_of(&self.navigation.places.history.current().page);
         self.find.active
             || self.navigation.destination != screen
-            || (screen == Destination::Home
-                && (self.conversation.open || self.you.open != you_page(page, &session.user)))
+            || (screen == Destination::Home && self.conversation.open)
     }
 
     /// A screen's Back button and Escape.
@@ -457,10 +437,7 @@ impl State {
             &current.page,
             Page::Conversation { id, review: None, .. } if self.reader.is_thread(id)
         );
-        if loaded && (!self.navigation.is_home() || self.you.open) {
-            if self.you.open {
-                self.close_you(tx);
-            }
+        if loaded && !self.navigation.is_home() {
             self.save_edit();
             self.composer.stop_recording();
             self.leave_screens();
@@ -501,14 +478,11 @@ impl State {
         }
         self.follow_address();
         let page = self.navigation.places.history.current().page.clone();
-        let screen = screen_of(&page, &me);
+        let screen = screen_of(&page);
         let left = self.navigation.destination;
-        let was_plain = left == Destination::Home && !self.find.active && !self.you.open;
+        let was_plain = left == Destination::Home && !self.find.active;
         self.find.active = false;
         self.find.purge();
-        if self.you.open && !you_page(&page, &me) {
-            self.close_you(tx);
-        }
         if self.conversation.open {
             self.conversation = Default::default();
         }
@@ -565,8 +539,7 @@ impl State {
                 }
                 self.show_review(id, review, tx);
             }
-            Page::Person { id, .. } if screen == Destination::Person => self.open_person(id, tx),
-            Page::Person { .. } => self.show_you(tx),
+            Page::Person { id, .. } => self.open_person(id, tx),
             Page::Team { name } => self.open_team(name, tx),
             Page::Task { id, part } => {
                 if left != Destination::Work && !self.open_destination(Destination::Work, None, tx)
@@ -636,16 +609,6 @@ impl State {
                 Destination::Workflows => self.poll_routines(tx),
                 Destination::Knowledge => self.poll_knowledge(tx),
             }
-    }
-}
-
-/// Your own page and what is opened on it: the You panel.
-fn you_page(page: &Page, me: &str) -> bool {
-    match page {
-        Page::Person { id, open } => {
-            (id == "me" || id == me) && open.as_deref() == Some("requests")
-        }
-        _ => false,
     }
 }
 
@@ -1090,6 +1053,7 @@ mod walk_tests {
                 Home,
             ),
             ("/start", "/conversations", Home),
+            ("/you", "/conversations", Home),
             ("/settings", "/conversations", Home),
         ] {
             live.rt.update(|s, tx| s.follow(href, tx));

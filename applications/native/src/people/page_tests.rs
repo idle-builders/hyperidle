@@ -4,6 +4,7 @@ use crate::{
     route::Route,
     work::tests::until,
 };
+use rune::a11y::Toggled;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
@@ -266,10 +267,6 @@ fn your_own_page_speaks_to_you_and_keeps_what_you_could_do() {
     );
     assert!(!has(&live, "person-talk"));
     assert!(live.sent().iter().any(|r| r == "open_user {}"));
-    press(&mut live, "you-requests");
-    there(&mut live, "/people/me?open=requests");
-    back(&mut live);
-    says(&mut live, &["Waiting for you"]);
     for (key, destination) in [
         ("you-plugins", Destination::Plugins),
         ("you-workflows", Destination::Workflows),
@@ -1215,4 +1212,288 @@ fn returning_to_the_agent_does_not_reuse_a_previous_visits_folders() {
     press(&mut live, "folder-add");
     drop(live);
     assert_eq!(runner.times("folder_add"), 1);
+}
+
+const FOLLOWS: &str = r#""follows":[
+{"id":"f-doc","event":"document.changed","objectId":"d1","paused":false},
+{"id":"f-thread","event":"thread.message","objectId":"th","paused":false},
+{"id":"f-made","event":"task.created","objectId":null,"paused":true},
+{"id":"f-mention","event":"mention.of_me","objectId":null,"paused":false}]"#;
+
+/// Your own page, with what you are told about.
+fn mine(follows: &str) -> String {
+    let user = r#""user":{"id":"u","name":"Maya Lin","kind":"human","status":"active","createdAt":"2029-12-01T10:00:00Z","teams":[{"id":"t","name":"Product"}]}"#;
+    format!(r#"{{{user},"documentIds":[],{follows}}}"#)
+}
+
+fn checked(live: &mut Live, key: &str) -> Option<Toggled> {
+    let tree = live.rt.accessibility_tree();
+    let found = tree.nodes.iter().find(|(_, n)| n.author_id() == Some(key));
+    found.unwrap_or_else(|| panic!("no {key}")).1.toggled()
+}
+
+fn top(live: &Live, words: &str) -> f32 {
+    let mut found = live.rt.elements().into_iter();
+    let found = found.find(|e| !e.exiting && e.text.as_deref() == Some(words));
+    found.unwrap_or_else(|| panic!("no {words}")).rect[1]
+}
+
+fn requests(live: &Live, action: &str) -> Vec<String> {
+    let start = format!("{action} ");
+    let sent = live.sent().into_iter();
+    sent.filter(|r| r.starts_with(&start)).collect()
+}
+
+#[test]
+fn your_box_holds_its_parts_in_the_old_order() {
+    let mut live = app(&mine(FOLLOWS));
+    go(&mut live, "/people/me");
+    let version = format!("Version {}", crate::version());
+    says(
+        &mut live,
+        &[
+            "Notifications",
+            "tell me when",
+            "Someone mentions me",
+            "A task is created",
+            "Change what you are told about",
+            "You follow 1 document and 1 conversation. You follow a task or a document from its own page.",
+            "About",
+            "This app",
+            "Lives on this computer",
+            "only the people on it see this work",
+            &version,
+            "Report a problem",
+            "Opens GitHub with your version and OS",
+            "Looks",
+            "Like this computer",
+        ],
+    );
+    let order = ["Notifications", "About", "This app", "Looks"];
+    let tops: Vec<f32> = order.iter().map(|w| top(&live, w)).collect();
+    assert!(tops.is_sorted(), "{order:?} {tops:?}");
+    // The four every person has come first.
+    assert!(top(&live, "Someone mentions me") < top(&live, "A task is created"));
+
+    let mut live = app(&mine(r#""follows":[]"#));
+    go(&mut live, "/people/me");
+    says(
+        &mut live,
+        &[
+            "You follow a task or a document from its own page.",
+            "Change what you are told about",
+        ],
+    );
+}
+
+#[test]
+fn a_switch_sends_the_change_and_shows_what_the_server_then_says() {
+    let mut live = app(&mine(FOLLOWS));
+    go(&mut live, "/people/me");
+    says(&mut live, &["Someone mentions me"]);
+    assert_eq!(checked(&mut live, "told-f-mention"), Some(Toggled::True));
+    assert_eq!(checked(&mut live, "told-f-made"), Some(Toggled::False));
+
+    // Until the server answers the switch stays; a refusal says nothing and reads again.
+    live.refuse("edit_user", "Not yours");
+    live.before_answers(|live| {
+        press(live, "told-f-mention");
+        assert_eq!(checked(live, "told-f-mention"), Some(Toggled::True));
+    });
+    until(&mut live, |live| requests(live, "open_user").len() == 2);
+    settled(&mut live);
+    assert_eq!(checked(&mut live, "told-f-mention"), Some(Toggled::True));
+    assert!(!live.shows("Not yours"));
+    assert_eq!(
+        requests(&live, "edit_user"),
+        [r#"edit_user {"id":"u","follows":{"change":[{"id":"f-mention","paused":true}]}}"#]
+    );
+
+    // An accepted change is what the next read says.
+    live.answer("edit_user", r#"{"user":{"id":"u"}}"#);
+    live.answer(
+        "open_user",
+        &mine(&FOLLOWS.replace(r#""paused":true"#, r#""paused":false"#)),
+    );
+    press(&mut live, "told-f-made");
+    until(&mut live, |live| requests(live, "open_user").len() == 3);
+    settled(&mut live);
+    assert_eq!(checked(&mut live, "told-f-made"), Some(Toggled::True));
+    assert_eq!(
+        requests(&live, "edit_user")[1],
+        r#"edit_user {"id":"u","follows":{"change":[{"id":"f-made","paused":false}]}}"#
+    );
+
+    // No answer at all: nothing changes and nothing is read again.
+    live.answer("edit_user", "@500 Error\nnot an answer");
+    press(&mut live, "told-f-made");
+    until(&mut live, |live| {
+        requests(live, "edit_user").len() == 3
+            && live.rt.state.navigation.places.person_writes.is_empty()
+    });
+    assert_eq!(requests(&live, "open_user").len(), 3);
+    assert_eq!(checked(&mut live, "told-f-made"), Some(Toggled::True));
+
+    press(&mut live, "told-change");
+    says(&mut live, &["What you are told about"]);
+    assert_eq!(checked(&mut live, "dlg-switch-f-made"), Some(Toggled::True));
+}
+
+#[test]
+fn report_a_problem_opens_the_old_address() {
+    let mut live = app(&mine(FOLLOWS));
+    go(&mut live, "/people/me");
+    press(&mut live, "report-problem");
+    assert_eq!(
+        live.rt.take_url_requests(),
+        [crate::people::words::report_problem_url(
+            crate::version(),
+            "darwin"
+        )]
+    );
+}
+
+#[test]
+fn pressing_a_look_repaints_at_once_and_is_kept_for_this_workspace() {
+    use crate::design::{Look, theme};
+    let support = tempfile::tempdir().unwrap();
+    let mut live = app(&mine(FOLLOWS));
+    live.rt.state.profile = support.path().join("Local");
+    std::fs::create_dir(&live.rt.state.profile).unwrap();
+    live.rt
+        .verify_memos(rune::memo::MemoVerifyMode::Strict { every: 1 });
+    go(&mut live, "/people/me");
+    says(&mut live, &["Like this computer"]);
+    let light = theme().canvas;
+    assert_eq!(
+        checked(&mut live, "look-Like this computer"),
+        Some(Toggled::True)
+    );
+    for (look, key, other) in [
+        (Look::Dark, "look-Dark", "look-Light"),
+        (Look::Light, "look-Light", "look-Dark"),
+        (Look::System, "look-Like this computer", "look-Dark"),
+        (Look::Dark, "look-Dark", "look-Light"),
+    ] {
+        press(&mut live, key);
+        assert_eq!(theme().canvas != light, look == Look::Dark, "{key}");
+        assert_eq!(checked(&mut live, key), Some(Toggled::True), "{key}");
+        assert_eq!(checked(&mut live, other), Some(Toggled::False), "{key}");
+        assert_eq!(Look::load(&live.rt.state.profile), look, "{key}");
+    }
+    assert_eq!(
+        crate::initial(live.rt.state.profile.clone()).look,
+        Look::Dark
+    );
+    assert_eq!(
+        crate::initial(support.path().join("Shared")).look,
+        Look::System
+    );
+
+    // A window already open keeps its own choice if another writes a new one.
+    Look::Light.save(&live.rt.state.profile);
+    live.poll();
+    assert_eq!(checked(&mut live, "look-Dark"), Some(Toggled::True));
+    assert_eq!(
+        crate::initial(live.rt.state.profile.clone()).look,
+        Look::Light
+    );
+
+    let file = live.rt.state.profile.join("look");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(file).unwrap();
+    press(&mut live, "look-Light");
+    assert_eq!(checked(&mut live, "look-Light"), Some(Toggled::True));
+    assert_eq!(
+        crate::initial(live.rt.state.profile.clone()).look,
+        Look::System
+    );
+}
+
+#[test]
+fn what_waits_for_you_leads_to_the_thread_it_is_answered_in() {
+    let mut live = app(&mine(FOLLOWS));
+    let question = &THREADS[1..THREADS.len() - 1];
+    let review = question
+        .replace("th-1", "th-2")
+        .replace(r#""need":"input""#, r#""need":"review""#);
+    live.answer("search_threads", &format!("[{question},{review}]"));
+    for thread in ["th-1", "th-2"] {
+        go(&mut live, "/people/me");
+        press(&mut live, &format!("job-{thread}"));
+        there(&mut live, &format!("/conversations/{thread}"));
+    }
+}
+
+#[test]
+fn the_splash_follows_the_computer_even_with_a_saved_look() {
+    use crate::design::{Look, Theme, theme};
+    let profile = tempfile::tempdir().unwrap();
+    for (look, dark, expected) in [
+        (Look::Dark, false, Theme::light()),
+        (Look::Light, true, Theme::dark()),
+    ] {
+        let mut state = crate::initial(profile.path().to_owned());
+        state.look = look;
+        let mut rt = rune::Runtime::new(state, crate::view, (720., 580.), rune::Env::new(dark, 2.));
+        rt.frame(0.);
+        assert_eq!(theme().canvas, expected.canvas);
+    }
+}
+
+#[test]
+fn quick_switch_presses_use_the_displayed_values_even_when_leaving() {
+    let mut live = app(&mine(FOLLOWS));
+    go(&mut live, "/people/me");
+    says(&mut live, &["Someone mentions me"]);
+    settled(&mut live);
+    live.answer("edit_user", "{}");
+    for key in ["told-f-mention", "told-f-mention", "told-f-made"] {
+        live.click(key);
+    }
+    assert_eq!(checked(&mut live, "told-f-mention"), Some(Toggled::True));
+    assert_eq!(checked(&mut live, "told-f-made"), Some(Toggled::False));
+    live.answer("open_user", PERSON);
+    go(&mut live, "/people/bo");
+    until(&mut live, |l| {
+        requests(l, "edit_user").len() == 3 && l.rt.state.navigation.places.person_writes.is_empty()
+    });
+    let sent = requests(&live, "edit_user");
+    assert_eq!(sent[0], sent[1]);
+    assert!(sent[0].contains(r#""id":"f-mention","paused":true"#));
+    assert!(sent[2].contains(r#""id":"f-made","paused":false"#));
+    says(&mut live, &["Sam Ode"]);
+    assert!(!has(&live, "told-f-mention"));
+}
+
+#[test]
+fn switching_off_mentions_keeps_existing_notifications_in_the_bell() {
+    let inbox = r#""inbox":[{"id":"n","readAt":null,"change":{"object":"user","objectId":"bo","kind":"changed","actor":"bo","at":"2030-01-07T09:00:00Z","after":{}}}]"#;
+    let user = mine(&format!("{FOLLOWS},{inbox}"));
+    let mut live = app(&user);
+    live.rt.update(|s, _| s.sync_sidebar());
+    go(&mut live, "/people/me");
+    says(&mut live, &["Someone mentions me"]);
+    until(&mut live, |l| {
+        !l.rt.state.sidebar.as_ref().unwrap().data.loading()
+    });
+    live.answer("edit_user", "{}");
+    live.answer(
+        "open_user",
+        &user.replace(r#""paused":false"#, r#""paused":true"#),
+    );
+    press(&mut live, "told-f-mention");
+    until(&mut live, |l| {
+        l.rt.state.navigation.places.person_writes.is_empty()
+    });
+    settled(&mut live);
+    assert_eq!(checked(&mut live, "told-f-mention"), Some(Toggled::False));
+    press(&mut live, "bell");
+    until(&mut live, |l| has(l, "note-n"));
+    press(&mut live, "notes-settings");
+    says(&mut live, &["What you are told about"]);
+    assert_eq!(
+        checked(&mut live, "dlg-switch-f-mention"),
+        Some(Toggled::False)
+    );
 }

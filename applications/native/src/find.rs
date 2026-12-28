@@ -5,7 +5,7 @@ use crate::{
     reader::Failure,
     route::{AppRef, Page, Route},
 };
-use rune::{Color, El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -376,7 +376,7 @@ pub fn view(state: &State, base: El) -> El {
                             ))
                             .child(
                                 text(hit.snippet.clone())
-                                    .color(Color::srgb(0x282622))
+                                    .color(crate::design::theme().ink)
                                     .wrap(),
                             ),
                     );
@@ -388,7 +388,7 @@ pub fn view(state: &State, base: El) -> El {
         _ => "",
     };
     if !status.is_empty() {
-        base = base.child(text(status).color(Color::srgb(0x655e53)).wrap());
+        base = base.child(text(status).color(crate::design::theme().ink_2).wrap());
     }
     base.child(
         col()
@@ -451,7 +451,6 @@ mod tests {
             reader: Default::default(),
             find: Default::default(),
             conversation: Default::default(),
-            you: Default::default(),
             composer: Default::default(),
             deliveries: Vec::new(),
             updates: None,

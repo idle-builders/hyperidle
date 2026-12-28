@@ -11,7 +11,7 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, post, string},
 };
-use rune::{Color, El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
+use rune::{El, Key, Mods, ScrollSpec, TextEdit, TextStyle, Tx, col, row, text};
 use rune_http::{Client, Request as HttpRequest};
 use rune_json::Value;
 use std::{
@@ -19,8 +19,6 @@ use std::{
     time::Duration,
 };
 
-const INK: u32 = 0x282622;
-const MUTED: u32 = 0x655e53;
 const UNAVAILABLE: &str = "Plugins unavailable. Try again.";
 const WORKSPACE_CHANGED: &str = "Workspace changed. Try again.";
 const WORKSPACE_UNAVAILABLE: &str = "Workspace unavailable. Try again.";
@@ -1188,8 +1186,8 @@ impl State {
 
 pub fn view(state: &State, base: El) -> El {
     let panel = &state.navigation.plugins;
-    let ink = Color::srgb(INK);
-    let muted = Color::srgb(MUTED);
+    let ink = crate::design::theme().ink;
+    let muted = crate::design::theme().ink_2;
     let mut rows = col().gap(7.).w_full();
     for plugin in &panel.rows {
         let mut item = col().gap(4.).w_full().child(
@@ -1750,7 +1748,6 @@ mod tests {
             reader,
             find: Default::default(),
             conversation: Default::default(),
-            you: Default::default(),
             composer: Default::default(),
             deliveries: Vec::new(),
             updates: None,

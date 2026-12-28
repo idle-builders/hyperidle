@@ -1074,7 +1074,6 @@ pub(crate) mod tests {
                 reader: Default::default(),
                 find: Default::default(),
                 conversation: Default::default(),
-                you: Default::default(),
                 composer: Default::default(),
                 deliveries: Vec::new(),
                 updates: None,

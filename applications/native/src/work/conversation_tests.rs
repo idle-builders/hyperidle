@@ -263,6 +263,40 @@ fn a_question_is_answered_in_place() {
 }
 
 #[test]
+fn a_lost_answer_says_nothing_and_another_persons_answer_shows_when_it_is_read() {
+    let (mut live, _profile) = page(&[question("q", "09:05", false)]);
+    open(&mut live, "/work/t");
+    says(&mut live, &["Stuck", "Alpha"]);
+    live.answer("send_message", "@500 Error\nnot json");
+    live.click("opt-q-0");
+    until(&mut live, |live| {
+        sends(live).len() == 1 && !live.rt.state.navigation.work.answering()
+    });
+    assert!(!live.shows("It did not send."));
+    // Each press sends again while the question is open.
+    live.click("opt-q-0");
+    until(&mut live, |live| sends(live).len() == 2);
+
+    let theirs = message(
+        "ans",
+        "bo",
+        "09:10",
+        "answer",
+        r#","payload":{"resolvesMessageId":"q","option":"Beta"}"#,
+    );
+    live.answer(
+        "open_thread",
+        &thread(&[question("q", "09:05", true), theirs]),
+    );
+    live.rt.update(|s, _| s.changed("thread:th-t"));
+    says(&mut live, &["Answered"]);
+    live.click("opt-q-0");
+    live.click("opt-q-1");
+    until(&mut live, |live| !live.rt.state.navigation.work.answering());
+    assert_eq!(sends(&live).len(), 2);
+}
+
+#[test]
 fn opening_a_task_leaves_the_focus_where_it_was() {
     let (mut live, _profile) = page(&[]);
     let route = crate::route::Route::parse("/work/t");

@@ -4,8 +4,6 @@
 use crate::{State, window_state};
 use rune::{Label, MenuItem, Shortcut, Tx};
 
-const ISSUES: &str = "https://github.com/idle-builders/hyperidle/issues/new";
-
 /// Electron's `resetZoom`, `zoomIn` and `zoomOut` roles move Chromium's zoom level by half
 /// a step, and Chromium shows a level as 1.2^level, held between 25 % and 500 %.
 #[derive(Clone, Copy)]
@@ -94,37 +92,10 @@ pub fn items() -> Vec<MenuItem<State>> {
         }),
         separator("Help"),
         item("Help", "Report a problem", "", |_, tx| {
-            let _ = tx.open_url(&problem_url());
+            let url = crate::people::words::report_problem_url(crate::version(), "darwin");
+            let _ = tx.open_url(&url);
         }),
     ]
-}
-
-/// A new GitHub issue, filled in as app-menu.ts fills it.
-fn problem_url() -> String {
-    let body = [
-        &format!("**Version**: {}", crate::version()),
-        "**OS**: darwin",
-        "",
-        "**What happened**:",
-        "",
-        "**Steps to reproduce**:",
-        "",
-        "**Logs**: attach relevant logs from Help → Open Logs Folder in the desktop app",
-    ]
-    .join("\n");
-    format!("{ISSUES}?title={}&body={}", form("Bug report"), form(&body))
-}
-
-/// `URLSearchParams`' encoding.
-fn form(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b' ' => "+".into(),
-            b'*' | b'-' | b'.' | b'_' => char::from(b).to_string(),
-            b if b.is_ascii_alphanumeric() => char::from(b).to_string(),
-            b => format!("%{b:02X}"),
-        })
-        .collect()
 }
 
 #[cfg(test)]

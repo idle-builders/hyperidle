@@ -356,11 +356,6 @@ fn answer(name: &str, input: &Value) -> Value {
                 run_row(next_run(many("workflows"), text("agent"), int("now"))),
             ),
         ]),
-        "startRows" => array(
-            start_rows(text("name"), many("follows"))
-                .iter()
-                .map(start_row),
-        ),
         "viewerMayTake" => viewer_may_take(at("agent"), text("viewer"), many("teams")).into(),
         "runnerButtonState" => maybe(
             runner_button(flag("hasRunner"), flag("held"), flag("movedAway")).map(|b| match b {
@@ -1356,4 +1351,45 @@ fn an_agents_instructions_skills_and_memory() {
             "What agents should know when they work with them"
         )
     );
+}
+
+#[test]
+fn a_shared_workspace_is_named_by_its_server() {
+    let at = |base: &str| {
+        lives(&crate::local::Endpoint::Joined {
+            base: base.into(),
+            person: "p".into(),
+        })
+    };
+    assert_eq!(
+        at("https://team.example.org:8443"),
+        Pair::new(
+            "Lives on a shared server",
+            "team.example.org:8443 · everyone sees the same work"
+        )
+    );
+    let here = Pair::new(
+        "Lives on this computer",
+        "only the people on it see this work",
+    );
+    for base in [
+        "http://127.0.0.1:3001",
+        "https://localhost",
+        "http://[::1]:8080",
+    ] {
+        assert_eq!(at(base), here, "{base}");
+    }
+    for (base, host) in [
+        ("https://team.example.org:443", "team.example.org"),
+        ("https://[2001:db8::1]:8443", "[2001:db8::1]:8443"),
+    ] {
+        assert_eq!(
+            at(base),
+            Pair::new(
+                "Lives on a shared server",
+                format!("{host} · everyone sees the same work")
+            )
+        );
+    }
+    assert_eq!(lives(&crate::local::Endpoint::Local(3001)), here);
 }

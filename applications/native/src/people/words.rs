@@ -3,6 +3,7 @@
 //! now, and the words for how they are set up. Rows are the server's JSON; the time is passed in.
 
 use crate::design::icons::Need;
+use crate::local::Endpoint;
 use crate::reader::{parse_iso_ms, string};
 use crate::route::{self, Page, Route};
 use crate::routines::words::{agent_trigger, event_words, filled, first_cased, list};
@@ -220,20 +221,6 @@ fn always(name: &str) -> [Pair; 2] {
 /// What a follow is about, in words.
 pub fn reason_words(follow: &Value) -> &'static str {
     filled(follow, "event").map_or("", event_words)
-}
-
-/// The reasons someone without workflow steps starts: the two fixed ones, then their follows.
-#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
-pub fn start_rows(name: &str, follows: &[Value]) -> Vec<Pair> {
-    let own = follows
-        .iter()
-        .filter(|f| null(f, "objectId"))
-        .map(|f| Pair {
-            id: string(f, "id").map(str::to_owned),
-            paused: flag(f, "paused"),
-            ..Pair::new(reason_words(f), "it starts with no document to read")
-        });
-    always(name).into_iter().chain(own).collect()
 }
 
 /// The steps an agent does, each with its workflow.
@@ -681,8 +668,29 @@ pub fn default_runner_name<'a>(id: Option<&str>, users: &'a [Value]) -> Option<&
         .and_then(|u| string(u, "name"))
 }
 
+/// Where the work lives. A shared workspace is named by its server.
+pub fn lives(endpoint: &Endpoint) -> Pair {
+    let server = match endpoint {
+        Endpoint::Local(_) => None,
+        Endpoint::Joined { base, .. } => rune_http::Url::parse(base).ok(),
+    };
+    // As `location.host`: the port only when it is not the usual one.
+    let host = server
+        .filter(|url| !["localhost", "127.0.0.1", "::1"].contains(&url.host()))
+        .map(|url| url.host_header());
+    match host {
+        None => Pair::new(
+            "Lives on this computer",
+            "only the people on it see this work",
+        ),
+        Some(host) => Pair::new(
+            "Lives on a shared server",
+            format!("{host} · everyone sees the same work"),
+        ),
+    }
+}
+
 /// A bug report on GitHub with the version, the system and where the logs are.
-#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn report_problem_url(version: &str, platform: &str) -> String {
     let body = [
         &format!("**Version**: {version}"),
@@ -829,7 +837,6 @@ pub fn told_rows(follows: &[Value]) -> Vec<&Value> {
 }
 
 /// "You follow 2 tasks and 1 conversation. You follow a task or a document from its own page."
-#[cfg_attr(not(test), expect(dead_code, reason = "Your own page (10.6) uses it"))]
 pub fn follow_words(follows: &[Value]) -> String {
     let counted: Vec<String> = [
         ("document", "document"),
