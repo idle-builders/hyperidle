@@ -46,7 +46,7 @@ The database is kept in the `postgres_data` volume and installed plugin files in
 
 To update, get the new code, build the image again and run `docker compose up -d`.
 
-To use a database elsewhere, set `DATABASE_URL` in `.env`.
+To use a database elsewhere, set `DATABASE_URL` in `.env`. Compose still starts its own PostgreSQL container and requires `POSTGRES_PASSWORD`.
 
 ## Mac service
 
@@ -60,14 +60,14 @@ export HYPERIDLE_SIGN_IN_CLIENT_ID=your-client-id
 deploy/bin/service install
 ```
 
-`install` builds the server, applies the migrations and starts it. The settings above, and `PORT` if set, are written to `~/Library/LaunchAgents/com.hyperidle.server.plist`, which only you can read. Run `install` again to change them. The server runs from the checkout and logs to `logs/server.log`, so keep the checkout where it is. It listens on every network interface.
+`install` builds the server if the binary is missing, applies the migrations and starts it. The settings above, and `PORT` if set, are written to `~/Library/LaunchAgents/com.hyperidle.server.plist`, which only you can read. Run `install` again to change them. The server runs from the checkout and logs to `logs/server.log`, so keep the checkout where it is. It listens on every network interface.
 
 | Command | What it does |
 |---|---|
 | `status` | Whether the server is running |
 | `logs` | Follow the log |
 | `stop`, `start`, `restart` | As named. Each start applies new migrations first |
-| `rebuild` | Build the server again after getting new code; then `restart` |
+| `rebuild` | Build the server again after getting new code. Run `deploy/bin/service restart` separately |
 | `uninstall` | Stop the service and remove it. The checkout, log and database stay |
 
 ## A server you run yourself

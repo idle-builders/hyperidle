@@ -1,12 +1,26 @@
-# Mac releases
+# Releases
 
-HyperIdle runs on Apple silicon with macOS 14 or later. Releases start fresh at 0.1.0-rc.1, which is not published yet. Until then, [build HyperIdle](../guides/developer/getting-started.md).
+HyperIdle runs on Apple silicon with macOS 14 or later. Releases start at 0.1.0-rc.1.
 
-A release will be on the [releases page](https://github.com/idle-builders/hyperidle/releases). Download the DMG, open it and drag HyperIdle Native to Applications. This is a fresh install. There is no import of previous workspaces.
+**No release is published yet.** Until then, [build HyperIdle](../guides/developer/getting-started.md).
 
-The released app updates itself. When it starts, and every four hours, it looks for a newer release, loads it silently and puts it in its own place once HyperIdle has ended (**Stop HyperIdle**). It does not start it. A pre-release also gets newer pre-releases. What it did is in the workspace's `server.log` (`auto-update`). It cannot update an app in a folder you may not write to, such as one still on the DMG.
+Each release is on the [releases page](https://github.com/idle-builders/hyperidle/releases). Download the DMG, open it and drag HyperIdle Native to Applications. A stable release can also be installed with `brew tap idle-builders/tap && brew install --cask hyperidle`. There is no import of workspaces from earlier versions of HyperIdle.
 
-To make a release, see [Cut a release](../../tools/app-mac/README.md#cut-a-release).
+## Updates
+
+The released app checks for updates when the menu bar icon starts and every four hours after that. It checks for a newer stable release first. If it finds none, a release candidate also checks for a newer release candidate.
+
+HyperIdle downloads the update in the background and installs it after the app exits. Choose **Stop HyperIdle** in the menu bar, then open the app again yourself. The app must be in a writable folder, so move it off the DMG first.
+
+Look for `auto-update` in `logs/server.log`. HyperIdle writes to the most recently used log among running workspaces, or the most recent log if none are running.
+
+## Pre-releases
+
+A version with an `-rc.N` suffix, such as `0.1.0-rc.1`, is a pre-release for testing. It is on the releases page, is never marked Latest and is not sent to Homebrew. A pre-release uses the same workspaces as a stable release. Its database changes carry the data forward, and an older version may not open that data again.
+
+## Making a release
+
+The version is `[workspace.package] version` in `Cargo.toml`. See [Cut a release](../../tools/app-mac/README.md#cut-a-release).
 
 ## Publishing
 
@@ -20,4 +34,3 @@ Publishing a release on GitHub runs [release.yml](../../.github/workflows/releas
 The Homebrew job needs the repository secret `HOMEBREW_TAP_TOKEN`, a token that may write to the tap. Before the first stable release, update the tap for HyperIdle Native.app and macOS 14. Check that the existing server package grants this repository write access under **Manage Actions access**. Make the package public for anonymous pulls.
 
 Use **Re-run failed jobs** on GitHub to retry. Re-running an older stable release can move the cask and `latest` back to that version.
-

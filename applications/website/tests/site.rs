@@ -223,8 +223,18 @@ fn published_site() {
             route_hrefs.insert(route, hrefs);
         }
 
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         for (route, hrefs) in &route_hrefs {
             for href in hrefs {
+                // Links into the repository name a file that is there.
+                if let Some(file) = ["blob", "tree"].iter().find_map(|kind| {
+                    href.strip_prefix(&format!(
+                        "https://github.com/idle-builders/hyperidle/{kind}/rust/"
+                    ))
+                }) {
+                    let file = file.split(['?', '#']).next().unwrap();
+                    assert!(repo.join(file).exists(), "no {file}, linked on {route}");
+                }
                 if href.starts_with("http://")
                     || href.starts_with("https://")
                     || href.starts_with("data:")

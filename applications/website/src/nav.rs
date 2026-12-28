@@ -8,7 +8,7 @@ pub const NAV: &[Section] = &[
     Section {
         slug: "installation",
         title: "Installation",
-        about: "Start with the desktop app for your first agent reply. Find release instructions and setup guides for laptop development and shared servers.",
+        about: "Start with the desktop app for your first agent reply. Find release instructions and setup guides for your own Mac and shared servers.",
         items: &[
             ("guides/user/getting-started", "Getting started"),
             ("deployment", "Deployment overview"),

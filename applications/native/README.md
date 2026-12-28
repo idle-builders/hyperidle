@@ -1,6 +1,6 @@
 # Native Mac workspace
 
-[Build the app](../../tools/app-mac/README.md). Opening it starts a host, PostgreSQL, a server and an agent runner. The window can close and reopen while the host keeps running.
+[Build the app](../../tools/app-mac/README.md). Opening a local workspace starts a host, PostgreSQL, a server and an agent runner. The window can close and reopen while the host keeps running.
 
 ## Try a clean workspace
 

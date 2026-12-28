@@ -9,7 +9,7 @@ tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
 open "$PWD/target/HyperIdle Development.app"
 ```
 
-First launch opens the workspace chooser. Later launches reopen the last workspace. Creating your first local workspace uses `~/Library/Application Support/HyperIdle Development/Local`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running, and HyperIdle stays in the menu bar with **Open** and **Stop**. The icon is a small app inside the bundle (`Contents/Helpers`, from `crates/menu`). Stop the workspaces before moving or replacing the bundle.
+With no workspace, the app asks for your name and company or lets you join a shared workspace. Later launches reopen the last workspace if it is still selected. Creating your first local workspace uses `~/Library/Application Support/HyperIdle Development/Local`. The test uses a temporary home directory, moves the signed bundle, and checks that the window can reopen on the same host with only system tools on PATH. Closing the window leaves the host running, and HyperIdle stays in the menu bar with **Open HyperIdle** and **Stop HyperIdle**. The icon is a small app inside the bundle (`Contents/Helpers`, from `crates/menu`). Stop the workspaces before moving or replacing the bundle.
 
 ```sh
 "target/HyperIdle Development.app/Contents/MacOS/hyperidle" stop "$HOME/Library/Application Support/HyperIdle Development/Local"

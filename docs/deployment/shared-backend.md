@@ -2,7 +2,7 @@
 
 ## Start the server
 
-Use a dedicated database and an existing empty schema owned by the service role. Set `DATABASE_URL` to its PostgreSQL connection, on this host or another (see [the database connection](#database-connection)). For a schema called `studio`, run this from the checkout root.
+From the checkout root, build the server with `cargo build --release --locked -p hyperidle-server`. Use a dedicated database and an existing empty schema owned by the service role. Set `DATABASE_URL` to its PostgreSQL connection, on this host or another (see [the database connection](#database-connection)). For a schema called `studio`, run the following command.
 
 ```sh
 target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizzle"
@@ -10,17 +10,17 @@ target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizz
 
 Leave out the schema name to use the one the role already works in. The server started without `--shared-schema` serves that schema.
 
-Set `HYPERIDLE_API_KEY`, and set up [signing in](self-hosting.md#signing-in) (`HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID`). Keep the server key private. Use one issuer per workspace: if you change providers, old keys stop working immediately, and the first successful sign-in with the new provider closes the old sessions and releases their agents.
+Set `HYPERIDLE_API_KEY`, and set up [signing in](self-hosting.md#signing-in) (`HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID`). With `--shared-schema` all three are required: the server exits without them. Keep the server key private. Use one issuer per workspace: if you change providers, old keys stop working immediately, and the first successful sign-in with the new provider closes the old sessions and releases their agents.
 
 ```sh
 target/release/hyperidle-server --shared-schema studio --loopback
 ```
 
-The server listens on port 3001, or on `PORT`. Without `--loopback` it listens on every network interface, as a container needs. With it, only this host can connect. Sign-in is on only when both sign-in variables are set. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md#https-proxy).
+The server listens on port 3001, or on `PORT`. Without `--loopback` it listens on every network interface, as a container needs. With it, only this host can connect. Check `/api/health` and `/api/join` before connecting a client. Use [HTTPS for remote access](self-hosting.md#https-proxy).
 
 ## In a cluster
 
-`deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), of the chart's version. No image is published yet, so for now build it and push it to a registry your cluster can pull from.
+`deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), of the chart's version. To run an image you built, push it to a registry your cluster can pull from and name it.
 
 The namespace must already hold two secrets: `database-url` (key `DATABASE_URL`) and `app-secrets` (key `HYPERIDLE_API_KEY`).
 
@@ -40,7 +40,7 @@ helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE \
 
 The pod runs as UID 1000 with a read-only root filesystem and writes only to the `/tmp` and `/data` volumes. All lasting state is in PostgreSQL, except installed plugin files in `/data`, which a new pod does not keep.
 
-Every deploy runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving. Rolling back to an older image fails the same way once a newer one has migrated the database: set `migration.enabled=false` for the rollback if the newer migrations only added tables or columns (if a migration removed or renamed something the older server needs, restore a database backup instead).
+By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving. Rolling back to an older image fails the same way once a newer one has migrated the database: set `migration.enabled=false` for the rollback if the newer migrations only added tables or columns (if a migration removed or renamed something the older server needs, restore a database backup instead).
 
 A running deployment keeps its values and cluster credential in its own repository; nothing in this repository deploys anywhere. The platform provides the database role and schema, the two secrets, the sign-in client and the host.
 
@@ -65,21 +65,21 @@ Plugins that ship with the server are read from the checkout's `plugins` folder,
 
 ## Join from a Mac
 
-In the current source build, open HyperIdle and choose **Join a shared workspace**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. The app remembers this workspace for your next launch.
+Open HyperIdle and choose **Join a shared workspace instead** on the first-start page, or **Join a shared workspace** in **Workspaces**. Enter your server address and complete sign-in in your browser. If you are the first person, enter a company name when prompted. The app remembers this workspace for your next launch.
 
 Each Mac can stay signed in independently. **Stop** pauses the workspace on this Mac and keeps its sign-in. **Sign out this Mac** stops the local runner, revokes this Mac’s access to that workspace and keeps local drafts. Other Macs stay connected.
 
 ## Provider sign-out
 
-Register the shared server’s public URL ending in `/api/auth/backchannel-logout` as the client’s OpenID Connect back-channel logout URL. For example, use `https://studio.example.org/api/auth/backchannel-logout`. Allow the provider to POST to that URL through the proxy. Keep the Mac callback above for sign-in.
+Register the shared server’s public URL ending in `/api/auth/backchannel-logout` as the client’s OpenID Connect back-channel logout URL. For example, use `https://studio.example.org/api/auth/backchannel-logout`. Allow the provider to POST to that URL through the proxy. Keep the [Mac callback](self-hosting.md#signing-in) for sign-in.
 
 The server checks the provider’s signature and matches its session ID or, for account-wide notices, its subject. It rejects the affected workspace keys and closes their live connections. A notice for one session leaves the other Mac connected. Test with two sessions and confirm that a fresh sign-in works afterward.
 
-In our Keycloak 26.4.7 rehearsal, turning **Backchannel logout session required** off sent an account-wide notice when an administrator signed a user out everywhere. With it on, Keycloak sent only one session ID. Choose the account-wide setting if provider logout should disconnect every Mac. The in-app **Sign out this Mac** action stays device-specific.
+With Keycloak 26.4.7, turning **Backchannel logout session required** off sent an account-wide notice when an administrator signed a user out everywhere. With it on, Keycloak sent only one session ID. Choose the account-wide setting if provider logout should disconnect every Mac. The in-app **Sign out this Mac** action stays device-specific.
 
 If the provider cannot deliver a notice, existing workspace keys remain valid. Use **Sign out this Mac** on each affected Mac. When a notice arrives, the server revokes the agent keys held by those sessions. Each affected Mac cancels running turns and stops its workspace once it detects the revocation. A disconnected Mac can only detect logout when it reconnects. The server marks affected sessions stopped. On logout, the running Mac keeps pending final reports on disk and replaces unfinished start reports with stopped outcomes so reclaiming an agent cannot replay a stale start. If the Mac was off, it checks the saved login on next launch and prompts for sign-in after rejection. Switching workspaces does not sign out or stop agents.
 
-Changing an email at the provider keeps the same account; a new subject or issuer creates a separate account even if the email matches. Start this pre-alpha with a fresh shared schema: a workspace that identified users by email cannot establish who owns those accounts from a new sign-in.
+Changing an email at the provider keeps the same account; a new subject or issuer creates a separate account even if the email matches. Start with a fresh shared schema: a workspace that identified users by email cannot establish who owns those accounts from a new sign-in.
 
 ## Reconnect or join from Terminal
 
