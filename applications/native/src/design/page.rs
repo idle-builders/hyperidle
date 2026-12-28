@@ -37,6 +37,15 @@ pub fn detail(head: Option<El>, body: impl IntoIterator<Item = El>) -> El {
     framed(head, body, None, |scroll| scroll)
 }
 
+/// The page follows the same caret as the comment textarea. Give the last line's leading
+/// room beyond the window edge, keeping the same amount of content to scroll through.
+pub fn document_detail(page: El) -> El {
+    use super::controls::CARET_LEADING;
+    framed(None, [page], None, |scroll| {
+        scroll.mb(-CARET_LEADING).pb(theme().sp_6 + CARET_LEADING)
+    })
+}
+
 /// [`detail`] that keeps `height` at what the part that scrolls stands at, and moves sideways
 /// too when something in it reaches `reach` from its left edge, past its room, as the old
 /// `.detail-scroll` does.
@@ -780,6 +789,31 @@ pub fn doc_page(parts: impl IntoIterator<Item = El>) -> El {
         .pl(t.sp_7)
         .gap(t.sp_2)
         .children(parts)
+}
+
+/// The page's text with the margin's cards standing in the flow beside it: the page is as tall
+/// as they are in the same frame, so a box that grows can be scrolled to at once. They start at
+/// the page's top and may reach into what is under the page.
+pub fn doc_beside(parts: impl IntoIterator<Item = El>, cards: El) -> El {
+    let t = theme();
+    let main = col()
+        .key("document-text-column")
+        .grow(1.)
+        .shrink()
+        .min_w(0.)
+        .gap(t.sp_2)
+        .children(parts);
+    let cards = el()
+        .w(0.)
+        .self_start()
+        .mt(-t.sp_5)
+        .mb(-(t.sp_9 + t.sp_6))
+        .child(cards);
+    row()
+        .key("document-beside")
+        .w_full()
+        .child(main)
+        .child(cards)
 }
 
 /// app.css `.tbox`: the info box. `label` says aloud what it is about.

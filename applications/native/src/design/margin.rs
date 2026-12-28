@@ -24,10 +24,15 @@ fn slot(key: impl Into<String>, top: f32) -> El {
         .w(WIDTH)
 }
 
-/// Keep cards in flow so a growing reply pushes its neighbours down on
-/// the very first frame, before the page learns its new height.
+/// Keep cards in flow so the page can scroll to a growing reply on the first frame.
 pub fn column(cards: Vec<El>) -> El {
-    slot("comment-column", 0.).children(cards)
+    col()
+        .instant_changes()
+        .key("comment-column")
+        // app.css `.mg`: right of the text, past the page's room for it.
+        .ml(theme().sp_6)
+        .w(WIDTH)
+        .children(cards)
 }
 
 pub fn card(key: String, gap: f32) -> El {
@@ -38,7 +43,9 @@ pub fn card(key: String, gap: f32) -> El {
 pub fn open_card(slot: El) -> El {
     let t = theme();
     let card = t.sh_2.iter().fold(slot, |card, &s| card.box_shadow(s));
-    card.padding(t.sp_3)
+    // app.css `.mg--on`: `z-index: 2`, over the waiting cards it grows across.
+    card.paint_order(2)
+        .padding(t.sp_3)
         .gap(t.sp_3)
         .radius(t.r)
         .fill(t.surface)
@@ -228,7 +235,7 @@ pub fn add(key: &str, said: &str, label: Option<&str>) -> El {
 
 /// app.css `.anc-h`: one end of an open comment's highlight, a slim edge with a knob, `height`
 /// tall with its edge at the middle.
-pub fn grip(key: &str, end: bool, height: f32) -> El {
+pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
     let t = theme();
     let said = if end {
         "Drag to change where the comment ends"
@@ -253,15 +260,20 @@ pub fn grip(key: &str, end: bool, height: f32) -> El {
         .cursor(rune::Cursor::ResizeEw)
         .keeps_text_selection()
         .preserve_focus_on_press(true)
-        .hover_group()
+        .hover_group_shared(wash)
+        // A group of its own, so that hovering the block does not light the grip.
         .child(
-            el().pin(Some(4.), Some(0.), None, Some(0.))
-                .w(2.)
-                .radius(t.r_sm)
-                .fill(t.mark_line)
-                .group_fill(t.ink_2),
+            el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
+                .hover_group()
+                .child(
+                    el().pin(Some(4.), Some(0.), None, Some(0.))
+                        .w(2.)
+                        .radius(t.r_sm)
+                        .fill(t.mark_line)
+                        .group_fill(t.ink_2),
+                )
+                .child(dot),
         )
-        .child(dot)
 }
 
 /// How wide a [`grip`] is; its edge is at its middle.

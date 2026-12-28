@@ -695,8 +695,7 @@ pub fn doc_link_box(field: El) -> El {
         .mb(t.sp_5 + 52.) // app.css .doc-link-box
         .px(t.sp_2)
         .py(2.) // app.css .lnk-url
-        .focus_within_ring(2., 2., t.accent) // app.css :focus-visible
-        .raise();
+        .focus_within_ring(2., 2., t.accent); // app.css :focus-visible
     glass(panel, t.r_sm, &t.sh_2).child(field)
 }
 

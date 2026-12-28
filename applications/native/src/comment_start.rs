@@ -145,8 +145,8 @@ impl Margin {
         self.held = None;
         self.hover = None;
         self.clear_box();
-        self.choice = 0;
         self.drag = None;
+        self.placed = None;
     }
 
     /// The pointer moved over the piece `n` of the text, `top` down the window.
@@ -192,14 +192,24 @@ impl Margin {
         let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
             return Vec::new();
         };
+        // The piece each end's block is in.
+        let words = front.and_then(|id| self.drawn().find(|d| d.0 == id));
+        let words = words.map_or(&[][..], |(_, place)| &place.words);
+        let piece = |word: Option<&Words>| {
+            let block = word.map_or(0, |w| w.0);
+            let piece = self.pieces.iter().find(|p| p.1 > block);
+            doc::wash(piece.map_or(0, |p| p.0))
+        };
+        let washes = [piece(words.first()), piece(words.last())];
         [(0, first, first[0]), (1, last, last[0] + last[2])]
             .into_iter()
-            .map(|(end, line, x)| {
+            .zip(washes)
+            .map(|((end, line, x), wash)| {
                 let [_, y, _, h] = *line;
                 // `height: 1.35em; vertical-align: text-bottom`; `h` is the line's own.
                 let height = 1.35 * h / LINE_PER_EM;
                 let bottom = y + h - 1.;
-                look::grip(GRIPS[end], end == 1, height)
+                look::grip(GRIPS[end], end == 1, height, wash)
                     .pin(Some(x - look::GRIP / 2.), Some(bottom - height), None, None)
                     .paint_order(1)
                     .on_drag(move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
@@ -272,7 +282,7 @@ fn send_button(m: &Margin, label: &str) -> El {
     let ready = (words || m.replacement().is_some()) && !m.busy();
     let send = controls::btn(Kind::Accent, Size::Small, "comment-send", label)
         .keeps_text_selection()
-        .on_press(|s: &mut State, tx: &mut Tx| s.post_comment(tx));
+        .on_press(State::post_comment);
     send.off(!ready)
 }
 
@@ -343,7 +353,7 @@ fn keys(field: El, new: bool) -> El {
             }
         }
         match event.key {
-            rune::Key::Enter if event.mods.cmd || event.mods.ctrl => s.post_comment(tx),
+            rune::Key::Enter if event.mods.cmd || event.mods.ctrl => s.post_comment(),
             rune::Key::Escape if new => {
                 if let Some(m) = margin(s) {
                     m.turn_to(None);
@@ -489,6 +499,7 @@ impl State {
         match drag.phase {
             Phase::Down => {
                 m.drag = Some(end);
+                measure(self, tx);
                 // The text read keeps no pointer of its own; the text written does.
                 if !writing {
                     tx.set_cursor(Some(rune::Cursor::ResizeEw));
@@ -496,6 +507,7 @@ impl State {
             }
             Phase::Up => {
                 m.drag = None;
+                measure(self, tx);
                 tx.set_cursor(None);
             }
             _ => {
@@ -557,7 +569,9 @@ impl State {
 
     /// The pointer over a piece of the text; [`field::Writes::block`] hangs it on each.
     pub(crate) fn pointed_at_block(&mut self, n: usize, at: PointerEvent, tx: &mut Tx) {
-        if margin(self).is_none_or(|m| !m.over_block(n, at.window_y - at.y)) {
+        if margin(self).is_some_and(|m| m.over_block(n, at.window_y - at.y)) {
+            measure(self, tx);
+        } else {
             tx.live_only();
         }
     }

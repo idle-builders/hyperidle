@@ -223,7 +223,8 @@ Shift+↑/↓ from inside a table cell to the next can pick other cells.
 
   Chromium also leaves `number` and `password` inputs and read-only text unmarked; the old app has
   none it matters for. Marks come when a person clicks or tabs into a field or types, not from a
-  script's `focus()` alone, and text the app puts into an unfocused field waits for that. Words are
+  script's `focus()` alone. Native marks a filled field on programmatic focus too. Rune gives
+  the field a focus flag but no indication whether the app or a click focused it. Words are
   the Mac checker's: `@name`, addresses and words in capitals are not marked, `/word`, `#word`
   and words in backticks are.
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
@@ -236,10 +237,12 @@ Shift+↑/↓ from inside a table cell to the next can pick other cells.
   another place; some deletes at nested list and cell boundaries still differ (counted under Ordinary edits); Control+Y does not put back what was
   killed in another field (the message box);
   holding an arrow at the window's edge moves slower (a move that scrolls takes about 7 frames);
-  a selection stops at each line's last glyph rather than extending a few px past the end of wrapped
-  lines (Rune's `TextHighlight` has only symmetric horizontal padding). (Note: the `⠿` hover handle
-  does not drag in the old app either — it is a CSS `::before` pseudo-element — and `Cmd+Y` redoes
-  in both old TipTap and native.)
+  a selection stops at each line's last glyph, where Chrome goes one space further past a wrapped
+  line or block. Rune suppresses padding at interior breaks (`wrapped_edge_pads`). The
+  selection rectangles come after layout, without the byte ranges or break kind needed to
+  paint just those edges behind the glyphs. A drag that starts on the `⠿`
+  handle selects nothing (the old one selects from the block's start). The handle moves no block in
+  either app, and `Cmd+Y` redoes in both.
 
 ## Next packages, in order (each sized for one agent)
 

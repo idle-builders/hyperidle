@@ -54,6 +54,8 @@ impl Request for Call {
 struct Send {
     save: Option<Pending<Answer>>,
     thread: Option<String>,
+    made: std::sync::mpsc::Sender<()>,
+    wake: rune::Waker,
     document: String,
     title: String,
     words: String,
@@ -64,8 +66,8 @@ struct Send {
 }
 
 impl Request for Send {
-    /// The thread it went to, or why it did not.
-    type Output = Result<(String, String), String>;
+    /// The comment it went to, or why it did not.
+    type Output = Result<String, String>;
     fn writes(&self) -> bool {
         true
     }
@@ -91,11 +93,16 @@ impl Request for Send {
                 let body = object([("host", host), ("title", self.title.as_str().into())]);
                 let made = Call("adjust_thread", body).run(client, session)?;
                 match made {
-                    Ok(data) => data
-                        .get("thread")
-                        .and_then(|t| string(t, "id"))
-                        .ok_or(NOT_STARTED)?
-                        .to_owned(),
+                    Ok(data) => {
+                        // The page looks for the new thread before the first message answers.
+                        if self.made.send(()).is_ok() {
+                            (self.wake)();
+                        }
+                        data.get("thread")
+                            .and_then(|t| string(t, "id"))
+                            .ok_or(NOT_STARTED)?
+                            .to_owned()
+                    }
                     Err(why) => return Ok(Err(refused(why, NOT_STARTED))),
                 }
             }
@@ -109,7 +116,7 @@ impl Request for Send {
         let fields = fields.into_iter().chain(change);
         let body = Value::Object(fields.map(|(k, v)| (k.to_owned(), v)).collect());
         Ok(match Call("send_message", body).run(client, session)? {
-            Ok(_) => Ok((thread, self.comment)),
+            Ok(_) => Ok(self.comment),
             Err(why) => Err(refused(why, NOT_SENT)),
         })
     }
@@ -117,12 +124,13 @@ impl Request for Send {
 
 /// A comment waiting for the document to be saved before it is sent.
 struct Posting {
+    field: u64,
     comment: String,
     words: String,
     /// What the covered text should become, when a change to it was typed.
     to: Option<String>,
-    /// The stretch as it was when it was sent, for a new comment or dragged ends.
-    held: Option<(usize, usize)>,
+    /// The selected stretch when Send was pressed, before the document save.
+    spot: (usize, usize),
 }
 
 /// One block's words that comment `0` is about, as bytes of the drawn text.
@@ -147,6 +155,26 @@ struct Thread {
     id: String,
     page: Load,
     tasks: Load,
+    page_answered: bool,
+    tasks_answered: bool,
+}
+
+impl Thread {
+    // Promise.all waits for both reads. An unreadable reply discards the whole pair.
+    fn poll(&mut self) -> bool {
+        if self.page.pending() {
+            self.page_answered = self.page.poll();
+        }
+        if self.tasks.pending() {
+            self.tasks_answered = self.tasks.poll();
+        }
+        if self.page_answered && self.tasks_answered {
+            self.page_answered = false;
+            self.tasks_answered = false;
+            return true;
+        }
+        false
+    }
 }
 
 pub(super) struct Margin {
@@ -155,6 +183,8 @@ pub(super) struct Margin {
     wake: rune::Waker,
     /// `search_threads`: which thread is the document's.
     found: Load,
+    made: std::sync::mpsc::Receiver<()>,
+    created: std::sync::mpsc::Sender<()>,
     thread: Option<Thread>,
     comments: Vec<Comment>,
     tasks: Vec<Task>,
@@ -196,7 +226,8 @@ pub(super) struct Margin {
     deciding: Option<Pending<change::Settled>>,
     writing_change: bool,
     post: Option<Posting>,
-    sending: Option<Pending<<Send as Request>::Output>>,
+    unanswered: Option<u64>,
+    sending: Vec<(u64, Pending<<Send as Request>::Output>)>,
     /// The comment being resolved, or brought back, and the server's answer to come.
     resolving: Option<(String, bool)>,
     answering: Option<Pending<Answered>>,
@@ -204,7 +235,12 @@ pub(super) struct Margin {
     /// height of its card, how far down its card would like to be, and the top of the text.
     lines: HashMap<String, Vec<[f32; 4]>>,
     heights: HashMap<String, f32>,
+    /// Think.tsx places cards after a page render. The open field can grow or shrink on
+    /// its own between renders, leaving the other cards where they were.
+    placed: Option<f32>,
     tops: HashMap<String, f32>,
+    /// The start and exclusive end of each piece of the text.
+    pieces: Vec<(usize, usize)>,
     body_top: f32,
     body_layout: ([f32; 3], bool),
 }
@@ -222,6 +258,7 @@ fn read(
 impl Margin {
     pub(super) fn new(document: &str, link: &Connection, wake: rune::Waker) -> Self {
         let host = object([("kind", "document".into()), ("id", document.into())]);
+        let (created, made) = std::sync::mpsc::channel();
         let found = read(
             link,
             "search_threads",
@@ -234,6 +271,8 @@ impl Margin {
             link: link.clone(),
             wake,
             found,
+            created,
+            made,
             thread: None,
             comments: Vec::new(),
             tasks: Vec::new(),
@@ -258,12 +297,15 @@ impl Margin {
             deciding: None,
             writing_change: false,
             post: None,
-            sending: None,
+            unanswered: None,
+            sending: Vec::new(),
             resolving: None,
             answering: None,
             lines: HashMap::new(),
             heights: HashMap::new(),
+            placed: None,
             tops: HashMap::new(),
+            pieces: Vec::new(),
             body_top: 0.,
             body_layout: Default::default(),
         }
@@ -289,6 +331,8 @@ impl Margin {
         let topics = [topic.as_str(), "tasks"];
         let link = &self.link;
         self.thread = Some(Thread {
+            page_answered: false,
+            tasks_answered: false,
             id: id.to_owned(),
             page: read(
                 link,
@@ -310,6 +354,9 @@ impl Margin {
     /// Takes in what has been read and answered.
     pub(super) fn poll(&mut self) -> Polled {
         let mut polled = Polled::default();
+        if self.made.try_recv().is_ok() {
+            self.found.reload();
+        }
         if self.found.poll() {
             polled.changed = true;
             let id = self
@@ -318,13 +365,28 @@ impl Margin {
                 .and_then(Value::as_array)
                 .and_then(|rows| string(rows.first()?, "id"))
                 .map(str::to_owned);
-            if let Some(id) = id {
+            if let Some(id) = id.filter(|id| !id.is_empty()) {
                 self.open_thread(&id);
+            } else {
+                self.thread = None;
             }
         }
-        if let Some(thread) = &mut self.thread {
-            if thread.page.poll() {
-                polled.changed = true;
+        if let Some(thread) = &mut self.thread
+            && thread.poll()
+        {
+            polled.changed = true;
+            if thread.tasks.problem().is_none() {
+                self.tasks = thread
+                    .tasks
+                    .data()
+                    .and_then(Value::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|t| matches!(t.get("parentTaskId"), None | Some(Value::Null)))
+                    .filter_map(task)
+                    .collect();
+            }
+            if thread.page.problem().is_none() {
                 polled.moved = true;
                 let messages = thread
                     .page
@@ -338,24 +400,11 @@ impl Margin {
                         .iter()
                         .any(|c| !c.resolved && Some(&c.id) == self.front.as_ref())
                 {
-                    self.say = TextEdit::default();
-                    self.to = None;
+                    self.clear_box();
                 }
                 // Places are beside the comments: they are found again before they are read.
                 self.places.clear();
                 self.spelled_rev = None;
-            }
-            if thread.tasks.poll() {
-                polled.changed = true;
-                self.tasks = thread
-                    .tasks
-                    .data()
-                    .and_then(Value::as_array)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|t| matches!(t.get("parentTaskId"), None | Some(Value::Null)))
-                    .filter_map(task)
-                    .collect();
             }
         }
         if let Some(answer) = Pending::poll(&mut self.answering, navigation::UNSENT)
@@ -382,24 +431,32 @@ impl Margin {
                 polled.settled = Some(done);
             }
         }
-        if let Some(answer) = Pending::poll(&mut self.sending, navigation::UNSENT) {
+        for (field, pending) in std::mem::take(&mut self.sending) {
+            let Some(answer) = pending.try_answer(navigation::UNSENT) else {
+                self.sending.push((field, pending));
+                continue;
+            };
             polled.changed = true;
+            let same_box = self.say.model_id() == field;
             match answer {
-                Ok(Ok((thread, comment))) => {
+                Ok(Ok(comment)) => {
                     if self.front.as_ref() == Some(&comment) {
-                        self.say.clear();
-                        self.to = None;
+                        if same_box {
+                            self.say.clear();
+                            self.to = None;
+                        }
                         self.held = None;
                     } else {
                         self.open(comment);
                     }
-                    self.open_thread(&thread);
-                    self.found.reload();
                     self.reread();
                     polled.sent = Some(Ok(()));
                 }
                 Ok(Err(why)) => polled.sent = Some(Err(why)),
-                Err(unsent) => polled.sent = Some(Err(unsent.into())),
+                // A rejected fetch never gets past await in Field.post. Only this box
+                // stays busy, until it is unmounted.
+                Err(_) if same_box => self.unanswered = Some(field),
+                Err(_) => (),
             }
         }
         polled
@@ -418,6 +475,13 @@ impl Margin {
         self.apply = None;
     }
 
+    pub(super) fn save_unanswered(&mut self) {
+        if let Some(post) = &self.post {
+            self.unanswered = Some(post.field);
+        }
+        self.save_failed();
+    }
+
     pub(super) fn waits_for_save(&self) -> bool {
         self.post.is_some() || self.apply.is_some()
     }
@@ -428,19 +492,29 @@ impl Margin {
     }
 
     /// Empties the box a comment or reply is written in.
-    fn clear_box(&mut self) {
+    pub(super) fn clear_box(&mut self) {
+        self.choice = 0;
         self.say = TextEdit::default();
         self.to = None;
     }
 
     fn busy(&self) -> bool {
-        self.post.is_some() || self.sending.is_some()
+        self.post.is_some()
+            || self
+                .sending
+                .iter()
+                .any(|(field, _)| *field == self.say.model_id())
+            || self.unanswered == Some(self.say.model_id())
     }
 
     /// The comments drawn: none while they are hidden, never a resolved one.
     fn shown(&self) -> impl Iterator<Item = usize> + '_ {
         let hidden = self.hidden;
         (0..self.comments.len()).filter(move |&i| !hidden && !self.comments[i].resolved)
+    }
+
+    pub(super) fn typing(&self) -> bool {
+        self.say.focused || self.to.as_ref().is_some_and(|field| field.focused)
     }
 
     pub(super) fn dragging(&self) -> bool {
@@ -478,6 +552,7 @@ impl Margin {
         }
         self.spelled = field.markdown();
         self.spelled_rev = None;
+        self.pieces = doc::piece_ranges(field.blocks());
         self.find(field.blocks());
     }
 
@@ -489,6 +564,7 @@ impl Margin {
         if self.spelled_rev != Some(rev) {
             self.spell_read(body, rev);
         }
+        self.pieces = doc::piece_ranges(blocks);
         self.find(blocks);
     }
 
@@ -553,7 +629,11 @@ impl Margin {
         let mut floor = f32::MIN;
         for (i, top) in &mut cards {
             *top = top.max(floor);
-            let height = self.heights.get(self.card_id(*i)).copied();
+            let id = self.card_id(*i);
+            let height = self
+                .placed
+                .filter(|_| self.front.as_deref() == Some(id))
+                .or_else(|| self.heights.get(id).copied());
             floor = *top + height.unwrap_or(0.) + look::APART;
         }
         cards
@@ -676,6 +756,10 @@ pub(super) fn measure(state: &State, tx: &mut Tx) {
         return;
     };
     let m = &open.margin;
+    read_positions(m, tx, true);
+}
+
+fn read_positions(m: &Margin, tx: &mut Tx, place: bool) {
     if !m.placing() {
         return;
     }
@@ -708,6 +792,20 @@ pub(super) fn measure(state: &State, tx: &mut Tx) {
             let body_top = text.window_rect[1] - top;
             let mut rest = batch.highlights[2..].iter();
             let mut changed = std::mem::replace(&mut m.body_top, body_top) != body_top;
+            // read_layout sees the last commit. Ask here, after this page render,
+            // so a reply that just arrived is part of the height.
+            if place && let Some(id) = m.front.clone() {
+                tx.read_layout(format!("comment-{id}"), move |s: &mut State, rect, tx| {
+                    if let Some(m) = margin(s)
+                        && m.front.as_ref() == Some(&id)
+                        && let Some([_, _, _, height]) = rect
+                        && m.placed.replace(height) != Some(height)
+                    {
+                        return;
+                    }
+                    tx.live_only();
+                });
+            }
             for (id, count) in found {
                 let words: Vec<_> = rest.by_ref().take(count).collect();
                 let lines: Vec<[f32; 4]> = words
@@ -716,7 +814,8 @@ pub(super) fn measure(state: &State, tx: &mut Tx) {
                     .map(|[x, y, w, h]| [x + view[0] - left, y + view[1] - top, *w, *h])
                     .collect();
                 // Its first words may be scrolled out of what is drawn: the card stays.
-                if let Some(Some(first)) = words.first()
+                if place
+                    && let Some(Some(first)) = words.first()
                     && let Some(line) = first.lines.first()
                 {
                     let level = line[1] + view[1] - top - look::ABOVE;
@@ -779,8 +878,14 @@ pub(super) fn body(text: El) -> El {
             };
             let layout = ([w, h, tx.scale()], open.editor.is_some());
             if open.margin.body_layout != layout {
-                open.margin.body_layout = layout;
-                measure(s, tx);
+                let previous = std::mem::replace(&mut open.margin.body_layout, layout);
+                // The browser reflows the text on resize. The absolute card tops stay
+                // where the last render put them until the page renders again.
+                if previous.0[0] != 0. && previous.1 == layout.1 && previous.0[0] != w {
+                    read_positions(&open.margin, tx, false);
+                } else {
+                    measure(s, tx);
+                }
             } else {
                 tx.live_only();
             }
@@ -838,7 +943,7 @@ impl People<'_> {
 }
 
 /// The cards down the margin, the receipt of a resolved one, and how far down they reach.
-pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
+pub(super) fn view(state: &State, open: &Open) -> (El, Option<El>, Vec<El>, f32) {
     let m = &open.margin;
     fn rows(load: &Load) -> HashMap<&str, &Value> {
         load.data()
@@ -860,6 +965,7 @@ pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
     };
     let handed = comments::tasks_in(&m.comments, &m.tasks);
     let mut reach = 0f32;
+    let mut furthest = 0f32;
     let slots: Vec<El> = m
         .cards()
         .into_iter()
@@ -867,6 +973,7 @@ pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
             let id = m.card_id(i).to_owned();
             let slot = look::card(format!("comment-{id}"), top - reach);
             reach = top + m.heights.get(&id).copied().unwrap_or(0.);
+            furthest = furthest.max(reach);
             let slot = match i.map(|i| &m.comments[i]) {
                 None => look::open_card(slot).child(start::new_box(state, m)),
                 Some(comment) if m.front.as_ref() == Some(&id) => {
@@ -880,16 +987,17 @@ pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
                     && m.heights.get(&id) != Some(&h)
                 {
                     m.heights.insert(id.clone(), h);
+                    if m.front.as_ref() == Some(&id) {
+                        m.placed.get_or_insert(h);
+                    }
                 } else {
                     tx.live_only();
                 }
             })
         })
         .collect();
+    let column = look::column(slots).min_h(furthest);
     let mut cards = Vec::new();
-    if !slots.is_empty() {
-        cards.push(look::column(slots));
-    }
     if m.resolved.is_some() {
         let undo = look::undo().on_press(|s: &mut State, tx: &mut Tx| {
             let comment = margin(s).and_then(|m| m.resolved.clone());
@@ -900,12 +1008,12 @@ pub(super) fn view(state: &State, open: &Open) -> (Vec<El>, f32) {
         cards.push(look::receipt(m.body_top, undo));
     }
     // app.css: the button stands over the waiting comments and under the open card.
-    if let Some(button) = m.add_button() {
-        let at = if m.front.is_some() { 0 } else { cards.len() };
-        cards.insert(at, button);
+    let mut under = m.add_button();
+    if m.front.is_none() {
+        cards.extend(under.take());
     }
     cards.extend(m.grips());
-    (cards, reach)
+    (column, under, cards, furthest)
 }
 
 fn summary(comment: &Comment, people: &People) -> El {
@@ -983,10 +1091,15 @@ fn thread_view(
                 crate::reader::follow,
             ))
         });
+        let time = timeline::clock(&said.at, clock.now_ms, clock.utc_offset_secs);
         let message = look::message(
             people.avatar(&said.sender),
             people.name(&said.sender),
-            &timeline::clock(&said.at, clock.now_ms, clock.utc_offset_secs),
+            if time.is_empty() {
+                "Invalid Date Invalid Date"
+            } else {
+                &time
+            },
             body,
         )
         .key(format!("comment-message-{}", said.id));
@@ -1042,7 +1155,7 @@ impl State {
     }
 
     /// `⌘↵` or `Reply`: the document is saved first, then the message goes.
-    fn post_comment(&mut self, tx: &mut Tx) {
+    fn post_comment(&mut self) {
         let Some(m) = margin(self) else {
             return;
         };
@@ -1053,15 +1166,22 @@ impl State {
         let (Some(comment), false) = (m.front.clone(), waiting || empty) else {
             return;
         };
-        let held = m.held;
+        let spot = m.held.or_else(|| {
+            let i = m.comments.iter().position(|c| c.id == comment)?;
+            let range = m.places.get(i)?.range.as_ref()?;
+            Some(comments::spot_units(&m.spelled, range))
+        });
+        let Some(spot) = spot else {
+            return;
+        };
         m.post = Some(Posting {
+            field: m.say.model_id(),
             comment,
             words,
             to,
-            held,
+            spot,
         });
         self.step_save();
-        measure(self, tx);
     }
 
     /// What waited for the save goes on, carrying the pending save along if the page is closing.
@@ -1084,22 +1204,8 @@ impl State {
         let Some(post) = m.post.take() else {
             return;
         };
-        let range = match post.held {
-            Some(spot) => Some(comments::spot_bytes(&m.spelled, spot)),
-            None => m
-                .comments
-                .iter()
-                .position(|c| c.id == post.comment)
-                .and_then(|i| m.places.get(i)?.range.clone()),
-        };
-        // Its text is gone: nothing goes and the words stay.
-        let Some(range) = range else {
-            return;
-        };
-        let (start, end) = post
-            .held
-            .unwrap_or_else(|| comments::spot_units(&m.spelled, &range));
-        let covered = &m.spelled[range];
+        let (start, end) = post.spot;
+        let covered = &m.spelled[comments::spot_bytes(&m.spelled, post.spot)];
         let id = match post.comment.as_str() {
             NEW => crate::draft::new_key().expect("system randomness"),
             id => id.to_owned(),
@@ -1127,6 +1233,8 @@ impl State {
             .to
             .map(|to| object([("from", covered.into()), ("to", to.into())]));
         let send = Send {
+            made: m.created.clone(),
+            wake: m.wake.clone(),
             save,
             thread: m.thread.as_ref().map(|t| t.id.clone()),
             document: m.document.clone(),
@@ -1138,10 +1246,11 @@ impl State {
         };
         let pending = self.dispatch_call(send);
         if let Some(open) = &mut self.navigation.knowledge.open {
-            if pending.is_none() {
+            if let Some(pending) = pending {
+                open.margin.sending.push((post.field, pending));
+            } else {
                 open.problem = Some(navigation::UNSENT.into());
             }
-            open.margin.sending = pending;
         }
     }
 }

@@ -67,8 +67,17 @@ fn html(value: &Value, format: &str, body: &str) -> Option<String> {
     (text(value, format) == Some("html"))
         .then(|| text(value, body))
         .flatten()
-        .filter(|page| !page.is_empty())
         .map(str::to_owned)
+}
+
+// An empty HTML string is itself the heading, but opens no frame.
+fn page_title(page: Option<&str>, fallback: &str) -> String {
+    match page {
+        Some("") => String::new(),
+        html => html
+            .and_then(app_page::title)
+            .unwrap_or_else(|| fallback.to_owned()),
+    }
 }
 
 fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
@@ -92,12 +101,12 @@ fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
             let name = text(task, "title").unwrap_or_default();
             let page = html(task, "descriptionFormat", "description");
             Shown {
-                title: page
+                title: page_title(page.as_deref(), name),
+                none: page
                     .as_deref()
-                    .and_then(app_page::title)
-                    .unwrap_or_else(|| name.to_owned()),
-                none: page.is_none().then(|| format!("“{name}” has no app.")),
-                page,
+                    .is_none_or(str::is_empty)
+                    .then(|| format!("“{name}” has no app.")),
+                page: page.filter(|html| !html.is_empty()),
             }
         }
         AppRef::Message { id, .. } => {
@@ -109,13 +118,10 @@ fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
                 .filter(|p| p.get("redacted").and_then(Value::as_bool) != Some(true))
                 .and_then(|p| html(p, "format", "text"));
             Shown {
-                title: page
-                    .as_deref()
-                    .and_then(app_page::title)
-                    .unwrap_or_else(|| "App".into()),
-                none: (data.is_some() && page.is_none())
+                title: page_title(page.as_deref(), "App"),
+                none: (data.is_some() && page.as_deref().is_none_or(str::is_empty))
                     .then(|| "This message is not an app.".into()),
-                page,
+                page: page.filter(|html| !html.is_empty()),
             }
         }
     }
@@ -150,6 +156,10 @@ impl Pane {
         }
     }
 
+    fn problem(&self) -> Option<&str> {
+        self.load.reason().filter(|why| !why.is_empty())
+    }
+
     pub(crate) fn topics(&self) -> &[String] {
         self.load.topics()
     }
@@ -182,7 +192,7 @@ impl Pane {
     /// Runs the page the answer names. The same page keeps running; a changed one starts over.
     #[cfg(target_os = "macos")]
     fn run(&mut self) {
-        let page = match self.load.problem() {
+        let page = match self.problem() {
             Some(_) => None,
             None => shown(&self.app, self.load.data()).page,
         };
@@ -243,7 +253,7 @@ impl State {
         };
         pane.load.reconnect(&session.link);
         if pane.load.poll() {
-            if pane.load.problem().is_none() {
+            if pane.problem().is_none() {
                 pane.tried = false;
             }
             #[cfg(target_os = "macos")]
@@ -270,7 +280,7 @@ pub fn view(state: &State) -> Option<El> {
         );
     }
     actions.push(controls::tool("app-close", "Close", false).on_press(State::close_app));
-    let body = if let Some(why) = pane.load.problem() {
+    let body = if let Some(why) = pane.problem() {
         surfaces::failed(
             "app-failed",
             "This app",

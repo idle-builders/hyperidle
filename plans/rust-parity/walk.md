@@ -16,19 +16,15 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 
 | # | Where | What differs | How bad | Package |
 |---|---|---|---|---|
-| 23 | Document edits around rules, lists and code (DO51, DO75–77) | Different text can survive Delete or typing. Native cannot drag a selected rule to move it. See the 58 exceptions in field_tests.rs and the short examples below | medium | 14.5 |
-| 24 | Document keyboard focus (DO78–79) | Tab skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
+| 23 | Document edits around rules, lists and code (DO51, DO75–77) | Different text can survive Delete or typing. Native cannot drag a selected rule to move it. See the 58 exceptions in field_tests.rs and the short examples below | medium | 14.11 |
+| 24 | Document keyboard focus (DO78–79) | Tab reaches the empty line before the cards and skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
 | 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
-| 3 | Text in documents (`document-blocks`, narrow `comments-*`, `document-*`) | Old counts the space at a line’s end in the line’s width (ProseMirror `white-space: break-spaces`), new lets it hang: a line can hold one word more, a table cell breaks at another word, a very narrow cell loses old’s empty lines, menus stand a few px elsewhere | medium | 14.5 |
-| 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.5 |
+| 3 | Text in documents (`document-blocks`, narrow `comments-*`, `document-*`) | Old counts the space at a line’s end in the line’s width (ProseMirror `white-space: break-spaces`), new lets it hang: a line can hold one word more, a table cell breaks at another word, a very narrow cell loses old’s empty lines, menus stand a few px elsewhere | medium | 14.11 |
+| 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.11 |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
-| 25 | Document selection and spelling (DO80) | Highlight ends at the last glyph. Spelling dots can start one pixel farther right | low | 14.5 |
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
-| 12 | An app’s page source (row E43) | A tab is 4 columns wide, old 8 | low | 14.5 |
-| 13 | New comment with a proposed change (`comments-change-new`) | Old: the grown card covers the `2 comments` line below it. New: the line moves down and shows. Looks like an old fault; owner decides whether to copy it | low | 14.5 |
-| 14 | Narrow, link box while writing (`document-writing-link` narrow) | Old hides it behind the two-line format bar; new draws it on top. Old fault; owner decides | low | 14.5 |
-| 15 | Narrow, long reply in a comment (`comments-reply-long` narrow) | Page scrolled about 10 px less far | low | 14.5 |
 | 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
+| 30 | Drag from a block’s ⠿ handle (DO82) | Old selects text, new does nothing | low | 14.11 |
 
 Previously recorded exceptions (see the named rows for scope):
 
@@ -40,6 +36,7 @@ Previously recorded exceptions (see the named rows for scope):
 | 18 | Dictation (HU9) | Empty result keeps selection, draft saved, stuck helper stopped | C61 |
 | 19 | Startup errors (MC14, MC31) | Short host reason and no shared-mode dialog for a missing URL | Workspace model, J38 |
 | 21 | Runner stops where notifications are unsupported (MC26) | Old has an error box for a system without notifications | Cannot happen: Electron calls them unsupported only on a system without a notification service, and every Mac has one |
+| 25 | Highlight past a line’s end (DO80) | Stops at the text’s end, old goes one space further | The UI library suppresses padding at wrapped edges. Selection rectangles lack the break kind and byte range for each line |
 | 26 | Huddle, leaving and joining again quickly (HU5) | New connects both, old can leave both silent | The old silence is an accident of timing, not something the app does. Shown to the owner, 2026-12-28 |
 | 27 | Keys in the message box (BX22) | Caret or selection differs in a few key cases; Return with unfinished Japanese letters does not send, old sends them | The caret places need the drawn lines, which only the UI library has. Return belongs to the input method. Shown to the owner, 2026-12-28 |
 | 28 | Start at login (MC13) | Off until chosen, old registers once | Owner choice, J20 |
@@ -67,14 +64,14 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Tasks | 62 | 60 | 2 | 0 |
 | Reviews | 45 | 41 | 3 | 1 |
 | Knowledge | 1 | 1 | 0 | 0 |
-| Documents and editor | 81 | 61 | 14 | 6 |
-| Apps in documents | 6 | 5 | 1 | 0 |
+| Documents and editor | 82 | 69 | 13 | 0 |
+| Apps in documents | 6 | 6 | 0 | 0 |
 | People and agents | 61 | 59 | 0 | 2 |
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 35 | 0 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 609 | 563 | 33 | 13 |
+| **All** | 610 | 572 | 31 | 7 |
 
 ## Shell and navigation
 
@@ -485,96 +482,97 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
-| DO1 | Header: Document chip, state words | `Think.tsx:842` | document-blocks | same |  | E43 |
+| DO1 | Header: Document chip, state words | `Think.tsx:842` | document-blocks | same |  | none |
 | DO2 | State: Draft / Published / "Published · n followers told" | `Think.tsx:807` | document-followed; test `knowledge_tests::a_published_document_says_who_was_told` | same |  | E40 |
-| DO3 | State of an archived document | `Think.tsx:815` | document-archived; test `knowledge_tests::a_stale_or_archived_document_says_so_and_can_be_published` | same |  | E43 |
-| DO4 | For everyone / For discipline button | `Think.tsx:854` | document-for; test `knowledge_tests::the_list_of_who_it_is_for_names_each_discipline_once_and_saves_at_once` | same |  | E43 |
-| DO5 | For menu: ticks, "agents marked X", note | `Think.tsx:133` | document-for; test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | E33 |
-| DO6 | Follow / Following on published | `Think.tsx:871` | document-followed; test `knowledge_tests::follow_adds_and_removes_and_shows_what_it_reads_back` | same |  | E43 |
-| DO7 | Edit button; "✎ Editing" mark and Done | `Think.tsx:865` | document-blocks-writing; test `writing_tests::published_documents_open_read_unless_the_address_asks` | same |  | E43 |
-| DO8 | Publish button on a draft | `Think.tsx:888` | document-proposed-change; test `knowledge_tests::publish_writes_the_status_and_reads_again` | same |  | E30 |
+| DO3 | State of an archived document | `Think.tsx:815` | document-archived; test `knowledge_tests::a_stale_or_archived_document_says_so_and_can_be_published` | same |  | E28 |
+| DO4 | For everyone / For discipline button | `Think.tsx:854` | document-for; test `knowledge_tests::the_list_of_who_it_is_for_names_each_discipline_once_and_saves_at_once` | same | An empty discipline leaves the name blank. Only a missing discipline says “everyone”. | E38 |
+| DO5 | For menu: ticks, "agents marked X", note | `Think.tsx:133` | document-for; test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | E38 |
+| DO6 | Follow / Following on published | `Think.tsx:871` | document-followed; test `knowledge_tests::follow_adds_and_removes_and_shows_what_it_reads_back` | same |  | E50 |
+| DO7 | Edit button; "✎ Editing" mark and Done | `Think.tsx:865` | document-blocks-writing; test `writing_tests::published_documents_open_read_unless_the_address_asks` | same |  | E21 |
+| DO8 | Publish button on a draft | `Think.tsx:888` | document-proposed-change; test `knowledge_tests::publish_writes_the_status_and_reads_again` | same |  | E40 |
 | DO9 | Waiting for open_document after the editor loads: Document chip, no actions | `Think.tsx:934` | test `knowledge_tests::while_it_loads_only_the_chip_shows` | same |  | B8 |
-| DO10 | Failed: "This document did not load." | `Think.tsx:795` | failed-document; test `knowledge_tests::a_document_that_does_not_load_says_why_and_tries_again` | same |  | E7 |
-| DO11 | Drafts open in edit mode, published in view | `Think.tsx:588` | document-draft-writing; test `writing_tests::whether_it_opens_written_is_decided_once` | same |  | E25 |
-| DO12 | New untitled: title focused, placeholder Untitled | `Think.tsx:917` | document-new; test `writing_tests::a_new_document_waits_at_its_empty_title_and_enter_goes_on_into_the_text` | same |  | E29 |
-| DO13 | Title: Enter moves to the text | `Think.tsx:930` | test `writing_tests::a_new_document_waits_at_its_empty_title_and_enter_goes_on_into_the_text` | same |  | E29 |
-| DO14 | Page title with emoji icon | `Think.tsx:1006` | document-trials | same |  | E29 |
+| DO10 | Failed: "This document did not load." | `Think.tsx:795` | failed-document; test `knowledge_tests::a_document_that_does_not_load_says_why_and_tries_again` | same | An empty reason stays empty. A failed read closes the For menu and drops the reply box, including its unsent text. | E7 |
+| DO11 | Drafts open in edit mode, published in view | `Think.tsx:588` | document-draft-writing; test `writing_tests::whether_it_opens_written_is_decided_once` | same |  | E12 |
+| DO12 | New untitled: title focused, placeholder Untitled | `Think.tsx:917` | document-new; test `writing_tests::a_new_document_waits_at_its_empty_title_and_enter_goes_on_into_the_text` | same |  | E12 |
+| DO13 | Title: Enter moves to the text | `Think.tsx:930` | test `writing_tests::a_new_document_waits_at_its_empty_title_and_enter_goes_on_into_the_text` | same |  | E12 |
+| DO14 | Page title with emoji icon | `Think.tsx:1006` | document-trials | same |  | E39 |
 | DO15 | Long title wraps | `app.css .page-title` | document-long-title | same |  | none |
-| DO16 | Markdown blocks: headings, lists, checklists, quotes, code, tables, links, bold, italic | `DocEditor.tsx` | document-blocks, document-blocks-end; test `knowledge_tests::every_kind_of_block_is_drawn` | differs | Finding 3: old counts the space at a line’s end in the line’s width, new does not, so new can hold one word more (table cell “that has / to” against “that / has to”; narrow body “to / 10 days” against “10 / days”). | none |
+| DO16 | Markdown blocks: headings, lists, checklists, quotes, code, tables, links, bold, italic | `DocEditor.tsx` | document-blocks, document-blocks-end; test `knowledge_tests::every_kind_of_block_is_drawn` | differs | Finding 3: old counts the space at a line’s end in the line’s width, new does not, so new can hold one word more (table cell “that has / to” against “that / has to”; narrow body “to / 10 days” against “10 / days”). | E14 |
 | DO17 | Decision rule block / tiers | `Think.tsx` | document-tiers, document-deploy-rule | same |  | none |
-| DO18 | Saves itself 1.2 s after typing stops and on leaving | `Think.tsx:625` | test `writing_tests::what_is_typed_saves_itself_after_typing_stops_and_only_what_changed`; test `writing_tests::every_way_off_the_page_saves_what_was_typed` | same |  | E23 |
-| DO19 | Someone else saved meanwhile: stale words, text kept | `Think.tsx:586` | document-stale; test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E21 |
-| DO20 | Refused save says why | `Think.tsx:587` | document-problem; test `writing_tests::a_save_that_is_not_made_says_why_keeps_the_text_and_is_tried_again` | same |  | E21 |
-| DO21 | Block line at end "Type / for a block, @ to ask someone" | `Think.tsx:1083` | document-blocks-writing; test `writing_tools_tests::the_line_under_the_text_starts_a_new_line_at_the_end_once` | same |  | E30 |
-| DO22 | Slash menu and filtering | `DocEditor.tsx` | document-slash-menu, document-slash-menu-filtered; test `writing_menu_tests::what_is_typed_after_the_slash_narrows_the_blocks_and_the_chosen_row_is_kept` | same |  | none |
-| DO23 | @ picker in the text | `DocEditor.tsx` | document-mention-picker, document-mention-picker-filtered; test `writing_menu_tests::an_at_offers_everyone_but_the_programs_and_takes_a_name` | same |  | none |
-| DO24 | Floating format bar, pressed piece | `Think.tsx:1106` | document-writing-pressed; test `writing_tools_tests::the_pressed_button_follows_the_caret_whether_or_not_the_text_has_the_focus` | same |  | E16 |
-| DO25 | Link box "Paste or type a link…" | `Think.tsx:1146` | document-writing-link; test `writing_tools_tests::return_in_the_link_box_links_the_words_with_what_was_typed_trimmed` | differs | Finding 14: in a narrow window the format bar takes two lines; old then hides the link box behind it, new draws it on top. 1440 wide is the same. | E19 |
+| DO18 | Saves itself 1.2 s after typing stops and on leaving | `Think.tsx:625` | test `writing_tests::what_is_typed_saves_itself_after_typing_stops_and_only_what_changed`; test `writing_tests::every_way_off_the_page_saves_what_was_typed` | same | Titles use JavaScript whitespace rules, including a pasted U+FEFF. | E23 |
+| DO19 | Someone else saved meanwhile: stale words, text kept | `Think.tsx:586` | document-stale; test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E25 |
+| DO20 | Refused save says why | `Think.tsx:587` | document-problem; test `writing_tests::a_save_that_is_not_made_says_why_keeps_the_text_and_is_tried_again` | same |  | E23 |
+| DO21 | Block line at end "Type / for a block, @ to ask someone" | `Think.tsx:1083` | document-blocks-writing; test `writing_tools_tests::the_line_under_the_text_starts_a_new_line_at_the_end_once` | same |  | E14 |
+| DO22 | Slash menu and filtering | `DocEditor.tsx` | document-slash-menu, document-slash-menu-filtered; test `writing_menu_tests::what_is_typed_after_the_slash_narrows_the_blocks_and_the_chosen_row_is_kept` | same |  | E16 |
+| DO23 | @ picker in the text | `DocEditor.tsx` | document-mention-picker, document-mention-picker-filtered; test `writing_menu_tests::an_at_offers_everyone_but_the_programs_and_takes_a_name` | same | The document reads members without runs separately from the sidebar. The picker excludes the current user and programs. | E20 |
+| DO24 | Floating format bar, pressed piece | `Think.tsx:1106` | document-writing-pressed; test `writing_tools_tests::the_pressed_button_follows_the_caret_whether_or_not_the_text_has_the_focus` | same |  | E15 |
+| DO25 | Link box "Paste or type a link…" | `Think.tsx:1146` | document-writing-link; test `writing_tools_tests::return_in_the_link_box_links_the_words_with_what_was_typed_trimmed` | same |  | E19 |
 | DO26 | Typing shortcuts, keys, undo, paste, clipboard | `DocEditor.tsx` | test `field_tests::copy_cut_paste_undo_and_redo` | differs | Finding 4: dragging, ⇧click or ⇧arrows across table cells picks whole cells in old, running text in new (`editor.md`). Other known exceptions are in DO51 and DO75–80. | none |
-| DO27 | Do block handles move blocks? | `DocEditor.tsx` | try it in both apps | not tried | In a draft with two paragraphs drag the first ⠿ below the second, release, save and reopen. Expect no move. Old uses app.css:2172 ::before and native design/doc.rs only paints the handle. | none |
-| DO28 | Select words shows Comment button | `Think.tsx:1055` | comments-picked; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E37 |
+| DO27 | Do block handles move blocks? | `DocEditor.tsx` | a drag from the ⠿ handle tried in both apps | same | Neither app moves a block. A drag from the handle is DO82. | none |
+| DO28 | Select words shows Comment button | `Think.tsx:1055` | comments-picked; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E30 |
 | DO29 | Hover a block shows comment bubble | `Think.tsx:1066` | comments-new; test `margin_tests::the_button_stands_level_with_the_block_under_the_pointer_and_stays_there` | same |  | E30 |
 | DO30 | New comment box with note, Comment, Cancel, ⌘↵ | `Think.tsx:1016` | comments-picked-writing, comments-open-writing; test `margin_tests::the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_up` | same |  | E30 |
 | DO31 | Comment waiting in margin: avatars, n comments, last | `Think.tsx:450` | comments-waiting | same |  | E29 |
 | DO32 | Comment waiting while writing | `Think.tsx:450` | comments-waiting-writing | same |  | E29 |
-| DO33 | Resting cards sit level with their lines without overlap (growing change card in DO46) | `Think.tsx:712` | comments-near; test `margin_tests::each_comment_waits_level_with_its_line_and_never_on_top_of_another` | same |  | E50 |
-| DO34 | Open comment: Also in Conversations, ✓ Resolve, ×, turns, reply | `Think.tsx:380` | comments-open; test `margin_tests::also_in_conversations_opens_the_documents_thread` | same |  | E29 |
-| DO35 | Long reply box | `Think.tsx:289` | comments-reply-long | differs | Finding 15: narrow, while a long reply is typed the page is scrolled about 10 px less far. | E32 |
-| DO36 | @ picker in a comment | `Think.tsx:257` | comments-new-picker, comments-reply-picker; test `margin_tests::an_at_name_offers_people_and_what_is_sent_covers_the_block` | same |  | E32 |
-| DO37 | Send a comment/reply | `Think.tsx:666` | comments-sent; test `margin_tests::a_reply_goes_with_what_its_comment_covers_and_the_comment_stays_open` | same |  | none |
-| DO38 | Highlight dashed/faded; open one highlighted with two ends | `Think.tsx:562` | comments-open | same |  | E24 |
-| DO39 | Drag an end changes what it covers | `Think.tsx:725` | comments-grips, comments-dragged; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E28 |
-| DO40 | Click on the page sends the open comment back | `Think.tsx:759` | test `margin_tests::a_summary_or_its_underlined_words_open_the_comment_and_a_press_on_the_page_sends_it_back` | same |  | E31 |
-| DO41 | Hide / Show comments | `Think.tsx:860` | comments-hidden; test `margin_tests::hide_takes_the_comments_away_and_show_brings_them_back` | same |  | E43 |
-| DO42 | Resolve: receipt with Undo | `Think.tsx:1031` | comments-resolved; test `margin_tests::resolving_hides_the_comment_and_undo_brings_it_back` | same |  | E30 |
-| DO43 | Comment whose text is gone | `doc-page.ts` | comments-gone; test `margin_tests::a_comment_whose_text_is_gone_stands_at_the_top` | same |  | none |
-| DO44 | Comment on a whole block | `Think.tsx:949` | comments-block | same |  | E29 |
-| DO45 | Task handed off from a comment in the card | `Think.tsx:410` | comments-task; test `margin_tests::a_task_handed_off_shows_in_its_comment_and_opens` | same |  | E29 |
-| DO46 | Propose a change: − and + lines, Remove | `Think.tsx:278` | comments-change-new, comments-change-lines; test `margin_tests::a_new_comment_proposes_a_change_which_goes_with_or_without_words` | differs | When a new comment card grows with a proposed change, the old app leaves the “2 comments” line under it hidden behind the card (`Think.tsx:736` does not place the cards again); the new app moves the line down, so it shows. | none |
-| DO47 | Change box: Apply, Dismiss | `Think.tsx:173` | comments-change-lines; test `margin_tests::an_open_comment_shows_the_proposed_change_and_its_waiting_card_says_so` | same |  | E20 |
-| DO48 | Applied / Dismissed by X | `Think.tsx:213` | comments-change-applied, comments-change-dismissed; test `margin_tests::applying_a_change_on_a_draft_writes_the_text_and_says_who` | same |  | E32 |
-| DO49 | Reply with change | `Think.tsx:352` | comments-change-reply; test `margin_tests::a_reply_keeps_its_change_when_it_does_not_go_and_drops_it_with_the_comment` | same |  | E29 |
+| DO33 | Resting cards sit level with their lines without overlap (growing change card in DO46) | `Think.tsx:736` | comments-near; test `margin_tests::each_comment_waits_level_with_its_line_and_never_on_top_of_another` | same | Resizing alone reflows the text. A new block hover or a thread update places the cards again. | E29 |
+| DO34 | Open comment: Also in Conversations, ✓ Resolve, ×, turns, reply | `Think.tsx:380` | comments-open; test `margin_tests::also_in_conversations_opens_the_documents_thread` | same | An empty thread search leaves the last messages visible. “Also in Conversations” has no destination until the thread is found again. An invalid date shows “Invalid Date Invalid Date”. | E29 |
+| DO35 | Long reply box | `Think.tsx:289` | comments-reply-long, test `margin_tests::a_reply_that_grows_past_the_bottom_of_the_page_stays_under_its_caret` | same | Both scroll until the caret’s font box is visible, leaving the last 3 px of the line below the window. | E29 |
+| DO36 | @ picker in a comment | `Think.tsx:257` | comments-new-picker, comments-reply-picker; test `margin_tests::an_at_name_offers_people_and_what_is_sent_covers_the_block` | same | Uses the same member list as DO23, even before the sidebar loads. | E20 |
+| DO37 | Send a comment/reply | `Think.tsx:666` | comments-sent; test `margin_tests::a_reply_goes_with_what_its_comment_covers_and_the_comment_stays_open` | same | Creating a thread refreshes the search even when the first message is refused. A retry uses the thread found. Each reply box can send independently. An answer for a closed box leaves a new reply in the reopened box intact. | E30 |
+| DO38 | Highlight dashed/faded; open one highlighted with two ends | `Think.tsx:562` | comments-open | same |  | E29 |
+| DO39 | Drag an end changes what it covers | `Think.tsx:725` | comments-grips, comments-dragged; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E31 |
+| DO40 | Click on the page sends the open comment back | `Think.tsx:759` | test `margin_tests::a_summary_or_its_underlined_words_open_the_comment_and_a_press_on_the_page_sends_it_back` | same |  | E29 |
+| DO41 | Hide / Show comments | `Think.tsx:860` | comments-hidden; test `margin_tests::hide_takes_the_comments_away_and_show_brings_them_back` | same |  | E29 |
+| DO42 | Resolve: receipt with Undo | `Think.tsx:1031` | comments-resolved; test `margin_tests::resolving_hides_the_comment_and_undo_brings_it_back` | same |  | E37 |
+| DO43 | Comment whose text is gone | `doc-page.ts` | comments-gone; test `margin_tests::a_comment_whose_text_is_gone_stands_at_the_top` | same | With no text to anchor to, Reply keeps the words and sends neither a document save nor a message. | E34 |
+| DO44 | Comment on a whole block | `Think.tsx:949` | comments-block | same |  | E30 |
+| DO45 | Task handed off from a comment in the card | `Think.tsx:410` | comments-task; test `margin_tests::a_task_handed_off_shows_in_its_comment_and_opens` | same | The message and task lists update together. A refusal keeps the previous list for that read. An unreadable reply keeps both lists. | E36 |
+| DO46 | Propose a change: − and + lines, Remove | `Think.tsx:278` | comments-change-new, comments-change-lines; test `margin_tests::a_new_comment_proposes_a_change_which_goes_with_or_without_words` | same |  | E32 |
+| DO47 | Change box: Apply, Dismiss | `Think.tsx:173` | comments-change-lines; test `margin_tests::an_open_comment_shows_the_proposed_change_and_its_waiting_card_says_so` | same |  | E33 |
+| DO48 | Applied / Dismissed by X | `Think.tsx:213` | comments-change-applied, comments-change-dismissed; test `margin_tests::applying_a_change_on_a_draft_writes_the_text_and_says_who` | same |  | E33 |
+| DO49 | Reply with change | `Think.tsx:352` | comments-change-reply; test `margin_tests::a_reply_keeps_its_change_when_it_does_not_go_and_drops_it_with_the_comment` | same |  | E32 |
 | DO50 | Apply when text changed: refusal words | `Think.tsx:687` | comments-change-refused; test `margin_tests::a_change_whose_text_is_gone_is_refused_and_nothing_is_written` | same |  | E34 |
 | DO51 | Rule blocks picked and caret | `DocEditor.tsx` | rules-picked, rules-caret-table, rules-caret-rule, `field_tests::presses_beside_rules_and_tables_do_what_the_old_editor_does` | differs | Finding 23. Pictured cases match. See DIFFER for quote/list margin presses, adjacent rules, boundary drags and ⇧← at the first cell. | none |
 | DO52 | Narrow window: margin comments | `app.css` | comments-* narrow | differs | Cards stand where old stands them. The text beside them wraps differently (finding 3). | none |
-| DO53 | Live update when others edit | `Think.tsx:527` | test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E9 |
+| DO53 | Live update when others edit | `Think.tsx:527` | test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E8 |
 | DO54 | Stale document shows its state and Publish, hides Follow | `Think.tsx:810` | test `knowledge_tests::a_stale_or_archived_document_says_so_and_can_be_published` | same |  | none |
-| DO55 | For menu stays open on outside click and Esc | `Think.tsx:90` | test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | none |
-| DO56 | Setting For while editing saves the discipline alone | `Think.tsx:938` | test `writing_tests::for_pick_while_editing_sends_only_discipline_and_advances_version` | same |  | none |
-| DO57 | Follow refused → read user again without a banner | `Think.tsx:713` | test `knowledge_tests::follow_failure_reloads_user_without_showing_a_problem_banner` | same |  | none |
-| DO58 | Publish saves first. Refused save leaves editing open | `Think.tsx:725` | test `writing_tests::publish_saves_first_and_a_failed_save_publishes_nothing` | same |  | none |
-| DO59 | No save error text → “That did not save.” | `Think.tsx:587` | test `knowledge_tests::a_change_the_server_does_not_make_says_why` | same |  | none |
-| DO60 | Block picker arrows wrap. Tab or Return takes the row | `DocEditor.tsx:289` | test `writing_menu_tests::the_arrows_go_round_and_return_and_tab_take_the_chosen_row_whatever_is_held` | same |  | none |
-| DO61 | Esc dismisses the menu at that position only | `DocEditor.tsx:292` | test `writing_menu_tests::escape_closes_it_for_that_place_only` | same |  | none |
-| DO62 | Esc or empty address closes link box without linking | `Think.tsx:1146` | test `writing_tools_tests::the_box_closes_without_a_change_on_nothing_escape_leaving_or_another_button` | same |  | none |
-| DO63 | New comment survives page click. Esc or Cancel closes it | `Think.tsx:267` | test `margin_tests::the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_up` | same |  | none |
-| DO64 | Hidden comments still allow a new comment and its handles | `Think.tsx:1015` | test `margin_tests::with_comments_hidden_the_new_comments_card_still_shows` | same |  | none |
-| DO65 | Comment picker arrows, click and Return insert the name before posting | `Think.tsx:257` | test `margin_tests::the_picker_follows_arrows_and_a_press_and_shows_in_a_reply_too`; test `margin_tests::an_at_name_offers_people_and_what_is_sent_covers_the_block` | same |  | none |
-| DO66 | Save changed document before sending anchored reply | `Think.tsx:644` | test `margin_tests::the_text_is_saved_before_a_reply_goes` | same |  | none |
-| DO67 | Unchanged proposal becomes a plain comment | `Think.tsx:216` | test `margin_tests::an_unchanged_replacement_is_sent_as_a_plain_comment` | same |  | none |
-| DO68 | Empty replacement proposes deletion | `Think.tsx:216` | test `margin_tests::an_empty_replacement_proposes_removing_the_words` | same |  | none |
-| DO69 | Fallback “The comment could not start.” | `Think.tsx:636` | margin.rs, comment_change.rs | not tried | On a document without a thread, start a comment and refuse adjust_thread with an empty problems array. Check the line below the header. | none |
-| DO70 | Fallback “It did not send.” | `Think.tsx:668` | margin.rs, comment_change.rs | not tried | Reply to an existing comment and refuse send_message with an empty problems array. Check the line below the header. | none |
-| DO71 | Fallback “That did not work.” | `Think.tsx:700` | margin.rs, comment_change.rs | not tried | Dismiss a proposal and refuse adjust_thread with an empty problems array. Check the line below the header. | none |
-| DO72 | Refused Resolve still shows a receipt and refreshes | `Think.tsx:704` | comments-resolved | not tried | Refuse adjust_thread when pressing Resolve on an open comment. Check receipt, Undo and whether the comment returns after refresh. | none |
+| DO55 | For menu stays open on outside click and Esc | `Think.tsx:90` | test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | E38 |
+| DO56 | Setting For while editing saves the discipline alone | `Think.tsx:938` | test `writing_tests::for_pick_while_editing_sends_only_discipline_and_advances_version` | same |  | E38 |
+| DO57 | Follow refused → read user again without a banner | `Think.tsx:713` | test `knowledge_tests::follow_failure_reloads_user_without_showing_a_problem_banner` | same |  | E50 |
+| DO58 | Publish saves first. Refused save leaves editing open | `Think.tsx:725` | test `writing_tests::publish_saves_first_and_a_failed_save_publishes_nothing` | same |  | E40 |
+| DO59 | No save error text → “That did not save.” | `Think.tsx:587` | test `knowledge_tests::a_change_the_server_does_not_make_says_why` | same |  | E23 |
+| DO60 | Block picker arrows wrap. Tab or Return takes the row | `DocEditor.tsx:289` | test `writing_menu_tests::the_arrows_go_round_and_return_and_tab_take_the_chosen_row_whatever_is_held` | same |  | E16 |
+| DO61 | Esc dismisses the menu at that position only | `DocEditor.tsx:292` | test `writing_menu_tests::escape_closes_it_for_that_place_only` | same |  | E16 |
+| DO62 | Esc or empty address closes link box without linking | `Think.tsx:1146` | test `writing_tools_tests::the_box_closes_without_a_change_on_nothing_escape_leaving_or_another_button` | same |  | E19 |
+| DO63 | New comment survives page click. Esc or Cancel closes it | `Think.tsx:267` | test `margin_tests::the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_up` | same |  | E30 |
+| DO64 | Hidden comments still allow a new comment and its handles | `Think.tsx:1015` | test `margin_tests::with_comments_hidden_the_new_comments_card_still_shows` | same |  | E30 |
+| DO65 | Comment picker arrows, click and Return insert the name before posting | `Think.tsx:257` | test `margin_tests::the_picker_follows_arrows_and_a_press_and_shows_in_a_reply_too`; test `margin_tests::an_at_name_offers_people_and_what_is_sent_covers_the_block` | same |  | E20 |
+| DO66 | Save changed document before sending anchored reply | `Think.tsx:644` | test `margin_tests::the_text_is_saved_before_a_reply_goes` | same | If the save has no readable answer the reply stays busy until closed. | E23 |
+| DO67 | Unchanged proposal becomes a plain comment | `Think.tsx:216` | test `margin_tests::an_unchanged_replacement_is_sent_as_a_plain_comment` | same |  | E32 |
+| DO68 | Empty replacement proposes deletion | `Think.tsx:216` | test `margin_tests::an_empty_replacement_proposes_removing_the_words` | same |  | E32 |
+| DO69 | Fallback “The comment could not start.” | `Think.tsx:636` | test `margin_tests::a_thread_refused_without_words_says_the_comment_could_not_start` | same | Tried in both apps. An empty problems list shows the fallback. With no body or a dropped connection the draft stays busy until closed. | E30 |
+| DO70 | Fallback “It did not send.” | `Think.tsx:668` | test `margin_tests::a_message_refused_without_words_says_it_did_not_send` | same | Tried in both apps. An empty problems list shows the fallback. With no body or a dropped connection the reply stays busy until closed. | E30 |
+| DO71 | Fallback “That did not work.” | `Think.tsx:700` | test `margin_tests::a_dismissal_refused_without_words_says_it_did_not_work` | same | Tried in both apps. An empty problems list shows the fallback and refreshes the thread. With no body or a dropped connection neither happens. | E33 |
+| DO72 | Refused Resolve still shows a receipt and refreshes | `Think.tsx:704` | test `margin_tests::a_refused_resolve_still_shows_its_receipt_and_reads_again` | same | Tried in both apps. An empty problems list still gives the receipt and a refresh. With no body or a dropped connection neither happens. | E37 |
 | DO73 | Document still appears when people and tree reads fail | `Think.tsx:541` | test `knowledge_tests::page_still_renders_when_me_users_or_tree_fail_to_load` | same |  | none |
-| DO74 | Before the lazy editor module arrives the outlet is blank | `App.tsx:66` | cold start on a document URL | not tried | Delay Think’s module download on a fresh browser load. Compare with the first frame of a native document opened directly. DO9 starts after module load. | none |
+| DO74 | Before the lazy editor module arrives the outlet is blank | `App.tsx:66` | cold start on a document URL | differs | The old app is blank only while its own script is read from disk. The new app has no script to read, so its first frame is already DO9. Nothing to copy. | none |
 | DO75 | Move a selected horizontal rule | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 23. Select the rule itself and drag between paragraphs. Native cannot move it. Separate from the decorative ⠿. | none |
 | DO76 | Replace a selection across blocks or delete at a boundary | `DocEditor.tsx` | editor.md, Ordinary edits, run D 976 | differs | Finding 23. Backspace twice after a final empty code block. Old also removes a letter. Replacing a selection starting in code can remove more in old. | none |
 | DO77 | Marked emoji and line movement | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 23. In a heading starting with a URL, press ⌘B at its start and type 😀. Old splits the character. Native keeps it. Vertical arrows may land one letter away where line layout differs. | none |
-| DO78 | Tab into checklist and type after redraw | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 24. Put a checklist below 72 short paragraphs on the test page. Native can skip it. Separately, start with a checklist item “a” and an empty line, then Tab, ⌘A and type “more”. Old keeps “m”, native “more”. | none |
+| DO78 | Tab order and typing after redraw | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 24. From the document text, native reaches the empty line before the waiting cards. Chromium reaches the cards first. Put a checklist below 72 short paragraphs on the test page. Native can skip it. Separately, start with a checklist item “a” and an empty line, then Tab, ⌘A and type “more”. Old keeps “m”, native “more”. | none |
 | DO79 | Kill and restore between fields | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 24. Kill text in the message box with Ctrl+K, then try Ctrl+Y in the document. Native does not bring it across. | none |
-| DO80 | Wrapped selection and spelling marks | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 25. Select across a wrapped line with a misspelling. Old extends the highlight past the last glyph. Native dots may shift 1 px. | none |
-| DO81 | Screen reader letter positions and labels | `DocEditor.tsx` | `field_tests::a_reader_is_told_where_each_letter_is_drawn`, E55 | differs | Finding 7. Check joined letters, mixed direction text and a document over 64 KiB. Heading information can disappear. VoiceOver not exercised here. | E55 |
+| DO80 | Wrapped selection and spelling marks | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 25. Chrome highlights one space width past the end of a wrapped line, and a few px past the end of a block the selection goes on from. The UI library’s highlight stops at the text’s end: its side padding is the same on both sides, and where a line wraps is not known when the page is built. Dots start at the same place in the pictures taken. | E54 |
+| DO81 | Screen reader letter positions and labels | `DocEditor.tsx` | `field_tests::a_reader_is_told_where_each_letter_is_drawn`, E55 | differs | Finding 7. Check joined letters, mixed direction text and a document over 64 KiB. Heading information can disappear. Native’s accessibility tree puts the empty line before the cards. The old markup puts it after them. VoiceOver itself was not exercised. | E55 |
+| DO82 | Dragging from the ⠿ handle or into the margin | `app.css:2172` | tried in both apps | differs | The old app selects text from the block’s start, as the handle is inside the block. Nothing happens here: the handle stands outside the box that takes presses. Dragging from the text into a waiting card selected text in both probes. Only native showed the labelled Comment button. The probes used different documents, so recheck the exact endpoint in 14.11. | none |
 
 ## Apps in documents
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
 | AP1 | Document that is an app: App chip, title, state | `Think.tsx:835` | document-app | same | App chip, title and state match. The app’s own page cannot be pictured (blank or black). | E43 |
-| AP2 | App edit: page source, "✎ Editing the page", Done, Publish | `Think.tsx:838` | document-app-edit; test `writing_tests::an_apps_page_is_written_in_its_box_and_saved_only_on_done` | differs | Finding 12. Enter a literal tab in the page source. Old uses eight columns, native four. | E43 |
+| AP2 | App edit: page source, "✎ Editing the page", Done, Publish | `Think.tsx:838` | document-app-edit; test `writing_tests::an_apps_page_is_written_in_its_box_and_saved_only_on_done` | same |  | E43 |
 | AP3 | App card in a message or task description | `Apps.tsx` | conversation-cards-4; test `reader/tests/cards::an_app_message_is_a_card_read_from_its_page_that_opens_the_pane` | same |  | none |
-| AP4 | App opens beside the screen (?app=) | `App.tsx:43` | conversation-app-beside; test `pane_tests::the_address_opens_the_pane_and_close_takes_only_it_away` | same |  | B2 |
+| AP4 | App opens beside the screen (?app=) | `App.tsx:43` | conversation-app-beside; test `pane_tests::the_address_opens_the_pane_and_close_takes_only_it_away` | same | An empty or missing refusal message leaves the previous app running. Empty HTML in a task or message leaves an empty heading and no frame. | B2 |
 | AP5 | Apps run sealed: no access to the app or network | `app-frame.ts` | tests `viewer links_tests::sealed_connections`, `preview_tests::hostile` (read, not run here) | same |  | none |
 | AP6 | Publish sends source and status together. Navigating away discards unsaved source | `Think.tsx:816` | test `writing_tests::an_apps_publish_sends_page_and_state_at_once_and_leaving_drops_the_page` | same |  | none |
 

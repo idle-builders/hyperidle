@@ -501,3 +501,34 @@ fn only_web_addresses_outside_the_workspace_leave_for_the_browser() {
         assert_eq!(super::leaves(own, href), leaves, "{href}");
     }
 }
+
+#[test]
+fn an_empty_reason_is_not_a_missing_reason() {
+    let mut live = app("{}");
+    live.refuse("open_document", "");
+    go(&mut live, "/knowledge/d1");
+    says(&mut live, &["This document did not load."]);
+    assert!(!live.shows(crate::load::NO_REASON));
+}
+
+#[test]
+fn a_failed_read_unmounts_the_audience_menu() {
+    let mut live = open(&with(&[("discipline", "Design")]));
+    live.click("document-for");
+    assert!(live.shows("Everyone"));
+    live.refuse("open_document", "Gone");
+    live.rt.update(|s, _| s.changed("document:d1"));
+    says(&mut live, &["Gone"]);
+    live.answer("open_document", &with(&[]));
+    live.click("failed-retry");
+    says(&mut live, &["Published"]);
+    assert!(!live.shows("Everyone"));
+}
+
+#[test]
+fn an_empty_discipline_is_not_everyone() {
+    let mut live = open(&with(&[("discipline", "")]));
+    assert!(!live.shows("For everyone"));
+    live.click("document-for");
+    assert!(live.shows("Everyone"));
+}

@@ -6,7 +6,7 @@ use crate::design::theme;
 use rune::a11y::Role;
 
 const PEOPLE: &str = r#"[
-    {"id":"a1","name":"Builder","kind":"ai","ownerUserId":"u","discipline":"Engineering","status":"active"},
+    {"id":"a1","name":"Builder","kind":"ai","ownerUserId":"man","discipline":"Engineering","status":"active"},
     {"id":"a2","name":"Designer","kind":"ai","ownerUserId":"maya","discipline":"Design","status":"active"},
     {"id":"maya","name":"Maya Chen","kind":"human","discipline":"Support","status":"active"},
     {"id":"a3","name":"Rebuild","kind":"ai","status":"active"}
@@ -20,17 +20,7 @@ fn page(body: &str) -> Live {
     live.answer("search_users", PEOPLE);
     live.answer("edit_document", MADE);
     go(&mut live, "/knowledge/d1?edit");
-    // The sidebar holds the people.
-    live.rt.update(|s, _| s.sync_sidebar());
-    until(&mut live, |live| {
-        has(live, "document-done")
-            && live
-                .rt
-                .state
-                .sidebar
-                .as_ref()
-                .is_some_and(|s| s.data.people().is_some())
-    });
+    until(&mut live, |live| has(live, "document-done"));
     loaded(&mut live);
     live.focus("document-text");
     live

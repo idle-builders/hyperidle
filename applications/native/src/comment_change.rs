@@ -37,7 +37,7 @@ pub(super) fn offer(m: &Margin, used: bool) -> Option<El> {
     let link = look::link("comment-propose", "± Propose a change")
         .keeps_text_selection()
         .preserve_focus_on_press(true)
-        .on_press(|s: &mut State, tx: &mut Tx| {
+        .on_press(|s: &mut State, _: &mut Tx| {
             if let Some(m) = margin(s)
                 && let Some(covered) = m.covered()
             {
@@ -46,7 +46,6 @@ pub(super) fn offer(m: &Margin, used: bool) -> Option<El> {
                 typed.set_caret(typed.text.len());
                 m.to = Some(typed);
             }
-            measure(s, tx);
         });
     Some(link)
 }
@@ -54,11 +53,10 @@ pub(super) fn offer(m: &Margin, used: bool) -> Option<El> {
 /// The change being proposed: the covered words going, and what comes typed into its line.
 pub(super) fn draft(m: &Margin) -> Option<El> {
     let to = m.to.as_ref()?;
-    let remove = look::change_remove().on_press(|s: &mut State, tx: &mut Tx| {
+    let remove = look::change_remove().on_press(|s: &mut State, _: &mut Tx| {
         if let Some(m) = margin(s) {
             m.to = None;
         }
-        measure(s, tx);
     });
     let mut parts = vec![look::change_head(Some(remove))];
     let covered = m.covered().into_iter().flat_map(|c| c.split('\n'));

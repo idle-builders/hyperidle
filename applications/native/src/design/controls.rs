@@ -507,7 +507,7 @@ pub fn time<S: 'static>(edit: &TextEdit, key: &str, field: El) -> El {
 /// Chromium scrolls a textarea until the font's box of the caret shows, which ends this far above
 /// its line's end; Rune shows the whole line. The box's scrolled area reaches that much further
 /// down, over the empty leading, so both cut the first line at the same height.
-const CARET_LEADING: f32 = 3.; // app.css --t-body: half of its line height less the font's own
+pub(super) const CARET_LEADING: f32 = 3.; // app.css --t-body: half of its line height less the font's own
 
 pub(super) fn textarea_scroll(key: &str, field: El, min: f32, max: f32) -> El {
     col()

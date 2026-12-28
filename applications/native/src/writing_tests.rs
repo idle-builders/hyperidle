@@ -190,7 +190,7 @@ fn what_is_typed_saves_itself_after_typing_stops_and_only_what_changed() {
     pass(&mut live, 2.);
     assert_eq!(live.work(), 0, "saved once");
 
-    type_in(&mut live, "document-title", " page");
+    type_in(&mut live, "document-title", " page\u{feff}");
     pass(&mut live, 1.3);
     let all = saves(&mut live);
     assert_eq!(word(&all[1], "title"), Some("Pricing page"));

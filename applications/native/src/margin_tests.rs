@@ -571,18 +571,6 @@ fn spot(anchor: &Value) -> (u64, u64) {
 }
 
 /// The workspace's people, which the app's side list reads.
-fn with_people(live: &mut Live) {
-    let session = live.rt.state.status.clone().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    live.rt.state.sidebar = Some(crate::sidebar::Sidebar::new(
-        &session,
-        dir.path(),
-        std::sync::Arc::new(|| {}),
-    ));
-    until(live, |live| !live.rt.state.mentionables().is_empty());
-    settle(live);
-}
-
 fn send_new(live: &mut Live, words: &str) {
     live.focus("comment-draft");
     live.write(words);
@@ -645,7 +633,6 @@ fn the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_u
 #[test]
 fn an_at_name_offers_people_and_what_is_sent_covers_the_block() {
     let mut live = open_with(&two());
-    with_people(&mut live);
     hover(&mut live, SECOND);
     click(&mut live, "comment-add");
     click(&mut live, "comment-draft");
@@ -695,12 +682,12 @@ fn an_at_name_offers_people_and_what_is_sent_covers_the_block() {
 #[test]
 fn the_picker_follows_arrows_and_a_press_and_shows_in_a_reply_too() {
     let mut live = open_with(&two());
-    with_people(&mut live);
     click(&mut live, "open-comment-c1");
     live.focus("comment-reply");
     live.write("@");
     settle(&mut live);
     assert!(has(&live, "comment-mention-builder"));
+    assert!(!has(&live, "comment-mention-man"));
     live.click("comment-mention-builder");
     settle(&mut live);
     assert!(live.shows("@Builder "), "{:?}", live.shown());
@@ -1443,4 +1430,334 @@ fn a_change_taller_than_the_page_scrolls_to_the_bottom_of_its_card() {
     settle(&mut live);
     let [_, top, _, height] = rect(&live, "comment-c2");
     assert!((top + height - 1600.).abs() < 1., "{}", top + height);
+}
+
+#[test]
+fn a_reply_that_grows_past_the_bottom_of_the_page_stays_under_its_caret() {
+    let change = proposing("1", "c2", SECOND, &"word\n".repeat(50), "");
+    let mut live = open_with(&[change]);
+    click(&mut live, "open-comment-c2");
+    let [x, y, _, _] = line(&live, FIRST);
+    live.rt.wheel(x + 10., y + 5., -3000.);
+    settle(&mut live);
+    live.click("comment-reply");
+    settle(&mut live);
+    live.rt
+        .paste(&"Then we should know before Friday. ".repeat(12));
+    settle(&mut live);
+    let caret = live
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("comment-reply"))
+        .unwrap()
+        .caret
+        .unwrap();
+    // Only the font box has to fit, leaving the last 3 px of the line below the window.
+    assert!((caret[1] + caret[3] - 1603.).abs() < 0.5, "{caret:?}");
+}
+
+#[test]
+fn what_grows_inside_the_box_covers_the_card_under_it_until_the_page_is_drawn_again() {
+    let mut live = open_with(&[message("2", "c2", SECOND, "Source?", "")]);
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    let below = rect(&live, "comment-c2");
+    let [_, top, _, short] = rect(&live, "comment-new");
+    click(&mut live, "comment-propose");
+    let tall = rect(&live, "comment-new")[3];
+    assert!(tall > short + 40., "{tall} {short}");
+    assert_eq!(rect(&live, "comment-c2"), below);
+    hover(&mut live, SECOND);
+    let placed = rect(&live, "comment-c2")[1];
+    assert!(
+        (placed - top - tall - 8.).abs() < 0.5,
+        "{placed} {top} {tall}"
+    );
+}
+
+/// A refusal that names no problem.
+const WORDLESS: &str = r#"={"ok":false,"problems":[]}"#;
+
+#[test]
+fn a_thread_refused_without_words_says_the_comment_could_not_start() {
+    let mut live = Live::new();
+    live.answer(
+        "open_user",
+        r#"{"user":{"id":"man","kind":"human"},"follows":[]}"#,
+    );
+    live.answer("search_users", USERS);
+    live.answer("search_documents", "[]");
+    live.answer("open_document", &with(&[("body", BODY)]));
+    live.answer("search_threads", "[]");
+    live.answer("adjust_thread", WORDLESS);
+    go(&mut live, "/knowledge/d1");
+    until(&mut live, |live| live.shows("🤔 Pricing"));
+    loaded(&mut live);
+    settle(&mut live);
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    live.focus("comment-draft");
+    live.write("Why");
+    settle(&mut live);
+    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| live.shows("The comment could not start."));
+}
+
+#[test]
+fn a_message_refused_without_words_says_it_did_not_send() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Yes");
+    settle(&mut live);
+    live.answer("send_message", WORDLESS);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| live.shows("It did not send."));
+}
+
+#[test]
+fn a_dismissal_refused_without_words_says_it_did_not_work() {
+    let mut live = open_with(&[proposing("1", "c2", SECOND, AFTER, "")]);
+    click(&mut live, "open-comment-c2");
+    live.answer("adjust_thread", WORDLESS);
+    click(&mut live, "comment-dismiss-1");
+    until(&mut live, |live| live.shows("That did not work."));
+}
+
+/// The old page does not look at what `resolve` was answered.
+#[test]
+fn a_refused_resolve_still_shows_its_receipt_and_reads_again() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.refuse("adjust_thread", "Not yours.");
+    let before = sent(&live.sent(), "open_thread").len();
+    click(&mut live, "comment-resolve");
+    until(&mut live, |live| {
+        live.shows("Resolved. The thread stays in Conversations.")
+            && sent(&live.sent(), "open_thread").len() > before
+    });
+    settle(&mut live);
+    // Still open on the server, so it is still on the page.
+    assert!(has(&live, "comment-c1") || has(&live, "open-comment-c1"));
+    assert!(!live.shows("Not yours."));
+}
+
+#[test]
+fn an_unanswered_post_leaves_the_box_waiting_until_closed() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Yes");
+    settle(&mut live);
+    live.answer("send_message", "@200 OK\n");
+    click(&mut live, "comment-send");
+    until(&mut live, |live| {
+        !sent(&live.sent(), "send_message").is_empty()
+    });
+    settle(&mut live);
+    assert!(live.shows("Yes") && !live.shows(crate::navigation::UNSENT));
+    enter(&mut live, true);
+    assert_eq!(sent(&live.sent(), "send_message").len(), 1);
+    click(&mut live, "comment-close");
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Again");
+    settle(&mut live);
+    live.answer("send_message", WORDLESS);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| live.shows("It did not send."));
+}
+
+#[test]
+fn resizing_waits_for_a_page_render_to_move_the_cards() {
+    let mut live = open_document(
+        &two(),
+        "[]",
+        &with(&[(
+            "body",
+            &format!("{FIRST} {}\n\n{SECOND}", "words ".repeat(60)),
+        )]),
+    );
+    live.rt.set_viewport((1440., 1600.), 2.);
+    settle(&mut live);
+    hover(&mut live, FIRST);
+    let wide = rect(&live, "comment-c2")[1];
+    live.rt.set_viewport((900., 1600.), 2.);
+    settle(&mut live);
+    assert_eq!(rect(&live, "comment-c2")[1], wide);
+    hover(&mut live, SECOND);
+    assert!(rect(&live, "comment-c2")[1] > wide);
+}
+
+#[test]
+fn a_reply_grows_in_place_until_an_answer_arrives_and_reopens_short() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    let below = rect(&live, "comment-c2")[1];
+    click(&mut live, "comment-reply");
+    live.write("Half a reply");
+    settle(&mut live);
+    assert_eq!(rect(&live, "comment-c2")[1], below);
+    let mut messages = two();
+    messages.push(message("3", "c1", FIRST, "Meanwhile", ""));
+    live.answer("open_thread", &thread(&messages));
+    live.rt
+        .update(|s, _| s.navigation.knowledge.changed("thread:th"));
+    until(&mut live, |live| live.shows("Meanwhile"));
+    settle(&mut live);
+    let [_, top, _, height] = rect(&live, "comment-c1");
+    assert!(
+        (rect(&live, "comment-c2")[1] - top - height - 8.).abs() < 0.5,
+        "{top} {height} {:?}",
+        rect(&live, "comment-c2")
+    );
+    click(&mut live, "comment-close");
+    click(&mut live, "open-comment-c1");
+    let [_, top, _, short] = rect(&live, "comment-c1");
+    assert!(short < height);
+    assert!((rect(&live, "comment-c2")[1] - top - short - 8.).abs() < 0.5);
+}
+
+#[test]
+fn a_thread_refresh_needs_both_answers_but_a_refusal_keeps_only_its_own_list() {
+    let mut live = open_with(&two());
+    live.answer("open_thread", &thread(&[]));
+    live.answer("search_tasks", "@200 OK\n");
+    live.rt
+        .update(|s, _| s.navigation.knowledge.changed("thread:th"));
+    loaded(&mut live);
+    assert!(live.shows("You: Still 14?"));
+    live.refuse("search_tasks", "Unavailable");
+    live.rt
+        .update(|s, _| s.navigation.knowledge.changed("tasks"));
+    loaded(&mut live);
+    assert!(!live.shows("You: Still 14?"));
+}
+
+#[test]
+fn an_invalid_comment_date_shows_the_invalid_day_and_time() {
+    let mut live = open_with(&[two()[0].replace("2026-09-01T10:00:01Z", "bad")]);
+    click(&mut live, "open-comment-c1");
+    assert!(live.shows("Invalid Date Invalid Date"));
+}
+
+#[test]
+fn a_thread_no_longer_found_keeps_its_words_but_has_nowhere_to_go() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.answer("search_threads", "[]");
+    live.rt
+        .update(|s, _| s.navigation.knowledge.changed("conversations"));
+    loaded(&mut live);
+    assert!(live.shows("Still 14?"));
+    click(&mut live, "comment-also");
+    assert_eq!(route(&live), "/knowledge/d1");
+}
+
+#[test]
+fn an_unanswered_anchor_save_leaves_the_reply_waiting() {
+    let mut live = open_with(&two());
+    click(&mut live, "document-edit");
+    live.focus("document-text");
+    live.write("More ");
+    click(&mut live, "open-comment-c2");
+    live.focus("comment-reply");
+    live.write("Yes");
+    live.answer("edit_document", "@200 OK\n");
+    enter(&mut live, true);
+    live.settle();
+    assert_eq!(sent(&live.sent(), "edit_document").len(), 1);
+    enter(&mut live, true);
+    live.settle();
+    assert_eq!(sent(&live.sent(), "edit_document").len(), 1);
+}
+
+#[test]
+fn a_failed_document_read_unmounts_the_reply_box() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Half done");
+    live.refuse("open_document", "Unavailable");
+    live.rt.update(|s, _| s.changed("document:d1"));
+    until(&mut live, |live| live.shows("Unavailable"));
+    live.answer("open_document", &with(&[("body", BODY)]));
+    click(&mut live, "failed-retry");
+    until(&mut live, |live| live.shows("Still 14?"));
+    assert!(!live.shows("Half done"));
+}
+
+#[test]
+fn a_new_thread_is_found_even_if_its_first_message_is_refused() {
+    let mut live = open_with(&two());
+    live.answer("search_threads", "[]");
+    live.rt
+        .update(|s, _| s.navigation.knowledge.changed("conversations"));
+    loaded(&mut live);
+    let before = sent(&live.sent(), "search_threads").len();
+    live.answer("adjust_thread", r#"{"thread":{"id":"made"}}"#);
+    live.answer("search_threads", r#"[{"id":"made"}]"#);
+    live.refuse("send_message", "No message");
+    hover(&mut live, FIRST);
+    click(&mut live, "comment-add");
+    live.focus("comment-draft");
+    live.write("Why");
+    enter(&mut live, true);
+    until(&mut live, |live| live.shows("No message"));
+    loaded(&mut live);
+    assert_eq!(sent(&live.sent(), "search_threads").len(), before + 1);
+    enter(&mut live, true);
+    live.settle();
+    assert_eq!(sent(&live.sent(), "adjust_thread").len(), 1);
+}
+
+#[test]
+fn a_late_answer_does_not_clear_the_reopened_reply() {
+    let mut live = open_with(&two());
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("First");
+    live.rt.frame(0.);
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    live.click("comment-send");
+    live.click("comment-close");
+    live.click("open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Second");
+    live.rt.frame(0.);
+    assert!(live.shows("Second"));
+    live.settle();
+    assert_eq!(sent(&live.sent(), "send_message").len(), 1);
+    assert!(live.shows("Second"));
+}
+
+#[test]
+fn a_second_reply_box_can_send_while_the_first_waits() {
+    let mut live = open_with(&two());
+    live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
+    for (id, words) in [("open-comment-c1", "First"), ("open-comment-c2", "Second")] {
+        live.click(id);
+        live.focus("comment-reply");
+        live.write(words);
+        live.rt.frame(0.);
+        live.click("comment-send");
+    }
+    live.settle();
+    assert_eq!(sent(&live.sent(), "send_message").len(), 2);
+    assert!(live.shows("Source?"));
+}
+
+#[test]
+fn replying_without_an_anchor_does_not_rewrite_the_document() {
+    let mut live = open_document(&two(), "[]", &with(&[("body", "Line one.\nLine two.")]));
+    click(&mut live, "open-comment-c1");
+    live.focus("comment-reply");
+    live.write("Where?");
+    enter(&mut live, true);
+    live.settle();
+    assert!(live.shows("Where?"));
+    assert!(sent(&live.sent(), "edit_document").is_empty());
+    assert!(sent(&live.sent(), "send_message").is_empty());
 }

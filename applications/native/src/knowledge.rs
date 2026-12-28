@@ -7,7 +7,7 @@ mod margin;
 mod writing;
 use crate::design::controls::Css;
 use crate::design::{controls, doc, marks, page, surfaces, theme};
-use crate::load::{Load, NO_REASON};
+use crate::load::Load;
 use crate::sidebar_lists::compare_words;
 use crate::{
     State,
@@ -75,7 +75,7 @@ impl DocumentView {
             body: body.to_owned(),
             app,
             version,
-            discipline: word("discipline"),
+            discipline: string(doc, "discipline").map(str::to_owned),
             status: word("status"),
             icon: word("icon"),
             followers: data.get("followers").and_then(Value::as_u64).unwrap_or(0),
@@ -187,6 +187,8 @@ struct Open {
     view: Load,
     me: Load,
     users: Load,
+    // The picker asks for members without runs, before the server limits the list.
+    members: Load,
     /// Every document, for the disciplines they are for.
     tree: Load,
     /// The list of who it is for is open.
@@ -228,6 +230,7 @@ impl Open {
                 &[&topic],
             ),
             me: read("open_user", object([]), &[]),
+            members: read("search_users", object([]), &["users"]),
             users: read("search_users", object([("runs", true.into())]), &["users"]),
             tree: read(
                 "search_documents",
@@ -256,6 +259,7 @@ impl Open {
             &mut self.view,
             &mut self.me,
             &mut self.users,
+            &mut self.members,
             &mut self.tree,
         ]
         .into_iter()
@@ -294,6 +298,23 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub(crate) fn people(&self) -> Vec<crate::composer::mention::Mentionable> {
+        let Some(open) = &self.open else {
+            return Vec::new();
+        };
+        let you = open
+            .me
+            .data()
+            .and_then(|data| string(data.get("user")?, "id"))
+            .unwrap_or_default();
+        let members = open
+            .members
+            .data()
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        crate::composer::mention::mentionables(members.iter(), you)
+    }
+
     /// The checker answered about the text being written.
     pub(crate) fn spelled(&self) -> bool {
         let editor = self.open.as_ref().and_then(|o| o.editor.as_ref());
@@ -425,7 +446,7 @@ impl Panel {
                 }
                 Ok(None) => {
                     open.after = None;
-                    open.margin.save_failed();
+                    open.margin.save_unanswered();
                 }
                 Err(unsent) => {
                     open.problem = Some(unsent.into());
@@ -443,7 +464,7 @@ impl Panel {
         for load in open.loads() {
             load.reconnect(link);
         }
-        changed |= open.me.poll() | open.users.poll() | open.tree.poll();
+        changed |= open.me.poll() | open.users.poll() | open.members.poll() | open.tree.poll();
         let comments = open.margin.poll();
         changed |= comments.changed;
         match comments.sent {
@@ -476,6 +497,12 @@ impl Panel {
         if open.view.poll() {
             changed = true;
             if open.view.problem().is_some() {
+                open.picking = false;
+                open.margin.clear_box();
+                open.menu = Default::default();
+                if let Some(editor) = &mut open.editor {
+                    editor.text.menu_choice = Default::default();
+                }
                 self.opened = None;
             } else if let Some(data) = open.view.data()
                 && let Ok(mut doc) = DocumentView::parse(data, &open.id)
@@ -1106,7 +1133,6 @@ fn detail(state: &State, id: &str) -> El {
     if let Some(open) = open
         && let Some(why) = open.view.problem()
     {
-        let why = if why.is_empty() { NO_REASON } else { why };
         let failed = surfaces::failed(
             "failed",
             "This document",
@@ -1223,12 +1249,16 @@ fn detail(state: &State, id: &str) -> El {
     }
     let mut dragging = false;
     if let Some(open) = open {
-        let (cards, below) = margin::view(state, open);
+        let (column, under, cards, below) = margin::view(state, open);
         // The old margin is absolutely positioned. Its last card can extend into
         // the bottom padding of .detail-scroll.
         reach = reach.max(below - t.sp_6);
-        parts.push(margin::page_marker());
-        parts.extend(cards);
+        let beside = page::doc_beside(parts, column);
+        parts = under
+            .into_iter()
+            .chain([beside, margin::page_marker()])
+            .chain(cards)
+            .collect();
         dragging = open.margin.dragging();
     }
     let mut page = page::doc_page(parts).selection_group(true).min_h(reach);
@@ -1236,7 +1266,11 @@ fn detail(state: &State, id: &str) -> El {
         page = page.cursor(rune::Cursor::ResizeEw); // app.css .page--dragging
     }
     let page = margin::watch(page);
-    let page = page::detail(None, [page]);
+    let page = if open.is_some_and(|o| o.margin.typing()) {
+        page::document_detail(page)
+    } else {
+        page::detail(None, [page])
+    };
     col()
         .w_full()
         .h_full()

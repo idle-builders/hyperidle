@@ -956,9 +956,15 @@ fn top<S: 'static, B: Borrow<Block>>(
     };
     let holder = holder.child(piece(blocks, from, to, 0, At::Top, look));
     let Mode::Write(..) = look.mode else {
-        return holder;
+        return holder.hover_group_shared(wash(from));
     };
-    handled(holder, t)
+    handled(holder, t).hover_group_shared(wash(from))
+}
+
+/// What the piece starting at block `from` is hovered as, with a grip drawn over it: the old
+/// page's grips are inside their block.
+pub(crate) fn wash(from: usize) -> String {
+    format!("doc-wash-{from}")
 }
 
 fn holder(t: Theme) -> El {

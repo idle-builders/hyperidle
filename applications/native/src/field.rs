@@ -352,7 +352,7 @@ impl Writes for State {
     }
 
     fn people(&self) -> Vec<Mentionable> {
-        self.mentionables()
+        self.navigation.knowledge.people()
     }
 
     fn released(&mut self, places: Option<(Pos, Pos)>, tx: &mut Tx) {

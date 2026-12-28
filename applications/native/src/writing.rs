@@ -10,6 +10,7 @@ use crate::spelling::marked;
 use hyperidle_editor::Active;
 use rune::TextEdit;
 use std::borrow::Cow;
+use std::num::NonZeroU8;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -114,7 +115,7 @@ impl Editor {
     /// What differs from `(title, body)`. An empty or blank title is never sent.
     pub(super) fn diff(&self, title: &str, body: &str) -> (Option<String>, Option<String>) {
         let next_title = (!self.app && self.titled)
-            .then(|| self.title.text.trim())
+            .then(|| self.title.text.trim_matches(js_space))
             .filter(|t| !t.is_empty() && *t != title)
             .map(str::to_owned);
         let next_body = self
@@ -129,9 +130,9 @@ impl Editor {
     pub(super) fn saved(&mut self, title: Option<&str>, body: Option<&str>, doc: &DocumentView) {
         if title.is_some() || body.is_some() {
             let same_title = match title {
-                Some(sent) => self.title.text.trim() == sent,
+                Some(sent) => self.title.text.trim_matches(js_space) == sent,
                 None => {
-                    let trimmed = self.title.text.trim();
+                    let trimmed = self.title.text.trim_matches(js_space);
                     trimmed.is_empty() || trimmed == doc.title
                 }
             };
@@ -196,7 +197,10 @@ pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
         .min_w(0.);
     let field = marked(field, &editor.title, style, true)
         .bind_field(|s: &mut State| editor_title(s))
-        .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.titled = true))
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            typed(s, tx, |e| e.titled = true);
+            margin::measure(s, tx);
+        })
         .on_submit(|s: &mut State, tx: &mut Tx| {
             if let Some(editor) = writing(s) {
                 editor.text.focus(tx);
@@ -253,7 +257,8 @@ pub(super) fn append_line() -> El {
     })
 }
 
-/// The format bar over the bottom of the page, and the link box over the bar.
+/// The link box, then the format bar over the bottom of the page: app.css gives both the same
+/// `z-index`, so a bar of two lines covers the box.
 pub(super) fn tools(editor: &Editor) -> impl Iterator<Item = El> {
     let pressed = editor.text.active().map(|active| match active {
         Active::Table => icons::Format::Table,
@@ -278,6 +283,7 @@ fn add_format(s: &mut State, kind: icons::Format, tx: &mut Tx) {
         {
             editor.link = Some(TextEdit::default());
             tx.focus_when_shown(LINK, false);
+            margin::measure(s, tx);
         }
         return;
     }
@@ -318,9 +324,10 @@ fn link_box(edit: &TextEdit) -> El {
                 field::apply(s, text_field, text_changed, tx, |e| e.set_link(&href));
             }
         })
-        .on_focus_change(|s: &mut State, on, _| {
+        .on_focus_change(|s: &mut State, on, tx| {
             if !on {
                 close_link(s);
+                margin::measure(s, tx);
             }
         });
     crate::design::surfaces::doc_link_box(field).on_key_preview(
@@ -328,6 +335,7 @@ fn link_box(edit: &TextEdit) -> El {
             let escape = event.key == rune::Key::Escape;
             if escape {
                 close_link(s);
+                margin::measure(s, tx);
                 tx.blur();
             }
             escape
@@ -339,6 +347,8 @@ fn link_box(edit: &TextEdit) -> El {
 pub(super) fn source(editor: &Editor) -> El {
     let t = theme();
     let field = rune::text_input(&editor.source, t.t_data)
+        // A browser's `tab-size`; the library's own is 4.
+        .mono_tab_columns(NonZeroU8::new(8).expect("8 is not zero"))
         .highlight()
         .key(SOURCE)
         .label("The app's page")
@@ -351,11 +361,6 @@ pub(super) fn source(editor: &Editor) -> El {
         .return_inserts_newline(true)
         .bind_field(|s: &mut State| writing(s).map(|e| &mut e.source))
         .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.dirty = true));
-    let edge = if editor.source.focused {
-        t.accent
-    } else {
-        t.line
-    };
     el().key("document-source-space")
         .w_full()
         .grow(1.)
@@ -369,8 +374,10 @@ pub(super) fn source(editor: &Editor) -> El {
                 .w_full()
                 .h_full()
                 .radius(t.r)
-                .border(t.line_w, edge)
+                .border(t.line_w, t.line)
                 .border_layout()
+                // app.css `:focus-visible`, which a text area shows however it got the keyboard.
+                .focus_within_ring(2. * t.line_w, 2. * t.line_w, t.accent)
                 .fill(t.surface)
                 .scroll(rune::ScrollSpec {
                     stick_bottom: false,

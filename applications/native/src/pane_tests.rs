@@ -525,3 +525,36 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
     let dlg_occs = &rt.native_views()[0].occluders;
     assert!(!dlg_occs.is_empty(), "dialog must occlude the native view");
 }
+
+#[test]
+fn a_refusal_without_a_message_keeps_the_last_app_running() {
+    let mut live = app();
+    go(&mut live, "/conversations/th?app=d");
+    painted(&mut live, "Price");
+    live.answer("open_document", r#"={"ok":false,"problems":[]}"#);
+    live.rt.update(|s, _| s.pane.as_mut().unwrap().reload());
+    until(&mut live, "refusal", |live| {
+        !live.rt.state.pane.as_ref().unwrap().load.pending()
+    });
+    assert_eq!(page(&live), Some(PAGE));
+    assert!(!has(&live, "app-failed"));
+}
+
+#[test]
+fn empty_html_leaves_an_empty_heading_and_no_frame() {
+    let mut live = app();
+    live.answer(
+        "search_tasks",
+        r#"[{"id":"t","title":"Ship","description":"","descriptionFormat":"html"}]"#,
+    );
+    go(&mut live, "/work?app=task:t");
+    painted(&mut live, "“Ship” has no app.");
+    assert_eq!(live.rt.state.pane.as_ref().unwrap().title(), "");
+    live.answer(
+        "open_thread",
+        r#"{"messages":[{"id":"m","type":"plain","payload":{"format":"html","text":""}}]}"#,
+    );
+    go(&mut live, "/work?app=message:th:m");
+    painted(&mut live, "This message is not an app.");
+    assert_eq!(live.rt.state.pane.as_ref().unwrap().title(), "");
+}
