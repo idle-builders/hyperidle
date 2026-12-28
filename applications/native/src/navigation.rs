@@ -120,13 +120,32 @@ pub fn dispatch<R: Request>(
     })
 }
 
+/// A change that may take minutes, on a thread of its own instead of the worker.
+pub fn apart<T: Send + 'static>(
+    wake: Option<rune::Waker>,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Pending<T> {
+    let (reply, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        if reply.send(Ok(run())).is_ok()
+            && let Some(wake) = wake
+        {
+            wake();
+        }
+    });
+    Pending {
+        receive,
+        _alive: Arc::new(()),
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub enum Destination {
     #[default]
     Home,
     Person,
     Team,
-    Plugins,
+    Plugin,
     Work,
     Workflows,
     Knowledge,
@@ -141,6 +160,7 @@ pub(crate) struct Places {
     pub(crate) start_visit: u64,
     pub(crate) person_writes: Vec<crate::people::page::Writing>,
     pub(crate) dialog_writes: Vec<crate::people::dialogs::Writing>,
+    pub(crate) plugin_writes: Vec<crate::plugins::Writing>,
     new_visits: u64,
 }
 
@@ -159,7 +179,7 @@ fn screen_of(page: &Page) -> Destination {
         Page::Person { .. } => Destination::Person,
         Page::Team { .. } => Destination::Team,
         Page::Workflow { .. } => Destination::Workflows,
-        Page::Plugin { .. } => Destination::Plugins,
+        Page::Plugin { .. } => Destination::Plugin,
         _ => Destination::Home,
     }
 }
@@ -566,16 +586,7 @@ impl State {
                 }
             }
             Page::Workflow { id } => self.open_workflow_source(id, tx),
-            Page::Plugin { team, .. } => {
-                self.open_plugins(tx);
-                self.navigation.plugins.want_team(team);
-            }
-        }
-    }
-
-    pub fn open_plugins(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Plugins, "plugins-query", tx) {
-            self.refresh_plugins();
+            Page::Plugin { id, team } => self.open_plugin(id, team, tx),
         }
     }
 
@@ -604,7 +615,7 @@ impl State {
                 Destination::Home => false,
                 Destination::Person => self.poll_person(tx),
                 Destination::Team => self.poll_team(tx),
-                Destination::Plugins => self.poll_plugins(),
+                Destination::Plugin => self.poll_plugin(tx),
                 Destination::Work => self.poll_work(tx),
                 Destination::Workflows => self.poll_routines(tx),
                 Destination::Knowledge => self.poll_knowledge(tx),
@@ -617,7 +628,7 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Home => base,
         Destination::Person => crate::people::page::view(state, base),
         Destination::Team => crate::people::team::view(state, base),
-        Destination::Plugins => crate::plugins::view(state, base),
+        Destination::Plugin => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
@@ -1037,7 +1048,7 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Home, Knowledge, Person, Plugins, Team, Work, Workflows};
+        use Destination::{Home, Knowledge, Person, Plugin, Team, Work, Workflows};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
@@ -1045,7 +1056,7 @@ mod walk_tests {
             ("/people/mira", "/people/mira", Person),
             ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", Team),
             ("/workflows/w1", "/workflows/w1", Workflows),
-            ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugins),
+            ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugin),
             ("/people/me?open=start", "/people/me?open=start", Person),
             (
                 "/conversations/th?app=task%3At1",
@@ -1074,7 +1085,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_destination(Destination::Plugins, None, tx);
+            s.open_destination(Destination::Workflows, None, tx);
             assert!(s.back(tx));
         });
         assert_eq!(

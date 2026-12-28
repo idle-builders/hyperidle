@@ -357,8 +357,16 @@ impl Search {
 /// The browser's history.
 #[derive(Debug)]
 pub struct History {
-    entries: Vec<Route>,
+    /// Each address with what the browser would keep in its history state.
+    entries: Vec<(Route, Option<Removed>)>,
     at: usize,
+}
+
+/// The plugin just removed, which the team's page offers to undo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub id: String,
+    pub name: String,
 }
 
 impl Default for History {
@@ -372,29 +380,37 @@ impl Default for History {
 
 impl History {
     pub fn current(&self) -> &Route {
-        &self.entries[self.at]
+        &self.entries[self.at].0
+    }
+
+    pub fn removed(&self) -> Option<&Removed> {
+        self.entries[self.at].1.as_ref()
+    }
+
+    pub fn set_removed(&mut self, removed: Removed) {
+        self.entries[self.at].1 = Some(removed);
     }
 
     /// Where Back would go.
     pub fn previous(&self) -> Option<&Route> {
-        self.entries.get(self.at.checked_sub(1)?)
+        Some(&self.entries.get(self.at.checked_sub(1)?)?.0)
     }
 
     /// Where Forward would go.
     pub fn next(&self) -> Option<&Route> {
-        self.entries.get(self.at + 1)
+        Some(&self.entries.get(self.at + 1)?.0)
     }
 
     /// `navigate(to)`: a new entry even for where you are, and nothing ahead of it survives.
     pub fn push(&mut self, route: Route) {
         self.entries.truncate(self.at + 1);
-        self.entries.push(route);
+        self.entries.push((route, None));
         self.at += 1;
     }
 
     /// `navigate(to, { replace: true })`.
     pub fn replace(&mut self, route: Route) {
-        self.entries[self.at] = route;
+        self.entries[self.at] = (route, None);
     }
 
     pub fn back(&mut self) -> bool {

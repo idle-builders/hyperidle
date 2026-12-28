@@ -267,10 +267,7 @@ fn your_own_page_speaks_to_you_and_keeps_what_you_could_do() {
     );
     assert!(!has(&live, "person-talk"));
     assert!(live.sent().iter().any(|r| r == "open_user {}"));
-    for (key, destination) in [
-        ("you-plugins", Destination::Plugins),
-        ("you-workflows", Destination::Workflows),
-    ] {
+    for (key, destination) in [("you-workflows", Destination::Workflows)] {
         press(&mut live, key);
         assert_eq!(live.rt.state.navigation.destination, destination);
         back(&mut live);

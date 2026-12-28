@@ -11,7 +11,7 @@ enum Part {
     Work,
     Team,
     Person,
-    Plugins,
+    Plugin,
     Workflows,
     Document,
     Review,
@@ -41,7 +41,7 @@ impl State {
             Destination::Person => {
                 vec![(Part::Person, self.navigation.person.topics(&session.user))]
             }
-            Destination::Plugins => vec![(Part::Plugins, named(&["users"]))],
+            Destination::Plugin => vec![(Part::Plugin, named(&["users"]))],
             Destination::Workflows => vec![(Part::Workflows, named(&["users"]))],
             Destination::Knowledge => vec![(Part::Document, self.navigation.knowledge.topics())],
         }
@@ -67,7 +67,7 @@ impl State {
             Part::Work => self.navigation.work.reread(),
             Part::Team => self.navigation.team.reread(),
             Part::Person => self.navigation.person.reread(),
-            Part::Plugins => self.navigation.plugins.reread(),
+            Part::Plugin => self.navigation.plugins.reread(),
             Part::Workflows => self.navigation.routines.reread(),
             Part::Document => self.navigation.knowledge.reread(),
             Part::Review => {
@@ -99,6 +99,7 @@ impl State {
                     Part::Reader => self.reader.changed(topic),
                     Part::Work => self.navigation.work.changed(topic),
                     Part::Person => self.navigation.person.changed(topic),
+                    Part::Plugin => self.navigation.plugins.changed(topic),
                     Part::Team => self.navigation.team.changed(topic),
                     Part::Document => self.navigation.knowledge.changed(topic),
                     Part::Review => {

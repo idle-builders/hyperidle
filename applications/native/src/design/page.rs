@@ -851,6 +851,26 @@ pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
         )
 }
 
+/// app.css `.cm-receipt`: what was just done, and its [`receipt_button`] to undo it.
+pub fn receipt(said: &str, undo: El) -> El {
+    let t = theme();
+    let space = rune::text::measure(" ", &[], t.t_meta, None).0;
+    row()
+        .flex_wrap()
+        .items_baseline()
+        .gaps(0., space)
+        .mt(t.sp_1)
+        .child(words(said, t.t_meta, t.ink_3))
+        .child(undo)
+}
+
+pub fn receipt_button(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    pressable(key, label).justify_start().radius(t.r_sm).child(
+        words(label, t.t_meta, t.ink_2).text_decoration(TextDecoration::underline(0..label.len())),
+    )
+}
+
 /// app.css `.doc-link`: a field's way to a document.
 pub fn doc_link(key: impl Into<String>, said: &str) -> El {
     let t = theme();

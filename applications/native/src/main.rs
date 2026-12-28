@@ -285,6 +285,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_start(tx);
     changed |= state.poll_person_writes(tx);
     changed |= state.poll_dialog_writes(tx);
+    changed |= state.poll_plugin_writes(tx);
     changed |= state.poll_speech(tx);
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
@@ -361,10 +362,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
             // A task's page and a document's are their own from edge to edge, as a conversation's is.
-            use navigation::Destination::{Knowledge, Person, Team, Work};
+            use navigation::Destination::{Knowledge, Person, Plugin, Team, Work};
             let edge = matches!(
                 state.navigation.destination,
-                Work | Knowledge | Person | Team
+                Work | Knowledge | Person | Team | Plugin
             );
             navigation::view(state, make_base(edge))
         }

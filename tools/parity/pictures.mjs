@@ -349,8 +349,9 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					: { ok: true, data: {} },
 			}),
 		);
+		if (screen.writes) await context.route("**/api/actions/edit_plugin", (route) => route.continue());
 		const page = await context.newPage();
-		await page.goto(address + screen.address, { waitUntil: "networkidle" });
+		await page.goto(address + (screen.start ?? screen.address), { waitUntil: "networkidle" });
 		for (const step of screen.old ?? []) await oldStep(page, step);
 		await page.evaluate(() => document.fonts.ready);
 		// Lets what a last answer changed be painted, and a press's look be gone.

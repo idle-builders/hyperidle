@@ -580,10 +580,7 @@ fn cmd_k_and_ctrl_k_find_from_any_screen() {
 #[test]
 fn your_page_leads_to_the_screens_the_sidebar_does_not_hold() {
     let mut live = app();
-    for (key, screen) in [
-        ("you-plugins", Destination::Plugins),
-        ("you-workflows", Destination::Workflows),
-    ] {
+    for (key, screen) in [("you-workflows", Destination::Workflows)] {
         live.click("open-you");
         crate::work::tests::until(&mut live, |live| live.rt.find(key).is_some());
         live.click(key);

@@ -1,12 +1,15 @@
 //! People.tsx `TeamScreen`: a team's people and agents, and the box beside them. What it lists is
 //! worked out when something is read or the minute turns, not for every frame.
 
-use super::page::{box_section, list, opening, rows, start};
+use super::page::{list, opening, rows, start};
 use super::words::{self, Doing};
 use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::{Answer, Call, Load, NO_REASON};
-use crate::plugins::words::{for_team, line, plugin_name};
-use crate::route::{Page, Route};
+use crate::plugins::{
+    Press,
+    words::{for_team, line, plugin_name},
+};
+use crate::route::{Page, Removed, Route};
 use crate::sidebar_lists::{Clock, latest};
 use crate::{
     State,
@@ -40,7 +43,8 @@ struct Open {
     /// New whenever something shown changed.
     rev: u64,
     tried: bool,
-    reopen_add: bool,
+    /// The dialog that reopens when the page is back: whether it was the plugin one.
+    reopen: Option<bool>,
     problem: Option<String>,
     saves: Vec<Pending<Answer>>,
 }
@@ -84,6 +88,14 @@ impl Panel {
             for load in open.other_loads() {
                 load.changed(topic);
             }
+        }
+    }
+
+    /// Reads the plugins and people again, after the Undo of a removal.
+    pub(crate) fn reload_plugins(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.plugins.reload();
+            open.users.reload();
         }
     }
 
@@ -257,7 +269,7 @@ impl State {
             model: None,
             rev: crate::work::next_rev(),
             tried: false,
-            reopen_add: false,
+            reopen: None,
             problem: None,
             saves: Vec::new(),
         });
@@ -326,11 +338,20 @@ impl State {
             open.model = Some((stamp, model));
             if users_changed {
                 Self::read_threads(open, session, &self.wake);
-                // TeamScreen keeps the request to add someone, but unmounts the form on failure.
+                // TeamScreen keeps what was asked to open, but unmounts the form on failure.
                 if unavailable {
-                    open.reopen_add |= self.navigation.dialog.take().is_some();
-                } else if std::mem::take(&mut open.reopen_add) {
-                    self.add_someone();
+                    if let Some(dialog) = self.navigation.dialog.take() {
+                        open.reopen = Some(dialog.is_plugin());
+                    }
+                } else {
+                    match open.reopen.take() {
+                        Some(true) => {
+                            let name = open.name.clone();
+                            self.add_plugin(name);
+                        }
+                        Some(false) => self.add_someone(),
+                        None => {}
+                    }
                 }
             }
         }
@@ -368,12 +389,6 @@ impl State {
             Some(pending) => open.saves.push(pending),
             None => open.problem = Some(navigation::UNSENT.into()),
         }
-    }
-
-    /// 10.7 replaces this with the add-plugin dialog.
-    fn add_plugin(&mut self, team: String, tx: &mut Tx) {
-        self.open_plugins(tx);
-        self.navigation.plugins.want_team(Some(team));
     }
 }
 
@@ -500,7 +515,7 @@ fn runner(m: &Rc<Model>, problem: Option<&str>) -> Option<El> {
     Some(line.key("runs"))
 }
 
-fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
+fn info_box(m: &Rc<Model>, problem: Option<&str>, removed: Option<&Removed>) -> El {
     let facts = [page::fact(&m.counts)]
         .into_iter()
         .chain(runner(m, problem));
@@ -513,19 +528,28 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
     });
     let team = m.name.clone();
     let add = controls::link("team-add-plugin", "Add a plugin")
-        .on_press(move |s: &mut State, tx: &mut Tx| s.add_plugin(team.clone(), tx));
+        .on_press(move |s: &mut State, _: &mut Tx| s.add_plugin(team.clone()));
+    let mut section = vec![page::tbox_title("Plugins", "ready-made agents and skills")];
+    section.extend(removed.map(|removed| {
+        let (team, id) = (m.name.clone(), removed.id.clone());
+        let undo = page::receipt_button("team-undo", "Undo").on_press(move |s: &mut State| {
+            let input = object([("id", id.as_str().into()), ("state", "enabled".into())]);
+            let press = Press::Undo { team: team.clone() };
+            s.change_plugin(press, input);
+        });
+        page::receipt(&format!("{} is removed.", removed.name), undo).key("removed")
+    }));
+    if m.plugins.is_empty() {
+        section.push(page::none("No plugin yet."));
+    }
+    section.extend(plugins);
+    section.push(add);
     page::tbox(
         &format!("How {} is set up", m.name),
         [
             page::tbox_head(&m.name, "Team"),
             page::tbox_facts(facts).key("facts"),
-            box_section(
-                "Plugins",
-                "ready-made agents and skills",
-                plugins.collect(),
-                Some("No plugin yet."),
-                Some(add),
-            ),
+            page::tbox_sec(section).key("Plugins"),
         ],
     )
 }
@@ -560,9 +584,18 @@ pub fn view(state: &State, base: El) -> El {
     }
     let head = page::detail_head([chip, page::doc_state("Its people and agents")]);
     // The accent stands for light or dark.
-    let version = (theme().accent.r.to_bits(), stamp, &open.problem);
+    let removed = state.navigation.places.history.removed();
+    let version = (
+        theme().accent.r.to_bits(),
+        stamp,
+        &open.problem,
+        removed.map(|r| (&r.id, &r.name)),
+    );
     let body = rune::memo("tk-page", version, || {
-        page::page(main_column(model), info_box(model, open.problem.as_deref()))
+        page::page(
+            main_column(model),
+            info_box(model, open.problem.as_deref(), removed),
+        )
     });
     base.child(page::detail(Some(head), [body]))
 }

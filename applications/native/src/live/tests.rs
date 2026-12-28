@@ -516,8 +516,8 @@ fn topics_per_screen_match_what_each_screen_shows() {
         topics(&["users", "tasks", "sessions:running", "conversations"])
     );
 
-    // 9. Plugins and Workflows
-    state.navigation.destination = Destination::Plugins;
+    // 9. A plugin's page and Workflows
+    state.navigation.destination = Destination::Plugin;
     assert_eq!(state.topics(), topics(&["users"]));
     state.navigation.destination = Destination::Workflows;
     assert_eq!(state.topics(), topics(&["users"]));

@@ -244,13 +244,13 @@ pub(super) struct Reasons {
     pub workflows: Vec<String>,
 }
 
-pub(super) fn rows(load: Option<&Load>) -> &[Value] {
+pub(crate) fn rows(load: Option<&Load>) -> &[Value] {
     load.and_then(Load::data)
         .and_then(Value::as_array)
         .unwrap_or_default()
 }
 
-pub(super) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
@@ -438,13 +438,13 @@ fn runner(profile: &Path, session: &Session, wake: &Option<rune::Waker>) -> devi
     }
 }
 
-pub(super) fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
+pub(crate) fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
     move |s: &mut State, tx: &mut Tx| {
         s.go(to.clone(), tx);
     }
 }
 
-pub(super) fn start(
+pub(crate) fn start(
     wake: &Option<rune::Waker>,
     session: &Session,
     action: &'static str,
@@ -1206,13 +1206,9 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
 fn bridges(m: &Model) -> Option<El> {
     let t = theme();
     let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    // 10.7 takes Plugins, 10.8 Workflows.
-    let buttons = m.me.then(|| {
-        [
-            button("you-plugins", "Plugins").on_press(State::open_plugins),
-            button("you-workflows", "Workflows").on_press(State::open_routines),
-        ]
-    })?;
+    // 10.8 takes Workflows.
+    let buttons =
+        m.me.then(|| [button("you-workflows", "Workflows").on_press(State::open_routines)])?;
     Some(page::tbox_sec([row()
         .flex_wrap()
         .gap(t.sp_2)

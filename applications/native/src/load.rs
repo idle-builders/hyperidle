@@ -46,9 +46,9 @@ pub struct Load {
     topics: Vec<String>,
     wake: Waker,
     data: Option<Value>,
-    problem: Option<String>,
+    problem: Option<Option<String>>,
     /// The read under way. Replacing or dropping it leaves its answer nowhere to go.
-    answer: Option<Receiver<Result<Value, String>>>,
+    answer: Option<Receiver<Result<Value, Option<String>>>>,
 }
 
 impl Load {
@@ -86,7 +86,14 @@ impl Load {
 
     /// Why the last read was refused, in the server's words.
     pub fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+        self.problem
+            .as_ref()
+            .map(|why| why.as_deref().unwrap_or(NO_REASON))
+    }
+
+    /// The server's own words, for pages with their own fallback.
+    pub fn reason(&self) -> Option<&str> {
+        self.problem.as_ref()?.as_deref()
     }
 
     pub fn topics(&self) -> &[String] {
@@ -161,12 +168,11 @@ impl Load {
 
 /// The data, or the reason for a refusal. `None` when the server did not answer: the old
 /// screens then stay as they are, since their `fetch` throws and nothing catches it.
-fn call(request: &Request) -> Option<Result<Value, String>> {
+fn call(request: &Request) -> Answer {
     let response = CLIENT.send(request).ok()?;
     let reason = response.reason().to_owned();
     let bytes = response.read_to_end_limited(usize::MAX).ok()?;
-    let answer = read(&reason, &bytes)?;
-    Some(answer.map_err(|why| why.unwrap_or_else(|| NO_REASON.into())))
+    read(&reason, &bytes)
 }
 
 /// An action's answer as `api.ts` reads it. A refusal may come without a reason.

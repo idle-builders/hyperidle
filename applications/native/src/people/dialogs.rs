@@ -1,6 +1,6 @@
-//! Setup.tsx `UserDialog` and `StartDialog`: the dialogs over a page that add someone, edit them,
-//! and say what starts an agent or what you are told about. What a dialog lists is read from the
-//! page under it, so it keeps up while open; what is typed stays here.
+//! Setup.tsx `UserDialog` and `StartDialog` and Plugins.tsx `AddPluginDialog`: the dialogs over a
+//! page. What a dialog lists is read from the page under it, so it keeps up while open; what is
+//! typed stays here.
 
 use super::page::About;
 use super::words::{self, Pair};
@@ -43,6 +43,47 @@ pub(crate) struct Open {
 enum Form {
     User(Box<User>),
     Start(Start),
+    Plugin(Plugin),
+}
+
+/// Where an added plugin comes from, with what its field says of each.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum From {
+    #[default]
+    Git,
+    Folder,
+    Zip,
+}
+
+impl From {
+    const ALL: [Self; 3] = [Self::Git, Self::Folder, Self::Zip];
+
+    fn words(self) -> [&'static str; 3] {
+        match self {
+            Self::Git => [
+                "A git address",
+                "https://github.com/owner/repository",
+                "The address of the repository the plugin is in.",
+            ],
+            Self::Folder => [
+                "A folder",
+                "/path/to/the/plugin",
+                "A folder on the computer HyperIdle runs on.",
+            ],
+            Self::Zip => [
+                "A zip file",
+                "/path/to/the/plugin.zip",
+                "A zip file on the computer HyperIdle runs on.",
+            ],
+        }
+    }
+}
+
+struct Plugin {
+    from: From,
+    at: TextEdit,
+    /// The team's name: the page's it was opened from, until another is picked.
+    team: String,
 }
 
 /// Adding someone and editing someone are the same form.
@@ -104,6 +145,8 @@ enum After {
     Added,
     /// The page reads again and the dialog closes.
     Saved,
+    /// The added plugin's page, for the team picked.
+    Plugin { team: String },
     /// As `Saved`, then the document made for a new reason: one of `before` is no new one.
     Reasons { before: Vec<String> },
 }
@@ -160,6 +203,12 @@ fn owners(team: &str, yours: bool) -> Vec<String> {
     you.into_iter().chain([team.to_owned()]).collect()
 }
 
+impl Open {
+    pub(crate) fn is_plugin(&self) -> bool {
+        matches!(self.form, Form::Plugin(_))
+    }
+}
+
 impl State {
     fn open_dialog(&mut self, form: Form) {
         self.navigation.dialog = Some(Box::new(Open {
@@ -207,6 +256,30 @@ impl State {
         }
     }
 
+    /// `Add a plugin`, from the team page.
+    pub(crate) fn add_plugin(&mut self, team: String) {
+        if self
+            .navigation
+            .dialog
+            .as_deref()
+            .is_some_and(Open::is_plugin)
+        {
+            return;
+        }
+        self.open_dialog(Form::Plugin(Plugin {
+            from: From::default(),
+            at: TextEdit::default(),
+            team,
+        }));
+    }
+
+    fn plugin_form(&mut self) -> Option<&mut Plugin> {
+        match &mut self.navigation.dialog.as_deref_mut()?.form {
+            Form::Plugin(plugin) => Some(plugin),
+            _ => None,
+        }
+    }
+
     pub(crate) fn edit_person(&mut self) {
         if matches!(self.user_form(), Some(u) if !u.adding) {
             return;
@@ -231,14 +304,14 @@ impl State {
     fn user_form(&mut self) -> Option<&mut User> {
         match &mut self.navigation.dialog.as_deref_mut()?.form {
             Form::User(user) => Some(user),
-            Form::Start(_) => None,
+            Form::Start(_) | Form::Plugin(_) => None,
         }
     }
 
     fn start_form(&mut self) -> Option<&mut Start> {
         match &mut self.navigation.dialog.as_deref_mut()?.form {
             Form::Start(start) => Some(start),
-            Form::User(_) => None,
+            Form::User(_) | Form::Plugin(_) => None,
         }
     }
 
@@ -265,14 +338,12 @@ impl State {
         let Some(visit) = self.navigation.dialog.as_ref().map(|d| d.visit) else {
             return;
         };
-        let sent = self
-            .status
-            .as_ref()
-            .ok()
-            .zip(self.commands.as_ref())
-            .and_then(|(session, commands)| {
-                navigation::dispatch(commands, session, Call(action, input))
-            });
+        let sent = self.status.as_ref().ok().and_then(|session| {
+            if action == "edit_plugin" {
+                return Some(crate::plugins::edit(session, self.wake.clone(), &input));
+            }
+            navigation::dispatch(self.commands.as_ref()?, session, Call(action, input))
+        });
         match sent {
             Some(pending) => self.navigation.places.dialog_writes.push(Writing {
                 visit,
@@ -293,8 +364,40 @@ impl State {
             Some(Form::User(user)) if user.adding => self.submit_new(),
             Some(Form::User(_)) => self.submit_edit(),
             Some(Form::Start(_)) => self.submit_start(tx),
+            Some(Form::Plugin(_)) => self.submit_plugin(),
             None => {}
         }
+    }
+
+    fn submit_plugin(&mut self) {
+        let Some((_, _, users)) = self.navigation.team.adding() else {
+            return;
+        };
+        let teams = crate::plugins::teams(users);
+        let Some(form) = self.plugin_form() else {
+            return;
+        };
+        let at = trimmed(&form.at).to_owned();
+        if at.is_empty() {
+            return self.show_problem("Say where the plugin is.");
+        }
+        let from = form.from;
+        let Some(team) = teams.into_iter().find(|t| t.name == form.team) else {
+            return self.show_problem("Pick a team to install the plugin for.");
+        };
+        let (kind, field) = match from {
+            From::Git => ("git", "url"),
+            From::Folder => ("folder", "path"),
+            From::Zip => ("zip", "path"),
+        };
+        let scope = object([("kind", "team".into()), ("teamId", team.id.as_str().into())]);
+        let source = object([
+            ("kind", kind.into()),
+            (field, at.as_str().into()),
+            ("scope", scope),
+        ]);
+        let after = After::Plugin { team: team.name };
+        self.send("edit_plugin", object([("source", source)]), after);
     }
 
     fn submit_new(&mut self) {
@@ -500,6 +603,15 @@ impl State {
                     }
                 }
                 After::Saved => {}
+                After::Plugin { team } => {
+                    if let Some(id) = string(&data, "id") {
+                        let to = Page::Plugin {
+                            id: id.into(),
+                            team: Some(team),
+                        };
+                        self.go(to.into(), tx);
+                    }
+                }
                 After::Reasons { before } => {
                     if same_page {
                         self.navigation.person.reload_workflows();
@@ -544,6 +656,7 @@ pub(crate) fn view(state: &State) -> Option<El> {
     let dialog = match &open.form {
         Form::User(user) => user_dialog(state, user, open.problem.as_deref()),
         Form::Start(start) => start_dialog(state, start, open.problem.as_deref()),
+        Form::Plugin(plugin) => plugin_dialog(state, plugin, open.problem.as_deref()),
     }?;
     Some(dialog.on_focus_within_change(|s: &mut State, focused, _| {
         if let Some(d) = &mut s.navigation.dialog {
@@ -886,6 +999,60 @@ fn start_dialog(state: &State, start: &Start, problem: Option<&str>) -> Option<E
     };
     let done = if agent && fresh { "Add" } else { "Save" };
     Some(dialog(&title, sub, done, None, problem, vec![reach, part]))
+}
+
+fn plugin_dialog(state: &State, form: &Plugin, problem: Option<&str>) -> Option<El> {
+    let (_, _, users) = state.navigation.team.adding()?;
+    let [_, placeholder, hint] = form.from.words();
+    let sources = From::ALL.iter().enumerate().map(|(i, from)| {
+        let from = *from;
+        let key = format!("dlg-from-{i}");
+        controls::seg_button(key, from.words()[0], form.from == from).on_press(
+            move |s: &mut State| {
+                if let Some(form) = s.plugin_form() {
+                    form.from = from;
+                }
+            },
+        )
+    });
+    let at = line(&form.at, "dlg-where", "Where", |s| {
+        s.plugin_form().map(|f| &mut f.at)
+    })
+    .placeholder(placeholder, controls::hint_ink());
+    let teams = crate::plugins::teams(users)
+        .into_iter()
+        .enumerate()
+        .map(|(i, team)| {
+            let name = team.name.clone();
+            let key = format!("dlg-team-{i}");
+            controls::seg_button(key, &team.name, form.team == team.name).on_press(
+                move |s: &mut State| {
+                    if let Some(form) = s.plugin_form() {
+                        form.team = name.clone();
+                    }
+                },
+            )
+        });
+    let body = vec![
+        controls::field("From", [controls::seg("From").children(sources)]),
+        controls::field("Where", [at, controls::field_hint(hint)]),
+        controls::field(
+            "For",
+            [
+                controls::seg("For").children(teams),
+                controls::field_hint("A plugin's agents join the team it is added for."),
+            ],
+        ),
+    ];
+    Some(dialog(
+        "Add a plugin",
+        "A plugin adds ready-made agents, skills, reasons to start and services. Everything it \
+         adds is yours to change.",
+        "Add",
+        None,
+        problem.filter(|p| !p.is_empty()),
+        body,
+    ))
 }
 
 /// A reason already there: built in, or a switch.

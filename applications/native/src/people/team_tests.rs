@@ -351,10 +351,7 @@ fn another_teams_runner_is_only_named_and_none_is_not_mentioned() {
 
 #[test]
 fn the_buttons_of_later_packages_reach_todays_screens() {
-    for (key, destination) in [
-        ("team-workflows", Destination::Workflows),
-        ("team-add-plugin", Destination::Plugins),
-    ] {
+    for (key, destination) in [("team-workflows", Destination::Workflows)] {
         let mut live = app();
         go(&mut live, "/teams/Product");
         press(&mut live, key);
