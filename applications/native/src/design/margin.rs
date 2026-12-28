@@ -5,7 +5,7 @@
 use super::controls::{self, Css, pressable};
 use super::{theme, tokens};
 use crate::spelling::marked;
-use rune::{Align, El, TextDecoration, TextEdit, col, el, row, text, text_input};
+use rune::{Align, El, TextDecoration, TextEdit, col, el, row, text};
 
 /// app.css `.mg`: a card stands this much above its line's box (the old page took 6 from the top
 /// of the letters, which stand 3 into it), and this far under the one before.
@@ -391,7 +391,7 @@ pub fn line_in(said: &str) -> El {
 /// while it is typed in.
 pub fn line_typed(edit: &TextEdit, bind: impl FnOnce(El) -> El) -> El {
     let t = theme();
-    let input = text_input(edit, t.t_body)
+    let input = rune::text_input(edit, t.t_body)
         .highlight()
         .key("comment-change")
         .label("Text as it should become")

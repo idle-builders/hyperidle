@@ -19,7 +19,7 @@ pub fn defaults<S>(cx: &mut Cx<S>, t: Theme) {
 
 /// What the old css says about any element.
 pub trait Css {
-    /// Unusable and dimmed, app.css `.btn:disabled`.
+    /// Call last, after binding the press. Unusable and dimmed, app.css `.btn:disabled`.
     fn off(self, off: bool) -> El;
     /// A field's highlight, app.css `::selection`.
     fn highlight(self) -> El;
@@ -37,16 +37,59 @@ impl Css for El {
         self.selectable(true).highlight()
     }
 
-    fn off(self, off: bool) -> El {
-        dim(self.disabled(off), off)
+    fn off(mut self, off: bool) -> El {
+        // Rune skips disabled controls on hover. Give the edge to the same parent in
+        // both states so a resting pointer keeps it and the two fades never compound.
+        let edge = self
+            .vis
+            .cold_mut()
+            .hover_border
+            .take()
+            .expect("button edge");
+        let around = format!("{}-around", self.key_ref().expect("button key"));
+        let button = self.disabled(off).group_border(edge);
+        let t = theme();
+        row()
+            .key(around)
+            .hover_group_pointer()
+            .hover_motion(tap(t), tap(t))
+            .child(if off {
+                button.opacity(0.45).cursor(Cursor::NotAllowed)
+            } else {
+                button
+            })
     }
 }
 
-fn dim(control: El, off: bool) -> El {
-    if off {
-        control.opacity(0.45).cursor(Cursor::NotAllowed) // app.css .btn:disabled
-    } else {
-        control
+/// Chromium on Mac selects a word on right click. Rune has placed the caret or
+/// kept the selection under the pointer by the time it asks for the menu.
+pub trait FieldBinding {
+    fn bind_field<S: 'static>(
+        self,
+        edit: impl Fn(&mut S) -> Option<&mut TextEdit> + Copy + 'static,
+    ) -> El;
+}
+
+impl FieldBinding for El {
+    fn bind_field<S: 'static>(
+        self,
+        edit: impl Fn(&mut S) -> Option<&mut TextEdit> + Copy + 'static,
+    ) -> El {
+        self.on_edit_opt(edit).field_menu(
+            move |s: &mut S, context, _| {
+                if let Some(at) = context.hit_offset()
+                    && context.selection().0 == context.selection().1
+                    && let Some(field) = edit(s)
+                {
+                    let word = crate::field::word_at(&field.text, at);
+                    if !word.is_empty() {
+                        field.set_selection(word.start, word.end);
+                    }
+                }
+                rune::PopupMenu::new()
+            },
+            |_, _, _, _| {},
+        )
     }
 }
 
@@ -126,7 +169,7 @@ fn btn_box(
     label: &str,
 ) -> (El, TextStyle, rune::Color) {
     let t = theme();
-    let (fill, ink, edge, hover) = match kind {
+    let (fill, ink, border, hover) = match kind {
         Kind::Plain => (t.surface, t.ink, t.line_strong, t.ink_3),
         Kind::Accent | Kind::Huddle => (t.accent_soft, t.accent, t.accent_edge, t.accent),
         Kind::Leave => (t.surface, t.ink_2, t.line_strong, t.ink_3),
@@ -143,7 +186,7 @@ fn btn_box(
         .min_h(height)
         .px(pad)
         .radius(t.r_sm)
-        .border(t.line_w, edge)
+        .border(t.line_w, border)
         .border_layout()
         .fill(fill)
         .hover_border(hover)
@@ -773,6 +816,19 @@ pub(super) fn underlined_as(
     ink: rune::Color,
     hover: rune::Color,
 ) -> El {
+    underline_words(key, label, font, ink, hover)
+        .hover_group_pointer()
+        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
+}
+
+/// An [`underlined_as`] with no hover group of its own: its words answer to the one around it.
+pub(super) fn underline_words(
+    key: impl Into<String>,
+    label: &str,
+    font: TextStyle,
+    ink: rune::Color,
+    hover: rune::Color,
+) -> El {
     let t = theme();
     let underline = TextDecoration::underline(0..label.len()).offset(3.); // app.css .tbox-more
     pressable(key, label)
@@ -780,7 +836,6 @@ pub(super) fn underlined_as(
         .justify_start()
         .max_w_full()
         .radius(t.r_sm)
-        .hover_group_pointer()
         .child(
             text(label.to_owned())
                 .font(font)
@@ -789,8 +844,7 @@ pub(super) fn underlined_as(
                 .min_w(0.)
                 .shrink()
                 .text_decoration(underline)
-                .group_color(hover)
-                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+                .group_color(hover),
         )
 }
 

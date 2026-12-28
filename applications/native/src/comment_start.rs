@@ -2,6 +2,7 @@
 //! beside picked words, the box a new comment is written in, and the two grips of the open one.
 
 use super::*;
+use crate::design::controls::FieldBinding;
 use crate::design::doc;
 use crate::field::Writes;
 use hyperidle_editor::Pos;
@@ -258,7 +259,7 @@ const NEW_BOX: &str = "comment-draft";
 
 fn bind(field: El) -> El {
     field
-        .on_edit_opt(|s: &mut State| margin(s).map(|m| &mut m.say))
+        .bind_field(|s: &mut State| margin(s).map(|m| &mut m.say))
         .on_input_change(|s: &mut State, _: &mut Tx| {
             if let Some(m) = margin(s) {
                 m.choice = 0;
@@ -269,10 +270,10 @@ fn bind(field: El) -> El {
 fn send_button(m: &Margin, label: &str) -> El {
     let words = !m.say.text.trim_matches(content::js_space).is_empty();
     let ready = (words || m.replacement().is_some()) && !m.busy();
-    controls::btn(Kind::Accent, Size::Small, "comment-send", label)
-        .off(!ready)
+    let send = controls::btn(Kind::Accent, Size::Small, "comment-send", label)
         .keeps_text_selection()
-        .on_press(|s: &mut State, tx: &mut Tx| s.post_comment(tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.post_comment(tx));
+    send.off(!ready)
 }
 
 /// Who the `@` being typed in the box offers, when one is.

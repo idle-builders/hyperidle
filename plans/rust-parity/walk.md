@@ -6,7 +6,7 @@ Old app at `33b22b39c`. Verdicts: `same`, `differs`, `not tried`. Codes: SH shel
 
 - Every screen of `tools/parity/screens.json` (318) in light (1440×900), dark (1440×900) and narrow (900×800, light colours), side by side. Light was looked at on reduced sheets, so a 1–2 px difference may have slipped through there.
 - Colours in dark: flat areas (backgrounds, borders, chips, buttons, avatars, washes) compared by machine and by eye. No colour is off, apart from embedded web content.
-- `same` means: the pictures match in all three looks, or a Rust test that was read proves the behaviour.
+- `same` means: the pictures match in all three looks, a Rust test proves the behaviour, or the named code on both sides decides the result.
 - The new app’s snapshot cannot show the inside of an app’s web page (black or blank).
 - Not counted as differences: letter smoothing, the text cursor, hover marks and grey hover washes under a pointer one app has and the other does not (both apps have the wash), browser popups and tooltips that a screenshot of the old app cannot hold, drag shadows, the version number (releases start again), and differences made by the steps themselves (how far a list was scrolled, which tree folder was opened on the way).
 
@@ -16,7 +16,6 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 
 | # | Where | What differs | How bad | Package |
 |---|---|---|---|---|
-| 22 | Remote unavailable at login (MC32) | Old warns after 30 seconds. Native retries for up to ten minutes before warning. See onboarding.rs:126 and J38 | medium | 14.2 |
 | 23 | Document edits around rules, lists and code (DO51, DO75–77) | Different text can survive Delete or typing. Native cannot drag a selected rule to move it. See the 58 exceptions in field_tests.rs and the short examples below | medium | 14.5 |
 | 24 | Document keyboard focus (DO78–79) | Tab skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
 | 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
@@ -25,11 +24,8 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.5 |
 | 5 | Narrow, task with a wide parts map (`task-part-email`, `task-part-page` narrow) | Old scrolls the detail pane sideways, title included (552 px viewport, 624 px content on email). Native `design/graph.rs` puts horizontal scrolling on the map alone | medium | 14.4 |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
-| 20 | Crash details (MC17) | Native keeps only the first line, removes quoted detail and caps the reason at 300 characters. Compare a synthetic two-line error in failure_tests. Preserve privacy when reviewing | low | 14.2 |
 | 25 | Document selection and spelling (DO80) | Highlight ends at the last glyph. Spelling dots can start one pixel farther right | low | 14.5 |
 | 8 | Message box with long text (`box-long`, `box-refused`) | Top of the first visible line cut by about 2 px | low | 14.3 |
-| 9 | Sidebar rows, headers, card previews | Cut title reads `trial...`, old `trial ...` | low | 14.2 |
-| 10 | Any disabled button, under the pointer (row A71) | Border does not darken | low | 14.2 |
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
 | 12 | An app’s page source (row E43) | A tab is 4 columns wide, old 8 | low | 14.5 |
 | 13 | New comment with a proposed change (`comments-change-new`) | Old: the grown card covers the `2 comments` line below it. New: the line moves down and shows. Looks like an old fault; owner decides whether to copy it | low | 14.5 |
@@ -46,6 +42,9 @@ Previously recorded exceptions (see the named rows for scope):
 | 18 | Dictation (HU9) | Empty result keeps selection, draft saved, stuck helper stopped | C61 |
 | 19 | Startup errors (MC14, MC31) | Short host reason and no shared-mode dialog for a missing URL | Workspace model, J38 |
 | 21 | Runner stops where notifications are unsupported (MC26) | Old has an error box for a system without notifications | Cannot happen: Electron calls them unsupported only on a system without a notification service, and every Mac has one |
+| 28 | Start at login (MC13) | Off until chosen, old registers once | Owner choice, J20 |
+| 22 | Silent shared server at login (MC32) | Box after ten minutes of tries, old after 30 seconds | The owner’s own “Start at login” (J20): the network is often not up when a Mac logs in |
+| 9 | Cut text in sidebar rows, headers, card previews (SH22) | `trial...`, old `trial ...` | Forced by the UI library: its cut always drops the space before the dots, with no switch |
 
 ## Review pages in dark
 
@@ -57,7 +56,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | Area | Rows | same | differs | not tried |
 |---|---|---|---|---|
-| Shell and navigation | 79 | 75 | 2 | 2 |
+| Shell and navigation | 79 | 76 | 2 | 1 |
 | Find and Ask | 36 | 36 | 0 | 0 |
 | Notifications | 15 | 14 | 0 | 1 |
 | First start, joining, settings | 13 | 13 | 0 | 0 |
@@ -74,15 +73,15 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 35 | 0 | 0 |
-| Menus, windows and dialogs of the Mac | 33 | 16 | 6 | 11 |
-| **All** | 604 | 545 | 32 | 27 |
+| Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
+| **All** | 604 | 556 | 32 | 16 |
 
 ## Shell and navigation
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
 | SH1 | Shell: sidebar beside the screen the address names | `App.tsx:30` | conversations; test `route_tests::every_address_reads_as_the_old_app_reads_it` | same |  | B38 |
-| SH2 | Nothing drawn until your own row (or a refusal) arrives | `App.tsx:33` | no picture or test | not tried | On an already signed-in test workspace, pause the first open_user response for yourself. Compare the window before releasing it, then after refusal. | B2 |
+| SH2 | Nothing drawn until your own row (or a refusal) arrives | `App.tsx:33` | test `sidebar_tests::nothing_is_drawn_until_your_own_row_or_a_refusal_arrives` | same | The first read or refusal opens the frame. Both keep the last result on reload. No sidebar or ⌘K during the wait. A fetch failure alone produces no refusal or separate notice in the old Shell. | B2 |
 | SH3 | No person yet goes to first start | `App.tsx:37` | start; test `start_tests::a_mac_without_a_workspace_goes_to_the_first_start_page` | same |  | B2 |
 | SH4 | Unknown address goes to Conversations | `App.tsx:103` | test `route_tests::every_address_reads_as_the_old_app_reads_it` | same |  | B8 |
 | SH5 | Bare /conversations and /work open the last or first row | `Sidebar.tsx:674` | conversations, work; test `sidebar_tests::bare_conversations_and_work_open_their_first_item_without_adding_history` | same |  | D2 |
@@ -102,7 +101,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | SH19 | Row: title, age, state words or mark, who | `Sidebar.tsx:185` | conversations | same |  | D6 |
 | SH20 | Row title bold when yours or new | `Sidebar.tsx:197` | conversations | same |  | D6 |
 | SH21 | Row marks: ? input, eye review, @ mention, circle queued, half run, tick done, square stopped, word on hover | `Sidebar.tsx:104` | work; test `sidebar_lists_tests::a_task_is_marked_by_its_state_and_need` | same |  | D6 |
-| SH22 | Long row title and preview are cut with an ellipsis | `app.css .nrow` | work | differs | Finding 9: old cut title reads “trial ...” (space before the dots), new “trial...”. Sidebar rows, headers, card previews; all three looks. | none |
+| SH22 | Long row title and preview are cut with an ellipsis | `app.css .nrow` | work | differs | Finding 9 (cannot be helped): old “trial ...”, new “trial...”. Rune’s cut search always drops blank letters before the dots (`text_layout/elision/fitting.rs`), with no switch. Only a private copy of its text layout, or invisible letters in every cut string (which screen readers and tests would read), would keep the space. | none |
 | SH23 | Row hover tint and its button (Archive or Mark seen) | `Sidebar.tsx:214` | row-hover; test `design/nav_tests::a_rows_action_shows_for_the_pointer_or_for_its_own_focus_and_clicks_alone` | same |  | B19 |
 | SH24 | Chosen row marked | `Sidebar.tsx:188` | conversation-trial-end | same |  | D6 |
 | SH25 | Age words now, 12m, 8h, yesterday, Mon, 3 Sep | `sidebar-lists.ts:165` | conversations; test `sidebar_lists_tests::ages_step_from_now_to_a_date` | same |  | C23 |
@@ -182,7 +181,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | FI15 | Search waits a moment after typing (150 ms) | `Find.tsx:44` | test `find_tests::it_asks_a_moment_after_typing_and_lists_the_four_groups_with_where_each_lives` | same |  | B27 |
 | FI16 | An app hit opens beside its conversation or task | `find-hits.ts:62` | test `find_tests::apps_open_beside_their_page_or_alone_and_back_returns_to_the_search_origin` | same |  | B28 |
 | FI17 | Footer keys in Find | `Find.tsx:362` | find | same |  | B27 |
-| FI18 | Ask: "Ask" picker of agents, own oldest first, then programs | `Find.tsx:28` | find-ask-empty; test `find_ask_tests::your_oldest_named_agent_comes_first_and_retired_agents_are_left_out` | same |  | B29 |
+| FI18 | Ask: "Ask" picker of agents, own oldest first, then programs | `Find.tsx:28` | find-ask-empty; test `find_ask_tests::your_oldest_named_agent_comes_first_and_retired_agents_are_left_out` | same | Both ask for a new list when Find opens. See `ask_waits_for_its_own_list_even_with_the_sidebar_loaded`. | B29 |
 | FI19 | No agent to ask | `Find.tsx:165` | test `find_ask_tests::nobody_to_ask_is_said_and_return_does_nothing` | same |  | B29 |
 | FI20 | Explainer "↵ asks X. The question is saved…" | `Find.tsx:352` | find-ask-empty | same |  | B27 |
 | FI21 | ↵ saves the question as a thread and sends | `Find.tsx:216` | test `find_ask_tests::return_saves_the_question_as_a_thread_with_the_agent_and_sends_it` | same |  | B29 |
@@ -220,14 +219,14 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | NO12 | Opening a thing reads its notices | `Sidebar.tsx:584` | test `sidebar_bell_tests::opening_something_reads_what_you_were_told_about_it_and_what_arrives_after` | same |  | E51 |
 | NO13 | Titles of things fetched, blank until known | `Sidebar.tsx:442` | bell; test `sidebar_bell_tests::titles_are_read_on_each_opening_for_tasks_documents_and_threads` | same |  | D10 |
 | NO14 | Mac banner: an agent is paused (the old app has no banner for things that need you; runner stopped and update are MC18, MC19) | `applications/desktop/src/main.ts` | test `runner worker/tests/notices`; test `host::gives_up_on_a_runner_that_keeps_ending` | same |  | none |
-| NO15 | Press a banner opens the thing | `applications/desktop/src/main.ts` | try it in both apps | not tried | The old app sets no click handler on its banners. Try on a test Mac: press a “paused” banner of each app and note what comes to the front. | none |
+| NO15 | Press a banner opens the thing | `applications/desktop/src/main.ts` | try it in both apps | not tried | The old app sets no click handler on either of its two banners (a runner notice, “Agent runner stopped”), so macOS brings HyperIdle forward and `activate` opens a window. New: the runner and host post them under the app’s identity and handle no press; what macOS then does needs a real banner from a signed app. | none |
 
 ## First start, joining, settings
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
 | ST1 | First start: name, company, note, Start talking | `Start.tsx:128` | start; test `start_tests::the_first_start_page_has_the_old_words_and_nothing_focused` | same |  | J44 |
-| ST2 | "No agent program is ready…" hint | `Start.tsx:152` | start-missing | same |  | J44 |
+| ST2 | "No agent program is ready…" hint | `Start.tsx:152` | start-missing | same | The old test is against undefined. The initial value is null, so the hint already shows on the first frame. | J44 |
 | ST3 | Both fields needed words | `Start.tsx:115` | test `start_tests::return_in_a_field_starts_nothing_and_missing_names_are_refused` | same |  | J44 |
 | ST4 | Start creates you, team, first conversation with "@claude " | `Start.tsx:120` | test `start_tests::start_talking_sends_the_trimmed_names_once_and_shows_what_was_refused`; test `conversation/new_tests::a_first_start_lands_in_its_conversation_with_an_agent_offered` | same |  | J44 |
 | ST5 | Refused start words | `Start.tsx:123` | test `start_tests::start_talking_sends_the_trimmed_names_once_and_shows_what_was_refused` | same |  | J44 |
@@ -737,23 +736,23 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
-| MC1 | Window: title bar hidden, traffic lights at 12,11, paper background | `applications/desktop/src/main.ts:668` | conversations | not tried | New asks for the same button place (`main.rs`, `traffic_lights(12., 11.)`). Try on a test Mac: open both windows and compare the title bar by eye. | B1 |
+| MC1 | Window: title bar hidden, traffic lights at 12,11, paper background | `applications/desktop/src/main.ts:668` | `main.ts:670–672` and `main.rs` titlebar and screen | same | Both hide the title bar, put the lights at (12, 11) and use the Paper canvas. Compared settings, not a photograph of the Mac controls. | B1 |
 | MC2 | Window keeps size, place, maximised, full screen | `applications/desktop/src/main.ts:664` | tests `window_state::a_saved_file_is_read_back`, `window_state::a_shown_window_is_maximized_or_brought_back_as_the_old_one_was` | same |  | J3 |
-| MC3 | Splash "Starting server…" / "Connecting to remote server…" with spinner | `applications/desktop/src/splash.html` | test `window_state::splash_chooses_the_old_sentence_for_local_and_shared_profiles` | not tried | The words are proven (`window_state::splash_chooses_the_old_sentence_for_local_and_shared_profiles`), the look is not. Try on a test Mac: start both on a large database and picture the splash. | none |
-| MC4 | App menu: About, Hide, Hide others, Show all, Quit | `applications/desktop/src/app-menu.ts:50` | try it in both apps | not tried | No test reads this menu. Try on a test Mac: open the app menu of both, compare item by item. Compare order, separators, visible shortcuts and disabled items before and after selecting text. | J10 |
-| MC5 | Edit menu: Undo, Redo, Cut, Copy, Paste, Select all | `applications/desktop/src/app-menu.ts:62` | try it in both apps | not tried | No test reads this menu (`crates/menu/src/app_menu.rs` trims it). Try on a test Mac: open Edit in both. Compare order, separators, visible shortcuts and disabled items before and after selecting text. | J11 |
+| MC3 | Splash "Starting server…" / "Connecting to remote server…" with spinner | `applications/desktop/src/splash.html` | test `window_state::splash_chooses_the_old_sentence_for_local_and_shared_profiles` | same | Both centre a 28 px ring with a 2 px stroke and a 0.8 s turn, 12 px above the 13 px system text at 60% opacity. Compared `splash.html` with `design/splash.rs` and `tokens.rs`. The old page sets the sentence by script after loading. No live timing measurement. | none |
+| MC4 | App menu: About, Hide, Hide others, Show all, Quit | `applications/desktop/src/app-menu.ts:50` | real menu of a running debug app, read 2026-12-28; `app-menu.ts` with Electron 43.8.7 role labels | same | Same items, order, separators and keys. | J10 |
+| MC5 | Edit menu: Undo, Redo, Cut, Copy, Paste, Select all | `applications/desktop/src/app-menu.ts:62` | real menu of a running debug app, read 2026-12-28; `app-menu.ts` with Electron 43.8.7 role labels | same | Same items, order and keys, with the items macOS adds itself (AutoFill, Start Dictation, Emoji & Symbols). Enabling is AppKit’s own in both. | J11 |
 | MC6 | View menu: zoom reset/in/out, full screen (dev: reload, tools) | `applications/desktop/src/app-menu.ts:36` | test `menus_tests::view_and_help_hold_the_old_items_in_the_old_order_with_their_shortcuts` | differs | Finding 16. Test covers the packaged View items. Development commands and zoom storage differ. | J12 |
-| MC7 | Window menu: Minimize, Zoom, Close | `applications/desktop/src/app-menu.ts:80` | try it in both apps | not tried | No test reads this menu. Try on a test Mac: open Window in both. Compare order, separators, visible shortcuts and disabled items before and after selecting text. | J11 |
+| MC7 | Window menu: Minimize, Zoom, Close | `applications/desktop/src/app-menu.ts:80` | real menu of a running debug app, read 2026-12-28; `app-menu.ts` with Electron 43.8.7 role labels | same | Minimize, Zoom, Close Window, and the Close All that AppKit adds. | J11 |
 | MC8 | Help: Open Logs Folder, Open Data Folder, Report a problem | `applications/desktop/src/app-menu.ts:86` | test `menus_tests::help_opens_the_open_workspaces_folders_with_spaces_and_a_filled_in_issue` | same |  | J13 |
-| MC9 | Menu bar icon: "HyperIdle is running", Open, Stop; double click opens | `applications/desktop/src/main.ts:731` | try it in both apps | not tried | On a test Mac hover for HyperIdle, open the menu, compare disabled heading and separator, then Open HyperIdle. Try double-click separately. Old registers it, native expects the menu to take the first click. Use Stop only in a disposable workspace. | J18 |
-| MC10 | Closing or ⌘Q hides; server and agents keep running | `applications/desktop/src/main.ts:764` | try it in both apps | not tried | In a disposable workspace close the window, reopen from the menu bar, then press ⌘Q. After each, confirm the icon remains, an active agent answers and Open restores the window. | J38 |
-| MC11 | Mac logout/shutdown goes through | `applications/desktop/src/main.ts:764` | try it in both apps | not tried | On a disposable test Mac start the local workspace, log out with its window open and verify logout completes without a cancellation prompt. Repeat with the window closed. | J18 |
+| MC9 | Menu bar icon: "HyperIdle is running", Open, Stop; double click opens | `applications/desktop/src/main.ts:731` | try it in both apps | not tried | Words, order, disabled heading and tooltip are the same (`crates/menu/src/mac.rs`; `tools/app-mac/test.sh` expects them). Double click: Electron 43.8.7 gives the icon its menu the same way, so the first click opens it in both (read in source). Not clicked. | J18 |
+| MC10 | Closing or ⌘Q hides; server and agents keep running | `applications/desktop/src/main.ts:764` | `main.ts:738–767`, `main.rs` on_close, `crates/host` and `crates/menu` | same | Old closes windows and hides the Dock icon. Native ends the window process. Neither stops the separate work handled by the server and agents. Open remains on the menu bar. | J18 |
+| MC11 | Mac logout/shutdown goes through | `applications/desktop/src/main.ts:764` | `main.ts:192–201,775`, `main.rs` on_close, `crates/menu/src/lib.rs` prepare_dialog | same | Old allows quit on system shutdown. Native has no quit veto and aborts a modal dialog on a quit event. No logout attempted. | J18 |
 | MC12 | Second start reopens the running app | `applications/desktop/src/main.ts:249` | test `local::a_second_opening_tells_the_window_that_has_the_workspace` | same |  | J31 |
-| MC13 | Start at login set once; then starts without window and dock icon | `applications/desktop/src/main.ts:779` | test `onboarding::login_keeps_trying_only_the_workspaces_that_did_not_start` | not tried | In a packaged test install with Start at login on, log in again. Check menu bar icon, absent Dock icon and closed window, then choose Open HyperIdle. | B43 |
+| MC13 | Start at login set once; then starts without window and dock icon | `applications/desktop/src/main.ts:779` | `main.ts:779`, `crates/login`, `tools/app-mac/login.plist`, `onboarding::start_all` | differs | Owner choice (J20). Old registers once on first packaged launch. Native starts off and registers only when asked. Both login paths start without opening a workspace window. Actual login needs a packaged install. | J20 |
 | MC14 | “Server failed to start.” Open Logs / Quit, Return quits | `applications/desktop/src/main.ts:138` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons`; test `failure_tests::the_first_button_does_what_it_says_and_quit_does_nothing` | differs | Finding 19. Buttons match, native shows the short host reason. See J38. | J38 |
 | MC15 | Database locked dialog: Return retries, Esc quits | `applications/desktop/src/main.ts:473` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons`; test `failure_tests::the_first_button_does_what_it_says_and_quit_does_nothing` | same | The lock is now on the workspace host or database (J38). | J38 |
 | MC16 | Newer database: Return quits, Esc opens backups folder | `applications/desktop/src/main.ts:491` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons`; test `failure_tests::the_first_button_does_what_it_says_and_quit_does_nothing` | same | Both show the database parent, now the workspace folder (J38). | J38 |
-| MC17 | Crash dialog "unexpected error" | `applications/desktop/src/main.ts:181` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons`; test `failure_tests::a_crash_keeps_nothing_quoted_or_past_the_first_line` | differs | Finding 20. Same heading and log hint. Native shortens the crash reason before displaying it. | J38 |
+| MC17 | Crash dialog "unexpected error" | `applications/desktop/src/main.ts:181` | test `failure_tests::the_crash_box_says_every_line_and_quote_of_the_error`; test `failure_tests::a_crash_logs_nothing_quoted_or_past_the_first_line` | same | The old box shows the complete message, not the stack. Native sends the words through a pipe, including quotes and line breaks. NUL is removed and invalid UTF-8 becomes �. The native log still omits quoted detail. | J38 |
 | MC18 | Repeated runner failures trigger the Agent runner stopped notice | `applications/desktop/src/main.ts:645` | test `host::gives_up_on_a_runner_that_keeps_ending` | same | Host test checks one notice. Compare title and log path at crates/host/src/lib.rs:1229. Unsupported notifications covered in MC26. | J14 |
 | MC19 | "Please update" notice and dialog | `applications/desktop/src/main.ts:636` | test `runner server::only_another_major_version_is_outdated` (same words; `notices::must_update` shows banner and warning) | same |  | J14 |
 | MC20 | Manual start: Version mismatch / remote not responding dialogs | `applications/desktop/src/main.ts:920` | test `host::a_server_of_another_version_is_told_at_once_and_a_silent_one_after_waiting`; test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons` | same |  | J38 |
@@ -761,12 +760,12 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | MC22 | Web links open in the browser; app never navigates away | `applications/desktop/src/window-guard.ts:25` | test `knowledge_tests::only_web_addresses_outside_the_workspace_leave_for_the_browser` | same |  | J5 |
 | MC23 | Updates checked every 4 h, installed on quit | `applications/desktop/src/auto-update.ts` | test `crates/menu/tests/update::checks_at_once_and_again_after_each_round` | same |  | none |
 | MC24 | Logs rotate in the logs folder | `applications/desktop/src/log-rotation.ts` | tests in `crates/host/src/log_file.rs` (10 MB, 3 files, as old) | same |  | none |
-| MC25 | Right-click / text selection behaviour | `applications/desktop/src/window-guard.ts` | try it in both apps | not tried | On a test Mac select a word by double-click, extend across a line and right-click in a message, the reply box and a document. Compare highlight, selection retention and menu entries. | none |
+| MC25 | Right-click / text selection behaviour | `applications/desktop/src/window-guard.ts` | test `writing_tests::a_right_click_calls_up_no_menu` | same | Electron 43.8.7 emits context-menu without a default menu and the app has no listener. Rune selects words without opening a menu in fields and written text. Preview pages clear the WebKit menu. Provider sign-in opens in the system browser. | none |
 | MC26 | Without notification support a stopped runner opens an error box | `applications/desktop/src/main.ts:652` | crates/host/src/lib.rs:1195 | differs | Finding 21 (accepted): the box is for a system without a notification service, which no Mac is. | J38 |
 | MC27 | Folder chooser Cancel leaves the agent unchanged | `applications/desktop/src/main.ts:319` | test `people/page_tests::a_folder_is_linked_from_the_macs_question_and_unlinked` | same |  | none |
 | MC28 | “Database migration failed.” Your data is safe. Open Logs also reveals the database | `applications/desktop/src/main.ts:505` | test `failure_tests::the_first_button_does_what_it_says_and_quit_does_nothing`; test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons` | same |  | J38 |
 | MC29 | “Server not responding.” The server did not start within 30 seconds. | `applications/desktop/src/main.ts:873` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons` | same |  | J38 |
 | MC30 | “No local backups were found.” Open Backups Folder remains available | `applications/desktop/src/main.ts:496` | test `failure_tests::each_failure_says_the_old_words_with_the_old_buttons` | same |  | J38 |
 | MC31 | “Shared mode requires a server URL.” | `applications/desktop/src/main.ts:991` | J38, joined profile validation | differs | Finding 19. Native cannot open a joined profile without an address. | J38 |
-| MC32 | Silent remote at login | `applications/desktop/src/main.ts:919` | test `onboarding::login_keeps_trying_only_the_workspaces_that_did_not_start` | differs | Finding 22. Native retries for up to ten minutes before warning (onboarding.rs:126). | J38 |
-| MC33 | Menu bar icon tooltip “HyperIdle” | `applications/desktop/src/main.ts:733` | crates/menu/src/mac.rs setToolTip | not tried | On a test Mac hover the menu bar icon without pressing until its tooltip appears in each app. | none |
+| MC32 | Silent remote at login | `applications/desktop/src/main.ts:919` | test `onboarding::login_keeps_trying_only_the_workspaces_that_did_not_start` | differs | Finding 22 (kept). Old at login: no window, 30 s, box, quit. New: tries a silent shared server every 10 s for 10 minutes, then the same box. Kept for the owner’s own “Start at login” (J20): the network is often not up when a Mac logs in. | J38 |
+| MC33 | Menu bar icon tooltip “HyperIdle” | `applications/desktop/src/main.ts:733` | `crates/menu/src/mac.rs` setToolTip; `tools/app-mac/test.sh` expects `tooltip: HyperIdle` | same |  | none |

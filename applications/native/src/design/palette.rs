@@ -3,7 +3,7 @@
 use super::controls::{self, Css, pressable};
 use super::surfaces::ruled;
 use super::{marks, theme};
-use rune::{El, ScrollSpec, Span, SpanBox, TextEdit, col, el, row, text, text_input};
+use rune::{El, ScrollSpec, Span, SpanBox, TextEdit, col, el, row, text};
 use std::ops::Range;
 
 /// `.pal-top`: the switch, the field and the key that closes it.
@@ -23,7 +23,7 @@ pub fn top(modes: El, field: El) -> El {
 /// `.pal-in`: large words with no box around them.
 pub fn field(edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
     let t = theme();
-    text_input(edit, super::tokens::find_input())
+    rune::text_input(edit, super::tokens::find_input())
         .highlight()
         .key(key.to_owned())
         .label(label.to_owned())

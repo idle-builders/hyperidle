@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::comments::{Change, Line};
+use crate::design::controls::FieldBinding;
 
 /// Think.tsx's words where the text a change is for is not there any more.
 const TEXT_GONE: &str =
@@ -64,7 +65,7 @@ pub(super) fn draft(m: &Margin) -> Option<El> {
     parts.extend(covered.map(|line| look::line_out(&content::collapse_space(line))));
     parts.push(look::line_typed(to, |input| {
         input
-            .on_edit_opt(|s: &mut State| margin(s).and_then(|m| m.to.as_mut()))
+            .bind_field(|s: &mut State| margin(s).and_then(|m| m.to.as_mut()))
             // The old line has no keys of its own: Escape and `⌘↵` do nothing in it.
             .on_key_preview(|_: &mut State, event: &rune::KeyEvent, _: &mut Tx| {
                 let send = event.mods.cmd || event.mods.ctrl;

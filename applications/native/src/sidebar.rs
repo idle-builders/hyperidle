@@ -607,6 +607,11 @@ impl State {
         }
     }
 
+    /// Signed in, with your own row not read yet.
+    pub(crate) fn awaiting_you(&self) -> bool {
+        self.signed_in() && self.sidebar.as_ref().is_some_and(|s| !s.data.answered())
+    }
+
     pub(crate) fn follow_address(&mut self) -> bool {
         let route = self.navigation.places.history.current();
         if let Some(sidebar) = &mut self.sidebar {
@@ -870,7 +875,12 @@ pub fn keys(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Text(text) => text.eq_ignore_ascii_case("k"),
         _ => false,
     };
-    if !k || !(event.mods.cmd || event.mods.ctrl) || !s.signed_in() || s.sidebar.is_none() {
+    if !k
+        || !(event.mods.cmd || event.mods.ctrl)
+        || !s.signed_in()
+        || s.sidebar.is_none()
+        || s.awaiting_you()
+    {
         return false;
     }
     s.show_find(tx);

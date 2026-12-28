@@ -416,7 +416,7 @@ fn more_space_leaves_no_sidebar_controls_underneath() {
     let mut page = page(&[]);
     let live = &mut page.live;
     live.rt.update(|s, _| s.sync_sidebar());
-    live.poll();
+    until(live, |l| !l.rt.state.awaiting_you());
     let sidebar = |live: &Live| {
         let tree = live.rt.accessibility_tree();
         let mut names = tree.nodes.iter().filter_map(|(_, n)| n.label());

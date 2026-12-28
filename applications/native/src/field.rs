@@ -14,7 +14,7 @@ use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
 use rune::{
     A11yTextAction, Align, Color, Cursor, Drag, El, HighlightLayoutBatch, Ime, Key, KeyEvent, Mods,
-    Phase, Side, TextEdit, Tx, col, el, text_input,
+    Phase, Side, TextEdit, Tx, col, el,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -485,6 +485,25 @@ pub(crate) fn view<S: Writes>(
         .cursor(Cursor::Text)
         .on_key(move |s: &mut S, event, tx| key(s, target, event, tx))
         .on_focus_change(move |s: &mut S, on, tx| focus_changed(s, target, on, tx))
+        .on_secondary_press(move |_: &mut S, at, tx| {
+            tx.focus(KEY, false);
+            point(tx, at.x, at.y, move |s: &mut S, hit, tx| {
+                let Some((block, offset)) = hit else { return };
+                let Some(f) = (target.field)(s) else { return };
+                let at = f.place(block, offset);
+                let selected = f.editor.selection();
+                if !selected.is_empty() && selected.start() <= at && at <= selected.end() {
+                    return;
+                }
+                let word = word_at(&f.text(block), at.offset);
+                f.editor
+                    .select(Pos::new(block, word.start), Pos::new(block, word.end));
+                f.blink = now();
+                f.goal = None;
+                follow(tx, target, false);
+                report(s, target, tx);
+            });
+        })
         .on_drag(move |s: &mut S, drag, tx| pointer(s, target, drag, tx))
         .children((of.reader != doc::Reader::Off).then(|| assist::hidden(of, target)))
         .child(doc::written::<S>(
@@ -1568,7 +1587,7 @@ fn block_of(key: &str) -> Option<usize> {
 
 /// What a letter or mark is to a double click: a word goes on over letters and digits, and over
 /// an apostrophe, point or comma between two of them.
-fn word_at(text: &str, at: usize) -> Range<usize> {
+pub(crate) fn word_at(text: &str, at: usize) -> Range<usize> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let letter = |i: usize| {
         chars

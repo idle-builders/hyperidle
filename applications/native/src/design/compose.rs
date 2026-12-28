@@ -6,7 +6,7 @@ use super::icons::{self, Format};
 use super::surfaces::glass;
 use super::{content::js_space, theme};
 use crate::spelling::marked;
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 
 /// FormatBar.tsx `DOC_FORMATS`.
 pub const DOC_FORMATS: [Format; 10] = [
@@ -238,7 +238,7 @@ pub fn apply_format(edit: &mut TextEdit, kind: Format) {
 /// app.css `.composer-box textarea`: the text of a message box. The caller binds it and its keys.
 pub fn message_field(edit: &TextEdit, key: &str, label: &str, placeholder: &str) -> El {
     let t = theme();
-    let field = text_input(edit, t.t_body)
+    let field = rune::text_input(edit, t.t_body)
         .highlight()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -273,7 +273,7 @@ pub struct MessageBox {
 /// [`super::surfaces::doc_link_box`].
 pub fn link_field(edit: &TextEdit, key: &str) -> El {
     let t = theme();
-    let field = text_input(edit, t.t_meta)
+    let field = rune::text_input(edit, t.t_meta)
         .highlight()
         .key(key.to_owned())
         .label("Link address")

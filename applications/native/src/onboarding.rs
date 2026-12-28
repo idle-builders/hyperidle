@@ -246,9 +246,8 @@ pub fn switcher(s: &State) -> Option<El> {
     let enabled = can_switch(s);
     let button = button("workspaces", "Workspaces")
         .focusable(enabled)
-        .off(!enabled)
         .on_press(choose);
-    Some(button)
+    Some(button.off(!enabled))
 }
 
 fn choose(s: &mut State, tx: &mut Tx) {

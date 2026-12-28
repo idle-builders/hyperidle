@@ -3,11 +3,12 @@
 
 use super::*;
 use crate::design::content::js_space;
+use crate::design::controls::FieldBinding;
 use crate::design::{compose, icons, page};
 use crate::field::{self, Field};
 use crate::spelling::marked;
 use hyperidle_editor::Active;
-use rune::{TextEdit, text_input};
+use rune::TextEdit;
 use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -182,7 +183,7 @@ fn typed(s: &mut State, tx: &mut Tx, what: fn(&mut Editor)) {
 pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
     let t = theme();
     let style = page::title_style();
-    let field = text_input(&editor.title, style)
+    let field = rune::text_input(&editor.title, style)
         .highlight()
         .key(TITLE)
         .label("Title")
@@ -194,7 +195,7 @@ pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
         .shrink()
         .min_w(0.);
     let field = marked(field, &editor.title, style, true)
-        .on_edit_opt(|s: &mut State| editor_title(s))
+        .bind_field(|s: &mut State| editor_title(s))
         .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.titled = true))
         .on_submit(|s: &mut State, tx: &mut Tx| {
             if let Some(editor) = writing(s) {
@@ -307,7 +308,7 @@ pub(crate) fn window_blur(s: &mut State, tx: &mut Tx) {
 /// the box close it without one.
 fn link_box(edit: &TextEdit) -> El {
     let field = compose::link_field(edit, LINK)
-        .on_edit_opt(|s: &mut State| writing(s).and_then(|e| e.link.as_mut()))
+        .bind_field(|s: &mut State| writing(s).and_then(|e| e.link.as_mut()))
         .on_submit(|s: &mut State, tx: &mut Tx| {
             let typed = writing(s).and_then(|e| e.link.take());
             let href = typed.map_or_else(String::new, |t| t.text.trim_matches(js_space).to_owned());
@@ -337,7 +338,7 @@ fn link_box(edit: &TextEdit) -> El {
 /// app.css `.app-source`: an app's page, as tall as what is left of the screen.
 pub(super) fn source(editor: &Editor) -> El {
     let t = theme();
-    let field = text_input(&editor.source, t.t_data)
+    let field = rune::text_input(&editor.source, t.t_data)
         .highlight()
         .key(SOURCE)
         .label("The app's page")
@@ -348,7 +349,7 @@ pub(super) fn source(editor: &Editor) -> El {
         .no_focus_ring()
         .reveal_caret_on_focus(true)
         .return_inserts_newline(true)
-        .on_edit_opt(|s: &mut State| writing(s).map(|e| &mut e.source))
+        .bind_field(|s: &mut State| writing(s).map(|e| &mut e.source))
         .on_input_change(|s: &mut State, tx: &mut Tx| typed(s, tx, |e| e.dirty = true));
     let edge = if editor.source.focused {
         t.accent

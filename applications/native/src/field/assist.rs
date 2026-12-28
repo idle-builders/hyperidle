@@ -262,7 +262,7 @@ impl Field {
 /// The whole document as one editable text field for assistive programs. It is not seen.
 pub(super) fn hidden<S: Writes>(of: &Field, target: Target<S>) -> El {
     let (all, places) = of.told();
-    let field = text_input(&all, theme().t_lead)
+    let field = rune::text_input(&all, theme().t_lead)
         .key(format!("{PREFIX}all"))
         .color(Color::TRANSPARENT)
         // Rune skips geometry-only changes. Tell the reader when the boxes are ready.

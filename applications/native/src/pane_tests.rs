@@ -437,7 +437,14 @@ fn reopening_the_same_app_does_not_push_history_or_reload_the_page() {
     });
     live.poll();
     assert_eq!(address(&live), "/work/t?app=d");
-    assert!(live.asked().is_empty(), "same app should not reload");
+    assert!(!live.rt.state.pane.as_ref().unwrap().load.pending());
+    assert!(
+        !live
+            .asked()
+            .iter()
+            .any(|request| request == "open_document"),
+        "same app should not reload"
+    );
     // One Back returns straight to /work/t (no duplicate entry).
     live.rt.update(|s, tx| assert!(s.back(tx)));
     live.poll();

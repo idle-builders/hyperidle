@@ -65,6 +65,12 @@ fn cmd(live: &mut Live, letter: char) {
 }
 
 pub(super) fn open(live: &mut Live) {
+    open_before_answers(live);
+    wait(live, |s| s.find.users_ready());
+    live.asked();
+}
+
+pub(super) fn open_before_answers(live: &mut Live) {
     live.rt.update(|s, tx| {
         let event = KeyEvent {
             key: Key::Command('k'),
@@ -498,9 +504,8 @@ fn the_ask_row_skips_system_retired_and_run_accounts_and_keeps_paused_agents() {
         ),
     ] {
         live.answer("search_users", users);
-        live.rt
-            .update(|s, _| s.sidebar.as_mut().unwrap().data.reload_users());
-        wait(&mut live, |s| !s.sidebar.as_ref().unwrap().data.loading());
+        live.rt.update(|s, _| s.changed("users"));
+        wait(&mut live, |s| s.find.users_ready());
         assert_eq!(has(&live, "ask-from-find"), expected.is_some());
         if let Some(name) = expected {
             assert_eq!(

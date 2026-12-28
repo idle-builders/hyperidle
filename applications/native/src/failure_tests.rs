@@ -168,7 +168,17 @@ fn the_first_button_does_what_it_says_and_quit_does_nothing() {
 }
 
 #[test]
-fn a_crash_keeps_nothing_quoted_or_past_the_first_line() {
+fn the_crash_box_says_every_line_and_quote_of_the_error() {
+    assert_eq!(in_box(b"a\xffb"), "a�b");
+    let said = in_box(b"first \"quoted\"\nsecond\0 line");
+    assert_eq!(
+        words(&crash_dialog(&said, Path::new("/w/logs"))).1,
+        "first \"quoted\"\nsecond line\n\nCheck logs at /w/logs"
+    );
+}
+
+#[test]
+fn a_crash_logs_nothing_quoted_or_past_the_first_line() {
     assert_eq!(private("plain reason\nsecret"), "plain reason");
     assert_eq!(
         private(r#"called `Result::unwrap()` on an `Err` value: "a \"secret\" text""#),

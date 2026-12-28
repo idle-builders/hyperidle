@@ -4,6 +4,7 @@
 
 use super::page::About;
 use super::words::{self, Pair};
+use crate::design::controls::FieldBinding;
 use crate::design::{content::js_space, controls, page, surfaces, theme};
 use crate::load::{Answer, Call, Load};
 use crate::route::{Page, Route};
@@ -688,10 +689,10 @@ fn line(
     edit: &TextEdit,
     key: &str,
     label: &str,
-    bind: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static,
+    bind: impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + Copy + 'static,
 ) -> El {
     controls::unhinted(controls::input(edit, key, label))
-        .on_edit_opt(bind)
+        .bind_field(bind)
         .on_submit(State::submit_dialog)
 }
 
@@ -1122,7 +1123,7 @@ fn time_row(i: usize, time: &Time) -> El {
     parts.push(said("at"));
     let key = format!("dlg-time-{i}");
     let clock = controls::unhinted(controls::input(&time.time, &key, "Time"))
-        .on_edit_opt(move |s: &mut State| {
+        .bind_field(move |s: &mut State| {
             s.start_form()
                 .and_then(|f| f.times.get_mut(i))
                 .map(|t| &mut t.time)

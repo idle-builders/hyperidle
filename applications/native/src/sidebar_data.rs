@@ -247,6 +247,11 @@ impl SidebarData {
         &self.you
     }
 
+    /// Whether your own row, or a refusal of it, has arrived.
+    pub fn answered(&self) -> bool {
+        self.me.data().is_some() || self.me.problem().is_some()
+    }
+
     /// The signed-in person's full name.
     pub fn your_name(&self) -> &str {
         self.me

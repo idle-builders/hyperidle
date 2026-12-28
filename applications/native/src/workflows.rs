@@ -5,6 +5,7 @@ mod editor;
 pub(crate) mod words;
 
 use crate::design::content::collapse_space;
+use crate::design::controls::FieldBinding;
 use crate::design::{controls, controls::Css, controls::Kind, controls::Size, marks, page};
 use crate::design::{surfaces, theme};
 use crate::load::{Answer, Call, Load};
@@ -469,17 +470,16 @@ pub(crate) fn team_list(open: &List, users: &[Value], you: &str) -> El {
         parts.push(page::wf_rows(lines).key("wf-rows"));
     }
     let team = open.team.clone();
-    let add = page::wf_add("wf-add", "Add a workflow")
-        .disabled(open.saving)
-        .on_press(move |s: &mut State| {
-            let program = object([("type", "program".into()), ("program", "claude".into())]);
-            let step = object([("who", program)]);
-            s.add_workflow(object([
-                ("teamId", team.as_str().into()),
-                ("name", "New workflow".into()),
-                ("steps", Value::Array(vec![step])),
-            ]));
-        });
+    let add = page::wf_add("wf-add", "Add a workflow").on_press(move |s: &mut State| {
+        let program = object([("type", "program".into()), ("program", "claude".into())]);
+        let step = object([("who", program)]);
+        s.add_workflow(object([
+            ("teamId", team.as_str().into()),
+            ("name", "New workflow".into()),
+            ("steps", Value::Array(vec![step])),
+        ]));
+    });
+    let add = surfaces::quiet_state("wf-add-around", add, open.saving);
     let or = controls::words_button("wf-or", "or start from an example", t.ink_3, t.ink_2)
         .expanded(open.examples)
         .on_press(|s: &mut State| {
@@ -620,15 +620,14 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
     let count = list(wf, "steps").len();
     if open.editor.is_none() && count < MOST_STEPS {
         let add = page::wf_add("wf-add-step", "Add a step")
-            .disabled(open.saving)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_step(count, tx));
-        parts.push(add);
+        parts.push(surfaces::quiet_state("wf-add-step-around", add, open.saving).self_start());
     }
     if let Some(problem) = open.problem.as_deref().filter(|p| !p.is_empty()) {
         parts.push(page::wf_problem(problem).key("wf-problem"));
     }
     let switched = id.clone();
-    let pause = surfaces::quiet(
+    let pause = surfaces::quiet_words(
         "wf-pause",
         if paused {
             "Turn it back on"
@@ -636,7 +635,6 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
             "Pause it"
         },
     )
-    .disabled(open.saving)
     .on_press(move |s: &mut State| {
         let change = object([
             ("id", switched.as_str().into()),
@@ -644,19 +642,23 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
         ]);
         s.change_workflow(Change::Paused, "change", change);
     });
-    let remove = surfaces::quiet("wf-remove", "Remove this workflow")
-        .disabled(open.saving)
-        .on_press(move |s: &mut State| {
+    let remove = surfaces::quiet_words("wf-remove", "Remove this workflow").on_press(
+        move |s: &mut State| {
             let change = Change::Remove(to.clone());
             s.change_workflow(change, "remove", id.as_str().into());
-        });
+        },
+    );
     parts.push(
         row()
             .flex_wrap()
             .gap(t.sp_5)
             .mt(t.sp_6)
-            .child(pause)
-            .child(remove),
+            .child(surfaces::quiet_state("wf-pause-around", pause, open.saving))
+            .child(surfaces::quiet_state(
+                "wf-remove-around",
+                remove,
+                open.saving,
+            )),
     );
     page::wf_page(parts)
 }
@@ -685,9 +687,18 @@ fn steps(open: &Open, wf: &Value, users: &[Value], names: &Names, narrow: bool) 
             end: &loop_words(steps, i),
             started: open.ran.is_some() && open.ran.as_deref() == string(step, "id"),
         };
-        page::wf_step(format!("wf-step-{i}"), line, narrow)
+        let step = page::wf_step(format!("wf-step-{i}"), line, narrow)
             .disabled(open.saving)
-            .on_press(move |s: &mut State, tx: &mut Tx| s.open_step(i, tx))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_step(i, tx));
+        if open.saving {
+            row()
+                .key(format!("wf-step-{i}-around"))
+                .w_full()
+                .hover_fill(theme().sunk)
+                .child(step)
+        } else {
+            step
+        }
     });
     page::wf_rows(lines.chain(editor_at(steps.len())))
 }
@@ -696,21 +707,21 @@ fn steps(open: &Open, wf: &Value, users: &[Value], names: &Names, narrow: bool) 
 fn name_form(typed: &TextEdit, saving: bool) -> El {
     let input = controls::input(typed, "wf-name-input", "Workflow name")
         .disabled(saving)
-        .on_edit(|s: &mut State| &mut s.navigation.workflow.name)
+        .bind_field(|s: &mut State| Some(&mut s.navigation.workflow.name))
         .on_key_preview(|_: &mut State, event, _| event.key == rune::Key::Escape)
         .on_submit(|s: &mut State, tx| s.save_name(tx));
-    let cancel = controls::btn(Kind::Plain, Size::Normal, "wf-cancel", "Cancel")
-        .off(saving)
-        .on_press(|s: &mut State, tx: &mut Tx| {
+    let cancel = controls::btn(Kind::Plain, Size::Normal, "wf-cancel", "Cancel").on_press(
+        |s: &mut State, tx: &mut Tx| {
             tx.blur();
             if let Some(open) = &mut s.navigation.workflow.open {
                 open.naming = false;
             }
-        });
+        },
+    );
     let save = controls::btn(Kind::Accent, Size::Normal, "wf-save", "Save")
-        .off(saving)
         .on_press(|s: &mut State, tx: &mut Tx| s.save_name(tx));
-    page::wf_name_form(input, [cancel, save])
+    let acts = [cancel.off(saving), save.off(saving)];
+    page::wf_name_form(input, acts)
         .focusable(true)
         .tab_index(-1)
 }

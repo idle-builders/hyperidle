@@ -7,7 +7,7 @@ use super::{Theme, theme};
 use crate::spelling::marked;
 use rune::{
     BackdropBlur, Current, Cursor, Drag, El, Key, KeyEvent, Phase, ScrollSpec, Shadow, TextEdit,
-    Tx, col, el, row, text, text_input,
+    Tx, col, el, row, text,
 };
 use std::f32::consts::PI;
 
@@ -114,6 +114,21 @@ pub fn menu_row(key: impl Into<String>, current: bool, name: &str, count: &str) 
 /// app.css `.dlg-quiet`: the action a dialog keeps out of the way.
 pub fn quiet(key: impl Into<String>, label: &str) -> El {
     controls::underlined(key, label, theme().diff_out_ink)
+}
+
+/// A [`quiet`] that can be off. The old `.dlg-quiet` has no `:disabled` rule, so it looks and
+/// hovers the same and only does nothing: add `on_press`, then wrap it with [`quiet_state`].
+pub fn quiet_words(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    controls::underline_words(key, label, t.t_meta, t.ink_3, t.diff_out_ink)
+}
+
+pub fn quiet_state(around: &str, button: El, off: bool) -> El {
+    row()
+        .key(around.to_owned())
+        .hover_group_pointer()
+        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(button.disabled(off).cursor(Cursor::Pointer))
 }
 
 /// app.css `.dlg-part`: a second half of a dialog, under a line of its own.
@@ -328,7 +343,7 @@ pub fn reject<S: 'static>(
     let mut heading = t.t_strong;
     heading.weight = 600.; // app.css .reject-h
     let field = bind(
-        marked(text_input(reason, t.t_body), reason, t.t_body, false)
+        marked(rune::text_input(reason, t.t_body), reason, t.t_body, false)
             .highlight()
             .key("reject-reason")
             .label(ask)
@@ -390,13 +405,13 @@ pub fn reject<S: 'static>(
                 .child(controls::button("reject-cancel", "Cancel").on_press(cancel))
                 .child(
                     controls::accent("reject-send", "Reject and send")
+                        .on_press(send)
                         .off(
                             reason
                                 .text
                                 .trim_matches(super::content::js_space)
                                 .is_empty(),
-                        )
-                        .on_press(send),
+                        ),
                 ),
         )
 }

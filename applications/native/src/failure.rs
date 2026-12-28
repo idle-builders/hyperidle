@@ -5,7 +5,7 @@ use rune::{MessageButton, MessageDialog, MessageKind};
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::Write,
+    io::{Read, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -167,8 +167,10 @@ pub fn failed(profile: &Path, mut failure: StartFailure, then: &OsStr) {
 }
 
 /// `--crashed`: the whole life of the process that shows a crash.
-pub fn crashed(logs: &Path, reason: &str) {
-    show(&crash_dialog(reason, logs));
+pub fn crashed(logs: &Path) {
+    let mut bytes = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut bytes);
+    show(&crash_dialog(&in_box(&bytes), logs));
 }
 
 /// The process that writes `logs`, as the workspace's host has one.
@@ -209,8 +211,12 @@ fn append(dir: &Path, line: &str) {
     }
 }
 
-/// A panic's words can quote what a person wrote, so sliced strings, extra lines, quoted values
-/// and control characters are left out.
+fn in_box(reason: &[u8]) -> String {
+    String::from_utf8_lossy(reason).replace('\0', "")
+}
+
+/// A panic's words can quote what a person wrote, so the log leaves out sliced strings, extra
+/// lines, quoted values and control characters.
 fn private(reason: &str) -> String {
     let mut line = reason.lines().next().unwrap_or_default();
     for cut in ["; it is inside ", " of `", " when slicing `"] {
@@ -235,13 +241,12 @@ pub fn catch_crashes() {
             std::process::exit(1);
         }
         let payload = panic.payload();
-        let reason = private(
-            payload
-                .downcast_ref::<&str>()
-                .copied()
-                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-                .unwrap_or("panic"),
-        );
+        let said = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("panic");
+        let reason = private(said);
         let at = panic
             .location()
             .map(|at| format!(" at {}:{}", at.file(), at.line()))
@@ -253,12 +258,17 @@ pub fn catch_crashes() {
                 && let Some(mut shown) = boxed()
             {
                 // Do not keep the dead window's log pipe open while the crash box sits on screen.
-                let _ = shown
+                // A panic can exceed the Mac's argument limit. Keep its words off the command line.
+                if let Ok(mut child) = shown
                     .stderr(Stdio::null())
+                    .stdin(Stdio::piped())
                     .arg("--crashed")
                     .arg(&dir)
-                    .arg(&reason)
-                    .spawn();
+                    .spawn()
+                    && let Some(mut pipe) = child.stdin.take()
+                {
+                    let _ = pipe.write_all(said.as_bytes());
+                }
             }
         } else {
             let _ = std::io::stderr().write_all(entry.as_bytes());

@@ -584,7 +584,7 @@ fn a_chosen_program_yields_to_a_person_of_the_same_name_while_open() {
     live.answer("search_users",r#"[{"id":"other","name":"Codex","kind":"human"},{"id":"new","kind":"ai","name":"Writer"}]"#);
     live.rt.update(|s, _| s.changed("users"));
     wait(&mut live, |s| {
-        s.sidebar.as_ref().unwrap().data.users().count() == 2
+        s.find.users_ready() && s.sidebar.as_ref().unwrap().data.users().count() == 2
     });
     assert_eq!(value(&live, "find-who"), "Writer");
     live.answer(
@@ -593,7 +593,7 @@ fn a_chosen_program_yields_to_a_person_of_the_same_name_while_open() {
     );
     live.rt.update(|s, _| s.changed("users"));
     wait(&mut live, |s| {
-        s.sidebar.as_ref().unwrap().data.users().count() == 1
+        s.find.users_ready() && s.sidebar.as_ref().unwrap().data.users().count() == 1
     });
     assert_eq!(value(&live, "find-who"), "@codex");
 }
@@ -643,4 +643,18 @@ fn closing_after_a_lost_reply_clears_the_box_but_keeps_the_retry_keys() {
     assert!(keys[0] == keys[1]);
     let sent = bodies(&live, "send_message");
     assert!(field(&sent[0], "clientKey") == field(&sent[1], "clientKey"));
+}
+
+#[test]
+fn ask_waits_for_its_own_list_even_with_the_sidebar_loaded() {
+    let mut live = at_work();
+    live.before_answers(|live| {
+        super::find_overlay::open_before_answers(live);
+        plain(live, Key::Tab);
+        assert!(live.shows("No agent to ask."));
+    });
+    says(
+        &mut live,
+        "↵ asks Builder. The question is saved as a thread in Conversations, and the answer shows here as it is written.",
+    );
 }

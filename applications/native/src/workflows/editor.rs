@@ -5,6 +5,7 @@ use super::words::{
     EVENT_CHOICES, Often, WEEK, cron_of, filled, list, starts_words, state_end, who_name,
 };
 use crate::State;
+use crate::design::controls::FieldBinding;
 use crate::design::{Theme, controls, controls::Css, controls::Kind, controls::Size};
 use crate::design::{surfaces, theme};
 use crate::reader::{object, string};
@@ -492,7 +493,7 @@ fn starts_line(open: &Editor, wf: &Value, saving: bool) -> Option<El> {
             if open.often.is_some() {
                 let time =
                     controls::unhinted(controls::unspelled(&open.time, "wf-time", "Time (UTC)"))
-                        .on_edit_opt(|s: &mut State| editor(s).map(|e| &mut e.time))
+                        .bind_field(|s: &mut State| editor(s).map(|e| &mut e.time))
                         .on_submit(State::save_step)
                         .disabled(saving);
                 let time = controls::time::<State>(&open.time, "wf-time", time).disabled(saving);
@@ -567,7 +568,7 @@ pub(super) fn view(
     form.push(line("Who", controls::chips().children(who), narrow));
 
     let area = controls::area(&open.prompt, "wf-prompt", "Prompt", HINT, open.height)
-        .on_edit_opt(|s: &mut State| editor(s).map(|e| &mut e.prompt))
+        .bind_field(|s: &mut State| editor(s).map(|e| &mut e.prompt))
         .disabled(saving);
     let area = controls::area_box(&open.prompt, "wf-prompt", open.height, area);
     let area = surfaces::resizable(
@@ -596,27 +597,25 @@ pub(super) fn view(
         .justify_end()
         .gap(t.sp_3);
     if step.is_some() && steps.len() > 1 && !linked {
-        let remove = surfaces::quiet("wf-drop", "Remove this step")
-            .self_center()
-            .disabled(saving)
-            .on_press(State::remove_step);
+        let remove =
+            surfaces::quiet_words("wf-drop", "Remove this step").on_press(State::remove_step);
+        let remove = surfaces::quiet_state("wf-drop-around", remove, saving).self_center();
         buttons = buttons.child(remove).child(el().grow(1.));
     }
     if step.is_some() {
         let words = if changed { "Save to run" } else { "Run it now" };
-        let run = surfaces::quiet("wf-run", words)
-            .self_center()
-            .disabled(saving || changed || draft.is_none())
-            .on_press(State::run_step);
+        let run = surfaces::quiet_words("wf-run", words).on_press(State::run_step);
+        let run = surfaces::quiet_state("wf-run-around", run, saving || changed || draft.is_none())
+            .self_center();
         buttons = buttons.child(run);
     }
     let cancel = controls::btn(Kind::Plain, Size::Normal, "wf-step-cancel", "Cancel")
-        .off(saving)
         .on_press(State::close_step);
+    let cancel = cancel.off(saving);
     let done = if step.is_some() { "Save" } else { "Add step" };
-    let save = controls::btn(Kind::Accent, Size::Normal, "wf-step-save", done)
-        .off(saving || draft.is_none())
-        .on_press(State::save_step);
+    let save =
+        controls::btn(Kind::Accent, Size::Normal, "wf-step-save", done).on_press(State::save_step);
+    let save = save.off(saving || draft.is_none());
     form.push(buttons.child(cancel).child(save));
     if linked {
         let said = "Change the steps that start after this one before removing it.";

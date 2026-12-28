@@ -1,6 +1,6 @@
 # Area A — Design system
 
-The native app now has one design layer (`applications/native/src/design/`): the same tokens, fonts, light and dark, and the shared parts, and the screens use them. In the last walk the light pictures match apart from the rows below and `walk.md`; dark and narrow pictures were not taken.
+The native app now has one design layer (`applications/native/src/design/`): the same tokens, fonts, light and dark, and the shared parts, and the screens use them. The walk covers light, dark and narrow windows. See `walk.md` for the pictures and differences.
 
 ---
 
@@ -92,7 +92,7 @@ The native app now has one design layer (`applications/native/src/design/`): the
 | A68 | Frosted glass surface recipe (`linear-gradient(--glass-hi, transparent 2px) --glass`, `--glass-edge` border, `--glass-blur` backdrop) shared by `.pal`, `.dlg`, `.team-menu`, `.notes`, `.pop`, `.reject`, `.picker`, `.icon-pick`, `.doc-link-box`, `.fmt--floating` | `layers/core-ui/src/app.css:4326-4340` | `applications/native/src/design/surfaces.rs` | same |  | medium |
 | A69 | Interaction transitions (`120ms cubic-bezier(0.2, 0, 0, 1)` on background, border-color, box-shadow, opacity, transform) on `.btn`, `.opt`, `.workitem`, `.chev`, `.blk-add`, `.tiptap > *`, `.anc--bg`, `.anc-h::after`, `.mg .sum`, `.fmt-b`, `.nd`, `.fact-knob`, `.nav-fold .chev` | `layers/core-ui/src/app.css:124-126,378-380,566-568,1404,2130,2164,2322,2362,2565,2700-2702,2972-2974,3346,3357,4451` | `applications/native/src/design/controls.rs` | unsure | The listed screens are built now. Still pictures cannot show the 120 ms fade, and each selector was not read again | low |
 | A70 | Container query responsive breakpoints: `@container (max-width: 760px)` stacks `.tk-page` into 1 column (People, Plugins, Shift); `@container (max-width: 480px)` collapses `.wf-step` / `.wf-edit` / `.wf-line` (Workflows) | `layers/core-ui/src/app.css:1275,2870-2874,4698-4723` | `applications/native/src/design/page.rs` (`page`, `pane_at_most`) | unsure | The screens use the parts now. No narrow pictures were taken in the last walk (disk full) | medium |
-| A71 | Hover, active/pressed, and disabled visual states across interactive controls | `layers/core-ui/src/app.css:127,138,828-832,377,2704,2976` | `applications/native/src/design/controls.rs` | differs | A disabled button does not darken its border under the pointer (Rune paints no hover on a disabled element) | medium |
+| A71 | Hover, active/pressed, and disabled visual states across interactive controls | `layers/core-ui/src/app.css:127,138,828-832,377,2704,2976` | `applications/native/src/design/controls.rs` | same | Disabled .btn controls keep one hover edge in both states (`Css::off`). Quiet actions including Add still change ink and workflow steps still change background while saving. Example chips have no CSS hover rule. | medium |
 
 ### Shared component classes, visual parts and icons
 

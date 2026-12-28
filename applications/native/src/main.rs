@@ -265,6 +265,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    // No Copy or link menu on text either: see `design::controls::FieldBinding`.
+    screen(state, cx).selection_menu(
+        |_: &State, _, _| rune::PopupMenu::new(),
+        |_: &mut State, _, _, _| {},
+    )
+}
+
+fn screen(state: &State, cx: &mut Cx<State>) -> El {
     spelling::begin_frame();
     let theme = design::apply(
         state.look,
@@ -285,6 +293,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         && splash::is_waiting(status)
     {
         return splash::view(cx, status);
+    }
+    // App.tsx `Shell`: nothing is drawn until your own row, or a refusal, arrives.
+    if state.awaiting_you() {
+        return col().w_full().h_full().fill(theme.canvas);
     }
     let lost = state.lost.then(|| {
         rune::row()
@@ -474,8 +486,8 @@ fn launch() -> Result<(), &'static str> {
             }
             return Ok(());
         }
-        [flag, logs, reason] if flag == "--crashed" => {
-            failure::crashed(Path::new(logs), &reason.to_string_lossy());
+        [flag, logs] if flag == "--crashed" => {
+            failure::crashed(Path::new(logs));
             return Ok(());
         }
         _ => {}

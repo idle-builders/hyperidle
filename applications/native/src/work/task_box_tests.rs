@@ -659,6 +659,7 @@ fn problem_and_show_more_clear_or_keep_at_the_old_moments() {
 
     // Opening an HTML app beside the task keeps both the problem and the unfolded documents.
     live.rt.update(|s, _| s.sync_sidebar());
+    until(&mut live, |live| !live.rt.state.awaiting_you());
     live.click("att-open-app");
     live.poll();
     assert_eq!(address(&live), "/work/t?app=app");

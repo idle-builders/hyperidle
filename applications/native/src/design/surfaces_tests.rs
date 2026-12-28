@@ -810,7 +810,7 @@ fn every_focusable_control_activates_on_space_and_return() {
                 false,
                 inc(8),
             ))
-            .child(controls::button("k-off", "Off").off(true).on_press(inc(99)))
+            .child(controls::button("k-off", "Off").on_press(inc(99)).off(true))
     }
     let mut rt = run(S::default(), view);
     let keys = [
@@ -1193,4 +1193,52 @@ fn screen_reader_sees_roles_selected_current_hidden_marks_and_alert_updates() {
     {
         assert_ne!(scrim.role(), Role::Button);
     }
+}
+
+#[test]
+fn a_button_under_the_pointer_keeps_its_edge_and_name_when_disabled() {
+    fn view(s: &S, _: &mut Cx<S>) -> El {
+        apply(Look::Light, false, false);
+        row()
+            .items_center()
+            .child(
+                controls::accent("send", "Send")
+                    .help("Submit")
+                    .on_press(|s: &mut S| s.sent += 1)
+                    .off(!s.tried),
+            )
+            .child(controls::button("next", "Next").on_press(|_: &mut S| {}))
+    }
+    let mut rt = run(S::default(), view);
+    let area = rect(&rt, "send");
+    let [x, y, w, h] = area;
+    rt.pointer_move(x + w / 2., y + h / 2.);
+    for enabled in [false, true, false] {
+        rt.update(move |s, _| s.tried = enabled);
+        frames(&mut rt);
+        assert_eq!(rect(&rt, "send"), area);
+        let tree = rt.accessibility_tree();
+        let button = &tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.author_id() == Some("send"))
+            .unwrap()
+            .1;
+        assert_eq!(button.label(), Some("Send"));
+        assert_eq!(button.is_disabled(), !enabled);
+        let edge = theme().accent.premul_srgb(1.);
+        assert!(
+            rt.instances.iter().any(|i| i
+                .border
+                .iter()
+                .zip(edge)
+                .all(|(a, b)| (a - b).abs() < 0.01)),
+            "missing hover edge, enabled = {enabled}"
+        );
+        let before = rt.state.sent;
+        press_at(&mut rt, x + 1., y + h / 2.);
+        assert_eq!(rt.state.sent, before + usize::from(enabled));
+    }
+    hit(&mut rt, Key::Tab);
+    assert!(focused(&rt).unwrap().ends_with("next"));
 }

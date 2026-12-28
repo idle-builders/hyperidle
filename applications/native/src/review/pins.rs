@@ -3,6 +3,7 @@
 
 use super::rounds::{Pin, PinState, flags_before, pins_of, rounds_of};
 use super::{NOT_SENT, Names, Open, decision_approved, id, payload, sender, words};
+use crate::design::controls::FieldBinding;
 use crate::design::controls::{self, Css, pressable};
 use crate::design::marks::{self, pin_face};
 use crate::design::{surfaces, theme};
@@ -683,7 +684,7 @@ impl Layer<'_, '_> {
             .text
             .trim_matches(crate::design::content::js_space);
         let field = controls::reply(&point.say, "pin-say", name, hint)
-            .on_edit_opt(|s: &mut State| s.open_review().map(|open| &mut open.point.say))
+            .bind_field(|s: &mut State| s.open_review().map(|open| &mut open.point.say))
             .on_submit(|s: &mut State, _| s.say())
             // Before the field, which would only give up the keyboard.
             // Rune intercepts Escape/Enter while an input method is composing.
@@ -702,9 +703,8 @@ impl Layer<'_, '_> {
                     tx.focus("pin-say", true);
                 }
             });
-        let send = controls::button("pin-send", "Send")
-            .off(trimmed.is_empty() || point.saying)
-            .on_press(|s: &mut State| s.say());
+        let send = controls::button("pin-send", "Send").on_press(|s: &mut State| s.say());
+        let send = send.off(trimmed.is_empty() || point.saying);
         let box_row = row()
             .key(format!("pin-box-{}", point.say_no))
             .w_full()

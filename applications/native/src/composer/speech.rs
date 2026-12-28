@@ -326,11 +326,9 @@ mod imp {
     pub(in crate::composer) fn record_button(state: &State) -> Option<El> {
         // A huddle already writes down what you say.
         if state.huddle.active() && state.helper_path().is_some() {
-            return Some(
-                record("dictate", "Record", false)
-                    .off(true)
-                    .help("Your words are already written down in the huddle"),
-            );
+            let off = record("dictate", "Record", false)
+                .help("Your words are already written down in the huddle");
+            return Some(off.off(true));
         }
         let scope = state.speech_scope().cloned()?;
         match &state.composer.capture {

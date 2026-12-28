@@ -10,6 +10,7 @@ mod rounds;
 mod spots;
 
 use crate::composer::Place;
+use crate::design::controls::FieldBinding;
 use crate::design::controls::{Css, accent, button, pressable, tool};
 use crate::design::marks::{list_bullet, tight_col};
 use crate::design::{compose, content, marks, page, surfaces, theme};
@@ -636,7 +637,7 @@ fn header_view(ctx: &ShownReview) -> El {
             &ctx.open.reason,
             &ctx.names.first(ctx.from),
             ctx.open.reason_height,
-            |field| field.on_edit_opt(|s: &mut State| self::open(s).map(|open| &mut open.reason)),
+            |field| field.bind_field(|s: &mut State| self::open(s).map(|open| &mut open.reason)),
             |s: &mut State, height, _| {
                 if let Some(open) = self::open(s) {
                     open.reason_height = height;

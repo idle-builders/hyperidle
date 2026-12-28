@@ -2,7 +2,7 @@
 //! with its fixed header, the titles and breadcrumbs, the two columns with the info box, and the
 //! rows. A button here is returned without its `.on_press`, but for [`att`]'s two.
 
-use super::controls::{pressable, underlined_as};
+use super::controls::{pressable, underline_words};
 use super::{Theme, icons, theme};
 use rune::{
     Align, Current, Cursor, Cx, DragAutoScroll, El, ScrollSpec, Span, SpanStyle, TextDecoration,
@@ -488,7 +488,7 @@ pub fn wf_name_form(input: El, buttons: impl IntoIterator<Item = El>) -> El {
 /// app.css `.wf-add`: an underlined action under the rows.
 pub fn wf_add(key: impl Into<String>, label: &str) -> El {
     let t = theme();
-    underlined_as(key, label, t.t_label, t.ink_2, t.diff_out_ink)
+    underline_words(key, label, t.t_label, t.ink_2, t.diff_out_ink)
 }
 
 /// app.css `.wf-problem`.

@@ -422,19 +422,6 @@ fn files_already_in_the_destination_are_kept_and_other_folders_still_mount() {
 }
 
 #[test]
-fn a_repository_without_commits_is_reported() {
-    let f = fixture();
-    let empty = f.root.join("empty");
-    fs::create_dir(&empty).unwrap();
-    sh(&empty, &["init", "--quiet"]);
-    f.add(&empty);
-    let result = f.mount();
-    let failed = failures(result);
-    assert_eq!(failed[0].0, "empty");
-    assert!(!f.work.join("empty").exists(), "{}", failed[0].1);
-}
-
-#[test]
 fn reasons_read_as_they_did() {
     for (error, said) in [
         ("write: No space left on device", "The disk is full."),

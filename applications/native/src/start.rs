@@ -1,5 +1,6 @@
 //! Start.tsx: first start on a fresh install, your name and your company's and Start talking.
-use crate::design::controls::accent;
+use crate::design::controls::FieldBinding;
+use crate::design::controls::{Css, accent};
 use crate::design::first;
 use crate::{State, app::Command};
 use rune::{El, Tx, row};
@@ -44,12 +45,13 @@ pub fn view(s: &State) -> El {
     let mut parts = vec![
         first::field(
             "Your name",
-            first::input("Your name", &s.name, "name", "").on_edit(|s: &mut State| &mut s.name),
+            first::input("Your name", &s.name, "name", "")
+                .bind_field(|s: &mut State| Some(&mut s.name)),
         ),
         first::field(
             "Name your company",
             first::input("Company name", &s.company, "company", "e.g. Acme")
-                .on_edit(|s: &mut State| &mut s.company),
+                .bind_field(|s: &mut State| Some(&mut s.company)),
         ),
         first::note("Folders, GitHub and teammates can come later, when you need them."),
     ];
@@ -59,10 +61,9 @@ pub fn view(s: &State) -> El {
     if let Some(problem) = s.first.problem {
         parts.push(first::said(problem));
     }
-    parts.push(first::acts([first::submit(
-        accent("start", "Start talking").on_press(|s: &mut State| s.submit()),
-        s.pending,
-    )]));
+    parts.push(first::acts([accent("start", "Start talking")
+        .on_press(|s: &mut State| s.submit())
+        .off(s.pending)]));
     #[cfg(target_os = "macos")]
     {
         parts.push(

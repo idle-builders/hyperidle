@@ -2,7 +2,7 @@
 use super::controls::{Css, pressable};
 use super::theme;
 use crate::spelling::marked;
-use rune::{Align, El, ScrollSpec, TextDecoration, TextEdit, col, el, row, text, text_input};
+use rune::{Align, El, ScrollSpec, TextDecoration, TextEdit, col, el, row, text};
 
 /// `.first` around `.first-card`: the page moves the window, the card does not.
 pub fn page(parts: impl IntoIterator<Item = El>) -> El {
@@ -63,7 +63,7 @@ pub fn said(words: &str) -> El {
 /// `.first-field input`. The caller adds `.on_edit`.
 pub fn input(label: &str, edit: &TextEdit, key: &str, hint: &str) -> El {
     let t = theme();
-    let input = text_input(edit, t.t_body)
+    let input = rune::text_input(edit, t.t_body)
         .highlight()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -89,13 +89,6 @@ pub fn field(label: &str, input: El) -> El {
         .gap(t.sp_1)
         .child(text(label.to_owned()).font(t.t_label).color(t.ink_2))
         .child(input)
-}
-
-/// CSS keeps the accent border under the pointer even while the button is disabled.
-pub fn submit(button: El, pending: bool) -> El {
-    row()
-        .hover_group_pointer()
-        .child(button.off(pending).group_border(theme().accent))
 }
 
 /// `.first-acts`

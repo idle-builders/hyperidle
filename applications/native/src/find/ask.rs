@@ -260,9 +260,19 @@ impl State {
     }
 
     fn askable(&self) -> Vec<Target> {
-        let data = self.sidebar.as_ref().map(|s| &s.data);
-        data.and_then(|d| Some(askable(d.people()?, d.you())))
-            .unwrap_or_default()
+        let Some(users) = self
+            .find
+            .users
+            .as_ref()
+            .and_then(Load::data)
+            .and_then(Value::as_array)
+        else {
+            return Vec::new();
+        };
+        let Ok(session) = &self.status else {
+            return Vec::new();
+        };
+        askable(users.iter(), &session.user)
     }
 
     /// Return in the field: saves the question as a thread, or follows up in it.
@@ -320,7 +330,12 @@ impl State {
     }
 
     pub(super) fn poll_ask(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.find.users.as_mut().is_some_and(|users| {
+            if let Ok(session) = &self.status {
+                users.reconnect(&session.link);
+            }
+            users.poll()
+        });
         if let Some(result) = Pending::poll(&mut self.find.ask.pending, UNSENT) {
             changed = true;
             match result {
@@ -387,6 +402,9 @@ impl State {
     }
 
     pub(crate) fn asked_changed(&mut self, topic: &str) {
+        if let Some(users) = &mut self.find.users {
+            users.changed(topic);
+        }
         if let Some(reads) = &mut self.find.ask.reads {
             reads.thread.changed(topic);
         }
@@ -394,6 +412,9 @@ impl State {
 
     /// The connection is back: the thread is read again.
     pub(crate) fn asked_reread(&mut self) {
+        if let Some(users) = &mut self.find.users {
+            users.reload();
+        }
         if let Some(reads) = &mut self.find.ask.reads {
             reads.thread.reload();
         }

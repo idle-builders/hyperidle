@@ -4,6 +4,7 @@
 pub(crate) mod ask;
 
 use crate::design::content::collapse_space;
+use crate::design::controls::FieldBinding;
 use crate::design::controls::{self, seg_button};
 use crate::design::{palette, surfaces};
 use crate::{
@@ -147,6 +148,7 @@ pub(crate) fn found_at(text: &str, query: &str) -> Range<usize> {
 #[derive(Default)]
 pub struct Find {
     pub active: bool,
+    users: Option<crate::load::Load>,
     pressed_inside: Option<bool>,
     /// The box asks; else it finds. Both share the words typed.
     pub(crate) asking: bool,
@@ -163,6 +165,11 @@ pub struct Find {
 }
 
 impl Find {
+    #[cfg(test)]
+    pub(crate) fn users_ready(&self) -> bool {
+        self.users.as_ref().is_some_and(|users| !users.pending())
+    }
+
     pub(crate) fn preediting(&self) -> bool {
         self.edit.preedit().is_some()
     }
@@ -268,6 +275,19 @@ impl State {
             return;
         }
         self.find.active = true;
+        if let Ok(session) = &self.status {
+            let wake = self
+                .wake
+                .clone()
+                .unwrap_or_else(|| std::sync::Arc::new(|| {}));
+            self.find.users = Some(crate::load::Load::new(
+                &session.link,
+                "search_users",
+                "{}",
+                &["users"],
+                wake,
+            ));
+        }
         tx.clear_text_selection();
         tx.focus("find-query", false);
     }
@@ -362,7 +382,7 @@ pub fn view(state: &State) -> El {
         ("Find", "Find threads, tasks, documents, apps…")
     };
     let field = palette::field(&find.edit, "find-query", label, hint)
-        .on_edit(|s: &mut State| &mut s.find.edit)
+        .bind_field(|s: &mut State| Some(&mut s.find.edit))
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             s.find.sel = 0;
             if !s.find.asking {

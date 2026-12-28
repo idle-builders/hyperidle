@@ -1391,3 +1391,31 @@ fn a_live_update_keeps_the_picked_rule_until_done_saves_its_replacement() {
         Some("Mine. Before\n\nHere\n\nAfter")
     );
 }
+
+/// The old app sets no menu of its own and Electron shows none by itself.
+#[test]
+fn a_right_click_calls_up_no_menu() {
+    let right_click = |live: &mut Live, label: &str| {
+        let found = live.rt.elements().into_iter().find(|e| {
+            e.key.as_deref() == Some(label) || e.text.as_deref().is_some_and(|t| t.contains(label))
+        });
+        let [x, y, w, h] = found.unwrap_or_else(|| panic!("{label}")).rect;
+        live.rt.secondary_down(x + w.min(40.) / 2., y + h / 2.);
+        live.rt.secondary_up(x + w.min(40.) / 2., y + h / 2.);
+        live.rt.frame(0.);
+        live.rt.popup_menu().is_some()
+    };
+    let mut live = editing();
+    assert!(!right_click(&mut live, "document-title"), "a field");
+    type_on(&mut live, "Cost");
+    assert!(
+        !right_click(&mut live, "document-text-t0"),
+        "the text written"
+    );
+    type_on(&mut live, "Weeks");
+    assert_eq!(text(&live), "Weeks run 14 days.");
+    pass(&mut live, 1.3);
+    assert_eq!(word(&saves(&mut live)[0], "title"), Some("Cost"));
+    let mut live = open(&with(&[]));
+    assert!(!right_click(&mut live, "Trials run"), "text read");
+}

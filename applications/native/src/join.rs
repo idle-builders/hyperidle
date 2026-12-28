@@ -1,8 +1,9 @@
 use super::{Choice, Result, launcher, open, save_last, save_shared, stop_with, switch};
+use crate::design::controls::FieldBinding;
 use crate::{
     State,
     design::{
-        controls::{accent, button},
+        controls::{Css, accent, button},
         first,
     },
     start::trimmed,
@@ -252,7 +253,7 @@ pub fn join_view(s: &State) -> El {
                 "address",
                 "e.g. team.example.com",
             )
-            .on_edit(|s: &mut State| &mut s.join.address),
+            .bind_field(|s: &mut State| Some(&mut s.join.address)),
         ),
         first::note("Your browser opens to sign in. Whoever runs the server lets you in there."),
     ];
@@ -260,7 +261,7 @@ pub fn join_view(s: &State) -> El {
         parts.push(first::field(
             "Name your company",
             first::input("Name your company", company, "join-company", "e.g. Acme")
-                .on_edit(|s: &mut State| s.join.company.get_or_insert_default()),
+                .bind_field(|s: &mut State| Some(s.join.company.get_or_insert_default())),
         ));
     }
     if let Some(problem) = &join.problem {
@@ -271,10 +272,11 @@ pub fn join_view(s: &State) -> El {
     } else {
         "Sign in and join"
     };
-    let mut acts = vec![first::submit(
-        accent("sign-in", label).on_press(sign_in),
-        join.signing.is_some(),
-    )];
+    let mut acts = vec![
+        accent("sign-in", label)
+            .on_press(sign_in)
+            .off(join.signing.is_some()),
+    ];
     if join.signing.is_some() {
         acts.push(button("cancel", "Cancel").on_press(|s: &mut State| {
             if let Some(cancel) = s

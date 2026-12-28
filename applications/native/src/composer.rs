@@ -2,6 +2,7 @@ pub mod mention;
 mod speech;
 use crate::design::compose::{self, CHAT_FORMATS, MessageBox};
 use crate::design::content::js_space;
+use crate::design::controls::FieldBinding;
 use crate::design::controls::{Css, Kind, Size, btn, button};
 use crate::design::marks::{AvatarSize, avatar};
 use crate::design::surfaces::{self, PickerKey};
@@ -858,7 +859,7 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
         },
     );
     let field = compose::message_field(&composer.edit, FIELD, place.label, placeholder)
-        .on_edit_opt(|s: &mut State| {
+        .bind_field(|s: &mut State| {
             (s.composer.is_open() && s.composer.capture.is_none() && !s.unknown_delivery())
                 .then_some(&mut s.composer.edit)
         })
@@ -866,8 +867,8 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
         .on_input_change(|s: &mut State, _| s.typed_in_box());
     let send = btn(Kind::Accent, Size::Composer, "send-message", "Send")
         .focusable(enabled)
-        .off(!enabled)
         .on_press(|s: &mut State| s.submit_message());
+    let send = send.off(!enabled);
 
     let options = state.mention_options();
     let picker = (!options.is_empty()).then(|| {

@@ -2079,7 +2079,7 @@ fn the_team_link_goes_to_its_page_and_a_team_page_picks_the_team() {
         s.sync_sidebar();
         s.follow("/teams/Product", tx);
     });
-    late.poll();
+    wait(&mut late, |s| !s.awaiting_you());
     assert_eq!(label(&late, "team"), "All teams");
     late.answer("search_users", TEAM_USERS);
     late.rt.update(|s, _| s.changed("users"));
@@ -2385,4 +2385,26 @@ fn the_footer_opens_your_page_and_back_and_forward_keep_the_address() {
         s.open_your_page(tx);
     });
     assert_eq!(address(&live), "/conversations");
+}
+
+/// App.tsx `Shell` draws nothing until `open_user` has answered, with your row or a refusal.
+#[test]
+fn nothing_is_drawn_until_your_own_row_or_a_refusal_arrives() {
+    for refused in [false, true] {
+        let mut live = Live::new();
+        match refused {
+            true => live.refuse("open_user", "No."),
+            false => live.answer("open_user", r#"{"user":{"id":"u","name":"Finn Olsen"}}"#),
+        }
+        live.before_answers(|live| {
+            live.rt.update(|s, _| s.sync_sidebar());
+            live.poll();
+            assert!(live.rt.find("open-find").is_none(), "{:?}", live.shown());
+        });
+        wait(&mut live, |s| {
+            s.sidebar.as_ref().is_some_and(|s| s.data.answered())
+        });
+        live.poll();
+        assert!(live.rt.find("open-find").is_some(), "refused: {refused}");
+    }
 }
