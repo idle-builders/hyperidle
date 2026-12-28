@@ -303,8 +303,7 @@ impl State {
         {
             return true;
         }
-        // A conversation being made keeps you here.
-        !self.conversation.creating
+        true
     }
 
     /// A new history entry without changing the screen: its own code does that.
@@ -386,11 +385,8 @@ impl State {
         // A screen without an address lies over the current one: lifting it is the step back.
         let ours = self.navigation.is_home() || self.navigation.same_session(&self.status);
         if ours && self.adopt_history() && self.overlaid() {
-            let lift = !self.conversation.creating;
-            if lift {
-                self.uncover(tx);
-            }
-            return lift;
+            self.uncover(tx);
+            return true;
         }
         let target = self.navigation.places.history.previous().cloned();
         let before = self.navigation.places.history.current().clone();

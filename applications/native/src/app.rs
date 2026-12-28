@@ -43,11 +43,6 @@ pub enum Command {
     Check,
     Screen(Session, crate::navigation::Job),
     Bind((Session, String, String)),
-    Conversation(
-        Session,
-        crate::conversation::Request,
-        crate::conversation::Reply,
-    ),
     Deliver(Session, Scope, Record, bool, Sender<Receipt>),
 }
 
@@ -160,32 +155,6 @@ pub fn run(
                         && health(&client, &profile).as_ref() == Ok(&session)
                 };
                 left = job(&client, &session, &verified);
-                wake();
-            }
-            Ok(Command::Conversation(session, request, reply)) => {
-                use crate::conversation::{Failure, Request};
-                let verified = || {
-                    !session.user.is_empty()
-                        && status.as_ref() == Ok(&session)
-                        && health(&client, &profile).as_ref() == Ok(&session)
-                };
-                let creating = matches!(request, Request::CreateAsk(..));
-                if creating {
-                    crate::transport::begin_write();
-                }
-                let result = if verified() {
-                    let result = request.run(&client, &session.link, &session.user);
-                    if verified() {
-                        result
-                    } else if creating && !matches!(result, Err(Failure::Unavailable)) {
-                        Err(Failure::Unknown)
-                    } else {
-                        Err(Failure::Unavailable)
-                    }
-                } else {
-                    Err(Failure::Unavailable)
-                };
-                left = reply.send(result).is_err();
                 wake();
             }
             Ok(Command::Deliver(session, scope, record, lookup, reply)) => {

@@ -21,6 +21,9 @@ mod bell_list;
 #[path = "find_tests.rs"]
 mod find_overlay;
 
+#[path = "find_ask_tests.rs"]
+mod find_ask;
+
 const MOMENT: &str = "2030-01-07T10:00:00Z";
 
 fn thread_row(id: &str, title: &str, at: &str, more: &str) -> String {

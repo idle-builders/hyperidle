@@ -435,3 +435,51 @@ fn dragging_sets_grab_cursor_only_when_draggable_and_not_over() {
         assert_eq!(rt.cursor(), expected, "{key}");
     }
 }
+
+#[test]
+fn rows_notifications_and_cards_collapse_spaces_but_keep_nonbreaking_spaces() {
+    let mut rt = Runtime::new(
+        S::default(),
+        |_, cx| {
+            controls::defaults(cx, apply(Look::Light, false, false));
+            let dirty = |name: &str| format!("  {name}\n\r\t   one\u{a0}two  ");
+            let row = Item {
+                title: dirty("Title"),
+                who: dirty("Preview"),
+                state: dirty("Sender"),
+                ..Item::default()
+            };
+            let doc = doc("d", &dirty("Tree"), false, vec![]);
+            rune::col()
+                .w(260.)
+                .child(nav::nrow("row", &row, false, false))
+                .child(nav::note(
+                    "bell",
+                    &dirty("Notice"),
+                    "1m",
+                    &dirty("Detail"),
+                    false,
+                ))
+                .child(nav::tree_row(&doc, 0, false, false, |_, el| el))
+                .child(crate::design::content::card_question(&dirty("Question")))
+                .child(crate::design::content::made_card(
+                    "made",
+                    &dirty("Made"),
+                    false,
+                    "body",
+                ))
+        },
+        WINDOW,
+        Env::new(false, 2.),
+    );
+    frames(&mut rt);
+    let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    for name in [
+        "Title", "Preview", "Sender", "Tree", "Notice", "Detail", "Question", "Made",
+    ] {
+        assert!(
+            texts.contains(&format!("{name} one\u{a0}two")),
+            "{name}: {texts:?}"
+        );
+    }
+}

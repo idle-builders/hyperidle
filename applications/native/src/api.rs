@@ -157,7 +157,8 @@ mod tests {
             base: format!("http://127.0.0.1:{port}/studio"),
             person: "ada".into(),
         };
-        assert!(crate::conversation::create_ask(&client, &c, Some("p"), "Plans").is_ok());
+        let made = crate::conversation::new::adjust_thread(&client, &c, r#"{"title":"Plans"}"#);
+        assert!(matches!(made, crate::conversation::new::Adjusted::Done(_)));
         assert!(
             server
                 .join()

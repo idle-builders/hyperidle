@@ -578,7 +578,7 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
     });
     assert_eq!(rt.state.reader.thread_id(), None);
     assert!(!rt.state.find.active);
-    assert!(rt.state.find.ask_initial_text().is_empty());
+    assert!(rt.state.find.query().is_empty());
     assert!(rt.state.topics().is_empty());
 
     // 3. Ben signing in after Ada signed out never subscribes to or reads Ada's thread.

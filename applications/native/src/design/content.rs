@@ -604,7 +604,7 @@ pub fn card_question(words: &str) -> El {
     let mut font = t.t_title;
     font.size = 17.; // app.css .card-q
     font.line_height = font.size * 1.3; // tokens.css --t-title
-    text(words.to_owned())
+    text(collapse_space(words))
         .font(font)
         .color(t.ink_2) // app.css .msg-body, which a card stands in
         .wrap()
@@ -655,7 +655,7 @@ pub fn opt(key: impl Into<String>, label: &str, pressed: bool, off: bool, by: Op
         .border_layout()
         .fill(fill)
         .hover_motion(tap, tap)
-        .child(text(label.to_owned()).font(strong).color(t.ink_2))
+        .child(text(collapse_space(label)).font(strong).color(t.ink_2))
         .children(chosen.map(|chosen| text(chosen).font(t.t_meta).color(t.ink_3).wrap().shrink()));
     if off {
         opt.disabled(true).cursor(Cursor::Default)
@@ -699,7 +699,12 @@ pub fn work_item(
                 .shrink()
                 .min_w(0.)
                 .items_start()
-                .child(text(title.to_owned()).font(t.t_strong).color(t.ink).wrap())
+                .child(
+                    text(collapse_space(title))
+                        .font(t.t_strong)
+                        .color(t.ink)
+                        .wrap(),
+                )
                 .child(
                     text(owns).font(t.t_meta).color(t.ink_3).wrap().mt(2.), // app.css .workitem-sub
                 ),
@@ -781,7 +786,7 @@ fn review_what(words: &str) -> El {
     let t = theme();
     let mut strong = t.t_strong;
     strong.weight = 600.; // app.css .review-what
-    text(words.to_owned())
+    text(collapse_space(words))
         .font(strong)
         .color(t.ink_2) // app.css .msg-body, which a review stands in
         .wrap()
@@ -1090,7 +1095,7 @@ fn looped(place: Place, title: &str, tally: Vec<String>, rows: Vec<Row>) -> El {
         }
         Place::Review => t.sp_2,
     };
-    let title_words = text(title.to_owned())
+    let title_words = text(collapse_space(title))
         .font(font)
         .color(t.ink)
         .wrap()
@@ -1279,7 +1284,7 @@ fn made(
     let t = theme();
     let words =
         |words: String, font: TextStyle, ink: Color| text(words).font(font).color(ink).wrap();
-    let line = line.filter(|l| !l.is_empty());
+    let line = line.map(|l| collapse_space(&l)).filter(|l| !l.is_empty());
     let label = [Some(title), Some(chip.1), line.as_deref(), Some(open)]
         .into_iter()
         .flatten()
@@ -1289,7 +1294,7 @@ fn made(
         .flex_wrap()
         .items_center()
         .gap(t.sp_2)
-        .child(words(title.to_owned(), t.t_strong, t.ink).shrink())
+        .child(words(collapse_space(title), t.t_strong, t.ink).shrink())
         .child(marks::chip(chip.0, chip.1));
     let card = t
         .sh_1
@@ -1358,7 +1363,7 @@ pub fn app_pane(title: &str, actions: impl IntoIterator<Item = El>, content: El)
         .border_layout()
         .child(marks::chip(Chip::App, "App").self_center())
         .child(
-            text(title.to_owned())
+            text(collapse_space(title))
                 .font(t.t_strong)
                 .color(t.ink)
                 .truncate()

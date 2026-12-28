@@ -332,7 +332,6 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
             });
             setup_case(s, tx);
             let offline = Err(crate::api::SIGNED_OUT);
-            s.suspend_conversation();
             s.suspend_reader();
             s.suspend_screens();
             s.suspend_composer();
@@ -351,14 +350,14 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
         rt
     };
 
-    // 1. Open New Conversation modal when workspace goes offline -> must still be able to switch.
+    // 1. Find open when the workspace goes offline -> must still be able to switch.
     let rt = open_finder(|s, tx| {
-        s.open_panel(rune::TextEdit::default(), tx);
-        assert!(s.conversation.open);
+        s.show_find(tx);
+        assert!(s.find.active);
     });
     assert!(
         rt.state.navigation.welcome.is_some(),
-        "offline workspace with open conversation modal must allow switching"
+        "offline workspace with Find open must allow switching"
     );
     assert!(WindowLock::acquire(&dir).is_ok());
 
@@ -367,7 +366,9 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
         s.open_composer("t1");
         let scope = s.status.as_ref().unwrap().scope("t1");
         fs::write(s.profile.join("thread-drafts"), "block").unwrap();
-        s.seed_question(scope, "unsaved".into());
+        assert_eq!(s.composer.scope(), Some(&scope));
+        *s.composer.edit_mut() = rune::TextEdit::new("unsaved");
+        s.submit_message();
         assert!(s.composer.unsaved());
     });
     assert!(

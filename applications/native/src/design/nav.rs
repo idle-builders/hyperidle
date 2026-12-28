@@ -3,6 +3,7 @@
 //! where one part holds several buttons, `bind` adds each. The team menu is `surfaces::menu`, the
 //! bell's frame `surfaces::notes` and the icon picker `surfaces::icon_pick`.
 
+use super::content::collapse_space;
 use super::controls::{self, pressable, tap};
 use super::marks::{self, AvatarSize, Face, Need, NeedBox};
 use super::{Theme, icons, surfaces, theme};
@@ -126,7 +127,7 @@ pub fn spine(key: impl Into<String>, name: &str, count: usize, current: bool) ->
         .radius(t.r_sm)
         .hover_fill(t.surface)
         .child(
-            text(name.to_owned())
+            text(collapse_space(name))
                 .font(t.t_strong)
                 .color(if current { t.ink } else { t.ink_2 }),
         );
@@ -319,7 +320,7 @@ pub fn team_btn(key: impl Into<String>, name: &str, open: bool) -> El {
         .radius(t.r_sm)
         .hover_fill(t.surface)
         .child(
-            text(name.to_owned())
+            text(collapse_space(name))
                 .font(t.t_strong)
                 .color(t.ink)
                 .align(Align::Center)
@@ -384,7 +385,7 @@ pub fn nav_subhead(words: &str) -> El {
         .pt(t.sp_1)
         .pb(2.) // app.css .nav-subhead
         .px(t.sp_4)
-        .child(text(words.to_owned()).font(t.t_meta).color(t.ink_3))
+        .child(text(collapse_space(words)).font(t.t_meta).color(t.ink_3))
 }
 
 /// app.css `.nav-subsep`.
@@ -410,7 +411,7 @@ fn top_line(title: &str, strong: bool, ink: Color, age: &str) -> El {
         .items_baseline()
         .gap(t.sp_2)
         .child(
-            text(title.to_owned())
+            text(collapse_space(title))
                 .font(font)
                 .color(ink)
                 .grow(1.)
@@ -468,9 +469,9 @@ pub fn nrow(key: impl Into<String>, item: &Item, current: bool, muted: bool) -> 
                 ink = t.accent;
             }
         }
-        text(item.state.clone()).font(font).color(ink)
+        text(collapse_space(&item.state)).font(font).color(ink)
     });
-    let who = text(item.who.clone())
+    let who = text(collapse_space(&item.who))
         .font(t.t_meta)
         .color(t.ink_3)
         .shrink()
@@ -621,7 +622,7 @@ pub fn nav_fold(key: impl Into<String>, words: &str, count: usize, open: bool) -
         .hover_group_pointer()
         .child(chevron_mark(open).color(t.ink_3).group_color(t.ink_2))
         .child(
-            text(words.to_owned())
+            text(collapse_space(words))
                 .font(t.t_meta)
                 .color(t.ink_3)
                 .group_color(t.ink_2),
@@ -741,7 +742,7 @@ pub fn tree_row(
         .min_w(0.)
         .focus_ring_radius(t.r_sm + 4.) // app.css :focus-visible, its offset and width outside the corner
         .child(
-            text(doc.title.clone())
+            text(collapse_space(&doc.title))
                 .font(name)
                 .color(if strong { t.ink } else { t.ink_2 })
                 .truncate()
@@ -818,7 +819,7 @@ fn tree_note(words: &str) -> El {
         .radius(t.r_sm)
         .border(t.line_w, t.line)
         .border_layout()
-        .child(text(words.to_owned()).font(t.t_label).color(t.ink_3))
+        .child(text(collapse_space(words)).font(t.t_label).color(t.ink_3))
 }
 
 /// app.css `.tree-add`: shows while the row is pointed at or current, or while it has the
@@ -944,7 +945,7 @@ pub fn note(key: impl Into<String>, title: &str, age: &str, what: &str, unread: 
                 age,
             ))
             .child(
-                text(what.to_owned())
+                text(collapse_space(what))
                     .font(font)
                     .color(ink)
                     .mt(2.) // app.css .note-what

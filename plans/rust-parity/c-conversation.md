@@ -97,7 +97,7 @@
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
 | C47 | `"New conversation"` opens directly into a composer with `"Bring in"` mention picker open, derives title from first line without `@mentions` (`titleFrom`, max 64 chars + `…`, fallback `"With <names>"`), creates thread + sends first message (deleting thread if send fails), and allows starting with `@claude`/`@codex` | `layers/core-ui/src/Thread.tsx:676-743`, `layers/core-ui/src/thread-timeline.ts:160-171` | `applications/native/src/conversation/new.rs` | `same` | Same page, texts, order of checks, title, team and programs; unsent text is thrown away on leaving. Kept from native (`extra and stay`): a lost create answer is asked again under the same key, and a lost send answer opens the conversation with the saved message to check (C46). | — |
-| C48 | `"Ask an agent or program"` panel (from Find) to create a thread with 1 agent/program and auto-send a seeded question | `none` | `applications/native/src/ask.rs`, `applications/native/src/conversation.rs` | `extra` | Native-only flow from Find for asking a single agent or `@claude`/`@codex`. `conversation.rs` now holds only this panel; it is rebuilt with Find (B29). | low |
+| C48 | No separate Ask panel: asking is the other side of Find (B29) | `none` | `applications/native/src/find/ask.rs` | `same` | The native-only panel and `conversation.rs` are gone | low |
 
 ### Running agent states, run links, and session transcripts
 

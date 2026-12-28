@@ -566,7 +566,6 @@ impl State {
     /// Closes the conversation that is open.
     pub(crate) fn clear_reader(&mut self) {
         self.save_edit();
-        self.find.ask = None;
         self.reader = self.reader.closed();
         self.composer = Default::default();
     }
@@ -752,16 +751,10 @@ impl State {
             let fresh = self.composer.text().is_empty() && self.first_start(thread);
             let unopened = !self.composer.is_open();
             self.open_composer(thread);
-            fresh
-                && unopened
-                && empty
-                && !self.find.active
-                && !self.conversation.open
-                && self.greet()
+            fresh && unopened && empty && !self.find.active && self.greet()
         } else {
             false
         };
-        self.finish_ask(thread);
         greeted
     }
 

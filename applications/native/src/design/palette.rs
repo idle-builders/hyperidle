@@ -2,8 +2,8 @@
 
 use super::controls::{self, Css, pressable};
 use super::surfaces::ruled;
-use super::theme;
-use rune::{El, ScrollSpec, SpanBox, TextEdit, col, el, row, text, text_input};
+use super::{marks, theme};
+use rune::{El, ScrollSpec, Span, SpanBox, TextEdit, col, el, row, text, text_input};
 use std::ops::Range;
 
 /// `.pal-top`: the switch, the field and the key that closes it.
@@ -194,8 +194,60 @@ pub fn preview(of: Option<Preview>) -> El {
         .child(line("↵ open", t.t_meta, t.ink_3))
 }
 
-/// `.pal-foot`: the keys and what each does.
-pub fn foot(keys: &[(&str, &str)]) -> El {
+/// `.pal-who`: the agent whose answer is still to come.
+pub fn answering(name: &str) -> El {
+    let t = theme();
+    let strong = Span::new(0, name.len()).weight(600.).color(t.ink); // app.css .pal-who b
+    let face = marks::avatar(
+        marks::Face::Other,
+        &marks::initials(name),
+        marks::AvatarSize::Message,
+    );
+    let said = text(format!("{name} is answering"))
+        .font(t.t_meta)
+        .color(t.ink_3)
+        .spans(vec![strong])
+        .wrap()
+        .shrink();
+    row()
+        .key("ask-waiting")
+        .items_center()
+        .gap(t.sp_2)
+        .child(face)
+        .child(said)
+}
+
+/// `.pal-src`: what the answers named, under its heading.
+pub fn sources(rows: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let head = text("Sources").font(t.t_label).color(t.ink_3).mb(t.sp_1);
+    col().gap(2.).child(head).children(rows) // app.css .pal-src
+}
+
+/// `.pal-src-row`
+pub fn source(key: String, kind: &str, title: &str) -> El {
+    let t = theme();
+    let kind_word = text(kind.to_owned()).font(t.t_label).color(t.ink_3);
+    let title_word = text(super::content::collapse_space(title))
+        .font(t.t_body)
+        .color(t.ink)
+        .wrap()
+        .shrink()
+        .min_w(0.);
+    pressable(key, &format!("{kind} {title}"))
+        .justify_start()
+        .gap(t.sp_2)
+        .w_full()
+        .min_h(30.) // app.css .pal-src-row
+        .px(t.sp_2)
+        .radius(t.r_sm)
+        .hover_fill(t.sunk)
+        .child(el().min_w(64.).child(kind_word)) // app.css .pal-src-sp
+        .child(title_word)
+}
+
+/// `.pal-foot`: the keys and what each does, `saved` (`.pal-saved`) at the far side from them.
+pub fn foot(saved: Option<&str>, keys: &[(&str, &str)]) -> El {
     let t = theme();
     let line = ruled(row(), [t.line_w, 0., 0., 0.])
         .key("find-foot")
@@ -203,11 +255,16 @@ pub fn foot(keys: &[(&str, &str)]) -> El {
         .gap(t.sp_5)
         .px(t.sp_4)
         .py(t.sp_2);
-    line.children(keys.iter().map(|&(key, does)| {
-        row()
-            .items_center()
-            .gap(t.sp_1)
-            .child(controls::kbd(key).self_center())
-            .child(text(does.to_owned()).font(t.t_meta).color(t.ink_3))
-    }))
+    let saved = saved.map(|words| {
+        let said = text(words.to_owned()).font(t.t_meta).color(t.ink_2);
+        el().grow(1.).child(said)
+    });
+    line.children(saved)
+        .children(keys.iter().map(|&(key, does)| {
+            row()
+                .items_center()
+                .gap(t.sp_1)
+                .child(controls::kbd(key).self_center())
+                .child(text(does.to_owned()).font(t.t_meta).color(t.ink_3))
+        }))
 }

@@ -1,8 +1,11 @@
 //! Find or ask (Find.tsx, find-hits.ts): the box over the page that lists what matched as one
-//! types, with a preview beside it, and the switch to Ask.
+//! types, with a preview beside it; its other side asks an agent.
 
+pub(crate) mod ask;
+
+use crate::design::content::collapse_space;
 use crate::design::controls::{self, seg_button};
-use crate::design::{palette, surfaces, theme};
+use crate::design::{palette, surfaces};
 use crate::{
     State,
     local::{Connection, json},
@@ -10,7 +13,7 @@ use crate::{
     reader::Failure,
     route::{AppRef, Route},
 };
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el};
+use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{collections::HashSet, ops::Range};
@@ -62,14 +65,6 @@ fn app_route(value: &Value, id: &str) -> Option<Route> {
     })
 }
 
-/// HTML collapses spaces and line breaks in a hit.
-fn words(text: &str) -> String {
-    text.split([' ', '\n', '\r', '\t'])
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 fn parse(data: &Value) -> Option<Vec<Hit>> {
     let mut hits = Vec::new();
     let mut addresses = HashSet::new();
@@ -91,8 +86,8 @@ fn parse(data: &Value) -> Option<Vec<Hit>> {
                 key,
                 to,
                 group,
-                title: words(value.get("title")?.as_str()?),
-                snippet: words(value.get("snippet")?.as_str()?),
+                title: collapse_space(value.get("title")?.as_str()?),
+                snippet: collapse_space(value.get("snippet")?.as_str()?),
                 team: string("team"),
                 at: string("at")?,
             });
@@ -153,7 +148,9 @@ pub(crate) fn found_at(text: &str, query: &str) -> Range<usize> {
 pub struct Find {
     pub active: bool,
     pressed_inside: Option<bool>,
-    pub(crate) ask: Option<(crate::draft::Scope, String)>,
+    /// The box asks; else it finds. Both share the words typed.
+    pub(crate) asking: bool,
+    ask: ask::Ask,
     edit: TextEdit,
     /// The row picked; past the list's end it means the last, before its start none.
     sel: isize,
@@ -170,25 +167,14 @@ impl Find {
         self.edit.preedit().is_some()
     }
 
-    pub(crate) fn ask_initial_text(&self) -> String {
-        if self.preediting() {
-            String::new()
-        } else {
-            self.edit.text.clone()
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn set_test_query(&mut self, query: &str) {
         self.edit = TextEdit::new(query);
     }
 
-    /// Asking takes over: nothing is waited for.
-    pub(crate) fn pause(&mut self) {
-        self.edit.focused = false;
-        self.asked.clear();
-        self.due = None;
-        self.pending = None;
+    #[cfg(test)]
+    pub(crate) fn query(&self) -> &str {
+        &self.edit.text
     }
 
     #[cfg(test)]
@@ -231,15 +217,6 @@ impl Find {
         let last = self.hits().len().checked_sub(1)?;
         usize::try_from(self.sel).ok().map(|sel| sel.min(last))
     }
-
-    /// Takes the words that come back to Find from Ask.
-    pub(crate) fn resume(&mut self, question: &str, tx: &mut Tx) {
-        if question != self.edit.text {
-            self.edit = TextEdit::new(question);
-        }
-        self.search(tx);
-        tx.focus("find-query", false);
-    }
 }
 
 impl State {
@@ -249,24 +226,27 @@ impl State {
         }
         if !tx.pressing()
             && let Some(inside) = self.find.pressed_inside.take()
+            // A native picker takes the pointer away. Only a release on the veil counts.
+            && tx.is_hovered("palette-back")
             && inside != tx.is_hovered("palette")
         {
             self.close_find(tx);
             return true;
         }
-        if self.conversation.open {
-            return false;
+        let asked = self.poll_ask();
+        if self.find.asking {
+            return asked;
         }
         // The input method can change the displayed words before it commits them.
         self.find.search(tx);
         if let Some(due) = self.find.due {
             if tx.clock() < due {
                 tx.wake_at(due);
-                return false;
+                return asked;
             }
             self.find.due = None;
             let Ok(session) = &self.status else {
-                return false;
+                return asked;
             };
             let link = session.link.clone();
             let query = self.find.asked.clone();
@@ -277,14 +257,14 @@ impl State {
         }
         let Some(Ok(Some(hits))) = Pending::poll(&mut self.find.pending, crate::load::NO_REASON)
         else {
-            return false;
+            return asked;
         };
         self.find.found = Some(hits);
         true
     }
 
     pub fn show_find(&mut self, tx: &mut Tx) {
-        if self.find.active || self.conversation.creating {
+        if self.find.active {
             return;
         }
         self.find.active = true;
@@ -293,16 +273,30 @@ impl State {
     }
 
     pub fn close_find(&mut self, tx: &mut Tx) {
-        if self.conversation.creating {
-            return;
-        }
-        if self.conversation.open {
-            self.conversation = Default::default();
-            self.reader.refresh_now();
-        }
-        self.find = Find::default();
+        self.find = Find {
+            ask: self.find.ask.closed(),
+            ..Find::default()
+        };
         tx.clear_text_selection();
         tx.blur();
+    }
+
+    /// Turns the box to Ask or back to Find. The words typed stay.
+    fn turn_box(&mut self, asking: bool, tx: &mut Tx) {
+        if self.find.asking == asking {
+            return;
+        }
+        self.find.asking = asking;
+        if asking {
+            self.find.due = None;
+            self.find.pending = None;
+            self.read_answer();
+        } else {
+            self.close_answer();
+            // Find asks again for what it shows, keeping the last answer meanwhile.
+            self.find.asked.clear();
+            self.find.search(tx);
+        }
     }
 
     /// Escape in the box, which the dialog behind it hears too.
@@ -315,37 +309,6 @@ impl State {
         self.close_find(tx);
         self.go(to, tx);
     }
-
-    /// The agent asked unless another is picked: your oldest, then anyone's, then a program.
-    fn asker(&self) -> Option<String> {
-        let data = &self.sidebar.as_ref()?.data;
-        fn field<'a>(user: &'a Value, key: &str) -> &'a str {
-            user.get(key).and_then(Value::as_str).unwrap_or("")
-        }
-        let run = |user: &Value| user.get("run").and_then(Value::as_bool) == Some(true);
-        let users: Vec<&Value> = data
-            .users()
-            .filter(|u| !run(u) && field(u, "role") != "system")
-            .collect();
-        let oldest = users
-            .iter()
-            .filter(|u| field(u, "kind") == "ai" && field(u, "status") != "retired")
-            .min_by_key(|u| (field(u, "ownerUserId") != data.you(), field(u, "createdAt")));
-        if let Some(agent) = oldest {
-            return Some(field(agent, "name").to_owned());
-        }
-        if data.people().is_none() {
-            return None;
-        }
-        ["claude", "codex"]
-            .into_iter()
-            .find(|program| {
-                !users
-                    .iter()
-                    .any(|u| field(u, "name").eq_ignore_ascii_case(program))
-            })
-            .map(|program| format!("@{program}"))
-    }
 }
 
 /// The box's own keys; the field keeps the rest.
@@ -354,17 +317,27 @@ fn field_keys(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let last = s.find.hits().len() as isize - 1;
+    let asking = s.find.asking;
     match event.key {
-        Key::Tab => s.open_ask(tx),
+        Key::Tab => s.turn_box(!asking, tx),
         Key::Escape => s.escape_find(tx),
-        Key::Down => s.find.sel = (s.find.sel + 1).min(last),
-        Key::Up => s.find.sel = (s.find.sel - 1).max(0),
-        Key::Enter => {
+        // The browser keeps page keys in the input instead of scrolling the answer.
+        Key::PageUp | Key::PageDown if asking => {}
+        Key::Down if !asking => s.find.sel = (s.find.sel + 1).min(last),
+        Key::Up if !asking => s.find.sel = (s.find.sel - 1).max(0),
+        Key::Enter if !asking => {
             if let Some(at) = s.find.picked() {
                 let to = s.find.hits()[at].to.clone();
                 s.open_find_hit(to, tx);
             }
         }
+        Key::Enter if event.mods.cmd || event.mods.ctrl => {
+            if let Some((thread, _)) = &s.find.ask.thread {
+                let to = Route::conversation(thread);
+                s.open_find_hit(to, tx);
+            }
+        }
+        Key::Enter => s.submit_question(),
         _ => return false,
     }
     true
@@ -372,66 +345,59 @@ fn field_keys(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn view(state: &State) -> El {
     let find = &state.find;
-    let asking = state.conversation.open;
+    let asking = find.asking;
+    // A press on the switch leaves the keyboard on it, as in the old box.
+    let turn = |key: &'static str, label, on: bool| {
+        seg_button(key, label, asking == on).on_press(move |s: &mut State, tx: &mut Tx| {
+            s.turn_box(on, tx);
+            tx.focus(key, false);
+        })
+    };
     let modes = controls::seg("Mode")
-        .child(seg_button("find-mode-find", "Find", !asking).on_press(State::cancel_conversation))
-        .child(seg_button("find-mode-ask", "Ask", asking).on_press(State::open_ask));
-    let parts = if asking {
-        let t = theme();
-        // Today's Ask form fills what it is given: room for it until Ask is the old one.
-        let panel = col().h(460.).gap(t.sp_3).padding(t.sp_5);
-        let panel = crate::conversation::view(state, panel);
-        [
-            palette::top(modes, el().grow(1.)),
-            col()
-                .key("find-ask")
-                .shrink()
-                .min_h(0.)
-                .scroll(ScrollSpec::default())
-                .child(panel),
-            palette::foot(&[("Tab", "back to find")]),
-        ]
+        .child(turn("find-mode-find", "Find", false))
+        .child(turn("find-mode-ask", "Ask", true));
+    let (label, hint) = if asking {
+        ("Ask", ask::HINT)
     } else {
-        let field = palette::field(
-            &find.edit,
-            "find-query",
-            "Find",
-            "Find threads, tasks, documents, apps…",
-        )
+        ("Find", "Find threads, tasks, documents, apps…")
+    };
+    let field = palette::field(&find.edit, "find-query", label, hint)
         .on_edit(|s: &mut State| &mut s.find.edit)
         .on_input_change(|s: &mut State, tx: &mut Tx| {
             s.find.sel = 0;
-            s.find.search(tx);
+            if !s.find.asking {
+                s.find.search(tx);
+            }
         })
         .on_key_preview(field_keys);
+    let parts = if asking {
+        let thread = find.ask.thread.is_some();
+        let mut keys = vec![("↵", if thread { "follow up" } else { "ask" })];
+        if thread {
+            keys.push(("⌘↵", "open thread"));
+        }
+        keys.push(("Tab", "back to find"));
+        let saved = thread.then_some("Saved as a thread in Conversations");
+        [
+            palette::top(modes, field),
+            ask::body(state),
+            palette::foot(saved, &keys),
+        ]
+    } else {
         [
             palette::top(modes, field),
             body(state),
-            palette::foot(&[("↑↓", "move"), ("↵", "open"), ("Tab", "ask instead")]),
+            palette::foot(
+                None,
+                &[("↑↓", "move"), ("↵", "open"), ("Tab", "ask instead")],
+            ),
         ]
     };
     // A click that starts and ends on different sides of the box targets the veil.
-    let palette =
-        surfaces::palette(parts, State::close_find).on_any_press(|s: &mut State, button, _, tx| {
-            if button == rune::PointerButton::Primary && tx.is_hovered("palette-back") {
-                s.find.pressed_inside = Some(tx.is_hovered("palette"));
-            }
-        });
-    if !asking {
-        return palette;
-    }
-    // Asking, Tab and Escape are the box's wherever in it the keyboard is.
-    palette.on_key_preview(|s: &mut State, event, tx| match event.key {
-        _ if s.conversation.preediting() => false,
-        Key::Tab => {
-            s.cancel_conversation(tx);
-            true
+    surfaces::palette(parts, State::close_find).on_any_press(|s: &mut State, button, _, tx| {
+        if button == rune::PointerButton::Primary && tx.is_hovered("palette-back") {
+            s.find.pressed_inside = Some(tx.is_hovered("palette"));
         }
-        Key::Escape => {
-            s.escape_find(tx);
-            true
-        }
-        _ => false,
     })
 }
 
@@ -451,9 +417,14 @@ fn body(state: &State) -> El {
     };
     let mut list = Vec::new();
     if !query.is_empty()
-        && let Some(agent) = state.asker()
+        && let Some(agent) = state.asked_agent()
     {
-        list.push(palette::ask_row("ask-from-find", &agent, query).on_press(State::open_ask));
+        let row = palette::ask_row("ask-from-find", &agent.name, query);
+        // The row goes with Find, and the keyboard with it.
+        list.push(row.on_press(|s: &mut State, tx: &mut Tx| {
+            s.turn_box(true, tx);
+            tx.blur();
+        }));
     }
     for (at, hit) in hits.iter().enumerate() {
         if at == 0 || hits[at - 1].group != hit.group {

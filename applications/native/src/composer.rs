@@ -338,10 +338,6 @@ pub struct Delivery {
     response: Receiver<Receipt>,
 }
 
-pub fn valid_text(text: &str) -> bool {
-    !text.trim().is_empty() && text.encode_utf16().count() <= 16_384
-}
-
 /// Which page on screen currently holds the reply box, and which thread it writes to.
 pub(crate) enum BoxPage<'a> {
     Conversation(&'a str),
@@ -353,7 +349,7 @@ pub(crate) enum BoxPage<'a> {
 // The window owns every local record change. The HTTP worker only returns receipts.
 impl State {
     pub(crate) fn box_page(&self) -> Option<BoxPage<'_>> {
-        if self.find.active || self.conversation.open {
+        if self.find.active {
             return None;
         }
         match self.navigation.destination {
@@ -462,22 +458,6 @@ impl State {
             },
             ..Composer::default()
         };
-    }
-
-    pub(crate) fn seed_question(&mut self, scope: Scope, question: String) {
-        if self.composer.scope() != Some(&scope)
-            || self.composer.pending.is_some()
-            || self.composer.capture.is_some()
-        {
-            return;
-        }
-        if self.composer.edit.text.is_empty() {
-            self.composer.edit = TextEdit::new(question);
-            self.save_edit();
-            self.submit_message();
-        } else if self.composer.edit.text == question {
-            self.submit_message();
-        }
     }
 
     /// Whether `thread`'s reply box is on the page currently on screen and has been read.

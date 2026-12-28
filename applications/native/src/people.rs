@@ -81,7 +81,6 @@ pub(crate) mod tests {
             commands: Some(commands),
             reader,
             find: Default::default(),
-            conversation: Default::default(),
             composer: Default::default(),
             deliveries: Vec::new(),
             updates: None,

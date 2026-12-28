@@ -1,12 +1,3 @@
-use super::composer::valid_text;
-
-#[test]
-fn message_limit_counts_utf16_and_rejects_whitespace() {
-    assert!(!valid_text(" \n\t\u{2003}"));
-    assert!(valid_text(&"🦀".repeat(8192)));
-    assert!(!valid_text(&format!("{}a", "🦀".repeat(8192))));
-}
-
 #[test]
 fn editor_persists_before_send_and_recovers_with_the_same_key() {
     use crate::{
@@ -52,7 +43,6 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         pane: None,
         moment: None,
         find: Default::default(),
-        conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
         deliveries: Vec::new(),
@@ -250,7 +240,6 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         pane: None,
         moment: None,
         find: Default::default(),
-        conversation: Default::default(),
         reader: Reader::test_thread(),
         composer: Default::default(),
         deliveries: Vec::new(),
@@ -981,7 +970,6 @@ mod box_and_picker {
             pane: None,
             moment: None,
             find: Default::default(),
-            conversation: Default::default(),
             reader: Reader::test_thread(),
             composer: Default::default(),
             deliveries: Vec::new(),

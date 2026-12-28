@@ -570,7 +570,6 @@ echo '{"kind":"final","text":"last"}'"#,
                 pane: None,
                 moment: None,
                 find: Default::default(),
-                conversation: Default::default(),
                 reader: {
                     let mut reader = Reader::test_thread();
                     reader.test_show(

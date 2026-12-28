@@ -1,10 +1,11 @@
 #![forbid(unsafe_code)]
 mod api;
 mod app;
-mod ask;
 mod comments;
 mod composer;
-mod conversation;
+mod conversation {
+    pub mod new;
+}
 mod design;
 mod draft;
 #[cfg(target_os = "macos")]
@@ -86,7 +87,6 @@ struct State {
     commands: Option<Sender<Command>>,
     reader: reader::Reader,
     find: find::Find,
-    conversation: conversation::Panel,
     composer: composer::Composer,
     deliveries: Vec<composer::Delivery>,
     updates: Option<Receiver<Update>>,
@@ -229,7 +229,6 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
         // Only another person, or nobody, takes what is open away.
         if state.status != status && !app::same_person(&state.status, &status) {
-            state.suspend_conversation();
             state.suspend_reader();
             state.suspend_screens();
             state.navigation.places = Default::default();
@@ -267,13 +266,9 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         changed |= state.poll_find(tx);
         if state.navigation.is_home() {
-            changed |= state.poll_conversation(tx);
             changed |= state.poll_reader(tx);
             changed |= state.poll_review();
         } else {
-            if state.find.active && state.conversation.open {
-                changed |= state.poll_conversation(tx);
-            }
             changed |= state.poll_screen(tx);
         }
     }
@@ -511,7 +506,6 @@ fn initial(profile: PathBuf) -> State {
         company: TextEdit::default(),
         commands: None,
         find: Default::default(),
-        conversation: Default::default(),
         reader: reader::Reader::default(),
         composer: composer::Composer::default(),
         deliveries: Vec::new(),

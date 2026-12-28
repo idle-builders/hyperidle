@@ -32,7 +32,7 @@ fn found() -> String {
 const NOTHING: &str = "@200 OK\n{\"conversations\":[],\"work\":[],\"documents\":[],\"apps\":[]}";
 
 /// The app with its agents read, on the conversation that asks.
-fn at_work() -> Live {
+pub(super) fn at_work() -> Live {
     let mut live = app();
     live.answer("search_users", USERS);
     live.rt
@@ -44,12 +44,12 @@ fn at_work() -> Live {
     live
 }
 
-fn press(live: &mut Live, key: Key, mods: Mods) {
+pub(super) fn press(live: &mut Live, key: Key, mods: Mods) {
     live.rt.key(KeyEvent { key, mods });
     live.rt.frame(0.01);
 }
 
-fn plain(live: &mut Live, key: Key) {
+pub(super) fn plain(live: &mut Live, key: Key) {
     press(live, key, Mods::default());
 }
 
@@ -64,7 +64,7 @@ fn cmd(live: &mut Live, letter: char) {
     );
 }
 
-fn open(live: &mut Live) {
+pub(super) fn open(live: &mut Live) {
     live.rt.update(|s, tx| {
         let event = KeyEvent {
             key: Key::Command('k'),
@@ -80,7 +80,7 @@ fn open(live: &mut Live) {
 }
 
 /// Types into the box and draws it.
-fn typed(live: &mut Live, words: &str) {
+pub(super) fn typed(live: &mut Live, words: &str) {
     live.write(words);
     live.rt.frame(0.01);
 }
@@ -99,7 +99,7 @@ fn search(live: &mut Live, words: &str, answer: &str) {
     answered(live);
 }
 
-fn has(live: &Live, key: &str) -> bool {
+pub(super) fn has(live: &Live, key: &str) -> bool {
     live.rt
         .elements()
         .iter()
@@ -293,26 +293,6 @@ fn escape_and_a_press_outside_close_it_and_going_somewhere_does_not() {
     // Opening it again while open leaves what was typed and where the keyboard is.
     open(&mut live);
     assert!(has(&live, "ask-from-find"));
-}
-
-#[test]
-fn tab_goes_to_asking_and_back_with_the_words_and_escape_closes_from_there() {
-    let mut live = at_work();
-    open(&mut live);
-    typed(&mut live, "  why");
-    plain(&mut live, Key::Tab);
-    assert!(live.rt.state.conversation.open);
-    assert_eq!(live.focused().as_deref(), Some("ask-question"));
-    assert_eq!(live.rt.state.conversation.question.text, "  why");
-    typed(&mut live, "?");
-    plain(&mut live, Key::Tab);
-    assert!(!live.rt.state.conversation.open);
-    assert_eq!(live.focused().as_deref(), Some("find-query"));
-    assert_eq!(label(&live, "ask-from-find"), "Ask Builder about “why?”");
-    live.click("find-mode-ask");
-    assert!(live.rt.state.conversation.open);
-    plain(&mut live, Key::Escape);
-    assert!(!live.rt.state.find.active && !live.rt.state.conversation.open);
 }
 
 #[test]

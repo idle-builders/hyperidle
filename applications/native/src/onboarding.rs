@@ -222,7 +222,7 @@ impl Welcome {
 
 /// Where another workspace is chosen: your own page, or before anyone is signed in.
 fn on_home(s: &State) -> bool {
-    !s.signed_in() || (s.on_your_page() && !s.find.active && !s.conversation.open)
+    !s.signed_in() || (s.on_your_page() && !s.find.active)
 }
 
 fn can_switch(s: &State) -> bool {
@@ -231,7 +231,7 @@ fn can_switch(s: &State) -> bool {
         && s.deliveries.is_empty()
         && !s.huddle.active()
         && !s.composer.recording()
-        && (s.status.is_err() || (!s.composer.unsaved() && !s.conversation.open))
+        && (s.status.is_err() || !s.composer.unsaved())
 }
 
 pub fn header(s: &State, title: El) -> El {
