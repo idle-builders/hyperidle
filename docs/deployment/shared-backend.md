@@ -20,7 +20,7 @@ The server listens on port 3001, or on `PORT`. Without `--loopback` it listens o
 
 ## In a cluster
 
-`deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), which you build and push to a registry your cluster can pull from.
+`deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), of the chart's version. No image is published yet, so for now build it and push it to a registry your cluster can pull from.
 
 The namespace must already hold two secrets: `database-url` (key `DATABASE_URL`) and `app-secrets` (key `HYPERIDLE_API_KEY`).
 
@@ -32,7 +32,7 @@ helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE \
 
 | Value | For |
 |---|---|
-| `image.repository`, `image.tag` | The image to run. The tag is required |
+| `image.repository`, `image.tag` | The image to run. Without a tag, the chart's `appVersion` |
 | `imagePullSecrets` | A private registry |
 | `signIn.issuer`, `signIn.clientId` | [Signing in](self-hosting.md#signing-in). Empty: nobody can join |
 | `database.caSecret` | A secret holding `ca.crt`, if a private CA signed the database's certificate. `DATABASE_URL` needs no change |

@@ -6,10 +6,10 @@
 replicaCount: 1
 
 image:
-  # Built from Dockerfile.deploy (docs/deployment/self-hosting.md). The published
-  # image is not this server yet: push your own build and name it here.
+  # Built from Dockerfile.deploy (docs/deployment/self-hosting.md). Publishing a
+  # release pushes it; none is published yet, so push your own build and name it here.
   repository: ghcr.io/idle-builders/hyperidle-server
-  # The commit SHA to run. Required: an image is never "latest".
+  # The version to run. Empty → the chart's appVersion.
   tag: ""
   pullPolicy: IfNotPresent
 

@@ -34,7 +34,7 @@ spec:
         # Additive migrations against the tenant schema. If this fails,
         # the pod stays Init:Error and the old pods keep serving (zero downtime).
         - name: migrate
-          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: {{ toYaml .Values.migration.command | nindent 12 }}
           env:
@@ -72,7 +72,7 @@ spec:
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: {{ .Values.service.port }}

@@ -472,19 +472,20 @@ fn a_new_server_asks_for_the_company_on_the_same_sign_in() {
 
 #[test]
 fn a_mac_without_a_workspace_goes_to_the_first_start_page() {
-    let home = tempfile::tempdir().unwrap();
-    let root = home.path().join("support");
-    let launch = || {
-        let mut state = crate::initial(root.clone());
-        state.navigation.welcome = Some(Welcome::new(&root));
+    // A home for each launch: the first goes on in the background after its window is gone.
+    let (home, used) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let launch = |root: &Path| {
+        let mut state = crate::initial(root.to_path_buf());
+        state.navigation.welcome = Some(Welcome::new(root));
         crate::setup(&mut state, std::sync::Arc::new(|| {}));
         app(state)
     };
     // No program beside the test starts anything: the splash is all there is.
-    let rt = launch();
+    let rt = launch(&home.path().join("support"));
     assert!(words(&rt).contains(crate::design::splash::STARTING));
     drop(rt);
     // A workspace somebody left before starting it is used again, and is not in the list.
+    let root = used.path().join("support");
     let local = root.join("Local");
     fs::create_dir_all(&local).unwrap();
     fs::write(
@@ -494,7 +495,7 @@ fn a_mac_without_a_workspace_goes_to_the_first_start_page() {
     .unwrap();
     fs::write(local.join("key"), "demo").unwrap();
     mark_unstarted(&local).unwrap();
-    assert!(words(&launch()).contains(crate::design::splash::STARTING));
+    assert!(words(&launch(&root)).contains(crate::design::splash::STARTING));
 }
 
 #[test]

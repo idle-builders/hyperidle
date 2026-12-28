@@ -16,7 +16,7 @@ Run one HyperIdle server for your team on a host you control, with [Docker Compo
 
 `Dockerfile.deploy` builds the image: the server, its migrations and the bundled plugins. It runs as UID 1000, works with a read-only root filesystem and writes only to `/tmp` and `/data`.
 
-**The published `ghcr.io/idle-builders/hyperidle-server:main` is not this server yet.** Build the image yourself, from a checkout:
+**No image of this server is published yet.** From the first [release](releases.md#publishing) on, `ghcr.io/idle-builders/hyperidle-server:<version>` holds it for amd64 and arm64, and stable releases also set `latest`. Until then, build the image yourself, from a checkout:
 
 ```sh
 docker build -f Dockerfile.deploy -t ghcr.io/idle-builders/hyperidle-server:local .
