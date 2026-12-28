@@ -153,6 +153,13 @@ pub fn wake_with(wake: rune::Waker) {
     let _ = WAKE.set(wake);
 }
 
+/// Has the window draw again, from any thread.
+pub fn wake() {
+    if let Some(wake) = WAKE.get() {
+        wake();
+    }
+}
+
 pub fn asked() -> bool {
     ASKED.swap(false, Ordering::SeqCst)
 }
@@ -172,9 +179,7 @@ impl WindowLock {
     pub fn listen(&self) {
         self.on_opened_again(|| {
             ASKED.store(true, Ordering::SeqCst);
-            if let Some(wake) = WAKE.get() {
-                wake();
-            }
+            wake();
         });
     }
 

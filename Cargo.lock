@@ -199,6 +199,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block2"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
+dependencies = [
+ "objc2",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1048,6 +1057,7 @@ dependencies = [
  "hyperidle-login",
  "hyperidle-menu",
  "hyperidle-profile",
+ "hyperidle-spell",
  "hyperidle-viewer",
  "icu_collator",
  "native-tls",
@@ -1149,6 +1159,15 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "hyperidle-spell"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "objc2-app-kit",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -1655,6 +1674,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags",
+ "block2",
  "libc",
  "objc2",
  "objc2-core-foundation",

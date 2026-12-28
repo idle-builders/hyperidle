@@ -28,6 +28,7 @@ security-framework="3"
 tempfile="3"
 
 [target.'cfg(target_os="macos")'.dependencies]
+hyperidle-spell={path="../../crates/spell"}
 hyperidle-viewer={path="../../crates/viewer"}
 hyperidle-audio={path="../../crates/audio"}
 hyperidle-login={path="../../crates/login"}

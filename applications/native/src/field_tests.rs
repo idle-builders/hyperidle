@@ -957,3 +957,119 @@ fn html_can_stand_alone_and_non_text_offers_leave_the_selection_alone() {
     w.command('v');
     assert_eq!(w.saved(), "**rich**");
 }
+
+thread_local! {
+    static CHECKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A checker that answers at once: `sentnce` is wrong.
+fn checker(text: &str, answer: crate::spelling::Answer) {
+    CHECKED.with_borrow_mut(|c| c.push(text.to_owned()));
+    let found = text.match_indices("sentnce");
+    answer(found.map(|(i, w)| i..i + w.len()).collect());
+}
+
+fn checked() -> Vec<String> {
+    CHECKED.with_borrow(Clone::clone)
+}
+
+fn spelled(markdown: &str) -> Window {
+    CHECKED.with_borrow_mut(Vec::clear);
+    let mut window = Window::open(markdown);
+    window
+        .rt
+        .verify_memos(rune::memo::MemoVerifyMode::Strict { every: 1 });
+    window.rt.state.field.spelling = Rc::new(RefCell::new(crate::spelling::Spelling::new(checker)));
+    window
+}
+
+/// How many words are marked under the block holding `text`.
+fn marked(window: &Window, text: &str) -> usize {
+    let field = &window.rt.state.field;
+    let mut spelling = field.spelling.borrow_mut();
+    spelling.take(now());
+    let i = field
+        .editor
+        .blocks()
+        .iter()
+        .position(|b| b.text() == text)
+        .unwrap();
+    let marks = spelling.block(i, text);
+    marks.map_or(0, |marks| marks.len())
+}
+
+#[test]
+fn only_the_blocks_on_screen_are_checked_once_the_text_has_the_focus() {
+    let long: String = (0..2000).map(|n| format!("line {n} sentnce\n\n")).collect();
+    let mut window = spelled(&long);
+    assert!(checked().is_empty());
+    window.start_of("line 0 sentnce");
+    let first = checked();
+    assert!(first.contains(&"line 0 sentnce".to_owned()));
+    assert!(first.len() < 100, "{} blocks were checked", first.len());
+    assert_eq!(marked(&window, "line 0 sentnce"), 1);
+    // Moving the caret and drawing again asks nothing new.
+    window.key(Key::Right);
+    assert_eq!(checked(), first);
+}
+
+#[test]
+fn what_is_typed_is_checked_after_a_space_and_keeps_the_marks_before_it() {
+    let mut window = spelled("a sentnce\n\nomega");
+    window.start_of("omega");
+    window.write("sentnce ");
+    assert!(checked().contains(&"sentnce omega".to_owned()));
+    assert_eq!(marked(&window, "sentnce omega"), 1);
+    assert_eq!(marked(&window, "a sentnce"), 1);
+    // A new line: the first half keeps its mark, and both are checked.
+    window.key(Key::Enter);
+    assert_eq!(marked(&window, "sentnce "), 1);
+    assert_eq!(marked(&window, "omega"), 0);
+}
+
+#[test]
+fn checklist_spelling_follows_the_item_with_the_caret() {
+    let mut w = spelled("start\n\n- [ ] a sentnce\n  - [x] nested sentnce\n\nend sentnce");
+    w.start_of("start");
+    assert!(checked().contains(&"end sentnce".to_owned()));
+    assert!(
+        !checked()
+            .iter()
+            .any(|s| s.starts_with("a ") || s.starts_with("nested"))
+    );
+    w.start_of("nested sentnce");
+    assert!(checked().contains(&"nested sentnce".to_owned()));
+    assert!(!checked().contains(&"a sentnce".to_owned()));
+}
+
+#[test]
+fn leaving_the_field_mid_word_waits_for_focus_again() {
+    let mut w = spelled("a sentnce");
+    w.start_of("a sentnce");
+    w.write("mistke");
+    w.click(w.rt.find("elsewhere").unwrap());
+    let mut s = w.rt.state.field.spelling.borrow_mut();
+    s.take(now() + 2.);
+    s.block(0, &w.editor().blocks()[0].text());
+    assert!(!checked().contains(&"mistkea sentnce".to_owned()));
+    drop(s);
+    w.start_of("mistkea sentnce");
+    let mut s = w.rt.state.field.spelling.borrow_mut();
+    s.take(now() + 2.);
+    s.block(0, "mistkea sentnce");
+    assert!(checked().contains(&"mistkea sentnce".to_owned()));
+}
+
+#[test]
+fn a_space_on_the_next_line_releases_both_words() {
+    let mut w = spelled("hello");
+    w.start_of("hello");
+    w.key_with(Key::Right, cmd());
+    w.write(" sentnce");
+    w.key(Key::Enter);
+    assert!(!checked().contains(&"hello sentnce".to_owned()));
+    w.write("x");
+    assert!(!checked().contains(&"hello sentnce".to_owned()));
+    w.write(" ");
+    assert!(checked().contains(&"hello sentnce".to_owned()));
+}

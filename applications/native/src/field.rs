@@ -7,6 +7,7 @@ pub(crate) mod menu;
 use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
+use crate::spelling::Spelling;
 use hyperidle_editor::{Active, Clip, Editor, Format, Kind, Pos};
 use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
@@ -66,6 +67,7 @@ pub(crate) struct Field {
     /// The block menu and the mention picker.
     pub(crate) menu_choice: menu::Choice,
     menu: menu::State,
+    pub(crate) spelling: Rc<RefCell<Spelling>>,
 }
 
 impl Default for Field {
@@ -85,6 +87,7 @@ impl Default for Field {
             blink: 0.,
             menu_choice: Default::default(),
             menu: Default::default(),
+            spelling: Default::default(),
         }
     }
 }
@@ -94,6 +97,7 @@ impl Field {
     pub(crate) fn set_text(&mut self, markdown: &str) {
         self.pastes.clear();
         self.editor = Editor::load(markdown);
+        self.spelling.borrow_mut().reset();
         self.preedit.clear();
         self.goal = None;
     }
@@ -103,6 +107,11 @@ impl Field {
         self.editor.replace_all(markdown);
         self.preedit.clear();
         self.goal = None;
+    }
+
+    /// True when the spell checker answered something not yet drawn.
+    pub(crate) fn spelled(&self) -> bool {
+        self.spelling.borrow().arrived()
     }
 
     /// The text as the old editor saves it. Written anew at every call: ask when it is needed.
@@ -124,6 +133,43 @@ impl Field {
         let start = self.first_place();
         self.editor.select(start, start);
         tx.focus(KEY, false);
+    }
+
+    /// Returns whether the document changed and passes just the edit to the checker.
+    fn changed(&self, before: &[Rc<hyperidle_editor::Block>]) -> bool {
+        let after = self.editor.blocks();
+        let alike = |(a, b): &(&Rc<_>, &Rc<_>)| Rc::ptr_eq(a, b) || a == b;
+        let head = before.iter().zip(after).take_while(alike).count();
+        if head == before.len() && head == after.len() {
+            return false;
+        }
+        let tail = before[head..]
+            .iter()
+            .rev()
+            .zip(after[head..].iter().rev())
+            .take_while(alike)
+            .count();
+        let texts = |blocks: &[Rc<hyperidle_editor::Block>]| -> Vec<String> {
+            let changed = &blocks[head..blocks.len() - tail];
+            changed.iter().map(|b| b.text()).collect()
+        };
+        // A space ends the word at once, as in Chromium.
+        let caret = self.editor.selection().head;
+        let typed = self.text(caret.block);
+        let held = typed[..caret.offset]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace());
+        let mut spelling = self.spelling.borrow_mut();
+        spelling.prune(after);
+        spelling.changed(
+            head,
+            &texts(before),
+            &texts(after),
+            held.then_some(caret.block),
+            now(),
+        );
+        true
     }
 
     fn first_place(&self) -> Pos {
@@ -265,13 +311,7 @@ fn edit<S: 'static>(
     // Holding the old blocks makes every change a new block.
     let before = field.editor.blocks().to_vec();
     act(field, tx);
-    let after = field.editor.blocks();
-    let same = before.len() == after.len()
-        && before
-            .iter()
-            .zip(after)
-            .all(|(a, b)| Rc::ptr_eq(a, b) || a == b);
-    if !same {
+    if field.changed(&before) {
         (target.changed)(state, tx);
     }
 }
@@ -317,6 +357,8 @@ pub(crate) fn view<S: Writes>(
                 edit(s, target, tx, |f, _| f.editor.check(n));
             })
     };
+    let version = of.spelling.borrow_mut().take(now());
+    let spelled = of.spelling.clone();
     let write = doc::Writing {
         prefix: PREFIX,
         selection: of.editor.selection(),
@@ -329,6 +371,8 @@ pub(crate) fn view<S: Writes>(
         menu: of.typed_from(),
         tick: Box::new(tick),
         over: Box::new(S::block),
+        spelling: Box::new(move |i, text| spelled.borrow_mut().block(i, text)),
+        spelled: version,
     };
     let input = of.focused.then(|| {
         let [x, y, _, h] = of.caret;
@@ -416,6 +460,11 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     };
     field.pastes.clear();
     field.focused = on;
+    if on {
+        field.spelling.borrow_mut().focused(now());
+    } else {
+        field.spelling.borrow_mut().blurred();
+    }
     field.assisted = assisted;
     field.blink = now();
     field.preedit.clear();

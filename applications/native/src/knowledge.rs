@@ -294,6 +294,12 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// The checker answered about the text being written.
+    pub(crate) fn spelled(&self) -> bool {
+        let editor = self.open.as_ref().and_then(|o| o.editor.as_ref());
+        editor.is_some_and(|e| e.text.spelled())
+    }
+
     /// Think.tsx `writing`: the page is written and something was typed.
     pub(crate) fn writing(&self) -> bool {
         self.open.as_ref().is_some_and(|open| {

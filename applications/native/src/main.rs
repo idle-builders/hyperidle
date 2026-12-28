@@ -36,6 +36,7 @@ mod shown;
 mod sidebar;
 mod sidebar_data;
 mod sidebar_lists;
+mod spelling;
 mod timeline;
 mod transport;
 mod window_state;
@@ -175,6 +176,11 @@ fn connect(state: &mut State, wake: rune::Waker) {
     thread::spawn(move || app::run(profile, rx, tx, move || wake()));
 }
 
+/// The checker answered about the document being written.
+fn spelled(state: &mut State) -> bool {
+    state.navigation.knowledge.spelled()
+}
+
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if local::asked() {
         tx.unhide_app();
@@ -189,7 +195,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if state.navigation.welcome.is_some() {
         return onboarding::poll(state, tx);
     }
-    let mut changed = field::tick(state, tx);
+    let mut changed = field::tick(state, tx) | spelled(state);
     while let Some((status, notice, finished, first)) = state
         .updates
         .as_ref()

@@ -1,0 +1,10 @@
+[package]
+name="hyperidle-spell"
+version="0.1.0"
+edition.workspace=true
+publish.workspace=true
+
+[target.'cfg(target_os="macos")'.dependencies]
+block2="0.6"
+objc2-app-kit={version="0.3",default-features=false,features=["std","block2","NSSpellChecker"]}
+objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSEnumerator","NSOrthography","NSRange","NSString","NSTextCheckingResult"]}

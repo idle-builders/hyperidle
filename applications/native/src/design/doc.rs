@@ -53,7 +53,14 @@ pub(crate) struct Writing {
     pub tick: Box<dyn Fn(El, usize) -> El>,
     /// Hangs on the `n`th piece of the text what watches the pointer on it.
     pub over: Box<dyn Fn(El, usize) -> El>,
+    /// The misspelled words of a block's text.
+    pub spelling: Box<dyn Fn(usize, &str) -> Option<Spelled>>,
+    /// Changes when a block that stays as it is gets other marks.
+    pub spelled: u64,
 }
+
+/// Byte ranges of a block's text.
+pub(crate) type Spelled = Rc<[Range<usize>]>;
 
 /// Places in the page read that something beside it wants to find.
 #[derive(Default)]
@@ -170,7 +177,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     let t = theme();
     let code = block.is_code();
     let write = match look.mode {
-        Mode::Write(write, _) => Some(*write),
+        Mode::Write(write, ..) => Some(*write),
         Mode::Read(..) => None,
     };
     let picks = match look.mode {
@@ -180,7 +187,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     let comments = in_blocks(
         match look.mode {
             Mode::Read(..) => picks.map_or(&[][..], |p| p.comments),
-            Mode::Write(write, _) => &write.comments,
+            Mode::Write(write, ..) => &write.comments,
         },
         i,
         i + 1,
@@ -199,7 +206,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         }
         let range = start..content.len();
         let marks = &run.marks;
-        if code || range.is_empty() || run.text == "\n" {
+        if code || range.is_empty() || run.text == "\n" || *marks == Default::default() {
             continue;
         }
         let mut span = Span::new(range.start, range.end);
@@ -228,6 +235,18 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         }
     }
 
+    let text_len = content.len();
+    let spelling = write.and_then(|w| {
+        // Chromium keeps checklist marks only in the item with the caret.
+        if w.selection.head.block != i && tasks(block).next().is_some() {
+            return None;
+        }
+        if code {
+            (w.spelling)(i, &block.text())
+        } else {
+            (w.spelling)(i, &content)
+        }
+    });
     let caret = write
         .filter(|w| w.selection.head.block == i)
         .map(|w| shown_offset(block, w.selection.head.offset).min(content.len()));
@@ -262,7 +281,7 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     let len = content.len();
 
     let sel_range = write
-        .and_then(|w| selected(w, block, i, block_len_shown(block)))
+        .and_then(|w| selected(w, block, i, text_len))
         .map(|r| if blank { 0..len } else { shift(r) });
 
     let mut lines: Vec<TextDecoration> = Vec::new();
@@ -288,6 +307,18 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     }
     if let Some(c) = &composing {
         lines.push(TextDecoration::underline(c.clone()));
+    }
+    if let Some(marks) = spelling {
+        for mark in marks.iter() {
+            let range = shown_offset(block, mark.start)..shown_offset(block, mark.end);
+            // A word being composed has no mark.
+            let at = composing.as_ref().map(|c| c.start);
+            if at.is_some_and(|at| range.start <= at && at <= range.end) {
+                continue;
+            }
+            let code = code || chips.iter().any(|c| c.contains(&mark.start));
+            lines.push(misspelled(shift(range), look.style, code));
+        }
     }
     let mut marked = Vec::new();
     for c in comments {
@@ -320,12 +351,13 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         marked.push(mark.key(c.key.as_str()));
     }
 
-    let mut words = text(content)
-        .font(look.style)
-        .color(look.ink)
-        .wrap()
-        .spans(spans)
-        .text_decorations(lines);
+    let mut words = text(content).font(look.style).color(look.ink).wrap();
+    if !spans.is_empty() {
+        words = words.spans(spans);
+    }
+    if !lines.is_empty() {
+        words = words.text_decorations(lines);
+    }
     if comments.iter().any(|c| c.hover) {
         words = words.cursor(Cursor::Pointer); // app.css .anc--bg
     }
@@ -395,9 +427,10 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         let mark = TextHighlight::caret(at, Color::TRANSPARENT);
         highlights.push(mark.caret_width(1.).key(MENU_AT));
     }
-    let words = words
-        .key(format!("{}t{i}", write.prefix))
-        .text_highlights(highlights);
+    let mut words = words.key(format!("{}t{i}", write.prefix));
+    if !highlights.is_empty() {
+        words = words.text_highlights(highlights);
+    }
     if write.hidden {
         words.a11y_hidden()
     } else {
@@ -405,8 +438,19 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     }
 }
 
-fn block_len_shown(block: &Block) -> usize {
-    shown_offset(block, block.len())
+/// Chromium's dots: 2 across, every 4, their top a point under the baseline. Rune places a line
+/// from the font's own underline, which the two fonts put at these parts of their size.
+fn misspelled(range: Range<usize>, style: TextStyle, code: bool) -> TextDecoration {
+    let under = if code {
+        theme().t_data.size * 0.075
+    } else {
+        style.size * 0.1
+    };
+    TextDecoration::underline(range)
+        .dotted()
+        .thickness(2.)
+        .offset(1. - under)
+        .color(tokens::spelling())
 }
 
 /// Splits a decoration around an active selection so the selected part takes `ink`
@@ -946,6 +990,7 @@ pub(crate) fn written<S: 'static>(
             let (from, to) = pieces[n];
             let mut hasher = DefaultHasher::new();
             (from, &blocks[from..to]).hash(&mut hasher);
+            write.spelled.hash(&mut hasher);
             // What a box is counted as depends on the blocks above.
             in_blocks(&write.comments, from, to).hash(&mut hasher);
             first_task(&blocks[from..to])

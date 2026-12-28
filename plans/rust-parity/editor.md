@@ -114,17 +114,16 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
 
 ## Gaps and spelling findings
 
-- **Spelling:** Old `DocEditor.tsx` leaves Chromium `spellcheck` ON (misspelled words are
-  underlined), and the old Electron desktop app has no `context-menu` handler (no right-click
-  suggestions). The builder's attempt failed for two reasons: (1) calling
-  `rune::spell::misspelled(&content, None)` synchronously in `view()` blocks the UI thread on
-  `AppleSpell.service` XPC for every block and uses `checkSpellingOfString:startingAt:`, which
-  skips sentence language detection (missing `"speling"` in `sample.md` because it is a Dutch
-  word); (2) Rune's async macOS path (`crates/rune-spell/src/macos.rs`) uses a single global
-  `LATEST_REQUEST`, so checking multiple blocks in one frame drops redraw wakes for earlier
-  blocks. Fixing spelling needs per-block async `requestCheckingOfString:` with a wake per reply.
+- **Spelling:** words the Mac's checker marks are dotted red in a document being written, as the old
+  app's Chromium does (`applications/native/src/spelling.rs`, `crates/spell`). No suggestions menu:
+  the old app has none. Each block is asked about once per text, only when on screen, without the
+  window waiting. A checklist shows marks in the item with the caret. Leaving the field while
+  typing pauses the check until focus returns. Rune can start the dots 1px further right.
+  Electron and Rune draw round dots. Software-rendered Chromium draws squares. Other fields
+  (message box, comment box, title, review reason) are not underlined, because Rune's
+  `El::spellcheck` draws 3pt solid dots and adds a suggestions menu.
 - **Not built yet:** `/`
-  menu, spelling underlines, screen-reader letter places.
+  menu, screen-reader letter places.
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
   (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
   earlier there. Rune's text layout has no such setting.
@@ -143,10 +142,7 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
 
 1. **Slash menu and @ mention** (8.8, ~450 lines): **`/` slash menu** (block picker with keyboard
    navigation) and **`@` mention** picker (people/agents) anchored to the caret.
-2. **Spelling underlines** (8.10, ~250 lines): async per-block macOS `NSSpellChecker`
-   (`requestCheckingOfString:`) without blocking `view()` or dropping wakes across blocks, wavy
-   red underline (matching old app: no right-click suggestions needed for parity).
-3. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
+2. **Screen reader letter positions + VoiceOver/IME hand test** (8.11, ~350 lines): supply real
    drawn `TextRun` bounds/positions to Rune's accessibility tree (replacing the flat hidden
    `text_input`), then hand-test VoiceOver, Japanese/dead-key IME, and Edit menu shortcuts in
    `applications/native`.
