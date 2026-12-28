@@ -260,50 +260,64 @@ fn three_way(
     content
 }
 
-/// One change, and how positions move with it.
+/// The stretches one change took out: where each started, how long it was and how long what took
+/// its place is.
+pub(crate) type Map = [(usize, usize, usize); 2];
+
+/// One change, and how positions move with it: the stretches taken out, as where each started,
+/// how long it was and how long what took its place is.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Step {
-    from: usize,
-    to: usize,
-    size: usize,
-    /// Content after `to` that moved into what was put in: its start, end and where it went.
-    gap: Option<(usize, usize, usize)>,
+    ranges: Map,
+    /// Where what was put in ends, as the old editor places the caret.
+    end: usize,
 }
 
 impl Step {
     pub fn map(&self, pos: usize, right: bool) -> usize {
-        if let Some((gap_from, gap_to, insert)) = self.gap {
-            let shifted = self.from + insert;
-            return if pos < self.from {
-                pos
-            } else if pos >= gap_from && pos <= gap_to {
-                pos - gap_from + shifted
-            } else if pos > self.to {
-                pos + self.size + (gap_to - gap_from) - (self.to - self.from)
-            } else if right {
-                self.from + self.size + (gap_to - gap_from)
-            } else {
-                self.from
-            };
+        let (mut old, mut new) = (0, 0);
+        for (start, was, is) in self.ranges {
+            if (was, is) == (0, 0) {
+                continue;
+            }
+            if start > pos {
+                break;
+            }
+            if pos <= start + was {
+                let after = match () {
+                    _ if was == 0 => right,
+                    _ if pos == start => false,
+                    _ if pos == start + was => true,
+                    _ => right,
+                };
+                return start + new - old + if after { is } else { 0 };
+            }
+            old += was;
+            new += is;
         }
-        if pos < self.from || (pos == self.from && (!right || self.to > self.from)) {
-            pos
-        } else if pos > self.to || (pos == self.to && self.to > self.from) {
-            pos - (self.to - self.from) + self.size
-        } else if right {
-            self.from + self.size
-        } else {
-            self.from
-        }
+        pos + new - old
     }
 
-    /// Where what was put in ends, as the old editor places the caret.
     pub fn end(&self) -> usize {
-        match self.gap {
-            Some((_, _, insert)) => self.from + insert,
-            None => self.from + self.size,
-        }
+        self.end
     }
+
+    pub fn places(&self) -> Map {
+        self.ranges
+    }
+}
+
+/// The change that takes this one back.
+pub(crate) fn inverted(map: &Map) -> Map {
+    let (mut old, mut new) = (0, 0);
+    map.map(|(start, was, is)| {
+        if (was, is) == (0, 0) {
+            return (0, 0, 0);
+        }
+        let at = start + new - old;
+        (old, new) = (old + was, new + is);
+        (at, is, was)
+    })
 }
 
 /// The document and the changes made to it.
@@ -321,21 +335,26 @@ impl Tr {
     }
 
     pub fn note_insert(&mut self, at: usize, size: usize) {
-        self.steps.push(Step {
-            from: at,
-            to: at,
-            size,
-            gap: None,
-        });
+        self.note(at, at, size);
     }
 
     /// A deletion the paste rules made on their own.
     pub fn note_delete(&mut self, from: usize, to: usize) {
+        self.note(from, to, 0);
+    }
+
+    pub fn note(&mut self, from: usize, to: usize, size: usize) {
         self.steps.push(Step {
-            from,
-            to,
-            size: 0,
-            gap: None,
+            ranges: [(from, to - from, size), (0, 0, 0)],
+            end: from + size,
+        });
+    }
+
+    /// The two ends of a node, each put back as it was.
+    pub fn ends(&mut self, from: usize, to: usize) {
+        self.steps.push(Step {
+            ranges: [(from, 1, 1), (to - 1, 1, 1)],
+            end: from,
         });
     }
 
@@ -362,29 +381,37 @@ impl Tr {
                 gap_to,
                 slice,
                 insert,
-            } => {
-                let gap = cut_flat(&self.doc, gap_from, gap_to);
-                let size = slice.size();
-                let slice = insert_at(&slice, insert, gap);
-                self.doc = replace(&self.doc, from, to, &slice);
-                self.steps.push(Step {
-                    from,
-                    to,
-                    size,
-                    gap: Some((gap_from, gap_to, insert)),
-                });
-            }
+            } => self.around(from, to, gap_from, gap_to, &slice, insert),
         }
     }
 
-    fn plain(&mut self, from: usize, to: usize, slice: &Slice) {
-        self.doc = replace(&self.doc, from, to, slice);
+    /// ProseMirror's `ReplaceAroundStep`: `slice` in place of `from..to`, with what stood in the
+    /// gap moved to `insert` in it.
+    pub fn around(
+        &mut self,
+        from: usize,
+        to: usize,
+        gap_from: usize,
+        gap_to: usize,
+        slice: &Slice,
+        insert: usize,
+    ) {
+        let gap = cut_flat(&self.doc, gap_from, gap_to);
+        let size = slice.size();
+        let slice = insert_at(slice, insert, gap);
+        self.doc = replace(&self.doc, from, to, &slice);
         self.steps.push(Step {
-            from,
-            to,
-            size: slice.size(),
-            gap: None,
+            ranges: [
+                (from, gap_from - from, insert),
+                (gap_to, to - gap_to, size - insert),
+            ],
+            end: from + insert,
         });
+    }
+
+    pub fn plain(&mut self, from: usize, to: usize, slice: &Slice) {
+        self.doc = replace(&self.doc, from, to, slice);
+        self.note(from, to, slice.size());
     }
 
     pub fn delete(&mut self, from: usize, to: usize) {
@@ -541,7 +568,7 @@ impl Tr {
     }
 }
 
-fn can_replace(parent: &Node, from: usize, to: usize, new: &[Node]) -> bool {
+pub(crate) fn can_replace(parent: &Node, from: usize, to: usize, new: &[Node]) -> bool {
     let after = parent.kids.get(to..).unwrap_or(&[]);
     let all = new.iter().chain(after);
     let mut n = from;

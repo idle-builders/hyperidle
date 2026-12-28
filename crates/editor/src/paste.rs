@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use crate::dom::{self, Dom, Element};
-use crate::transform::{Resolved, Slice, Tr};
+use crate::transform::{Resolved, Slice, Step, Tr};
 use crate::tree::{Node, Ty, add, append, cut, from_blocks, size, to_blocks};
 use crate::{Block, Editor, Hold, Kind, Marks, Pos, Selection, html, links};
 
@@ -20,7 +20,7 @@ pub struct Clip<'a> {
 }
 
 /// Content ranges in block order. Include rules when mapping editor positions.
-fn places(doc: &Node, rules: bool) -> Vec<(usize, usize)> {
+pub(crate) fn places(doc: &Node, rules: bool) -> Vec<(usize, usize)> {
     fn visit(node: &Node, mut pos: usize, rules: bool, out: &mut Vec<(usize, usize)>) {
         for k in &node.kids {
             let end = pos + k.size();
@@ -41,7 +41,7 @@ fn places(doc: &Node, rules: bool) -> Vec<(usize, usize)> {
     out
 }
 
-fn to_pos(places: &[(usize, usize)], pos: usize) -> Pos {
+pub(crate) fn to_pos(places: &[(usize, usize)], pos: usize) -> Pos {
     if places.is_empty() {
         return Pos::default();
     }
@@ -51,7 +51,7 @@ fn to_pos(places: &[(usize, usize)], pos: usize) -> Pos {
 }
 
 /// The textblock position nearest `pos`, looking first the way `bias` says.
-fn near(doc: &Node, pos: usize, back: bool) -> usize {
+pub(crate) fn near(doc: &Node, pos: usize, back: bool) -> usize {
     let resolved = Resolved::new(doc, pos);
     if resolved.parent().ty.textblock() {
         return pos;
@@ -605,7 +605,7 @@ fn insert_cells(doc: &mut Node, at: usize, cells: Vec<Vec<Node>>) -> Option<(usi
 }
 
 /// Rows of a table are made as long as its longest (prosemirror-tables' `fixTables`).
-fn fix_tables(node: &mut Node, pos: usize, tr_steps: &mut Vec<(usize, usize)>) {
+pub(crate) fn fix_tables(node: &mut Node, pos: usize, tr_steps: &mut Vec<(usize, usize)>) {
     if node.ty.textblock() {
         return;
     }
@@ -661,15 +661,16 @@ fn symbols(doc: &Node) -> impl DoubleEndedIterator<Item = (u32, &Marks)> + Clone
     })
 }
 
-fn changed(old: &Node, new: &Node) -> Option<(usize, usize)> {
+/// Where `new` first differs from `old`, and where the difference ends in each.
+pub(crate) fn changed(old: &Node, new: &Node) -> Option<(usize, usize, usize)> {
     let (a, b) = (symbols(old), symbols(new));
     let from = a.clone().zip(b.clone()).take_while(|(x, y)| x == y).count();
-    let len = size(&new.kids);
-    if from == len && from == size(&old.kids) {
+    let (was, is) = (size(&old.kids), size(&new.kids));
+    if from == is && from == was {
         return None;
     }
     let same = a.rev().zip(b.rev()).take_while(|(x, y)| x == y).count();
-    Some((from, len - same))
+    Some((from, was - same, is - same))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -968,7 +969,7 @@ fn run_rules(old: &Node, tr: &mut Tr) {
         if !possible(&tr.doc, rule) {
             continue;
         }
-        let Some((from, to)) = changed(old, &tr.doc) else {
+        let Some((from, _, to)) = changed(old, &tr.doc) else {
             return;
         };
         if from == to {
@@ -1052,7 +1053,7 @@ fn insert_point(doc: &Node, pos: usize, ty: Ty) -> Option<usize> {
 }
 
 /// Puts a node in place of the selection; returns where the caret goes.
-fn replace_with(tr: &mut Tr, mut from: usize, mut to: usize, node: Node) -> usize {
+pub(crate) fn replace_with(tr: &mut Tr, mut from: usize, mut to: usize, node: Node) -> usize {
     if !node.ty.inline()
         && from == to
         && !Resolved::new(&tr.doc, from).parent().kids.is_empty()
@@ -1126,7 +1127,8 @@ impl Editor {
             caret = at;
         } else if let Some(href) = linked.flatten() {
             let ranges = self.selected_ranges();
-            self.record_step();
+            self.record();
+            self.restyled();
 
             for (i, a, b) in ranges {
                 if self.blocks[i].is_code() {
@@ -1138,7 +1140,6 @@ impl Editor {
                 }
                 crate::parse::merge(&mut block.runs);
             }
-            self.grouping = false;
             return;
         } else if let Some(list) = numbers {
             caret = replace_with(&mut tr, from, to, list);
@@ -1205,8 +1206,22 @@ impl Editor {
         self.take_tree(tr, &spots, whole, select);
     }
 
-    /// The tree becomes the document: one step to undo, highlights kept on their words.
+    /// The tree becomes the document as one step to undo.
     fn take_tree(&mut self, tr: Tr, spots: &[(usize, usize)], whole: bool, select: (usize, usize)) {
+        self.record();
+        self.adopt(&tr, spots, whole, select);
+        self.clear_emptied();
+        self.pending = None;
+    }
+
+    /// Puts the changed tree in place of the document, highlights kept on their words.
+    pub(crate) fn adopt(
+        &mut self,
+        tr: &Tr,
+        spots: &[(usize, usize)],
+        whole: bool,
+        select: (usize, usize),
+    ) {
         let marked: Vec<(usize, usize)> = self
             .marked
             .iter()
@@ -1215,7 +1230,6 @@ impl Editor {
                 (a, tr.map(spots[b.block].0 + b.offset, false).max(a))
             })
             .collect();
-        self.record_step();
         let mut next = self.next_id;
         let mut blocks = to_blocks(&tr.doc, &mut next);
         self.next_id = next;
@@ -1231,6 +1245,10 @@ impl Editor {
                 None => Rc::new(b),
             })
             .collect();
+        self.steps.extend(tr.steps.iter().map(Step::places));
+        if !tr.steps.is_empty() {
+            self.pending = None;
+        }
         let after = places(&tr.doc, true);
         self.marked = if whole {
             Vec::new()
@@ -1246,8 +1264,6 @@ impl Editor {
             hold: Hold::Text,
         };
         self.all_selected = false;
-        self.pending = None;
-        self.grouping = false;
         self.finish();
     }
 
@@ -1305,7 +1321,7 @@ impl Editor {
     }
 
     /// The document as a tree, and the selection's ends in it.
-    fn selected(&self) -> (Node, Vec<(usize, usize)>, usize, usize) {
+    pub(crate) fn selected(&self) -> (Node, Vec<(usize, usize)>, usize, usize) {
         let doc = from_blocks(&self.blocks);
         let spots = places(&doc, true);
         let tree = |p: Pos| spots[p.block].0 + p.offset;

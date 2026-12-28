@@ -187,18 +187,6 @@ impl Editor {
         })
     }
 
-    /// Whether the whole selection lies in blocks `is` accepts.
-    pub(crate) fn covered_by(&self, is: impl Fn(&Block) -> bool) -> bool {
-        let (a, b) = (self.sel.start(), self.sel.end());
-        (a.block..=b.block).all(|i| is(&self.blocks[i]))
-    }
-
-    /// Whether the whole selection lies in containers of `kind`.
-    pub(crate) fn active_frame(&self, kind: Active) -> bool {
-        let (layout, from, to) = self.measure();
-        covers(&layout, from, to, kind)
-    }
-
     fn measure(&self) -> (Layout, usize, usize) {
         let sel = self.sel;
         // Only the blocks the selection is in count: what holds them reaches past both ends.

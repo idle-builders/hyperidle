@@ -2,8 +2,9 @@
 //! method events, and a clipboard of its own, never the person's.
 
 use super::*;
+use crate::composer::mention::Mentionable;
 use crate::design::{self, Look};
-use hyperidle_editor::Frame;
+use hyperidle_editor::{Format, Frame};
 use rune::clipboard::{ClipboardContent, MemoryClipboard};
 use rune::{App, AppSpec, Cx, Env, Runtime};
 use serde_json::{Value, json};
@@ -19,6 +20,12 @@ struct Page {
 impl Writes for Page {
     fn writing(&mut self) -> &mut Option<Target<Self>> {
         &mut self.writing
+    }
+
+    /// The name the old editor's world offers first.
+    fn people(&self) -> Vec<Mentionable> {
+        let row = rune_json::json!({ "id": "builder", "name": "Builder", "kind": "agent" });
+        crate::composer::mention::mentionables([&row].into_iter(), "")
     }
 }
 
@@ -304,9 +311,11 @@ fn up_down_and_word_line_and_paragraph_moves() {
     w.key_with(Key::Up, alt());
     assert_eq!(w.head().1, 0);
     w.key_with(Key::Up, alt());
-    assert_eq!(w.head(), (long.into(), 0));
+    assert_eq!(w.head(), ("short".into(), 0));
     w.key_with(Key::Down, alt());
-    assert_eq!(w.head().1, long.len());
+    assert_eq!(w.head(), ("short".into(), 5));
+    w.key_with(Key::Down, alt());
+    assert_eq!(w.head(), (long.into(), long.len()));
     w.key_with(Key::Down, alt());
     assert_eq!(w.head(), ("A".into(), 1));
     w.start_of("short");
@@ -1600,6 +1609,20 @@ fn recorded_key(w: &mut Window, name: &str) {
     w.key_with(key, mods);
 }
 
+fn bar(button: &str) -> Format {
+    match button {
+        "heading" => Format::Heading(2),
+        "list" => Format::List,
+        "checklist" => Format::Checklist,
+        "table" => Format::Table,
+        "quote" => Format::Quote,
+        "code" => Format::Code,
+        "bold" => Format::Bold,
+        "italic" => Format::Italic,
+        other => panic!("button {other}"),
+    }
+}
+
 fn hold_command(w: &mut Window, held: bool) {
     let mods = if held { cmd() } else { Mods::default() };
     w.rt.physical_key_input_with_modifier(rune::PhysicalInput::Modifiers(mods), None, None, None);
@@ -1608,14 +1631,15 @@ fn hold_command(w: &mut Window, held: bool) {
 /// The cases that still differ. A drag that starts or ends between two pieces lands where the old
 /// browser's own drag does, which follows no rule; the rest are two rules touching in one quote,
 /// a press in the margin of a quote or list, and ⇧← from the first cell of a table.
-const DIFFER: [&str; 57] = [
+const DIFFER: [&str; 58] = [
     "ruletable 0 Shift+Left",
     "quotetwo 1 Delete",
     "quotetwo 1 typed two",
     "quotetwo 1 a rule typed",
     "quotetwo 1 Enter",
     "quotetwo 1 Meta+Enter",
-    "quotetwo 1 Meta+Shift+8",
+    "quotetwo 1 table",
+    "quotetwo 1 mention",
     "quote press before rule 0",
     "quotetwo press before rule 0",
     "list press before rule 0",
@@ -1679,11 +1703,13 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         None => include_str!("../../../crates/editor/tests/data/steps.json").to_owned(),
     };
     let cases: Vec<Value> = serde_json::from_str(&recorded).unwrap();
-    let (mut run, mut wrong) = (0, Vec::new());
+    let (mut run, mut gone, mut wrong) = (0, 0, Vec::new());
     'cases: for case in &cases {
         let steps = case["steps"].as_array().unwrap();
         // Another recording runs whole, and starts each case with a known word killed.
-        if file.is_none() && !steps.iter().any(|s| s[0] == "press" || s[0] == "drag") {
+        let text =
+            case["sel"].is_array() && !case["name"].as_str().unwrap().starts_with("beside: ");
+        if file.is_none() && !text && !steps.iter().any(|s| s[0] == "press" || s[0] == "drag") {
             continue;
         }
         let mut field = Field::default();
@@ -1694,22 +1720,37 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         }
         field.set_text(case["in"].as_str().unwrap());
         let mut w = Window::of(app_of(field));
+        let mut left = false;
         for step in steps {
             match step[0].as_str().unwrap() {
-                "at" => {
-                    let n = step[1].as_u64().unwrap() as usize;
-                    let blocks = w.editor().blocks();
-                    let mut lines = (0..blocks.len()).filter(|&i| blocks[i].kind != Kind::Rule);
-                    let Some(i) = lines.nth(n) else {
+                // A caret, or with two places a selection.
+                "at" | "sel" => {
+                    let place = |w: &Window, n: &Value, chars: &Value| {
+                        let blocks = w.editor().blocks();
+                        let mut lines = (0..blocks.len()).filter(|&i| blocks[i].kind != Kind::Rule);
+                        let i = lines.nth(n.as_u64()? as usize)?;
+                        let text = blocks[i].text();
+                        let chars = chars.as_u64()? as usize;
+                        let offset = text.char_indices().nth(chars).map_or(text.len(), |c| c.0);
+                        Some(Pos::new(i, offset))
+                    };
+                    let from = place(&w, &step[1], &step[2]);
+                    let to = match step[0] == "sel" {
+                        true => place(&w, &step[3], &step[4]),
+                        false => from,
+                    };
+                    let Some(from) = from else {
+                        // The old editor had this place: the documents had already parted.
+                        run += 1;
+                        let name = case["name"].as_str().unwrap();
+                        wrong.push(format!("{name}: old place {step} is not here"));
                         continue 'cases;
                     };
-                    let at = w.rect(i);
+                    // The recorder's selection with an end that is nowhere reaches the start.
+                    let to = to.unwrap_or(Pos::new(0, 0));
+                    let at = w.rect(from.block);
                     w.click((at[0] + 1., at[1] + 4.));
-                    let text = w.editor().blocks()[i].text();
-                    let chars = step[2].as_u64().unwrap() as usize;
-                    let offset = text.char_indices().nth(chars).map_or(text.len(), |c| c.0);
-                    let at = Pos::new(i, offset);
-                    w.rt.state.field.editor.select(at, at);
+                    w.rt.state.field.editor.select(from, to);
                     w.settle();
                 }
                 "press" => {
@@ -1734,34 +1775,65 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                 }
                 "key" => recorded_key(&mut w, step[1].as_str().unwrap()),
                 "type" => w.write(step[1].as_str().unwrap()),
+                // A button of the format bar, which is the page's.
+                "format" => {
+                    let button = step[1].as_str().unwrap();
+                    if button == "mention" {
+                        w.rt.update(|s, _| s.field.editor.mention());
+                    } else {
+                        let format = bar(button);
+                        w.rt.update(|s, _| s.field.editor.format(format));
+                    }
+                    w.settle();
+                }
                 _ => continue 'cases,
+            }
+            // Tab moved on to the page: a whole run ends there, as what follows is the page's.
+            // A task's box is in the text too: the old run goes on from it.
+            let in_text = w.rt.state.field.focused
+                || w.rt
+                    .elements()
+                    .iter()
+                    .any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.contains("-check")));
+            if file.is_some() && step[0] == "key" && !in_text {
+                left = true;
+                break;
             }
         }
         let name = case["name"].as_str().unwrap();
         run += 1;
+        gone += usize::from(left);
         let here = picked(w.editor());
         // A place outside the text is nowhere a caret can be.
         // Cells picked together are the table's own selection, compared by what it does.
         let outside = case["sel"][1][0].as_i64() == Some(-1)
             || matches!(case["sel"][0].as_str(), Some("cells" | "all"));
-        let why = if !outside && case["sel"].is_array() && here != case["sel"] {
+        let saved = w.saved();
+        let why = if saved != case["out"].as_str().unwrap() {
+            Some(format!("old {:?} here {saved:?}", case["out"]))
+        } else if !outside && case["sel"].is_array() && here != case["sel"] {
             Some(format!("selection old {} here {here}", case["sel"]))
         } else {
-            let saved = w.saved();
-            (saved != case["out"].as_str().unwrap())
-                .then(|| format!("old {:?} here {saved:?}", case["out"]))
+            None
         };
         let known = file.is_none()
             && DIFFER
                 .iter()
                 .any(|d| name.strip_prefix("beside: ") == Some(d));
+        let why = why.map(|why| match left && file.is_some() {
+            true => format!("{why} (focus left the text)"),
+            false => why,
+        });
         match why {
             Some(why) if !known => wrong.push(format!("{name}: {why}")),
             None if known => wrong.push(format!("{name}: no longer differs")),
             _ => {}
         }
     }
-    assert!(run > 100, "{run}");
+    assert!(file.is_some() || run > 100, "{run}");
+    if file.is_some() {
+        println!("{gone} of {run} left the text");
+    }
     assert!(
         wrong.is_empty(),
         "{} of {run}:\n{}",

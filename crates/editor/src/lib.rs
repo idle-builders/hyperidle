@@ -6,12 +6,15 @@
 
 mod active;
 mod beside;
+mod commands;
 mod dom;
 mod edit;
+mod history;
 mod html;
 mod links;
 mod parse;
 mod paste;
+mod structure;
 mod transform;
 mod tree;
 mod write;
@@ -19,6 +22,7 @@ mod write;
 use std::rc::Rc;
 
 pub use active::Active;
+pub use commands::Chord;
 pub use edit::Format;
 pub use paste::{Clip, copy_between};
 
@@ -130,13 +134,6 @@ impl Block {
         matches!(self.kind, Kind::Code(_))
     }
 
-    /// Where the innermost list item of this block is in `path`.
-    pub(crate) fn item(&self) -> Option<usize> {
-        self.path
-            .iter()
-            .rposition(|f| matches!(f, Frame::Item { .. }))
-    }
-
     pub fn table(&self) -> Option<u32> {
         self.path
             .iter()
@@ -211,6 +208,7 @@ struct Snapshot {
     blocks: Vec<Rc<Block>>,
     sel: Selection,
     marked: Vec<(Pos, Pos)>,
+    whole: bool,
 }
 
 /// One compressed undo/redo step: only the slice of blocks that changed.
@@ -220,6 +218,7 @@ struct UndoDiff {
     new_len: usize,
     sel: Selection,
     marked: Vec<(Pos, Pos)>,
+    whole: bool,
 }
 
 /// One open document.
@@ -240,13 +239,23 @@ pub struct Editor {
     redo: Vec<UndoDiff>,
     /// Snapshot at the start of the active undo group, compressed into `undo` when the group ends.
     open_undo: Option<Snapshot>,
-    /// The next change joins the last undo step.
-    grouping: bool,
+    /// The text before the last change, and its time, until the change is put into a step.
+    unsettled: Option<(Snapshot, f64)>,
+    /// The places the change being made takes, step by step.
+    steps: Vec<transform::Map>,
+    /// See [`Editor::typed`].
+    browsed: bool,
+    /// The change being made starts a step of its own.
+    closes: bool,
+    /// Where the last change stands.
+    last: Vec<(usize, usize)>,
     now: f64,
     changed_at: f64,
     /// The text as typed, before the last mark shortcut; Backspace goes back to it.
     revert: Option<Snapshot>,
     next_id: u32,
+    /// The blocks as autolink last saw them.
+    seen: Vec<Rc<Block>>,
 }
 
 impl Editor {
@@ -263,11 +272,16 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             open_undo: None,
-            grouping: false,
+            unsettled: None,
+            steps: Vec::new(),
+            browsed: false,
+            closes: false,
+            last: Vec::new(),
             now: 0.0,
             changed_at: 0.0,
             revert: None,
             next_id,
+            seen: Vec::new(),
         };
         editor.finish();
         editor.sel = Selection::caret(editor.first_text(0));
@@ -290,8 +304,10 @@ impl Editor {
         let last = self.blocks.iter().rposition(|b| b.kind != Kind::Rule);
         let last = last.unwrap_or(0);
         self.sel = Selection::caret(self.clamp(Pos::new(last, self.blocks[last].len())));
-        self.push_diff(before);
+        let after = self.snapshot();
+        self.push_diff(before, &after);
         self.redo.clear();
+        self.steps.clear();
     }
 
     pub fn save(&self) -> String {
@@ -306,7 +322,7 @@ impl Editor {
         self.sel
     }
 
-    /// The person put the caret somewhere. Ends the current undo step.
+    /// The person put the caret somewhere.
     pub fn select(&mut self, anchor: Pos, head: Pos) {
         self.set_selection(Selection {
             anchor: self.clamp(anchor),
@@ -317,7 +333,6 @@ impl Editor {
 
     pub(crate) fn set_selection(&mut self, sel: Selection) {
         if sel != self.sel {
-            self.flush_undo();
             self.sel = sel;
             self.pending = None;
             self.revert = None;
@@ -349,6 +364,10 @@ impl Editor {
     }
 
     pub fn redo(&mut self) {
+        // An unavailable redo leaves the current typing group open.
+        if self.redo.is_empty() {
+            return;
+        }
         self.flush_undo();
         if let Some(diff) = self.redo.pop() {
             let inv = self.apply_diff(diff);
@@ -358,15 +377,16 @@ impl Editor {
 
     fn apply_diff(&mut self, diff: UndoDiff) -> UndoDiff {
         let (cur_sel, cur_marked) = (self.sel, self.marked.clone());
+        let whole = self.all_selected;
         let old_len = diff.old_blocks.len();
         let replaced: Vec<Rc<Block>> = self
             .blocks
             .splice(diff.start..diff.start + diff.new_len, diff.old_blocks)
             .collect();
+        self.seen = self.blocks.clone();
         self.sel = diff.sel;
         self.marked = diff.marked;
-        self.all_selected = false;
-        self.grouping = false;
+        self.all_selected = diff.whole;
         self.pending = None;
         self.revert = None;
         self.killing = false;
@@ -376,6 +396,7 @@ impl Editor {
             new_len: old_len,
             sel: cur_sel,
             marked: cur_marked,
+            whole,
         }
     }
 
@@ -384,71 +405,97 @@ impl Editor {
             blocks: self.blocks.clone(),
             sel: self.sel,
             marked: self.marked.clone(),
+            whole: self.all_selected,
         }
     }
 
-    fn restore(&mut self, s: Snapshot) {
-        self.open_undo = None;
-        (self.blocks, self.sel, self.marked) = (s.blocks, s.sel, s.marked);
+    /// Takes a Markdown shortcut back (TipTap's `undoInputRule`): its steps the other way round,
+    /// then the typed words put in again.
+    fn restore(&mut self, typed: Snapshot) {
+        let mut steps: Vec<transform::Map> =
+            self.steps.iter().rev().map(transform::inverted).collect();
+        self.record();
+        (self.blocks, self.sel, self.marked) = (typed.blocks, typed.sel, typed.marked);
+        let at = history::text_start(&self.blocks, self.sel.head.block) + self.sel.head.offset;
+        steps.push([(at.saturating_sub(1), 1, 1), (0, 0, 0)]);
+        self.steps = steps;
+        self.seen = self.blocks.clone();
         self.all_selected = false;
-        self.grouping = false;
         self.pending = None;
-        self.revert = None;
     }
 
-    /// Compresses `open_undo` against `self.blocks` into a minimal `UndoDiff`, dropping no-ops.
+    /// Closes the open undo step.
     fn flush_undo(&mut self) {
-        self.grouping = false;
-        let Some(before) = self.open_undo.take() else {
+        self.settle();
+        self.last.clear();
+        if let Some(before) = self.open_undo.take() {
+            let after = self.snapshot();
+            self.push_diff(before, &after);
+        }
+    }
+
+    /// Puts the last change into the open step, or starts one with it, as the old editor's
+    /// history does: a change joins when it comes within half a second and touches the last one.
+    fn settle(&mut self) {
+        let closes = std::mem::take(&mut self.closes);
+        let mut steps = std::mem::take(&mut self.steps);
+        let Some((before, at)) = self.unsettled.take() else {
             return;
         };
-        self.push_diff(before);
-    }
-
-    fn push_diff(&mut self, before: Snapshot) {
-        let same = |a: &Rc<Block>, b: &Rc<Block>| Rc::ptr_eq(a, b) || a == b;
-        let mut p = 0;
-        let min = before.blocks.len().min(self.blocks.len());
-        while p < min && same(&before.blocks[p], &self.blocks[p]) {
-            p += 1;
-        }
-        let mut s = 0;
-        while p + s < min
-            && same(
-                &before.blocks[before.blocks.len() - 1 - s],
-                &self.blocks[self.blocks.len() - 1 - s],
-            )
-        {
-            s += 1;
-        }
-        if p + s == before.blocks.len() && before.blocks.len() == self.blocks.len() {
+        let (same, _) = history::common(&before.blocks, &self.blocks);
+        let same = same == before.blocks.len() && same == self.blocks.len();
+        if same && steps.iter().all(|map| *map == [(0, 0, 0); 2]) {
             return;
         }
+        if steps.is_empty() {
+            steps.extend(history::between(&before.blocks, &self.blocks));
+        }
+        self.redo.clear();
+        let joins = !closes
+            && at - self.changed_at <= 0.5
+            && steps
+                .first()
+                .is_some_and(|map| history::adjacent(map, &self.last));
+        if !joins && let Some(open) = self.open_undo.take() {
+            self.push_diff(open, &before);
+        }
+        self.open_undo.get_or_insert(before);
+        (self.last, self.changed_at) = (history::ranges(&steps), at);
+    }
+
+    /// Compresses the step from `before` to `after` into a minimal `UndoDiff`.
+    fn push_diff(&mut self, before: Snapshot, after: &Snapshot) {
+        let (p, s) = history::common(&before.blocks, &after.blocks);
         self.undo.push(UndoDiff {
             start: p,
             old_blocks: before.blocks[p..before.blocks.len() - s].to_vec(),
-            new_len: self.blocks.len() - p - s,
+            new_len: after.blocks.len() - p - s,
             sel: before.sel,
             marked: before.marked,
+            whole: before.whole,
         });
+        // The old history's depth, with its slack.
+        if self.undo.len() > 120 {
+            self.undo.drain(..self.undo.len() - 100);
+        }
     }
 
     /// Call before changing the text.
     fn record(&mut self) {
-        if self.open_undo.is_none() || !self.grouping || self.now - self.changed_at > 0.5 {
-            self.flush_undo();
-            self.open_undo = Some(self.snapshot());
-        }
-        self.redo.clear();
-        self.grouping = true;
-        self.changed_at = self.now;
+        self.settle();
+        self.unsettled = Some((self.snapshot(), self.now));
         self.revert = None;
     }
 
-    /// Starts a standalone undo step that does not join the previous edit.
+    /// Starts a change that does not join the one before (`closeHistory`).
     fn record_step(&mut self) {
-        self.grouping = false;
         self.record();
+        self.closes = true;
+    }
+
+    /// A change of marks alone: it has a step, which moves nothing.
+    fn restyled(&mut self) {
+        self.steps.push([(0, 0, 0); 2]);
     }
 
     fn clamp(&self, p: Pos) -> Pos {

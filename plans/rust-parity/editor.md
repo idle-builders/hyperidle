@@ -14,7 +14,7 @@ save/leave — never per keypress or frame), `focus(&mut Tx)`, `view(&field, fin
 ```
 cargo test -p hyperidle-native -- field::
 cargo test -p hyperidle-native -- writing_tests::tools
-node tools/parity/record-editor.mjs <old checkout>   # re-records the "bar:", "menu:" and "beside:" cases of steps.json
+node tools/parity/record-editor.mjs <old checkout>   # re-records the "bar:", "menu:", "beside:" and "text:" cases of steps.json
 node tools/parity/record-paste.mjs <old checkout>    # re-records paste.json (paste, copy, cut)
 cargo test -p hyperidle-editor --test paste           # PASTE_CASES=<file> runs another recording
 cargo test -p hyperidle-native -- a_key_press_in --ignored --nocapture
@@ -131,8 +131,55 @@ Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, �
   after focusing the old editor with a click. Of the 66 that differ, 15 start to differ
   at a press near a rule or table, 22 at an arrow, 20 at a delete or line boundary,
   5 at Control+T or Control+Y and 4 at a format command.
-- Without rules or tables, 903 of 1,100 fresh sessions save the same Markdown, up from 743
-  before this package. 872 match the selection too, up from 715. No earlier match was lost.
+
+## Ordinary edits (T-bz9xg2)
+
+Return, Backspace, Delete, Tab, the format commands and the Markdown shortcuts are ProseMirror's and
+TipTap's own commands on their document tree (`crates/editor/src/{commands,structure}.rs`). Addresses
+are linked after every change, as TipTap's autolink does. Undo steps group as ProseMirror's history
+does: within half a second and touching the last change (`history.rs`). Words end where the Mac's
+end, and ⌘⇧ and an arrow move one end of a selection as Chrome on the Mac does.
+
+Typing over a selection keeps the marks of its first letter. A paragraph break has none.
+A mark picked for typing is forgotten by the next key that is not typing. ⇧⌘B is bold where no quote can be.
+
+Tab with nothing to indent leaves the words for the page's next stop. That is first a task's box, if
+the document has one, then the line under the text. On a box the editor's own keys still work (⌘Z,
+⌘B, Return), letters and arrows do nothing, and Space ticks it and goes back to the words. ⌘Z from
+elsewhere on the page reaches the text once it was typed in.
+
+Random sessions start without rules or tables but can add them. Each editor stops at the first
+key that moves focus outside the text and its checkboxes. The comparison checks the final Markdown
+first, then the selection. It counts a missing target as a failure. It skips selection checks for
+whole-document selections, cell selections and positions outside the text. It does not compare
+focus itself, what happens on the rest of the page, or intermediate steps that cancel out.
+
+| Sessions | Same Markdown | Also passed the selection check |
+|---|---|---|
+| A (1,765) | 1,701 (96.4%) | 1,694 (96.0%) |
+| B (1,767) | 1,687 (95.5%) | 1,673 (94.7%) |
+| C (2,352) | 2,244 (95.4%) | 2,228 (94.7%) |
+| Review (seed 917312, 332 of 340 recorded) | 318 (95.8%) | 317 (95.5%) |
+
+Of 6,216 sessions, 985 stopped when focus left the native text. All four sets helped find fixes.
+Eight review sessions named a missing target in the old editor. Before review, C had 112 known Markdown differences plus one missing target. Checking
+the selection first had hidden 52 of those differences. The 98% / 97% goal is still open.
+
+Remaining differences include actual changes to words. Cases to reproduce with the original seeds:
+
+- B 9001.522 starts in empty code and selects into a quote. After Return, two spaces and Tab,
+  native can lose the unselected end of the quote.
+- C 42420.308 selects backwards from a task through two code blocks. After Return, list shortcuts
+  and undo, native can leave out both code blocks.
+- C 42424.102 types inside bold, toggles Bold three times, undoes and types again. Native undoes
+  the typed words where the old page keeps them.
+- Review 917312.96 replaces a selection of the whole document with an emoji. Native drops the
+  heading. Other differences include marks near links, vertical movement around lists, the
+  selection after inserting a table, and keys after Return on a focused checkbox.
+
+Tab reaches the first built box. On the test page, 71 short paragraphs before a checklist still
+let Tab reach it. With 72, Tab goes to the line under the text. The boundary depends on layout.
+Shift+↑/↓ from inside a table cell to the next can pick other cells.
 
 ## Gaps and spelling findings
 
@@ -164,7 +211,7 @@ Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, �
   stood beside as the old editor (T-zm2pmz), but for: drags that start or end between two pieces,
   two rules touching in one quote, presses in the margin of a quote or list, ⇧← from a table's
   first cell (the named cases in `field_tests.rs`, `DIFFER`); a picked rule cannot be dragged to
-  another place; some deletes at nested list and cell boundaries still differ; Control+Y does not put back what was
+  another place; some deletes at nested list and cell boundaries still differ (counted under Ordinary edits); Control+Y does not put back what was
   killed in another field (the message box);
   holding an arrow at the window's edge moves slower (a move that scrolls takes about 7 frames);
   a selection stops at each line's last glyph rather than extending a few px past the end of wrapped

@@ -2,7 +2,7 @@
 //! made by pressing the keys in the old editor itself. The rest tests what the old editor's
 //! Markdown cannot show: undo, copy and paste, and highlights.
 
-use hyperidle_editor::{Active, Clip, Editor, Format, Hold, Kind, Pos};
+use hyperidle_editor::{Active, Chord, Clip, Editor, Format, Hold, Kind, Pos};
 use serde_json::{Value, json};
 
 /// Step lists known not to end as in the old editor, with why.
@@ -60,10 +60,13 @@ fn cut(editor: &mut Editor, forward: bool, line: bool) {
     let to = cut_to(editor, forward, line);
     if sel.is_empty() && to.block == sel.head.block && to.offset != sel.head.offset {
         editor.kill(to);
-    } else if forward {
-        editor.delete_forward(true)
     } else {
-        editor.backspace()
+        let chord = if line { Chord::Command } else { Chord::Other };
+        if forward {
+            editor.delete_with(chord)
+        } else {
+            editor.backspace_with(chord)
+        }
     }
 }
 
@@ -139,11 +142,11 @@ fn press(editor: &mut Editor, key: &str) -> bool {
         "Meta+Enter" => editor.line_break(),
         "Meta+a" => editor.select_all(),
         "Meta+b" => editor.format(Format::Bold),
-        "Meta+Shift+b" => editor.format(Format::Quote),
+        "Meta+Shift+b" => editor.quote_key(),
         "Meta+Shift+8" => editor.format(Format::List),
         "Meta+Alt+2" => editor.format(Format::Heading(2)),
-        "Control+h" => editor.backspace(),
-        "Control+d" => editor.delete(),
+        "Control+h" => editor.backspace_with(Chord::Other),
+        "Control+d" => editor.delete_with(Chord::Other),
         "Control+t" => editor.transpose(),
         "Control+y" => editor.yank(),
         "Control+k" | "Control+w" | "Control+u" => {}
@@ -345,6 +348,10 @@ fn editing_saves_what_the_old_editor_saves() {
     let mut wrong = Vec::new();
     for case in &cases {
         let name = case["name"].as_str().unwrap();
+        // The Mac's caret keys are the window's, which runs these (`field_tests.rs`).
+        if name.starts_with("text: keys ") {
+            continue;
+        }
         let mut editor = Editor::load(if file.is_some() { "zz" } else { "" });
         // Another recording starts each case with this word killed, as the recorder does.
         if file.is_some() {
@@ -669,7 +676,7 @@ fn delete_keeps_the_next_block_when_it_can_move_into_a_quote_or_out_of_a_list() 
         let mut e = Editor::load(before);
         let at = Pos::new(0, 1);
         e.select(at, at);
-        e.delete_forward(word);
+        e.delete_with(if word { Chord::Other } else { Chord::Plain });
         assert_eq!(e.save(), after);
         assert_eq!(e.selection().head, at);
         e.undo();

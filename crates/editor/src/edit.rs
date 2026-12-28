@@ -2,10 +2,14 @@
 
 use std::rc::Rc;
 
+use crate::commands::{Chord, Cmd};
+use crate::history;
 use crate::parse::merge;
-use crate::{
-    Active, Align, Block, Editor, Frame, Hold, Kind, ListKind, Marks, Pos, Run, Selection,
-};
+use crate::paste::{fix_tables, near, places, replace_with, to_pos};
+use crate::structure::node_at;
+use crate::transform::{Resolved, Slice};
+use crate::tree::{Node, Ty, size};
+use crate::{Align, Block, Editor, Frame, Hold, Kind, ListKind, Marks, Pos, Run, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -76,6 +80,37 @@ pub(crate) fn previous(text: &str, at: usize) -> usize {
     0
 }
 
+/// How far the Mac's word goes from the start of `chars`: past any space, then one word or one
+/// run of other signs. An apostrophe stays in a word, a point or comma in a number. Reversed
+/// `chars` give the word before.
+fn word(chars: impl Iterator<Item = char>) -> usize {
+    let mut chars = chars.peekable();
+    let mut len = 0;
+    while let Some(c) = chars.next_if(|c| c.is_whitespace()) {
+        len += c.len_utf8();
+    }
+    let letter = |c: char| c.is_alphanumeric() || c == '_';
+    let Some(mut last) = chars.next() else {
+        return len;
+    };
+    len += last.len_utf8();
+    let words = letter(last);
+    while let Some(c) = chars.next() {
+        let joins = words
+            && chars.peek().is_some_and(|&after| match c {
+                '\'' | '\u{2019}' => last.is_alphabetic() && after.is_alphabetic(),
+                '.' | ',' => last.is_numeric() && after.is_numeric(),
+                _ => false,
+            });
+        if !joins && (c.is_whitespace() || letter(c) != words) {
+            break;
+        }
+        len += c.len_utf8();
+        last = c;
+    }
+    len
+}
+
 pub(crate) fn next(text: &str, at: usize) -> usize {
     let mut joined = false;
     for (i, c) in text[at..].char_indices() {
@@ -113,6 +148,23 @@ impl Editor {
 
     /// Puts `new` in place of the bytes `from..to` of block `i`.
     pub(crate) fn replace(&mut self, i: usize, from: usize, to: usize, new: Vec<Run>) {
+        let added: usize = new.iter().map(|r| r.text.len()).sum();
+        let at = history::text_start(&self.blocks, i) + from;
+        self.steps.push([(at, to - from, added), (0, 0, 0)]);
+        // A change to the text forgets marks chosen for what comes next.
+        self.pending = None;
+        self.splice(i, from, to, new);
+    }
+
+    /// Gives the words from `from` to `to` of block `i` other marks: nothing moves.
+    fn restyle(&mut self, i: usize, from: usize, to: usize, runs: Vec<Run>) {
+        let (sel, marked) = (self.sel, self.marked.clone());
+        self.splice(i, from, to, runs);
+        (self.sel, self.marked) = (sel, marked);
+    }
+
+    /// [`Editor::replace`] with no step for the history.
+    fn splice(&mut self, i: usize, from: usize, to: usize, new: Vec<Run>) {
         let added: usize = new.iter().map(|r| r.text.len()).sum();
         let block = self.block(i);
         let mut runs = slice(&block.runs, 0, from);
@@ -182,30 +234,6 @@ impl Editor {
         });
     }
 
-    /// Adds the text of block `i + 1` to block `i`, which keeps its kind and place.
-    fn join(&mut self, i: usize) {
-        let at = self.blocks[i].len();
-        let tail = self.blocks.remove(i + 1);
-        let block = self.block(i);
-        let code = block.is_code();
-        block.runs.extend(tail.runs.iter().cloned().map(|mut r| {
-            if code {
-                r.marks = Marks::default();
-            }
-            r
-        }));
-        merge(&mut block.runs);
-        self.remap(|p, _| {
-            if p.block == i + 1 {
-                Pos::new(i, at + p.offset)
-            } else if p.block > i + 1 {
-                Pos::new(p.block - 1, p.offset)
-            } else {
-                p
-            }
-        });
-    }
-
     pub(crate) fn caret(&mut self, at: Pos) {
         self.sel = Selection::caret(at);
         self.all_selected = false;
@@ -213,11 +241,13 @@ impl Editor {
 
     /// The old editor keeps a paragraph after anything else at the end, to type into.
     pub(crate) fn finish(&mut self) {
+        self.autolink();
         let last = self.blocks.last().expect("a block");
         if last.kind != Kind::Paragraph || !last.path.is_empty() {
             self.blocks
                 .push(Rc::new(Block::new(Vec::new(), Kind::Paragraph)));
         }
+        self.seen = self.blocks.clone();
         // Lifting a list can remove the container the gap stood in.
         if let Hold::Gap { depth, .. } | Hold::Node(depth) = self.sel.hold
             && self
@@ -232,6 +262,32 @@ impl Editor {
             head: self.clamp(self.sel.head),
             hold: Hold::Text,
         };
+    }
+
+    /// TipTap's `clearDocument`: a change over all the text that leaves no words also takes
+    /// the caret's line out of its quote or list.
+    pub(crate) fn clear_emptied(&mut self) {
+        let Some((before, _)) = &self.unsettled else {
+            return;
+        };
+        let (from, to) = (before.sel.start(), before.sel.end());
+        let last = before.blocks.len() - 1;
+        let all = !before.whole
+            && from < to
+            && from == Pos::new(0, 0)
+            && to == Pos::new(last, before.blocks[last].len());
+        let empty = |b: &Rc<Block>| b.kind != Kind::Rule && b.is_empty();
+        // One plain line, or several, already stands in nothing.
+        let plain = |b: &Rc<Block>| b.kind == Kind::Paragraph && b.path.is_empty();
+        if !all || !self.blocks.iter().all(empty) || self.blocks.iter().all(plain) {
+            return;
+        }
+        let (mut cmd, spots) = self.command();
+        cmd.clear_nodes();
+        cmd.sync();
+        if !cmd.tr.steps.is_empty() {
+            self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        }
     }
 
     /// The marks typed text takes at `at`: those of the character before it.
@@ -263,12 +319,18 @@ impl Editor {
             .unwrap_or_default()
     }
 
+    /// Whether the person has typed or deleted letters here: what the browser can undo.
+    pub fn typed(&self) -> bool {
+        self.browsed
+    }
+
     /// Text from the keyboard or an input method, with the shortcuts it may complete.
     pub fn type_text(&mut self, text: &str) {
         if text.is_empty() {
             return;
         }
         self.killing = false;
+        self.browsed = true;
         if self.sel.hold != Hold::Text {
             return self.type_held(text, Marks::default());
         }
@@ -279,6 +341,17 @@ impl Editor {
                     .and_then(|(from, _)| self.blocks[from].table())
             })
             .flatten();
+        // Words typed over a selection look like its first letter.
+        let over = (!self.all_selected && !self.sel.is_empty())
+            .then(|| self.sel.start())
+            .map(|at| {
+                // A paragraph break has no marks, even after a styled word.
+                if at.offset == self.blocks[at.block].len() {
+                    return Marks::default();
+                }
+                let offset = next(&self.blocks[at.block].text(), at.offset);
+                self.marks_at(Pos::new(at.block, offset))
+            });
         self.delete_selected();
         // With a whole table selected the old editor types into its last cell.
         if let Some(tid) = table {
@@ -286,7 +359,8 @@ impl Editor {
             self.caret(Pos::new(to - 1, 0));
         }
         let at = self.sel.head;
-        let mut marks = self.pending.take().unwrap_or_else(|| self.marks_at(at));
+        let kept = self.pending.take().or(over);
+        let mut marks = kept.unwrap_or_else(|| self.marks_at(at));
         // TipTap's unlinkTrailingWhitespace: a space typed at the end of a link is unlinked.
         if text.chars().all(char::is_whitespace) && marks.link.is_some() {
             let block = &self.blocks[at.block];
@@ -303,61 +377,6 @@ impl Editor {
         self.finish();
     }
 
-    /// The containers both ends share and the blocks of their children that the selection
-    /// touches: ProseMirror's `blockRange`.
-    fn block_range(&self, a: usize, b: usize) -> (usize, usize, usize) {
-        let (first, last) = (&self.blocks[a].path, &self.blocks[b].path);
-        let depth = if a == b {
-            first.len()
-        } else {
-            first
-                .iter()
-                .zip(last)
-                .take_while(|(x, y)| x.id() == y.id())
-                .count()
-        };
-        let from = first.get(depth).map_or(a, |f| self.span(a, f.id()).0);
-        let to = last.get(depth).map_or(b, |f| self.span(b, f.id()).1 - 1);
-        (depth, from, to)
-    }
-
-    /// Whether the children from block `from` on of the container `depth` deep can be wrapped:
-    /// lists and tables hold only their own, and an item starts with a paragraph.
-    fn takes(&self, depth: usize, from: usize) -> bool {
-        match depth.checked_sub(1).map(|d| self.blocks[from].path[d]) {
-            Some(Frame::List { .. } | Frame::Table(_) | Frame::Row(_)) => false,
-            Some(Frame::Item { .. }) => !self.opens_item(from),
-            _ => true,
-        }
-    }
-
-    /// TipTap's `clearNodes`: the blocks `a..=b` become plain paragraphs out of every list and
-    /// quote.
-    fn clear_nodes(&mut self, a: usize, b: usize) {
-        // A quote is lifted away whole, what is not selected in it too.
-        let quotes: Vec<u32> = self.blocks[a..=b]
-            .iter()
-            .flat_map(|x| &x.path)
-            .filter(|f| matches!(f, Frame::Quote(_)))
-            .map(Frame::id)
-            .collect();
-        for i in 0..self.blocks.len() {
-            if self.blocks[i].path.iter().any(|f| quotes.contains(&f.id())) {
-                self.block(i).path.retain(|f| !quotes.contains(&f.id()));
-            }
-        }
-        for i in a..=b {
-            while self.blocks[i].item().is_some() {
-                let whole = self.opens_item(i);
-                self.lift_item_from(i, whole);
-            }
-            if self.blocks[i].kind != Kind::Rule {
-                let block = self.block(i);
-                block.kind = Kind::Paragraph;
-            }
-        }
-    }
-
     /// Whether block `i` is the paragraph a list item begins with.
     fn opens_item(&self, i: usize) -> bool {
         let Some(&item @ Frame::Item { .. }) = self.blocks[i].path.last() else {
@@ -366,85 +385,133 @@ impl Editor {
         i == 0 || !self.blocks[i - 1].path.contains(&item)
     }
 
-    /// Before a shortcut changes anything, so that undo gives back what was typed.
-    fn shortcut_step(&mut self) {
-        self.flush_undo();
-        self.open_undo = Some(self.snapshot());
+    /// Whether a checklist's box stands right before block `i`.
+    pub fn after_box(&self, i: usize) -> bool {
+        let task = |f: &Frame| {
+            matches!(
+                f,
+                Frame::List {
+                    kind: ListKind::Task,
+                    ..
+                }
+            )
+        };
+        i < self.blocks.len()
+            && self.opens_item(i)
+            && self.blocks[i].path.iter().rev().nth(1).is_some_and(task)
     }
 
     pub(crate) fn shortcut(&mut self, typed: &str) {
         let at = self.sel.head;
         let block = &self.blocks[at.block];
-        if block.is_code() {
+        if block.is_code() || self.marks_before(at).code {
             return;
         }
         let text = block.text();
         let before = &text[..at.offset];
-        let space = typed.ends_with(' ');
-        let start = before
-            .strip_suffix(' ')
-            .map(|s| s.trim_start_matches(' '))
-            .filter(|_| space);
-        let para_or_head = matches!(block.kind, Kind::Paragraph | Kind::Heading(_));
-        if para_or_head && !self.opens_item(at.block) {
-            if let Some(start) = start {
-                let exact = &before[..before.len() - 1];
-                if (1..=6).contains(&exact.len()) && exact.bytes().all(|b| b == b'#') {
-                    return self.block_shortcut(at, |e, i| {
-                        e.block(i).kind = Kind::Heading(exact.len() as u8)
-                    });
+        if !self.block_rule(before) && !typed.ends_with(' ') {
+            self.mark_shortcut(at, before);
+        }
+    }
+
+    /// TipTap's input rules that change a block. `typed` is the block's text up to the caret
+    /// with the key that may complete one; Enter's newline is not in the document.
+    fn block_rule(&mut self, typed: &str) -> bool {
+        let at = self.sel.head;
+        let Some(last) = typed.chars().next_back() else {
+            return false;
+        };
+        let exact = &typed[..typed.len() - last.len_utf8()];
+        let start = last.is_whitespace().then(|| exact.trim_start());
+        if let Some(start) = start {
+            let node = |ty| crate::commands::new_list(ty);
+            if (1..=6).contains(&exact.len()) && exact.bytes().all(|b| b == b'#') {
+                let mut heading = Node::new(Ty::Heading);
+                heading.level = exact.len() as u8;
+                if self.input_rule(|c, from, to| c.type_rule(from, to, &heading)) {
+                    return true;
                 }
-                if block.kind == Kind::Paragraph && matches!(start, "-" | "+" | "*") {
-                    return self
-                        .block_shortcut(at, |e, i| e.wrap_list(i, i, ListKind::Bullet, false));
+            }
+            let wrapper = match start {
+                "-" | "+" | "*" => Some(node(Ty::Bullet)),
+                // TipTap’s task pattern also accepts a pipe and an opening parenthesis.
+                "[]" | "[ ]" | "[x]" | "[|]" | "[(]" => {
+                    let mut item = node(Ty::TaskItem);
+                    item.checked = start == "[x]";
+                    Some(item)
                 }
-                if block.kind == Kind::Paragraph
-                    && let Some(n) = start.strip_suffix('.').and_then(|n| n.parse::<u64>().ok())
-                {
-                    return self
-                        .block_shortcut(at, |e, i| e.wrap_list(i, i, ListKind::Ordered(n), false));
-                }
-                if block.kind == Kind::Paragraph && matches!(start, "[]" | "[ ]" | "[x]" | "[X]") {
-                    let done = start.contains(['x', 'X']);
-                    return self.block_shortcut(at, |e, i| e.wrap_list(i, i, ListKind::Task, done));
-                }
-                if start == ">" {
-                    return self.block_shortcut(at, |e, i| e.wrap_quote(i, i));
-                }
-                if let Some(lang) = exact
-                    .strip_prefix("```")
-                    .filter(|l| l.bytes().all(|b| b.is_ascii_lowercase()))
-                {
-                    let lang = lang.to_owned();
-                    return self.block_shortcut(at, |e, i| e.block(i).kind = Kind::Code(lang));
+                ">" => Some(node(Ty::Quote)),
+                _ => exact
+                    .strip_suffix('.')
+                    .filter(|n| n.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|n| n.parse().ok())
+                    .map(|n| {
+                        let mut list = node(Ty::Ordered);
+                        list.start = n;
+                        list
+                    }),
+            };
+            if let Some(wrapper) = wrapper
+                && self.input_rule(|c, from, to| {
+                    c.tr.delete(from, to);
+                    c.wrap_rule(from, wrapper)
+                })
+            {
+                return true;
+            }
+            if let Some(lang) = exact
+                .strip_prefix("```")
+                .or_else(|| exact.strip_prefix("~~~"))
+                .filter(|l| l.bytes().all(|b| b.is_ascii_lowercase()))
+            {
+                let mut code = Node::new(Ty::Code);
+                code.lang = lang.to_owned();
+                if self.input_rule(|c, from, to| c.type_rule(from, to, &code)) {
+                    return true;
                 }
             }
         }
-        if block.kind == Kind::Paragraph && matches!(before, "---" | "—-" | "___ " | "*** ") {
-            return self.block_shortcut(at, |e, i| {
-                let path = e.blocks[i].path.clone();
-                if e.opens_item(i) {
-                    // Inside a list item, a rule sits after an empty paragraph.
-                    e.insert(i, Block::new(path.clone(), Kind::Paragraph));
-                    e.insert(i + 1, Block::new(path, Kind::Rule));
-                    e.caret(Pos::new(i + 2, 0));
-                } else {
-                    e.insert(i, Block::new(path, Kind::Rule));
-                    e.caret(Pos::new(i + 1, 0));
-                }
-            });
+        let block = &self.blocks[at.block];
+        let rule =
+            matches!(typed, "---" | "—-") || start.is_some() && matches!(exact, "___" | "***");
+        if block.kind != Kind::Paragraph || !rule {
+            return false;
         }
-        if space {
-            return self.link_typed_address(at);
+        self.record_step();
+        self.replace(at.block, 0, at.offset, Vec::new());
+        let i = at.block;
+        let path = self.blocks[i].path.clone();
+        if self.opens_item(i) {
+            // Inside a list item, a rule sits after an empty paragraph.
+            self.insert(i, Block::new(path.clone(), Kind::Paragraph));
+            self.insert(i + 1, Block::new(path, Kind::Rule));
+            self.caret(Pos::new(i + 2, 0));
+        } else {
+            self.insert(i, Block::new(path, Kind::Rule));
+            self.caret(Pos::new(i + 1, 0));
         }
-        self.mark_shortcut(at, before);
+        true
     }
 
-    fn block_shortcut(&mut self, at: Pos, change: impl FnOnce(&mut Self, usize)) {
-        self.shortcut_step();
-        self.replace(at.block, 0, at.offset, Vec::new());
-        self.caret(Pos::new(at.block, 0));
-        change(self, at.block);
+    /// Runs an input rule over the words from the start of the block to the caret, as a step
+    /// of its own that Backspace takes back.
+    fn input_rule(&mut self, rule: impl FnOnce(&mut Cmd, usize, usize) -> bool) -> bool {
+        let offset = self.sel.head.offset;
+        let (mut cmd, spots) = self.command();
+        let to = cmd.head;
+        if !rule(&mut cmd, to - offset, to) {
+            return false;
+        }
+        self.record_step();
+        let typed = self.snapshot();
+        cmd.sync();
+        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        // The line the old editor adds at the end forgets the rule, and Backspace with it.
+        let last = cmd.tr.doc.kids.last();
+        if last.is_some_and(|n| n.ty == Ty::Paragraph) {
+            self.revert = Some(typed);
+        }
+        true
     }
 
     /// `**bold**`, `*italic*`, `~~strike~~` and `` `code` ``.
@@ -465,7 +532,7 @@ impl Editor {
             if inner.is_empty() || inner.contains(&fence[..1]) || !free {
                 continue;
             }
-            self.shortcut_step();
+            self.record_step();
             let typed = self.snapshot();
             let mut runs = slice(
                 &self.blocks[at.block].runs,
@@ -486,7 +553,12 @@ impl Editor {
                 }
             }
             let len = inner.len();
-            self.replace(at.block, open, at.offset, runs);
+            // The old rule takes the closing sign away, then the opening one.
+            let start = history::text_start(&self.blocks, at.block) + open;
+            let flen = fence.len();
+            self.steps.push([(start + flen + len, flen, 0), (0, 0, 0)]);
+            self.steps.push([(start, flen, 0), (0, 0, 0)]);
+            self.splice(at.block, open, at.offset, runs);
             self.caret(Pos::new(at.block, open + len));
             // Typing goes on without the mark.
             self.pending = Some(Marks::default());
@@ -495,27 +567,147 @@ impl Editor {
         }
     }
 
-    /// An address typed with its scheme becomes a link when a space follows it.
-    fn link_typed_address(&mut self, at: Pos) {
-        let text = self.blocks[at.block].text();
-        let end = at.offset - 1;
-        let start = text[..end]
+    /// TipTap's autolink, after every change: an address before a typed space or break becomes
+    /// a link, as does the last word of the first line of a change over several lines (a split,
+    /// a paste, a load).
+    fn autolink(&mut self) {
+        let old = std::mem::take(&mut self.seen);
+        let new = &self.blocks;
+        let (start, tail) = history::common(&old, new);
+        let (was, is) = (&old[start..old.len() - tail], &new[start..new.len() - tail]);
+        let at = match (was, is) {
+            // A change of kind or place, with the words as they were.
+            _ if was.len() == is.len() && was.iter().zip(is).all(|(a, b)| a.runs == b.runs) => None,
+            ([a], [b]) => {
+                let (a, b) = (a.text(), b.text());
+                let same = |(x, y): &(char, char)| x == y;
+                let head: usize = a
+                    .chars()
+                    .zip(b.chars())
+                    .take_while(same)
+                    .map(|c| c.0.len_utf8())
+                    .sum();
+                let rest: usize = a[head..]
+                    .chars()
+                    .rev()
+                    .zip(b[head..].chars().rev())
+                    .take_while(same)
+                    .map(|c| c.0.len_utf8())
+                    .sum();
+                let end = b.len() - rest;
+                b[head..end]
+                    .ends_with(char::is_whitespace)
+                    .then_some((start, end))
+            }
+            // A lone line with nothing before or after it is no change over several.
+            ([], [only])
+                if start == 0
+                    && new.len() == 1
+                    && only.kind == Kind::Paragraph
+                    && only.path.is_empty() =>
+            {
+                None
+            }
+            ([], [_, ..]) | (_, [_, _, ..]) => {
+                let first = if was.is_empty() && start > 0 {
+                    start - 1
+                } else {
+                    start
+                };
+                (first..new.len())
+                    .find(|&i| new[i].kind != Kind::Rule)
+                    .map(|i| (i, new[i].len()))
+            }
+            _ => None,
+        };
+        if let Some((i, end)) = at {
+            self.link_word(i, end);
+        }
+    }
+
+    /// Links the last word of block `i` before `end`, when it is one address, bare or in
+    /// brackets.
+    fn link_word(&mut self, i: usize, end: usize) {
+        let block = &self.blocks[i];
+        let text = block.text();
+        let head = text[..end].trim_end();
+        let start = head
             .char_indices()
             .rfind(|(_, c)| c.is_whitespace())
             .map_or(0, |(i, c)| i + c.len_utf8());
-        let word = &text[start..end];
-        if !word.starts_with("http://") && !word.starts_with("https://") {
+        let word = &head[start..];
+        if block.is_code() || !word.contains(['.', ':']) {
             return;
         }
-        let mut runs = slice(&self.blocks[at.block].runs, start, end);
+        let found = crate::links::find(word);
+        let [(from, to, href)] = found.as_slice() else {
+            return;
+        };
+        let around = (&word[..*from], &word[*to..]);
+        if !matches!(around, ("", "") | ("(", ")") | ("[", "]"))
+            || !crate::links::auto(&word[*from..*to])
+        {
+            return;
+        }
+        let (from, to) = (start + from, start + to);
+        let mut runs = slice(&block.runs, from, to);
         if runs.iter().any(|r| r.marks.link.is_some() || r.marks.code) {
             return;
         }
         for r in &mut runs {
-            r.marks.link = Some((word.to_owned(), String::new()));
+            r.marks.link = Some((href.clone(), String::new()));
         }
-        self.replace(at.block, start, end, runs);
-        self.caret(at);
+        self.restyle(i, from, to, runs);
+    }
+
+    /// Whether the selection runs from one table cell out of it: a cell selection, which only
+    /// empties cells.
+    fn over_cells(&self) -> bool {
+        let (a, b) = (self.sel.start().block, self.sel.end().block);
+        self.blocks[a].cell() != self.blocks[b].cell()
+    }
+
+    /// The old editor's marks for what is typed after a split: those where it was split.
+    fn marks_kept(&self) -> Option<Marks> {
+        let at = self.sel.start();
+        self.pending
+            .clone()
+            .or_else(|| (at.offset > 0).then(|| self.marks_at(at)))
+    }
+
+    /// Takes the command's change into the document, joined to the last step to undo when typed
+    /// at once. A picked node is picked as the old editor shows it.
+    fn commit(&mut self, mut cmd: Cmd, spots: &[(usize, usize)]) {
+        cmd.sync();
+        if !cmd.tr.steps.is_empty() {
+            self.record();
+            self.adopt(&cmd.tr, spots, false, (cmd.anchor, cmd.head));
+        }
+        let after = places(&cmd.tr.doc, true);
+        let Some(pos) = cmd.node else {
+            if cmd.tr.steps.is_empty() {
+                self.select(to_pos(&after, cmd.anchor), to_pos(&after, cmd.head));
+            }
+            return;
+        };
+        let Some(node) = node_at(&cmd.tr.doc, pos) else {
+            return;
+        };
+        let i = after
+            .partition_point(|s| s.0 < pos)
+            .min(self.blocks.len() - 1);
+        match self.blocks[i].table() {
+            // A picked table is all of its text selected.
+            Some(table) if node.ty == Ty::Table => {
+                let (from, to) = self.span(i, table);
+                let end = Pos::new(to - 1, self.blocks[to - 1].len());
+                self.select(Pos::new(from, 0), end);
+            }
+            _ => {
+                let depth = Resolved::new(&cmd.tr.doc, pos).depth();
+                self.hold(Pos::new(i, 0), Hold::Node(depth));
+            }
+        }
     }
 
     pub fn enter(&mut self) {
@@ -526,87 +718,25 @@ impl Editor {
         if self.sel.hold != Hold::Text {
             return self.open_line();
         }
+        let at = self.sel.head;
+        let block = &self.blocks[at.block];
+        if self.sel.is_empty() && !block.is_code() && !self.marks_before(at).code {
+            let typed = format!("{}\n", &block.text()[..at.offset]);
+            if self.block_rule(&typed) {
+                return;
+            }
+        }
         self.record();
-        self.delete_selected();
-        let Pos { block: i, offset } = self.sel.head;
-        let block = self.blocks[i].clone();
-        let text = block.text();
-        let fence = text
-            .strip_prefix("```")
-            .filter(|l| l.bytes().all(|b| b.is_ascii_lowercase()));
-        if block.is_code() {
-            if offset == text.len() && text.ends_with("\n\n") {
-                self.replace(i, offset - 2, offset, Vec::new());
-                self.insert(i + 1, Block::new(block.path.clone(), Kind::Paragraph));
-                self.caret(Pos::new(i + 1, 0));
-            } else {
-                self.replace(i, offset, offset, run("\n", Marks::default()));
-                self.caret(Pos::new(i, offset + 1));
-            }
-        } else if let Some(lang) =
-            fence.filter(|_| block.kind == Kind::Paragraph && offset == text.len())
-        {
-            let lang = lang.to_owned();
-            self.block_shortcut(self.sel.head, |e, i| e.block(i).kind = Kind::Code(lang));
-        } else if block.is_empty() && self.opens_item(i) {
-            self.lift_item(i);
-        } else if block.is_empty() && matches!(block.path.last(), Some(Frame::Quote(_))) {
-            let quote = *block.path.last().expect("quote");
-            if self
-                .blocks
-                .get(i + 1)
-                .is_some_and(|b| b.path.contains(&quote))
-            {
-                let id = self.id();
-                self.renumber(i, quote.id(), Frame::Quote(id));
-            } else {
-                self.block(i).path.pop();
-            }
-        } else {
-            self.split(i, offset);
-            self.caret(Pos::new(i + 1, 0));
-            if let Kind::Heading(_) = block.kind {
-                if offset == text.len() {
-                    self.block(i + 1).kind = Kind::Paragraph;
-                } else if offset == 0 {
-                    self.block(i).kind = Kind::Paragraph;
-                }
-            }
-            if let Some(&item @ Frame::Item { checked, .. }) = block.path.last() {
-                let id = self.id();
-                if offset == 0 && !text.is_empty() {
-                    // Splitting before text keeps the text's item checked and makes the new
-                    // empty item above it unchecked.
-                    if let Some(last) = self.block(i).path.last_mut() {
-                        *last = Frame::Item { id, checked: false };
-                    }
-                    if checked {
-                        self.renumber(
-                            i + 1,
-                            item.id(),
-                            Frame::Item {
-                                id: item.id(),
-                                checked: true,
-                            },
-                        );
-                    }
-                } else {
-                    self.renumber(i + 1, item.id(), Frame::Item { id, checked: false });
-                }
-            }
+        if self.over_cells() {
+            self.delete_selected();
         }
-        self.grouping = true;
+        let marks = self.marks_kept();
+        let (mut cmd, spots) = self.command();
+        cmd.enter();
+        self.commit(cmd, &spots);
+        self.pending = marks;
+        self.clear_emptied();
         self.finish();
-    }
-
-    /// Gives the blocks from `from` on that sit in container `old` the frame `new` in its place.
-    fn renumber(&mut self, from: usize, old: u32, new: Frame) {
-        for i in from..self.blocks.len() {
-            let Some(d) = self.blocks[i].path.iter().position(|f| f.id() == old) else {
-                break;
-            };
-            self.block(i).path[d] = new;
-        }
     }
 
     /// Shift+Enter: exits a code block, or inserts a hard line break.
@@ -630,14 +760,22 @@ impl Editor {
             self.finish();
             return;
         }
-        let mut marks = self.marks_at(at);
-        marks.link = None;
-        self.replace(at.block, at.offset, at.offset, run("\n", marks));
+        // The break itself takes no marks, as the old editor's; what is typed next keeps them.
+        let kept = self.marks_kept().map(|marks| Marks {
+            link: None,
+            ..marks
+        });
+        self.replace(at.block, at.offset, at.offset, run("\n", Marks::default()));
         self.caret(Pos::new(at.block, at.offset + 1));
+        self.pending = kept;
         self.finish();
     }
 
     pub fn backspace(&mut self) {
+        self.backspace_with(Chord::Plain);
+    }
+
+    pub fn backspace_with(&mut self, chord: Chord) {
         if let Some(typed) = self.revert.take() {
             return self.restore(typed);
         }
@@ -646,103 +784,55 @@ impl Editor {
             Hold::Node(_) => return self.delete_held(),
             Hold::Gap { .. } => return self.pick_beside(false),
         }
-        if self.select_table_before() {
-            return;
-        }
-        self.record();
-        if !self.remove_whole_table() && !self.delete_selected() {
-            let Pos { block: i, offset } = self.sel.head;
-            if offset > 0 {
-                let from = previous(&self.blocks[i].text(), offset);
-                self.replace(i, from, offset, Vec::new());
-            } else {
-                self.backspace_at_start(i);
+        let Pos { block: i, offset } = self.sel.head;
+        if self.all_selected || !self.sel.is_empty() && self.over_cells() {
+            self.record();
+            if !self.remove_whole_table() {
+                self.delete_selected();
             }
+        } else if self.sel.is_empty() && offset > 0 {
+            // Inside the text the browser takes the character.
+            self.browsed = true;
+            self.record();
+            let from = previous(&self.blocks[i].text(), offset);
+            self.replace(i, from, offset, Vec::new());
+        } else {
+            let (mut cmd, spots) = self.command();
+            cmd.backspace(chord);
+            self.commit(cmd, &spots);
         }
+        self.clear_emptied();
         self.finish();
-    }
-
-    fn backspace_at_start(&mut self, i: usize) {
-        let block = self.blocks[i].clone();
-        if block.is_code() && (i == 0 || block.is_empty()) {
-            self.block(i).kind = Kind::Paragraph;
-        } else if self.opens_item(i) {
-            self.lift_item(i);
-        } else if let Some(&quote @ Frame::Quote(_)) = block.path.last() {
-            self.block(i).path.pop();
-            let id = self.id();
-            self.renumber(i + 1, quote.id(), Frame::Quote(id));
-        } else if i > 0 {
-            let before = &self.blocks[i - 1];
-            let outer = before
-                .path
-                .iter()
-                .position(|f| matches!(f, Frame::Quote(_)) && !block.path.contains(f));
-            // Nothing leaves a cell backwards.
-            if block.cell().is_some() && before.cell() != block.cell() {
-                return;
-            }
-            if before.kind == Kind::Rule && outer.is_some() {
-                let path = before.path.clone();
-                self.block(i).path = path;
-            } else if before.kind == Kind::Rule && block.is_empty() && before.path == block.path {
-                self.drop_and_pick(i, i - 1);
-            } else if before.kind == Kind::Rule {
-                self.remove(i - 1);
-            } else if let Some(q) = outer {
-                // Text after a quote goes into it, and joins the quote's own last paragraph
-                // with the caret after it, as the old editor leaves it.
-                if q + 1 == before.path.len() {
-                    self.join(i - 1);
-                    self.caret(Pos::new(i - 1, self.blocks[i - 1].len()));
-                } else {
-                    let path = before.path[..=q].to_vec();
-                    self.block(i).path = path;
-                }
-            } else if before.cell() == block.cell() {
-                self.join(i - 1);
-            }
-        }
     }
 
     /// The Delete key.
     pub fn delete(&mut self) {
-        self.delete_forward(false);
+        self.delete_with(Chord::Plain);
     }
 
-    /// At an item boundary Option+Delete skips the list keymap.
-    pub fn delete_forward(&mut self, word: bool) {
+    pub fn delete_with(&mut self, chord: Chord) {
         match self.sel.hold {
             Hold::Text => {}
             Hold::Node(_) => return self.delete_held(),
             Hold::Gap { .. } => return self.pick_beside(true),
         }
-        if self.select_table_after() || self.drop_empty() {
-            return;
-        }
-        self.record();
-        if !self.remove_whole_table() && !self.delete_selected() {
-            let Pos { block: i, offset } = self.sel.head;
-            let text = self.blocks[i].text();
-            if offset < text.len() {
-                self.replace(i, offset, next(&text, offset), Vec::new());
-            } else if let Some(after) = self.blocks.get(i + 1) {
-                let block = &self.blocks[i];
-                if after.kind == Kind::Rule
-                    && block
-                        .path
-                        .iter()
-                        .any(|f| matches!(f, Frame::List { .. }) && !after.path.contains(f))
-                {
-                    // A list takes no rule in, so it is picked.
-                    self.pick(i + 1);
-                } else if after.kind == Kind::Rule {
-                    self.remove(i + 1);
-                } else if after.cell() == block.cell() {
-                    self.delete_boundary(i, word);
-                }
+        let Pos { block: i, offset } = self.sel.head;
+        if self.all_selected || !self.sel.is_empty() && self.over_cells() {
+            self.record();
+            if !self.remove_whole_table() {
+                self.delete_selected();
             }
+        } else if self.sel.is_empty() && offset < self.blocks[i].len() {
+            self.browsed = true;
+            self.record();
+            let to = next(&self.blocks[i].text(), offset);
+            self.replace(i, offset, to, Vec::new());
+        } else {
+            let (mut cmd, spots) = self.command();
+            cmd.delete(chord);
+            self.commit(cmd, &spots);
         }
+        self.clear_emptied();
         self.finish();
     }
 
@@ -772,145 +862,11 @@ impl Editor {
         true
     }
 
-    /// Delete first joins the containers or lifts the next line out of its container.
-    fn delete_boundary(&mut self, i: usize, word: bool) {
-        let next = i + 1;
-        let a = &self.blocks[i].path;
-        let b = &self.blocks[next].path;
-        let depth = self.shared(i, next);
-        match (a.get(depth).copied(), b.get(depth).copied()) {
-            (Some(q @ Frame::Quote(_)), Some(Frame::Quote(id))) => self.renumber(next, id, q),
-            (Some(q @ Frame::Quote(_)), _) => {
-                let end = b.get(depth).map_or(next + 1, |f| self.span(next, f.id()).1);
-                for j in next..end {
-                    self.block(j).path.insert(depth, q);
-                }
-            }
-            (_, Some(Frame::Quote(_))) => {
-                self.block(next).path.remove(depth);
-            }
-            (Some(list @ Frame::List { .. }), Some(Frame::List { id, .. })) if word => {
-                self.renumber(next, id, list);
-            }
-            (Some(Frame::List { kind: left, .. }), Some(Frame::List { kind: right, .. }))
-                if std::mem::discriminant(&left) == std::mem::discriminant(&right) =>
-            {
-                self.join(i)
-            }
-            (Some(Frame::List { .. }), Some(Frame::List { .. }))
-            | (Some(Frame::Item { .. }), Some(Frame::Item { .. }))
-                if word || matches!(a[depth], Frame::List { .. }) =>
-            {
-                let Some(from) = self.blocks[next].item() else {
-                    return;
-                };
-                let end = self.span(next, b[from].id()).1;
-                let path = a.clone();
-                for j in next..end {
-                    self.block(j).path.splice(..=from, path.iter().copied());
-                }
-            }
-            (_, Some(Frame::List { .. })) if self.blocks[i].is_empty() => self.join(i),
-            (_, Some(Frame::List { .. })) => self.lift_item(next),
-            (Some(Frame::List { .. }), None) if self.blocks[next].kind == Kind::Paragraph => {
-                let mut path = a[..=depth].to_vec();
-                path.push(Frame::Item {
-                    id: self.id(),
-                    checked: false,
-                });
-                self.block(next).path = path;
-            }
-            _ => self.join(i),
-        }
-    }
-
-    /// Backspace at the start of the text after a table selects the table.
-    fn select_table_before(&mut self) -> bool {
-        let Pos { block: i, offset } = self.sel.head;
-        let block = &self.blocks[i];
-        if !self.sel.is_empty()
-            || offset > 0
-            || i == 0
-            || self.opens_item(i)
-            || matches!(block.path.last(), Some(Frame::Quote(_)))
-            || (block.is_code() && block.is_empty())
-        {
-            return false;
-        }
-        let Some(table) = self.blocks[i - 1]
-            .table()
-            .filter(|t| block.table() != Some(*t))
-        else {
-            return false;
-        };
-        let (from, to) = self.span(i - 1, table);
-        let end = Pos::new(to - 1, self.blocks[to - 1].len());
-        self.select(Pos::new(from, 0), end);
-        true
-    }
-
-    /// Delete at the end of the text before a table selects the table.
-    fn select_table_after(&mut self) -> bool {
-        let Pos { block: i, offset } = self.sel.head;
-        let block = &self.blocks[i];
-        if !self.sel.is_empty() || offset < block.len() {
-            return false;
-        }
-        let Some(table) = self
-            .blocks
-            .get(i + 1)
-            .and_then(|after| after.table())
-            .filter(|t| block.table() != Some(*t))
-        else {
-            return false;
-        };
-        let (from, to) = self.span(i + 1, table);
-        let end = Pos::new(to - 1, self.blocks[to - 1].len());
-        self.select(Pos::new(from, 0), end);
-        true
-    }
-
-    /// Delete on an empty line takes the line where that is how a rule gets picked, and at the
-    /// end of the document.
-    fn drop_empty(&mut self) -> bool {
-        let i = self.sel.head.block;
-        let block = &self.blocks[i];
-        if !self.sel.is_empty() || !block.is_empty() || block.kind != Kind::Paragraph {
-            return false;
-        }
-        let beside = |j: usize| {
-            self.blocks
-                .get(j)
-                .is_some_and(|b| b.kind == Kind::Rule && b.path == block.path)
-        };
-        if beside(i + 1) {
-            self.drop_and_pick(i, i);
-            return true;
-        }
-        if i + 1 < self.blocks.len() || i == 0 || !block.path.is_empty() {
-            return false;
-        }
-        if beside(i - 1) {
-            self.drop_and_pick(i, i - 1);
-        } else {
-            self.record_step();
-            self.remove(i);
-            self.caret(Pos::new(i - 1, self.blocks[i - 1].len()));
-            self.finish();
-        }
-        true
-    }
-
-    fn drop_and_pick(&mut self, line: usize, rule: usize) {
-        self.record_step();
-        self.remove(line);
-        self.finish();
-        self.pick(rule);
-    }
-
     /// Removes the selected text, whatever blocks it covers. False when nothing is selected.
     pub(crate) fn delete_selected(&mut self) -> bool {
         if self.all_selected {
+            let all = history::length(&self.blocks);
+            self.steps.push([(0, all, 2), (0, 0, 0)]);
             self.blocks = vec![Rc::new(Block::new(Vec::new(), Kind::Paragraph))];
             self.marked.clear();
             self.caret(Pos::new(0, 0));
@@ -923,6 +879,18 @@ impl Editor {
         if a.block == b.block {
             self.replace(a.block, a.offset, b.offset, Vec::new());
             self.caret(a);
+            return true;
+        }
+        if self.blocks[a.block..=b.block]
+            .iter()
+            .all(|x| x.table().is_none())
+        {
+            let (mut cmd, spots) = self.command();
+            // What typing and the buttons do; the keys also take what is left empty.
+            let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
+            cmd.tr.replace(from, to, &Slice::default());
+            let at = near(&cmd.tr.doc, cmd.tr.map(from, false), false);
+            self.adopt(&cmd.tr, &spots, false, (at, at));
             return true;
         }
         let first = self.blocks[a.block].clone();
@@ -1020,100 +988,36 @@ impl Editor {
         (from, to)
     }
 
-    /// Takes the list item of block `i` out one level.
-    fn lift_item(&mut self, i: usize) {
-        self.lift_item_from(i, true);
-    }
-
-    /// Takes block `i`'s list item (or, with `!whole`, only from block `i` on) out one level.
-    fn lift_item_from(&mut self, i: usize, whole: bool) {
-        let Some(d) = self.blocks[i].item() else {
-            return;
-        };
-        if d == 0 {
-            return;
-        }
-        let (list, item) = (self.blocks[i].path[d - 1], self.blocks[i].path[d]);
-        let (item_start, to) = self.span(i, item.id());
-        let from = if whole { item_start } else { i };
-        let (_, end) = self.span(i, list.id());
-        let nested = whole
-            && d >= 3
-            && matches!(self.blocks[i].path[d - 2], Frame::Item { .. })
-            && matches!(
-                (self.blocks[i].path[d - 3], list),
-                (
-                    Frame::List { kind: outer, .. },
-                    Frame::List { kind: inner, .. }
-                ) if (outer == ListKind::Task) == (inner == ListKind::Task)
-            );
-        // The items after it become its children, or a list of their own.
-        let own = self.blocks[to - 1]
-            .path
-            .get(d + 1)
-            .copied()
-            .filter(|f| matches!(f, Frame::List { .. }));
-        let after = match (own, list) {
-            (Some(own), _) if nested => own,
-            (_, Frame::List { kind, tight, .. }) => Frame::List {
-                id: self.id(),
-                kind,
-                tight,
-            },
-            _ => list,
-        };
-        for j in to..end {
-            let path = &mut self.block(j).path;
-            if nested && path.len() >= d {
-                path[d - 2] = item;
-                path[d - 1] = after;
-            } else if let Some(ld) = path.iter().position(|f| f.id() == list.id()) {
-                path[ld] = after;
-            }
-        }
+    /// prosemirror-tables' Up and Down out of a cell: to the start of the cell under or over it,
+    /// or to the text after or before the table. `None` when there is no such text.
+    pub fn cell_step(&self, i: usize, down: bool) -> Option<Pos> {
+        let (cell, table) = (self.blocks[i].cell()?, self.blocks[i].table()?);
+        let (from, to) = self.span(i, table);
+        // Each row's cells, by their first block.
+        let mut rows: Vec<(u32, Vec<(u32, usize)>)> = Vec::new();
         for j in from..to {
-            let path = &mut self.block(j).path;
-            if nested && path.len() >= d {
-                path.drain(d - 2..d);
-            } else if let Some(ld) = path.iter().position(|f| f.id() == list.id())
-                && ld + 1 < path.len()
-            {
-                path.drain(ld..=ld + 1);
+            let path = &self.blocks[j].path;
+            let depth = path.iter().position(|f| f.id() == table)?;
+            let (row, id) = (path.get(depth + 1)?.id(), path.get(depth + 2)?.id());
+            if rows.last().is_none_or(|r| r.0 != row) {
+                rows.push((row, Vec::new()));
+            }
+            let cells = &mut rows.last_mut()?.1;
+            if cells.last().is_none_or(|c| c.0 != id) {
+                cells.push((id, j));
             }
         }
-    }
-
-    /// Puts the list item of block `i` under the item before it.
-    fn sink_item(&mut self, i: usize) {
-        let Some(d) = self.blocks[i].item() else {
-            return;
-        };
-        if d == 0 {
-            return;
+        let (r, c) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(r, row)| Some((r, row.1.iter().position(|c| c.0 == cell)?)))?;
+        let next = if down { Some(r + 1) } else { r.checked_sub(1) };
+        if let Some(&(_, j)) = next.and_then(|r| rows.get(r)?.1.get(c)) {
+            return Some(Pos::new(j, 0));
         }
-        let (list, item) = (self.blocks[i].path[d - 1], self.blocks[i].path[d]);
-        let (from, to) = self.span(i, item.id());
-        let Some(before) = from.checked_sub(1).map(|j| self.blocks[j].clone()) else {
-            return;
-        };
-        if before.path.get(d - 1).map(Frame::id) != Some(list.id()) || before.path.len() <= d {
-            return;
-        }
-        let parent = before.path[d];
-        let under = match (before.path.get(d + 1), list) {
-            (Some(&sub @ Frame::List { .. }), _) => sub,
-            (_, Frame::List { kind, tight, .. }) => Frame::List {
-                id: self.id(),
-                kind,
-                tight,
-            },
-            _ => return,
-        };
-        for j in from..to {
-            if self.blocks[j].path.len() >= d {
-                self.block(j).path.splice(d - 1..d, [list, parent, under]);
-            }
-        }
+        let j = if down { to } else { from.checked_sub(1)? };
+        let block = self.blocks.get(j).filter(|b| b.kind != Kind::Rule)?;
+        Some(Pos::new(j, if down { 0 } else { block.len() }))
     }
 
     /// Tab and Shift+Tab: the next or previous cell, or an item one level in or out. False
@@ -1123,36 +1027,15 @@ impl Editor {
         if self.blocks[i].table().is_some() {
             return self.next_cell(back);
         }
-        if self.blocks[i].item().is_none() {
+        let (mut cmd, spots) = self.command();
+        cmd.tab(back);
+        cmd.sync();
+        if cmd.tr.steps.is_empty() {
             return false;
         }
-        self.flush_undo();
-        let before = self.snapshot();
-        let (a, b) = (self.sel.start().block, self.sel.end().block);
-        let mut done = Vec::new();
-        for j in a..=b {
-            let block = &self.blocks[j];
-            let Some(d) = block.item() else { continue };
-            let id = block.path[d].id();
-            // An item inside one already moved goes with it.
-            if block.path.iter().any(|f| done.contains(&f.id())) {
-                continue;
-            }
-            done.push(id);
-            if back {
-                self.lift_item(j)
-            } else {
-                self.sink_item(j)
-            }
-        }
-        self.finish();
-        let moved = self.blocks != before.blocks;
-        if moved {
-            self.push_diff(before);
-            self.redo.clear();
-            self.grouping = false;
-        }
-        moved
+        self.record();
+        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        true
     }
 
     fn next_cell(&mut self, back: bool) -> bool {
@@ -1181,7 +1064,7 @@ impl Editor {
 
     /// Adds an empty row after the table's last block, at `at`.
     fn add_row(&mut self, table: u32, at: usize) {
-        self.record_step();
+        self.record();
         let last = &self.blocks[at - 1].path;
         let depth = last
             .iter()
@@ -1227,143 +1110,30 @@ impl Editor {
                 }
             }
         }
-        let Some(&(first, Frame::Item { id, checked })) = boxes.get(n) else {
+        let Some(&(first, item)) = boxes.get(n) else {
             return;
         };
-        self.record_step();
-        self.renumber(
-            first,
-            id,
-            Frame::Item {
-                id,
-                checked: !checked,
-            },
-        );
-        self.grouping = false;
+        let depth = self.blocks[first].path.iter().position(|f| *f == item);
+        let depth = depth.expect("in the item") + 1;
+        let (mut cmd, spots) = self.command();
+        let at = Resolved::new(&cmd.tr.doc, spots[first].0).before(depth);
+        let Some(mut like) = node_at(&cmd.tr.doc, at) else {
+            return;
+        };
+        like.checked = !like.checked;
+        cmd.tr.set_markup(at, &like);
+        self.record();
+        let sel = self.sel;
+        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        self.sel = sel;
     }
 
-    /// Makes each of the blocks `a..=b` an item of one new list, joined to a like list before
-    /// or after it.
-    fn wrap_list(&mut self, a: usize, b: usize, kind: ListKind, checked: bool) {
-        let base_path = self.blocks[a].path.clone();
-        let depth = base_path.len();
-        let tight = kind != ListKind::Task;
-        let before = a.checked_sub(1).and_then(|i| {
-            if self.blocks[i].path.get(..depth) != Some(base_path.as_slice()) {
-                return None;
-            }
-            let count = self.items_in(self.blocks[i].path.get(depth)?.id());
-            match (self.blocks[i].path[depth], kind) {
-                (
-                    l @ Frame::List {
-                        kind: ListKind::Bullet,
-                        ..
-                    },
-                    ListKind::Bullet,
-                )
-                | (
-                    l @ Frame::List {
-                        kind: ListKind::Task,
-                        ..
-                    },
-                    ListKind::Task,
-                ) => Some(l),
-                (
-                    l @ Frame::List {
-                        kind: ListKind::Ordered(s),
-                        ..
-                    },
-                    ListKind::Ordered(n),
-                ) if s + count == n => Some(l),
-                _ => None,
-            }
-        });
-        let after = self.blocks.get(b + 1).and_then(|blk| {
-            if blk.path.get(..depth) != Some(base_path.as_slice()) {
-                return None;
-            }
-            match (blk.path.get(depth).copied()?, kind) {
-                (
-                    l @ Frame::List {
-                        kind: ListKind::Bullet,
-                        ..
-                    },
-                    ListKind::Bullet,
-                )
-                | (
-                    l @ Frame::List {
-                        kind: ListKind::Task,
-                        ..
-                    },
-                    ListKind::Task,
-                ) => Some(l),
-                _ => None,
-            }
-        });
-        let mut cur_path = base_path;
-        let mut last_item = None;
-        let mut list = before.or(after).unwrap_or_else(|| Frame::List {
-            id: self.id(),
-            kind,
-            tight,
-        });
-        for i in a..=b {
-            if let Some(item) = last_item
-                && self.blocks[i].path.starts_with(&cur_path)
-                && (self.blocks[i].path.len() > cur_path.len()
-                    || self.blocks[i].kind != Kind::Paragraph)
-            {
-                let at = cur_path.len();
-                self.block(i).path.splice(at..at, [list, item]);
-                continue;
-            }
-            if self.blocks[i].kind == Kind::Rule {
-                continue;
-            }
-            if self.blocks[i].path != cur_path {
-                cur_path = self.blocks[i].path.clone();
-                list = Frame::List {
-                    id: self.id(),
-                    kind,
-                    tight,
-                };
-            }
-            let item = Frame::Item {
-                id: self.id(),
-                checked,
-            };
-            last_item = Some(item);
-            let target = self.block(i);
-            target.kind = Kind::Paragraph;
-            target.path.extend([list, item]);
-        }
-        if let (Some(_), Some(after_list)) = (before, after)
-            && after_list.id() != list.id()
-        {
-            self.renumber(b + 1, after_list.id(), list);
-        }
-    }
-
-    fn items_in(&self, list: u32) -> u64 {
-        let mut items: Vec<u32> = self
-            .blocks
-            .iter()
-            .filter_map(|b| {
-                let d = b.path.iter().position(|f| f.id() == list)?;
-                Some(b.path.get(d + 1)?.id())
-            })
-            .collect();
-        items.dedup();
-        items.len() as u64
-    }
-
-    fn wrap_quote(&mut self, a: usize, b: usize) {
-        let quote = Frame::Quote(self.id());
-        let depth = self.blocks[a].path.len();
-        for i in a..=b {
-            let at = depth.min(self.blocks[i].path.len());
-            self.block(i).path.insert(at, quote);
-        }
+    /// ⇧⌘B: Quote, and where no quote can be made or left, TipTap's Bold on the same keys.
+    pub fn quote_key(&mut self) {
+        let (mut cmd, _) = self.command();
+        cmd.format(Format::Quote);
+        let quotes = !cmd.tr.steps.is_empty();
+        self.format(if quotes { Format::Quote } else { Format::Bold });
     }
 
     /// A format bar button or a picked block, on the selection.
@@ -1383,50 +1153,36 @@ impl Editor {
                 _ => {}
             }
         }
-        self.record_step();
-        let block = self.blocks[self.sel.head.block].clone();
+        self.record();
+        let (sel, i) = (self.sel, self.sel.head.block);
+        let block = self.blocks[i].clone();
         self.apply(format);
-        if let Hold::Node(depth) = held
-            && depth == block.path.len()
-        {
-            let i = self.sel.head.block;
-            if block.kind == Kind::Rule && self.blocks[i].kind == Kind::Rule {
-                // A rule stays picked inside what now holds it.
-                let depth = self.blocks[i].path.len();
-                self.sel.hold = Hold::Node(depth);
-            } else if self.blocks[i] != block {
-                self.sel = Selection::caret(Pos::new(i, 0));
-            }
+        let Hold::Node(depth) = held else {
+            return;
+        };
+        if depth != block.path.len() {
+            return;
+        }
+        if block.kind == Kind::Rule && self.blocks[i].kind == Kind::Rule {
+            // A rule stays picked inside what now holds it.
+            self.sel = sel;
+            self.sel.hold = Hold::Node(self.blocks[i].path.len());
+        } else if self.blocks[i] != block {
+            self.sel = Selection::caret(Pos::new(i, 0));
+        } else {
+            self.sel = sel;
         }
     }
 
     /// A row of the `/` menu: what was typed goes from the start of the block to the caret,
-    /// then the button's work. A wrap in a list or quote, a lift out of one, or a table put
-    /// before words is a step of its own to undo, as in the old editor's history.
+    /// then the button's work, each a change of its own.
     pub fn take_block(&mut self, format: Format) {
         let at = self.sel.head;
         self.record();
         self.replace(at.block, 0, at.offset, Vec::new());
         self.caret(Pos::new(at.block, 0));
         self.finish();
-        let block = &self.blocks[at.block];
-        let list = block.path.iter().rev().find_map(|f| match *f {
-            Frame::List { kind, .. } => Some(kind),
-            _ => None,
-        });
-        let converts = block.kind != Kind::Paragraph;
-        let own_step = match format {
-            Format::Quote => true,
-            Format::Table => !block.is_empty(),
-            Format::List => !converts && matches!(list, None | Some(ListKind::Bullet)),
-            Format::Checklist => !converts && matches!(list, None | Some(ListKind::Task)),
-            _ => false,
-        };
-        if own_step {
-            self.format(format);
-        } else {
-            self.apply(format);
-        }
+        self.format(format);
     }
 
     /// A name from the `@` picker takes the place of what was typed from byte `from` of the
@@ -1443,191 +1199,21 @@ impl Editor {
 
     /// What [`Editor::format`] does once the step to undo is open.
     fn apply(&mut self, format: Format) {
-        let (a, b) = (self.sel.start().block, self.sel.end().block);
-        let block = self.blocks[a].clone();
-        let list = block.path.iter().rev().find_map(|f| match *f {
-            Frame::List { id, kind, .. } => Some((id, kind)),
-            _ => None,
-        });
-        match format {
-            Format::Paragraph => {
-                if (a..=b).all(|i| self.blocks[i].kind == Kind::Paragraph) {
-                    for i in a..=b {
-                        while self.blocks[i].item().is_some() {
-                            self.lift_item(i);
-                        }
-                        self.block(i).path.retain(|f| !matches!(f, Frame::Quote(_)));
-                    }
-                } else {
-                    for i in a..=b {
-                        if self.blocks[i].kind != Kind::Rule {
-                            self.block(i).kind = Kind::Paragraph;
-                        }
-                    }
-                }
-            }
-            Format::Heading(_) | Format::Code => {
-                let kind = match format {
-                    Format::Heading(level) => Kind::Heading(level),
-                    _ => Kind::Code(String::new()),
-                };
-                let on = self.covered_by(|b| match (&b.kind, &kind) {
-                    (Kind::Code(_), Kind::Code(_)) => true,
-                    (kind, want) => kind == want,
-                });
-                let target = if on { Kind::Paragraph } else { kind };
-                // TipTap changes what can take the kind: the first paragraph of a list item
-                // cannot be anything else.
-                let can = |e: &Self, i: usize| {
-                    let block = &e.blocks[i];
-                    block.kind != Kind::Rule
-                        && block.kind != target
-                        && (target == Kind::Paragraph || !e.opens_item(i))
-                };
-                // Where nothing can, it first takes everything out of its containers.
-                if !(a..=b).any(|i| can(self, i)) {
-                    if (a..=b).any(|i| self.item_has_nested_list(i)) {
-                        self.grouping = false;
-                        return;
-                    }
-                    self.clear_nodes(a, b);
-                }
-                for i in a..=b {
-                    if !can(self, i) {
-                        continue;
-                    }
-                    let block = self.block(i);
-                    block.kind = target.clone();
-                    if block.is_code() {
-                        for r in &mut block.runs {
-                            r.marks = Marks::default();
-                        }
-                        merge(&mut block.runs);
-                    }
-                }
-            }
-            Format::Quote => {
-                let (depth, from, to) = self.block_range(a, b);
-                if self.active_frame(Active::Quote) {
-                    let quote = block.path[..depth]
-                        .iter()
-                        .rev()
-                        .find(|f| matches!(f, Frame::Quote(_)))
-                        .copied();
-                    if let Some(quote) = quote {
-                        // TipTap lifts what is selected out of what holds it closest: out of an
-                        // item in the quote first, then out of the quote.
-                        match block.path.get(depth - 1) {
-                            Some(Frame::Item { .. }) => {
-                                for i in a..=b {
-                                    self.lift_item(i);
-                                }
-                            }
-                            Some(Frame::List { .. }) => {}
-                            _ => {
-                                for i in a..=b {
-                                    self.block(i).path.retain(|f| *f != quote);
-                                }
-                                let id = self.id();
-                                self.renumber(b + 1, quote.id(), Frame::Quote(id));
-                            }
-                        }
-                    }
-                } else if self.takes(depth, from) {
-                    let quote = Frame::Quote(self.id());
-                    for i in from..=to {
-                        self.block(i).path.insert(depth, quote);
-                    }
-                }
-            }
-            Format::List | Format::Numbered | Format::Checklist => {
-                let want = match format {
-                    Format::List => ListKind::Bullet,
-                    Format::Numbered => ListKind::Ordered(1),
-                    _ => ListKind::Task,
-                };
-                let same =
-                    |kind: ListKind| std::mem::discriminant(&kind) == std::mem::discriminant(&want);
-                let (depth, from, to) = self.block_range(a, b);
-                // The list the selection starts in, where the selection stays in it.
-                let at = block
-                    .path
-                    .iter()
-                    .rposition(|f| matches!(f, Frame::List { .. }));
-                let inside = at.is_some_and(|at| depth >= 1 && depth <= at + 2);
-                let current = list.filter(|_| inside);
-                let first = &self.blocks[from];
-                if let Some((id, kind)) = current
-                    && same(kind)
-                {
-                    let mut items = Vec::new();
-                    for i in a..=b {
-                        let Some(d) = self.blocks[i].path.iter().position(|f| f.id() == id) else {
-                            continue;
-                        };
-                        let item_id = self.blocks[i].path[d + 1].id();
-                        if !items.iter().any(|&(_, prev)| prev == item_id) {
-                            items.push((i, item_id));
-                        }
-                    }
-                    for (i, _) in items {
-                        self.lift_item(i);
-                    }
-                } else if let Some((id, kind)) = current
-                    && kind != ListKind::Task
-                    && want != ListKind::Task
-                {
-                    // Bulleted and numbered lists have the same items: the whole list turns.
-                    for i in 0..self.blocks.len() {
-                        if let Some(d) = self.blocks[i].path.iter().position(|f| f.id() == id)
-                            && let Frame::List { kind, .. } = &mut self.block(i).path[d]
-                        {
-                            *kind = want;
-                        }
-                    }
-                } else if self.takes(depth, from)
-                    && first.kind == Kind::Paragraph
-                    && first.path.len() == depth
-                {
-                    self.wrap_list(from, to, want, false);
-                } else if current.is_some() || first.table().is_none() {
-                    if current.is_some() && (a..=b).any(|i| self.item_has_nested_list(i)) {
-                        self.grouping = false;
-                        return;
-                    }
-                    self.clear_nodes(a, b);
-                    self.wrap_list(a, b, want, false);
-                }
-            }
-            Format::Table => self.insert_table(),
-            Format::Bold | Format::Italic | Format::Strike | Format::InlineCode => {
-                unreachable!("handled above")
+        if format == Format::Table {
+            self.insert_table();
+        } else {
+            let whole = self.all_selected;
+            let (mut cmd, spots) = self.command();
+            cmd.format(format);
+            cmd.sync();
+            if !cmd.tr.steps.is_empty() {
+                self.adopt(&cmd.tr, &spots, whole, (cmd.anchor, cmd.head));
+                self.pending = None;
+                self.all_selected = whole;
             }
         }
-        // Wrapping touches only the ends of what it wraps, so what is typed next is a step of
-        // its own; the old editor joins the rest to it when typed at once.
-        if matches!(
-            format,
-            Format::Quote | Format::List | Format::Numbered | Format::Checklist
-        ) {
-            self.grouping = false;
-        }
+        self.clear_emptied();
         self.finish();
-    }
-
-    /// Whether block `i`'s innermost list item contains a nested list.
-    fn item_has_nested_list(&self, i: usize) -> bool {
-        let Some(d) = self.blocks[i].item() else {
-            return false;
-        };
-        let item_id = self.blocks[i].path[d].id();
-        let (from, to) = self.span(i, item_id);
-        (from..to).any(|j| {
-            self.blocks[j]
-                .path
-                .get(d + 1)
-                .is_some_and(|f| matches!(f, Frame::List { .. }))
-        })
     }
 
     /// Applies `href` as a link to the selection, or inserts it as a linked URL when empty.
@@ -1643,7 +1229,7 @@ impl Editor {
             };
             return self.type_held(href, marks);
         }
-        self.record_step();
+        self.record();
         if self.sel.is_empty() && !self.all_selected {
             let at = self.sel.head;
             // The address carries the link and nothing of the text around it.
@@ -1659,6 +1245,7 @@ impl Editor {
             self.caret(Pos::new(at.block, at.offset + href.len()));
         } else {
             let ranges = self.selected_ranges();
+            self.restyled();
             for (i, from, to) in ranges {
                 if self.blocks[i].is_code() {
                     continue;
@@ -1669,99 +1256,32 @@ impl Editor {
                         r.marks.link = Some((href.to_owned(), String::new()));
                     }
                 }
-                let (sel, marked) = (self.sel, self.marked.clone());
-                self.replace(i, from, to, runs);
-                (self.sel, self.marked) = (sel, marked);
+                self.restyle(i, from, to, runs);
             }
         }
-        self.grouping = false;
         self.finish();
     }
 
+    /// TipTap's `insertTable`: three by three with a header row in place of the selection, the
+    /// caret in the first cell.
     fn insert_table(&mut self) {
-        let (a, b) = (self.sel.start(), self.sel.end());
-        let apart = a.block != b.block
-            && !self.all_selected
-            && self.blocks[a.block..=b.block]
-                .iter()
-                .all(|x| x.table().is_none());
-        let mut shared_depth = 0;
-        if apart {
-            self.replace(a.block, a.offset, self.blocks[a.block].len(), Vec::new());
-            self.replace(b.block, 0, b.offset, Vec::new());
-            for i in (a.block + 1..b.block).rev() {
-                self.remove(i);
-            }
-            // From one item into the next, what is left of the second joins the first.
-            let (first, last) = (
-                self.blocks[a.block].path.clone(),
-                self.blocks[a.block + 1].path.clone(),
-            );
-            let shared = first
-                .iter()
-                .zip(&last)
-                .take_while(|(x, y)| x.id() == y.id())
-                .count();
-            if matches!(
-                (first.get(shared), last.get(shared)),
-                (Some(Frame::Item { .. }), Some(Frame::Item { .. }))
-            ) {
-                self.reparent(a.block + 1, &first, &last);
-            }
-            self.caret(a);
-            shared_depth = shared;
-        } else {
-            self.delete_selected();
-        }
-        let Pos {
-            block: mut i,
-            offset,
-        } = self.sel.head;
-        let mut path = self.blocks[i].path.clone();
-        if apart {
-            // Nothing is left of the last block when the selection took all of it.
-            if self.blocks[i + 1].is_empty() && !self.opens_item(i + 1) {
-                self.remove(i + 1);
-            }
-            // An item keeps its first paragraph, empty or not; otherwise a block taken from
-            // its start goes, and with it what held it alone.
-            if offset > 0 || self.opens_item(i) {
-                i += 1;
-            } else {
-                path.truncate(shared_depth);
-                self.remove(i);
-            }
-        } else if !self.blocks[i].is_empty() {
-            if offset > 0 {
-                if offset < self.blocks[i].len() {
-                    self.split(i, offset);
-                }
-                i += 1;
-            }
-        } else {
-            self.remove(i);
-        }
-        let table = Frame::Table(self.id());
-        for row in 0..3 {
-            let line = Frame::Row(self.id());
-            for column in 0..3 {
-                let mut inside = path.clone();
-                inside.extend([
-                    table,
-                    line,
-                    Frame::Cell {
-                        id: self.id(),
-                        header: row == 0,
-                        align: Align::default(),
-                        merged: false,
-                    },
-                ]);
-                let at = i + row * 3 + column;
-                self.blocks
-                    .insert(at, Rc::new(Block::new(inside, Kind::Paragraph)));
-            }
-        }
-        self.caret(Pos::new(i, 0));
+        let whole = self.all_selected;
+        let (mut cmd, spots) = self.command();
+        let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
+        let row = |ty| {
+            let cell = Node::of(ty, vec![Node::new(Ty::Paragraph)]);
+            Node::of(Ty::Row, vec![cell.clone(), cell.clone(), cell])
+        };
+        let table = Node::of(
+            Ty::Table,
+            vec![row(Ty::Header), row(Ty::Cell), row(Ty::Cell)],
+        );
+        replace_with(&mut cmd.tr, from, to, table);
+        // The old editor's tables plugin then fills the rows left short; its history does not
+        // count that as part of where the change stands.
+        fix_tables(&mut cmd.tr.doc, 0, &mut Vec::new());
+        let at = near(&cmd.tr.doc, (from + 1).min(size(&cmd.tr.doc.kids)), false);
+        self.adopt(&cmd.tr, &spots, whole, (at, at));
     }
 
     fn toggle_mark(&mut self, format: Format) {
@@ -1805,7 +1325,8 @@ impl Editor {
                     .iter()
                     .all(|r| (!code && r.marks.code) || get(&r.marks))
         });
-        self.record_step();
+        self.record();
+        self.restyled();
         for (i, from, to) in ranges {
             if self.blocks[i].is_code() {
                 continue;
@@ -1816,12 +1337,8 @@ impl Editor {
                     set(&mut r.marks, !has);
                 }
             }
-            let (sel, marked) = (self.sel, self.marked.clone());
-            self.replace(i, from, to, runs);
-            // The text is the same, so nothing moves.
-            (self.sel, self.marked) = (sel, marked);
+            self.restyle(i, from, to, runs);
         }
-        self.grouping = false;
     }
 
     /// The selected part of each block: block, from, to.
@@ -1860,7 +1377,7 @@ impl Editor {
             .then(|| text[start.offset..].chars().next())
             .flatten()
             .map(|c| self.marks_at(Pos::new(start.block, start.offset + c.len_utf8())));
-        self.record_step();
+        self.record();
         self.delete_selected();
         let to = self.sel.head;
         let marks = kept
@@ -1876,10 +1393,9 @@ impl Editor {
     pub fn append_line(&mut self) {
         let last = self.blocks.last().expect("a block");
         if !(last.kind == Kind::Paragraph && last.path.is_empty() && last.is_empty()) {
-            self.record_step();
+            self.record();
             self.blocks
                 .push(Rc::new(Block::new(Vec::new(), Kind::Paragraph)));
-            self.grouping = false;
         }
         let end = self.blocks.len() - 1;
         self.select(Pos::new(end, 0), Pos::new(end, self.blocks[end].len()));
@@ -1896,26 +1412,20 @@ impl Editor {
     }
 
     /// One character (or word) before or after `at`, crossing into other blocks.
-    pub fn step(&self, at: Pos, forward: bool, word: bool) -> Pos {
+    pub fn step(&self, at: Pos, forward: bool, by_word: bool) -> Pos {
         let at = self.clamp(at);
         let text = self.blocks[at.block].text();
         if forward && at.offset < text.len() {
-            let offset = if word {
-                let rest = &text[at.offset..];
-                let start = rest.find(char::is_alphanumeric).unwrap_or(rest.len());
-                let len = rest[start..]
-                    .find(|c: char| !c.is_alphanumeric())
-                    .unwrap_or(rest.len() - start);
-                at.offset + start + len
+            let offset = if by_word {
+                at.offset + word(text[at.offset..].chars())
             } else {
                 next(&text, at.offset)
             };
             return Pos::new(at.block, offset);
         }
         if !forward && at.offset > 0 {
-            let offset = if word {
-                let head = text[..at.offset].trim_end_matches(|c: char| !c.is_alphanumeric());
-                head.trim_end_matches(char::is_alphanumeric).len()
+            let offset = if by_word {
+                at.offset - word(text[..at.offset].chars().rev())
             } else {
                 previous(&text, at.offset)
             };

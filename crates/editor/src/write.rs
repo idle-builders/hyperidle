@@ -136,6 +136,15 @@ fn inlines(block: &Block) -> Vec<Inline> {
             }
         }
     }
+    // Words of the same marks are one node to the old writer, which escapes each of its lines
+    // the same way.
+    out.dedup_by(|next, first| {
+        let one = !next.br && !first.br && next.marks == first.marks;
+        if one {
+            first.text.push_str(&next.text);
+        }
+        one
+    });
     out
 }
 
@@ -537,7 +546,7 @@ impl Writer {
         {
             return;
         }
-        while from + n <= to && !flanking(&self.out, from).0 {
+        while from + n < to && !flanking(&self.out, from).0 {
             if !self.out.is_char_boundary(from + n) {
                 break;
             }
@@ -551,7 +560,7 @@ impl Writer {
                 .replace_range(from..from + n + c.len_utf8(), &format!("{c}{delim}"));
             from += c.len_utf8();
         }
-        while to > from && !flanking(&self.out, to).1 {
+        while from + n < to && !flanking(&self.out, to).1 {
             if !self.out.is_char_boundary(to)
                 || to + n > self.out.len()
                 || !self.out.is_char_boundary(to + n)

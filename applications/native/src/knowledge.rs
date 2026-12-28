@@ -1241,6 +1241,7 @@ fn detail(state: &State, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.)
+        .on_key(writing::page_key)
         .child(head)
         .children(problem)
         .child(

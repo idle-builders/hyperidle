@@ -9,7 +9,7 @@ use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
 use crate::spelling::{Spelling, now};
-use hyperidle_editor::{Active, Clip, Editor, Format, Frame, Hold, Kind, Pos};
+use hyperidle_editor::{Active, Chord, Clip, Editor, Format, Frame, Hold, Kind, Pos};
 use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
 use rune::{
@@ -104,6 +104,15 @@ impl Field {
         self.spelling.borrow_mut().reset();
         self.preedit.clear();
         self.goal = None;
+    }
+
+    /// ⌘Z pressed while the text has no focus: see [`Editor::typed`].
+    pub(crate) fn undo_unfocused(&mut self) -> bool {
+        let undo = !self.focused && self.editor.typed();
+        if undo {
+            self.editor.undo();
+        }
+        undo
     }
 
     /// Takes `markdown` as the text while it is written, as one step that can be undone.
@@ -264,6 +273,33 @@ impl Field {
         )
     }
 
+    /// Chrome on the Mac moves one end of a selection with ⌘⇧ and an arrow: the other stays,
+    /// and so does which of the two is the anchor.
+    fn reach(&mut self, to: Pos, stays: Pos) {
+        let sel = self.editor.selection();
+        self.reach_as(to, stays, sel.anchor <= sel.head);
+    }
+
+    fn reach_as(&mut self, to: Pos, stays: Pos, forward: bool) {
+        if (to <= stays) == forward {
+            self.editor.select(to, stays);
+        } else {
+            self.editor.select(stays, to);
+        }
+    }
+
+    fn same_cell(&self, a: usize, b: usize) -> bool {
+        let blocks = self.editor.blocks();
+        let cell = |i: usize| {
+            blocks[i]
+                .path
+                .iter()
+                .rev()
+                .find(|f| matches!(f, Frame::Cell { .. }))
+        };
+        cell(a) == cell(b)
+    }
+
     fn move_to(&mut self, head: Pos, extend: bool) {
         let anchor = if extend {
             self.editor.selection().anchor
@@ -409,6 +445,8 @@ pub(crate) fn view<S: Writes>(
     let tick = move |mark: El, n: usize| {
         mark.key(format!("{PREFIX}check{n}"))
             .cursor(Cursor::Default)
+            // Tab reaches the boxes, as the old page's own.
+            .focusable(true)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 // The old box takes the focus to the editor as it ticks.
                 tx.focus(KEY, false);
@@ -763,6 +801,14 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
         ..
     } = event.mods;
     let head = f.editor.selection().head;
+    // Keys on a box reach the old editor's keymap, but nothing the browser does in a text.
+    let typed = matches!(
+        event.key,
+        Key::Text(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Up | Key::Down
+    );
+    if !f.focused && typed {
+        return Act::Pass;
+    }
     if !matches!(event.key, Key::Up | Key::Down) {
         f.goal = None;
     }
@@ -844,24 +890,56 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
                 } else {
                     f.first_place()
                 };
-                go(f, to, shift)
+                let sel = f.editor.selection();
+                if shift && !sel.is_empty() {
+                    let stays = if down { sel.start() } else { sel.end() };
+                    f.reach(to, stays);
+                    Act::Done
+                } else {
+                    go(f, to, shift)
+                }
             } else if alt && shift {
                 paragraph(f, target, down, tx)
-            } else if alt {
-                let to = if !down {
-                    Pos::new(head.block, 0)
-                } else if head.offset == f.len(head.block) {
-                    let next = f.editor.step(head, true, false);
-                    Pos::new(next.block, f.len(next.block))
-                } else {
-                    Pos::new(head.block, f.len(head.block))
-                };
-                go(f, to, false)
-            } else if f.held() {
+            } else if f.held() && !alt {
                 f.editor.leave(down, true);
                 Act::Done
             } else {
-                vertical(f, target, down, shift, tx)
+                // Without Shift a selection is left from the end the arrow points to.
+                let sel = f.editor.selection();
+                let collapsed = !shift && !sel.is_empty();
+                let from = match down {
+                    _ if !collapsed => head,
+                    true => sel.end(),
+                    false => sel.start(),
+                };
+                if alt {
+                    // One place on, then to that line's end: from an end of a line, the next one's.
+                    let at = if collapsed {
+                        from
+                    } else {
+                        f.editor.step(from, down, false)
+                    };
+                    let text = f.text(at.block);
+                    let edge = if down {
+                        text[at.offset..]
+                            .find('\n')
+                            .map_or(text.len(), |i| at.offset + i)
+                    } else {
+                        text[..at.offset].rfind('\n').map_or(0, |i| i + 1)
+                    };
+                    go(f, Pos::new(at.block, edge), false)
+                } else if collapsed {
+                    // Chrome takes the line from that end, and the column from the head.
+                    with_caret(tx, target, move |s: &mut S, caret, tx| {
+                        let Some(f) = (target.field)(s) else { return };
+                        f.goal.get_or_insert(caret.window[0]);
+                        f.move_to(from, false);
+                        vertical(f, target, down, false, tx);
+                    });
+                    Act::Later
+                } else {
+                    vertical(f, target, down, shift, tx)
+                }
             }
         }
         // The Mac scrolls with these, and with Shift selects to an end of the text.
@@ -938,7 +1016,10 @@ fn command<S: Writes>(
         ('i', false, false) => Format::Italic,
         ('e', false, false) => Format::InlineCode,
         ('s', true, false) => Format::Strike,
-        ('b', true, false) => Format::Quote,
+        ('b', true, false) => {
+            f.editor.quote_key();
+            return Act::Done;
+        }
         ('7' | '&', true, false) => Format::Numbered,
         ('8' | '*', true, false) => Format::List,
         ('9' | '(', true, false) => Format::Checklist,
@@ -1071,6 +1152,18 @@ fn go(f: &mut Field, to: Pos, extend: bool) -> Act {
 /// Left and Right: a character or a word.
 fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
     let sel = f.editor.selection();
+    // Chrome stretches no selection back past a checkbox, and by a letter none on past one.
+    let at = sel.head;
+    let stuck = match forward {
+        false => at.offset == 0 && f.editor.after_box(at.block),
+        true => !word && at.offset == f.len(at.block) && f.editor.after_box(at.block + 1),
+    };
+    if extend && stuck {
+        return Act::Done;
+    }
+    // ⇧⌥ at a block's edge only crosses to the next one.
+    let edge = if forward { f.len(sel.head.block) } else { 0 };
+    let word = word && !(extend && sel.head.offset == edge);
     let to = if !extend && !sel.is_empty() && !word {
         if forward { sel.end() } else { sel.start() }
     } else {
@@ -1121,10 +1214,16 @@ fn remove<S: Writes>(
             f.editor.select(head, to);
         }
     }
+    // Option and Control have no part in the old editor's list keys, ⌘ some.
+    let chord = match () {
+        _ if word || !kills => Chord::Other,
+        _ if line => Chord::Command,
+        _ => Chord::Plain,
+    };
     if forward {
-        f.editor.delete_forward(word)
+        f.editor.delete_with(chord)
     } else {
-        f.editor.backspace()
+        f.editor.backspace_with(chord)
     }
     Act::Done
 }
@@ -1137,7 +1236,20 @@ fn line_edge<S: Writes>(
     extend: bool,
     tx: &mut Tx,
 ) -> Act {
-    let block = f.editor.selection().head.block;
+    let sel = f.editor.selection();
+    // Chrome on the Mac moves from a selection's start, and only ⇧ with ⌘→ from its end. The
+    // other end stays, and so does which of the two is the anchor.
+    let from = match (sel.is_empty(), end && extend) {
+        (true, _) => sel.head,
+        (false, true) => sel.end(),
+        (false, false) => sel.start(),
+    };
+    let stays = (extend && !sel.is_empty()).then(|| if end { sel.start() } else { sel.end() });
+    let forward = sel.anchor <= sel.head;
+    if !sel.is_empty() {
+        f.move_to(from, false);
+    }
+    let block = from.block;
     with_caret(tx, target, move |_, caret, tx| {
         let [_, y, _, h] = caret.window;
         let x = if end { 100_000. } else { 0. };
@@ -1152,7 +1264,11 @@ fn line_edge<S: Writes>(
             if end && at.offset < f.len(block) && f.text(block)[..at.offset].ends_with(' ') {
                 at.offset -= 1;
             }
-            f.move_to(at, extend);
+            match stays {
+                // `forward` is how the selection stood before it was folded to look up the line.
+                Some(other) => f.reach_as(at, other, forward),
+                None => f.move_to(at, extend),
+            }
             follow(tx, target, true);
         });
     });
@@ -1211,6 +1327,17 @@ fn probe<S: Writes>(
         if leaves && (found.is_some() || lines >= 3) && !extend && left(s, target, down, tx) {
             return;
         }
+        // A caret leaves a cell of a table for the start of the one under or over it.
+        if !extend
+            && let Some(f) = (target.field)(s)
+            && f.editor.selection().is_empty()
+            && let Some(to) = f.editor.cell_step(block, down)
+            && found.is_none_or(|at| !f.same_cell(at.0, block))
+        {
+            f.move_to(to, false);
+            follow(tx, target, true);
+            return;
+        }
         if let Some((found, Some(offset))) = found {
             arrive(s, target, found, offset, extend, tx);
         } else if let Some((found, None)) = found {
@@ -1254,18 +1381,34 @@ fn beyond<S: Writes>(
     let Some(f) = (target.field)(s) else { return };
     let here = Pos::new(block, if down { f.len(block) } else { 0 });
     let next = f.editor.step(here, down, false);
+    let sel = f.editor.selection();
     if next.block == block {
-        f.move_to(here, extend);
+        f.move_to(vertical_target(sel, here, extend), extend);
         follow(tx, target, true);
         return;
     }
-    f.move_to(next, extend);
+    f.move_to(vertical_target(sel, next, extend), extend);
     let id = format!("{PREFIX}t{}", next.block);
     tx.text_offset_on_edge_line(id, down, x, move |s: &mut S, offset, tx| {
-        if let Some(offset) = offset {
-            arrive(s, target, next.block, offset, extend, tx);
+        if let Some(offset) = offset
+            && let Some(f) = (target.field)(s)
+        {
+            f.move_to(
+                vertical_target(sel, f.place(next.block, offset), extend),
+                extend,
+            );
+            follow(tx, target, true);
         }
     });
+}
+
+/// A vertical selection shrinks to its anchor before changing direction.
+fn vertical_target(sel: hyperidle_editor::Selection, at: Pos, extend: bool) -> Pos {
+    if extend && sel.head != sel.anchor && (sel.head < sel.anchor) != (at < sel.anchor) {
+        sel.anchor
+    } else {
+        at
+    }
 }
 
 /// Puts the caret at a place of a drawn text and shows it.
@@ -1278,14 +1421,23 @@ fn arrive<S: Writes>(
     tx: &mut Tx,
 ) {
     let Some(f) = (target.field)(s) else { return };
-    let to = f.place(block, offset);
+    let to = vertical_target(f.editor.selection(), f.place(block, offset), extend);
     f.move_to(to, extend);
     follow(tx, target, true);
 }
 
 /// Option+Shift+Up and Down: to the paragraph before or after, at the same place across.
 fn paragraph<S: Writes>(f: &mut Field, target: Target<S>, down: bool, tx: &mut Tx) -> Act {
-    let block = f.editor.selection().head.block;
+    let Pos { block, offset } = f.editor.selection().head;
+    let text = f.text(block);
+    let rest = if down {
+        &text[offset..]
+    } else {
+        &text[..offset]
+    };
+    if rest.contains('\n') {
+        return vertical(f, target, down, true, tx);
+    }
     with_caret(tx, target, move |s: &mut S, caret, tx| {
         let [x, ..] = caret.window;
         beyond(s, target, block, down, true, x, tx);

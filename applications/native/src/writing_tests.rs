@@ -1282,6 +1282,42 @@ fn app_keys_while_text_has_focus_match_old_app() {
 }
 
 #[test]
+fn undo_reaches_the_text_from_the_page_once_it_was_typed_in() {
+    let mut live = editing();
+    let key = |live: &mut Live, key: Key, cmd: bool, shift: bool| {
+        let mods = Mods {
+            cmd,
+            shift,
+            ..Mods::default()
+        };
+        live.rt.key(KeyEvent { key, mods });
+        live.rt.frame(0.);
+    };
+    let before = text(&live);
+    // A button's change leaves the browser nothing to undo.
+    live.focus("document-text");
+    key(&mut live, Key::Command('b'), true, false);
+    type_in(&mut live, "document-text", "");
+    key(&mut live, Key::Tab, false, false);
+    assert_eq!(live.focused().as_deref(), Some("document-line"));
+    key(&mut live, Key::Command('z'), true, false);
+    assert_eq!(text(&live), before);
+
+    key(&mut live, Key::Tab, false, true);
+    assert_eq!(live.focused().as_deref(), Some("document-text"));
+    type_in(&mut live, "document-text", "xy");
+    let typed = text(&live);
+    assert_ne!(typed, before);
+    key(&mut live, Key::Tab, false, false);
+    key(&mut live, Key::Command('z'), true, false);
+    assert_eq!(text(&live), before);
+    assert_eq!(live.focused().as_deref(), Some("document-line"));
+    // And nothing there does it again.
+    key(&mut live, Key::Command('z'), true, true);
+    assert_eq!(text(&live), before);
+}
+
+#[test]
 #[ignore = "a measurement, not a check"]
 fn real_page_speed_in_long_document_and_large_table() {
     const PART: &str = "## A heading\n\nA paragraph with **bold**, *italic*, `code` and [a link](https://example.com) that goes on long enough to wrap onto a second line of the page.\n\n- first\n  - nested\n- [ ] a task\n\n| A | B | C |\n|---|---|---|\n| one | two | three |\n\n> a quote\n\n```\nlet x = 1;\n```\n\n";

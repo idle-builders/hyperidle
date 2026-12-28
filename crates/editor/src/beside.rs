@@ -152,7 +152,7 @@ impl Editor {
         })
     }
 
-    fn hold(&mut self, at: Pos, hold: Hold) {
+    pub(crate) fn hold(&mut self, at: Pos, hold: Hold) {
         self.set_selection(Selection {
             anchor: at,
             head: at,
@@ -474,7 +474,7 @@ impl Editor {
             Hold::Gap { .. } => self.open_line(),
         }
         let marks = self.pending.take();
-        self.record_step();
+        self.record();
         self.delete_selected();
         let at = self.sel.head;
         let marks = marks.unwrap_or_else(|| self.marks_at(at));
@@ -498,7 +498,6 @@ impl Editor {
             }
             self.caret(at);
         }
-        self.grouping = false;
         self.finish();
     }
 }

@@ -234,6 +234,17 @@ fn text_changed(s: &mut State, tx: &mut Tx) {
     s.place_comments(tx);
 }
 
+/// ⌘Z from elsewhere on the page: Chrome takes it to the text once the person has typed or
+/// deleted there, and keeps the focus where it is. Its ⇧⌘Z finds nothing.
+pub(super) fn page_key(s: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let undo = !event.mods.shift && event.key == rune::Key::Command('z');
+    if !undo || !text_field(s).is_some_and(Field::undo_unfocused) {
+        return false;
+    }
+    text_changed(s, tx);
+    true
+}
+
 /// The line under the text: a press starts a new one at its end.
 pub(super) fn append_line() -> El {
     page::append_line().on_press(|s: &mut State, tx: &mut Tx| {

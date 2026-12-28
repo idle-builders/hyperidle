@@ -1,10 +1,10 @@
 // Records in the real old editor what the format bar, the link box and the line under the text do
 // to a document, and which button then shows pressed, into crates/editor/tests/data/steps.json:
 //   node tools/parity/record-editor.mjs <old checkout>
-// Cases named "bar: …", "menu: …" and "beside: …" are made anew; the rest of the file is left as it
+// Cases named "bar: …", "menu: …", "beside: …" and "text: …" are made anew; the rest of the file is left as it
 // is. "beside: …" cases (rules, tables, the gap caret, Control+T and Control+Y) also record where
-// the selection is after them, with a rule counted as a block. CASES=<file> records only the cases
-// in that file into <file>.out.
+// the selection is after them, with a rule counted as a block, as do the "text: …" ones. CASES=<file> records only the cases
+// in that file into <file>.out, each only up to where the focus leaves the text.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { open, withOldEditor } from "./old-editor.mjs";
@@ -394,6 +394,90 @@ for (const [name, md, ...steps] of [
 	beside(`yank ${name}`, md, steps);
 }
 
+// Ordinary edits that once differed, one short case for each cause. "keys …" move the caret as the
+// Mac does, which only the window can run.
+const text = (name, md, ...steps) => cases.push({ name: `text: ${name}`, in: md, steps });
+const UP = "ArrowUp", LEFT = "Meta+Shift+ArrowLeft";
+const LINES = "one two three\n\nfour five six";
+text("Return twice leaves a nested list one level up", "- a\n  - b", ["at", 1, 1], key("Enter"), key("Enter"), ["type", "x"]);
+text("Backspace at an item's start lifts it", "- a\n- b", ["at", 1, 0], key("Backspace"), ["type", "x"]);
+text("Tab sinks an item with what is under it", "- a\n- b\n  - c", ["at", 1, 0], key("Tab"));
+text("Delete at a line's end takes in the list after it", "a\n\n- b", ["at", 0, 1], key("Delete"), ["type", "x"]);
+text("Checklist on a quoted line", "> a", ["at", 0, 1], ["format", "checklist"]);
+text("an address typed is linked", "", ["at", 0, 0], ["type", "go http://x.com now"]);
+text("words end where the Mac's do", "don't 3.14 hello, world", ["at", 0, 99], key("Alt+Backspace"), key("Alt+Backspace"));
+text("undo keeps the list a shortcut made", "", ["at", 0, 0], ["type", "- ab"], key("Meta+z"));
+text("undo of Return in a heading", "## ab", ["at", 0, 1], key("Enter"), key("Meta+z"));
+text("a line break takes no marks", "**bold**", ["at", 0, 3], key("Shift+Enter"), ["type", "x"]);
+text("Return over a selection from a heading", ">\n\n### é\n\nalpha done!", ["sel", 1, 1, 0, 0], key("Enter"));
+text("loading leaves a caret where the old one did", "http://x.com\n\né\n\nnaïve", ["at", 2, 3]);
+text("List on a code block", "```\n  ind\nx\n```", ["at", 0, 2], ["format", "list"]);
+text("Delete at the end of a heading before code", "the plan\n\n```\n\n```", ["at", 1, 99], ["format", "heading"], key("Delete"));
+text("⌥⌫ at an item's start", "- [ ] ok\n  - go\n- [x] beta", ["at", 2, 0], key("Alt+Backspace"));
+text("⌥⌦ in a numbered item", "the plan\n\n> 1. a **bold** b\n> 2. two\n> 3. a.b", ["at", 3, 1], key("Alt+Delete"));
+text("Code over quoted lists", "> - [x] the plan\n>   - go\n> - [ ] done!\n\n1. hello world", ["sel", 2, 3, 1, 99], ["format", "code"]);
+text("⌘⌫ over a selection", "1. beta beta\n2. (see) beta\n\ndone!\n\n- v2", ["sel", 1, 0, 3, 0], key("Meta+Backspace"));
+text("undo of a Backspace", "1. an *it* end", ["at", 1, 99], key("Backspace"), key("Meta+z"));
+text("keys reach back from a selection", LINES, ["sel", 0, 5, 1, 6], key(LEFT));
+text("keys reach on from a selection backwards", LINES, ["sel", 1, 6, 0, 5], key("Meta+Shift+ArrowDown"));
+text("keys leave a selection from its start", LINES, ["sel", 0, 5, 1, 6], key("Meta+ArrowRight"));
+text("keys cross a block's edge by one", LINES, ["at", 1, 0], key("Alt+Shift+ArrowLeft"));
+text("keys go up from a selection's start", "one\n\ntwo\n\nthree", ["sel", 1, 1, 2, 2], key(UP));
+
+const Z = key("Meta+z"), REZ = key("Meta+Shift+z"), WAITED = ["wait", 700];
+text("undo puts the caret where the old history did", "1. one\\\ntwo\n   - beta\n   - 😀\n\n> a.b\n>\n> the plan 😀", ["sel", 1, 0, 0, 1], ["type", "1"], key("Delete"), ["at", 3, 0], key("Enter"), key("Delete"), Z);
+text("typing in one place is one step back", "ab", ["at", 0, 2], ["type", "cd"], Z);
+text("a pause starts a new step back", "ab", ["at", 0, 2], ["type", "c"], WAITED, ["type", "d"], Z);
+text("typing elsewhere starts a new step back", "one two", ["at", 0, 7], ["type", "x"], ["at", 0, 0], ["type", "y"], Z);
+text("redo survives a caret move", "ab", ["at", 0, 2], ["type", "c"], Z, ["at", 0, 0], REZ);
+text("a change ends redo", "ab", ["at", 0, 2], ["type", "c"], Z, ["at", 0, 0], ["type", "y"], REZ);
+text("undo puts the selection back", "one two", ["sel", 0, 0, 0, 3], key("Backspace"), Z);
+text("undo of a shortcut's list after words", "", ["at", 0, 0], ["type", "- ab"], WAITED, ["type", "c"], Z, Z);
+text("undo after Tab and words", "- a\n- b", ["at", 1, 1], key("Tab"), ["type", "x"], Z);
+text("words typed over a selection keep its marks", "**bold** and", ["sel", 0, 0, 0, 4], ["type", "new"]);
+text("Backspace forgets a mark picked for typing", "ab", ["at", 0, 2], key("Meta+b"), key("Backspace"), ["type", "x"]);
+text("⇧⌘B where no quote can be is bold", "- ab", ["sel", 0, 0, 0, 2], key("Meta+Shift+b"));
+text("a heading made of code keeps its breaks", "```\na\nb\n```", ["at", 0, 1], ["format", "heading"]);
+text("a line that looks like a list is escaped on every line", "a\\\n\\- b", ["at", 0, 1], ["type", "x"]);
+const NESTED = "- [ ] zero\n- [ ] a\n\n  1. v2\n  2. xx";
+text("Tab in a numbered list in a checklist moves the task", NESTED, ["at", 2, 1], key("Tab"));
+text("Shift+Tab in a numbered list in a checklist lifts the task", NESTED, ["at", 3, 1], key("Shift+Tab"));
+text("Delete at a nested item's end before its parent's sibling", "- [ ] an *it* end\n\n  - [ ] http\n\n- [ ] (see)", ["at", 1, 99], key("Delete"));
+text("Delete that cannot join changes nothing of the next item", "- see\n  - [ ] ok\n- beta\n  1. two", ["at", 1, 99], key("Delete"));
+text("keys a name by ⏎ goes where the typed @ was", "- one\n- two", ["sel", 0, 0, 1, 3], ["type", "@"], key("Enter"));
+const CHECKS = "abc\n\n- [ ] de\n- [ ] fg";
+text("keys ⇧→ stops at a checkbox", CHECKS, ["at", 0, 3], key("Shift+ArrowRight"));
+text("keys ⇧← stops at a checkbox", CHECKS, ["at", 2, 0], key("Shift+ArrowLeft"));
+text("keys ⌥⇧→ passes a checkbox", CHECKS, ["at", 0, 3], key("Alt+Shift+ArrowRight"));
+const GRID = "before words\n\n| Aaaa | Bbbb |\n| --- | --- |\n| cccc | dddd |\n\nafter words";
+text("keys ↑ from a cell goes to the start of the one above", GRID, ["at", 3, 2], key(UP));
+text("keys ↓ from the last row leaves the table", GRID, ["at", 4, 2], key("ArrowDown"));
+text("keys ↑ from the first row leaves the table", GRID, ["at", 2, 2], key(UP));
+text("keys ⇧↑ on the first line stays past its anchor", "abcdefgh", ["sel", 0, 3, 0, 6], key("Shift+ArrowUp"));
+text("keys ⇧↓ on the last line stays past its anchor", "abcdefgh", ["sel", 0, 6, 0, 3], key("Shift+ArrowDown"));
+const TAB = key("Tab"), BOXES = "aa\n\n- [ ] one\n- [ ] two";
+text("keys Tab from the text goes to the first box, which Space ticks", BOXES, ["at", 0, 1], TAB, key(" "), ["type", "z"]);
+text("keys Tab walks the boxes", BOXES, ["at", 0, 1], TAB, TAB, key(" "));
+text("keys Shift+Tab from the first box comes back", BOXES, ["at", 0, 1], TAB, key("Shift+Tab"), ["type", "w"]);
+text("keys a box takes no letters or arrows", BOXES, ["at", 0, 1], TAB, ["type", "z"], key("ArrowRight"), key("Backspace"));
+text("keys ⌘Z from a box undoes", BOXES, ["at", 0, 1], ["type", "q"], TAB, Z);
+text("keys Return on a box splits at the caret", BOXES, ["at", 0, 1], TAB, key("Enter"));
+text("keys ⌘B on a box is the editor's", BOXES, ["sel", 0, 0, 0, 2], TAB, key("Meta+b"));
+text("redo with nothing to redo keeps typing together", "abc", ["at", 0, 1], ["type", "y"], key("Meta+Shift+z"), ["type", "z"], key("Meta+z"));
+text("keys ⇧⌥↓ moves across a hard break", "abc\\\ndef", ["at", 0, 1], key("Alt+Shift+ArrowDown"));
+text("keys ⌥↑ stops at a hard break", "abc\\\ndef", ["at", 0, 5], key("Alt+ArrowUp"));
+text("a space before a number keeps it plain", "", ["at", 0, 0], ["type", " 3. "]);
+text("keys inline code keeps a typed star", "", ["at", 0, 0], key("Meta+e"), ["type", "* "]);
+text("keys Return after a dash in inline code", "", ["at", 0, 0], key("Meta+e"), ["type", "-"], key("Enter"));
+text("uppercase X stays plain", "", ["at", 0, 0], ["type", "[X] "]);
+text("a pipe in brackets starts an unchecked task", "", ["at", 0, 0], ["type", "[|] "]);
+text("keys ⇧↑ shrinks a selection before replacing it", "1. v2\n2. (see)", ["sel", 1, 99, 2, 2], key("Shift+ArrowUp"), ["type", "."]);
+text("keys ⇧⌥↑ stops at the anchor across blocks", "abc\n\ndef", ["sel", 0, 3, 1, 1], key("Alt+Shift+ArrowUp"));
+text("keys ⌘⇧← on a box leaves the selection alone", "abc\n\n- [ ] task\n- [ ] b", ["at", 0, 2], ["type", "y"], key("Tab"), key("Meta+Shift+ArrowLeft"));
+text("keys ⌘Backspace on a box leaves the words alone", "abc\n\n- [ ] task\n- [ ] b", ["at", 0, 2], ["type", "y"], key("Tab"), key("Meta+Backspace"));
+text("typing over a break after bold", "**a**\n\nbc", ["sel", 0, 1, 1, 1], ["type", "xy"]);
+text("Bold around a single emoji between letters", "abc", ["at", 0, 1], key("Meta+b"), ["type", "😀"]);
+
 /** Where on the page a step's `[kind, n, where]` is. */
 async function spot(page, [kind, n, where]) {
 	const tag = { rule: "hr", table: "table", quote: "blockquote", p: ".tiptap :is(p, h1, h2, h3, pre)" }[kind];
@@ -462,6 +546,22 @@ const select = (page, from, to) =>
 
 let pressed = 0;
 
+/**
+ * Types as a keyboard does. Playwright only inserts a letter its layout has no key for, which the
+ * browser handles differently over a selection and without focus: `é` gets a key press of its own.
+ * An emoji comes from the Mac's picker, which does insert.
+ */
+async function type(page, text) {
+	page.cdp ??= await page.context().newCDPSession(page);
+	for (const c of text) {
+		if (/[ -~]/.test(c) || c.length > 1) await page.keyboard.type(c);
+		else {
+			await page.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: c, text: c });
+			await page.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: c });
+		}
+	}
+}
+
 async function run(page, [verb, ...args], one) {
 	const bar = page.locator(".fmt--floating");
 	const named = (name) =>
@@ -470,7 +570,7 @@ async function run(page, [verb, ...args], one) {
 		const from = await place(page, args[0], args[1]);
 		if (from === undefined) return false;
 		await select(page, from, verb === "at" ? from : await place(page, args[2], args[3]));
-	} else if (verb === "type") await page.keyboard.type(args[0]);
+	} else if (verb === "type") await type(page, args[0]);
 	else if (verb === "key") await page.keyboard.press(args[0]);
 	else if (verb === "select_all") {
 		await page.evaluate(() => document.querySelector(".doc-text .tiptap").editor.view.focus());
@@ -537,10 +637,12 @@ await withOldEditor(old, async (page) => {
 			await run(page, ["at", 0, 2], one);
 			await run(page, ["key", "Alt+Backspace"], one);
 		}
+		// Control+K above opens the app's Find, over the page's buttons.
+		if (one.name.startsWith("text: ")) await page.keyboard.press("Escape");
 		await open(page, one.in);
 		await frames(page);
 		// Focusing by command alone can swallow the first arrow to the start in Chrome.
-		if (own && one.steps[0]?.[0] === "at") {
+		if (own && ["at", "sel"].includes(one.steps[0]?.[0])) {
 			const pos = await place(page, ...one.steps[0].slice(1));
 			if (pos !== undefined) {
 				const { left, top, bottom } = await page.evaluate(
@@ -549,10 +651,14 @@ await withOldEditor(old, async (page) => {
 				await page.mouse.click(left, (top + bottom) / 2);
 			}
 		}
-		for (const step of one.steps) if ((await run(page, step, one)) === false) dropped.add(one);
+		for (const step of one.steps) {
+			if ((await run(page, step, one)) === false) dropped.add(one);
+			// A case from a file ends where the focus leaves the text: what follows is the page's.
+			if (own && step[0] === "key" && !(await page.evaluate(() => !!document.activeElement.closest(".doc-text .tiptap")))) break;
+		}
 		await page.waitForTimeout(20);
 		if (dropped.has(one)) continue;
-		if (own || one.name.startsWith("beside: ")) one.sel = await selected(page);
+		if (own || /^(beside: |text: |bar: table in (cells|outofquote)$)/.test(one.name)) one.sel = await selected(page);
 		const read = await page.evaluate(() => ({
 			out: document.querySelector(".doc-text .tiptap").editor.storage.markdown.getMarkdown(),
 			pressed:
@@ -564,6 +670,6 @@ await withOldEditor(old, async (page) => {
 });
 
 const made = list.filter((c) => !dropped.has(c));
-const kept = own ? [] : JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !/^(bar|menu|beside): /.test(c.name));
+const kept = own ? [] : JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !/^(bar|menu|beside|text): /.test(c.name));
 fs.writeFileSync(own ? `${own}.out` : file, `${JSON.stringify([...kept, ...made], null, 1)}\n`);
 console.log(`${made.length} cases, ${dropped.size} without the piece to press`);
