@@ -176,6 +176,31 @@ fn drop_shadow(y: f32, blur: f32, color: Color) -> Shadow {
 }
 
 impl Theme {
+    /// app.css .mail-meta b, .kpi-delta, .pop-who and .qa-title.
+    pub fn semibold(style: TextStyle) -> TextStyle {
+        TextStyle {
+            weight: 600.,
+            ..style
+        }
+    }
+
+    /// The browser's unstyled h4 on a run's page.
+    pub fn heading(&self) -> TextStyle {
+        TextStyle {
+            weight: 700.,
+            ..self.t_body
+        }
+    }
+
+    /// app.css .kpi b sets the metric to 1.5rem with unit line height.
+    pub fn kpi(&self) -> TextStyle {
+        TextStyle {
+            size: 24.,
+            line_height: 24.,
+            ..self.t_metric
+        }
+    }
+
     pub fn light() -> Theme {
         Self::of(Mode {
             canvas: 0xfaf8f4,

@@ -335,7 +335,13 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		);
 		// main.tsx sets data-shell="desktop" when this bridge exists, giving the desktop top inset.
 		await context.addInitScript(
-			([apiKey, { state, take, folders, add }, appVersion, join]) => {
+			([apiKey, { state, take, folders, add }, appVersion, join, speech, mic]) => {
+				// A silent stream in place of the microphone, and a helper that has heard one thing.
+				if (mic) navigator.mediaDevices.getUserMedia = async () => {
+					if (mic === "waiting") return new Promise(() => {});
+					if (mic === "refused") throw new DOMException("Permission denied", "NotAllowedError");
+					return new AudioContext().createMediaStreamDestination().stream;
+				};
 				window.__HYPERIDLE__ = {
 					apiKey,
 					// What the desktop app tells the page about itself.
@@ -343,6 +349,9 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					platform: "darwin",
 					// The join page's desktop half: the screen says what comes back, or nothing does.
 					join: () => (join ? Promise.resolve(join) : new Promise(() => {})),
+					speech: speech
+						? { start: async (hear) => hear({ kind: "partial", text: speech }), stop: async () => {}, audio: () => {} }
+						: undefined,
 					cancelJoin: async () => {},
 					runner: { state: async () => state, moveHere: async () => take },
 					folders: {
@@ -353,7 +362,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					},
 				};
 			},
-			[FINN_KEY, device(screen), VERSION, screen.join ?? null],
+			[FINN_KEY, device(screen), VERSION, screen.join ?? null, screen.speech ?? null, screen.mic ?? false],
 		);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>
@@ -638,6 +647,20 @@ async function stubbed(dir, stub, take) {
 	}
 }
 
+/** The speech helper of a screen with `speech`: it has heard that much and listens on. No microphone. */
+function helper(screen) {
+	const app = "hyperidle-native";
+	if (!screen.speech) return path.join(bin, app);
+	const folder = path.join(TEMP, "speech");
+	fs.mkdirSync(folder, { recursive: true });
+	const program = path.join(folder, app);
+	if (!fs.existsSync(program)) fs.copyFileSync(path.join(bin, app), program, fs.constants.COPYFILE_FICLONE);
+	const file = path.join(folder, "speech-helper");
+	const heard = JSON.stringify({ kind: "partial", text: screen.speech });
+	fs.writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' '${heard}'\ncat >/dev/null\n`, { mode: 0o755 });
+	return program;
+}
+
 async function nativePicture(dir, screen, look) {
 	const tree = path.join(TEMP, "tree.json");
 	const outFile = picture(screen, "native", look.look);
@@ -677,7 +700,7 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 	const end = { t: Number((last + tail).toFixed(3)), type: "mark", name: "end" };
 	fs.writeFileSync(steps, JSON.stringify([...events, end]));
 	const child = start(
-		path.join(bin, "hyperidle-native"),
+		helper(screen),
 		[
 			"--profile",
 			dir,
@@ -686,7 +709,8 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 			"--tree",
 			tree,
 			"--settle",
-			...(take > 1 ? ["--realtime"] : []),
+			// A speech helper answers on the real clock.
+			...(take > 1 || screen.speech || screen.mic ? ["--realtime"] : []),
 			"--size",
 			`${width}x${height}`,
 			"--scale",
@@ -697,7 +721,7 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 			steps,
 		],
 		// The old browser's clock and time zone; only a debug build reads the first.
-		{ env: env({ HYPERIDLE_NOW: MOMENT, TZ: "UTC" }), stdio: ["ignore", "ignore", "pipe"] },
+		{ env: env({ HYPERIDLE_NOW: MOMENT, TZ: "UTC", HYPERIDLE_SNAPSHOT_MIC: String(screen.mic || "refused") }), stdio: ["ignore", "ignore", "pipe"] },
 	);
 	let log = "";
 	child.stderr.on("data", (data) => (log = (log + data).slice(-4000)));

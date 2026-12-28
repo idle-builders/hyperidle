@@ -52,7 +52,7 @@ use app::{Command, Status};
 use design::splash;
 #[cfg(target_os = "macos")]
 use hyperidle_domain::startup::StartFailure;
-use rune::{AppSpec, Cx, El, TextEdit, TextStyle, Titlebar, Tx, col, text};
+use rune::{AppSpec, Cx, El, TextEdit, Titlebar, Tx, col, text};
 #[cfg(target_os = "macos")]
 use std::path::Path;
 use std::{
@@ -292,59 +292,42 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     {
         return splash::view(cx, status);
     }
-    let ink = theme.ink;
-    let muted = theme.ink_2;
-    let make_base = |edge: bool| {
-        let base = col().w_full().h_full().fill(theme.canvas);
-        let base = if edge {
-            base.min_h(0.)
-        } else {
-            let title = text("HyperIdle").font(TextStyle::new(28., 650.)).color(ink);
-            #[cfg(target_os = "macos")]
-            let title = onboarding::header(state, title);
-            base.padding(20.)
-                .pt(window_state::DRAG_TOP)
-                .gap(9.)
-                .child(title)
-        };
-        // Signed in, the sidebar's top moves the window; until then a strip over the page does.
-        let base = if state.signed_in() {
-            base
-        } else {
-            base.child(drag_top())
-        };
-        if state.lost {
-            base.child(
-                rune::row()
-                    .gap(9.)
-                    .padding(if edge { theme.sp_4 } else { 0. })
-                    .child(text(app::LOST).color(ink).wrap().shrink().min_w(0.))
-                    .child(
-                        button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false),
-                    ),
+    let lost = state.lost.then(|| {
+        rune::row()
+            .gap(theme.sp_2)
+            .items_center()
+            .child(
+                text(app::LOST)
+                    .font(theme.t_body)
+                    .color(theme.ink)
+                    .wrap()
+                    .shrink()
+                    .min_w(0.),
             )
-        } else {
-            base
-        }
-    };
+            .child(button("lost-dismiss", "Dismiss").on_press(|s: &mut State| s.lost = false))
+    });
     let screen = match &state.status {
-        Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
-        Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
-            // A task's page and a document's are their own from edge to edge, as a conversation's is.
-            use navigation::Destination::{Knowledge, Person, Plugin, Team, Work, Workflow};
-            let edge = matches!(
-                state.navigation.destination,
-                Work | Knowledge | Person | Team | Plugin | Workflow
-            );
-            navigation::view(state, cx, make_base(edge))
+        Err(message) => {
+            let parts = std::iter::once(design::first::lead(message)).chain(lost);
+            #[cfg(target_os = "macos")]
+            let parts = parts.chain(onboarding::switcher(state));
+            design::first::page(parts).no_window_drag().child(
+                rune::el()
+                    .pin(Some(0.), Some(0.), Some(0.), None)
+                    .h(window_state::DRAG_TOP)
+                    .window_drag(),
+            )
         }
         Ok(session) if !session.user.is_empty() => {
-            // A conversation's page, sent or not, is its own from edge to edge, and so is a
-            // review's.
-            let review = state.navigation.review.is_some();
-            let edge = review || state.reader.thread.is_some() || state.on_new_page();
-            let page = make_base(edge);
-            if review {
+            let page = col()
+                .w_full()
+                .h_full()
+                .min_h(0.)
+                .fill(theme.canvas)
+                .children(lost.map(|row| row.padding(theme.sp_4)));
+            if !state.navigation.is_home() {
+                navigation::view(state, cx, page)
+            } else if state.navigation.review.is_some() {
                 review::view(state, cx, page)
             } else {
                 reader::view(state, page)
@@ -434,14 +417,6 @@ fn frame(state: &State, screen: El, theme: design::Theme, width: f32) -> El {
         ))
         .children(pane.map(|pane| column(pane, 360.)));
     if narrow { frame.scroll_x() } else { frame }
-}
-
-/// The strip the window is moved by, where the old window's sidebar had it.
-fn drag_top() -> El {
-    rune::el()
-        .pin(Some(0.), Some(0.), Some(0.), None)
-        .h(window_state::DRAG_TOP)
-        .window_drag()
 }
 
 fn initial(profile: PathBuf) -> State {

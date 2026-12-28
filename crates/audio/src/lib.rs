@@ -22,7 +22,6 @@ mod mac {
 
     const TRUSTED_URL: &str = "http://127.0.0.1/";
     const HANDLER_NAME: &str = "call";
-    const MAX_MESSAGE_BYTES: usize = 65_536;
     const MAX_PENDING_COMMANDS: usize = 256;
     const MAX_QUEUED_EVENTS: usize = 1024;
 
@@ -201,7 +200,6 @@ mod mac {
                     return;
                 }
                 if let Ok(text) = unsafe { message.body() }.downcast::<NSString>()
-                    && text.len() <= MAX_MESSAGE_BYTES
                     && let Ok(event) = serde_json::from_str::<Value>(&text.to_string())
                     && event.is_object()
                 {

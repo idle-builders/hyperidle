@@ -407,6 +407,7 @@ fn command_or_control_return_opens_the_thread_once_there_is_one() {
         modified(&mut live, cmd, ctrl);
         assert!(!live.rt.state.find.active);
         assert_eq!(address(&live), "/conversations/th-new");
+        says(&mut live, "How long?");
         assert_eq!(live.focused(), None);
     }
 }

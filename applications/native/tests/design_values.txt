@@ -1,3 +1,0 @@
-src/design/gallery.rs 2
-src/main.rs 4
-src/onboarding.rs 1

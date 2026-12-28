@@ -1486,3 +1486,62 @@ fn switching_off_mentions_keeps_existing_notifications_in_the_bell() {
         Some(Toggled::False)
     );
 }
+
+#[test]
+fn your_own_page_alone_offers_the_other_workspaces() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("Local");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(
+        dir.join("workspace-id"),
+        "550e8400-e29b-41d4-a716-446655440000",
+    )
+    .unwrap();
+    std::fs::write(dir.join("key"), "demo").unwrap();
+    let mut live = app(&mine(FOLLOWS));
+    live.rt.state.navigation.finder = Some((
+        root.path().to_owned(),
+        crate::local::WindowLock::acquire(&dir).unwrap(),
+    ));
+    go(&mut live, "/people/me");
+    says(&mut live, &["Workspaces"]);
+    let top = |live: &Live| live.rt.find("look-Dark").unwrap().1;
+    let with = top(&live);
+    let mut finder = None;
+    live.rt.update(|s, _| finder = s.navigation.finder.take());
+    live.rt.frame(1.);
+    assert!(live.rt.find("workspaces").is_none());
+    assert_eq!(top(&live), with, "the button moves nothing");
+    live.rt.update(|s, _| s.navigation.finder = finder);
+    live.rt.frame(1.);
+    let tab_to_switcher = |live: &mut Live| {
+        for _ in 0..50 {
+            let tab = rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: Default::default(),
+            };
+            live.rt.key(tab.clone());
+            live.rt.key_up(tab);
+            live.poll();
+            if live.focused().as_deref() == Some("workspaces") {
+                return;
+            }
+        }
+        panic!("Workspaces is outside the tab order");
+    };
+    tab_to_switcher(&mut live);
+    go(&mut live, "/people/bo");
+    live.rt.frame(1.);
+    assert!(live.rt.find("workspaces").is_none());
+    back(&mut live);
+    says(&mut live, &["Workspaces"]);
+    tab_to_switcher(&mut live);
+    // Its slot has no height: a press near its edge still counts.
+    let (x, y) = live.rt.find("workspaces").unwrap();
+    live.rt.pointer_down(x, y + 14.);
+    live.rt.pointer_up(x, y + 14.);
+    until(&mut live, |live| live.rt.state.navigation.welcome.is_some());
+    assert_eq!(live.focused().as_deref(), Some("create"));
+}

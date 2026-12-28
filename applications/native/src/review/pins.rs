@@ -654,8 +654,7 @@ impl Layer<'_, '_> {
             )
             .child(close);
         let thread = pin.map(|pin| {
-            let mut who = t.t_label;
-            who.weight = 600.; // app.css .pop-msg .pop-who
+            let mut who = crate::design::Theme::semibold(t.t_label); // app.css .pop-msg .pop-who
             who.line_height = t.t_body.line_height; // a span in a line of body text
             let said = std::iter::once((pin.asker, pin.says)).chain(
                 pin.replies
@@ -743,8 +742,7 @@ pub(super) fn questions(round: &str, rev: u64, pins: &[Pin], names: &Names) -> O
         (round, rev, names.you, look),
         || {
             let count = |state| pins.iter().filter(|p| p.state == state).count();
-            let mut title = t.t_strong;
-            title.weight = 600.; // app.css .qa-title
+            let title = crate::design::Theme::semibold(t.t_strong); // app.css .qa-title
             let counts = [
                 (count(PinState::Open), "open"),
                 (count(PinState::Answered), "answered"),

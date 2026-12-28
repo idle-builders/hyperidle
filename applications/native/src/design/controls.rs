@@ -803,7 +803,12 @@ pub fn kbd(name: &str) -> El {
         .border_sides([t.line_w, t.line_w, 2., t.line_w], t.line) // app.css kbd
         .border_layout()
         .fill(t.surface)
-        .child(text(name.to_owned()).font(t.t_label).color(t.ink_3))
+        .child(
+            text(name.to_owned())
+                .font(t.t_label)
+                .line_height_mode(rune::LineHeightMode::TopAligned)
+                .color(t.ink_3),
+        )
 }
 
 /// app.css `code`, inline.

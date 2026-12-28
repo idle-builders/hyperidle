@@ -487,6 +487,10 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         Err(Error::Busy)
     ));
     drop(blocker);
+    assert_eq!(
+        Error::Busy.to_string(),
+        "Another program is using the port HyperIdle needs to sign you in. Close it and try again."
+    );
 
     // Browser launch error frees the callback port immediately.
     assert!(matches!(

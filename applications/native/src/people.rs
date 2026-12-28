@@ -69,30 +69,11 @@ pub(crate) mod tests {
         reader: crate::reader::Reader,
     ) -> State {
         State {
-            look: Default::default(),
-            lost: false,
-            navigation: Default::default(),
-            profile,
             status,
-            notice: None,
-            pending: false,
-            name: Default::default(),
-            company: Default::default(),
-            first: Default::default(),
-            #[cfg(target_os = "macos")]
-            join: Default::default(),
             commands: Some(commands),
             reader,
-            find: Default::default(),
-            composer: Default::default(),
-            deliveries: Vec::new(),
-            updates: None,
-            live: None,
-            sidebar: None,
-            wake: None,
-            huddle: Default::default(),
-            pane: None,
             moment: None,
+            ..crate::initial(profile)
         }
     }
 

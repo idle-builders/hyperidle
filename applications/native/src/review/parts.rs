@@ -423,8 +423,7 @@ impl Shown {
             .into_iter()
             .filter_map(|(label, field)| {
                 let value = string(part, field).filter(|v| !v.is_empty())?;
-                let mut bold = t.t_meta;
-                bold.weight = 600.; // app.css .mail-meta b
+                let bold = crate::design::Theme::semibold(t.t_meta); // app.css .mail-meta b
                 Some(
                     row()
                         .items_start()
@@ -837,11 +836,8 @@ fn code_row_view(slot: &str, part: usize, index: usize, entry: &CodeRow) -> El {
 fn numbers(slot: &str, part: &Value) -> El {
     let part_id = string(part, "id").unwrap_or_default();
     let t = theme();
-    let mut value = t.t_metric;
-    value.size = 24.; // app.css .kpi b
-    value.line_height = 24.;
-    let mut delta = t.t_meta;
-    delta.weight = 600.; // app.css .kpi-delta
+    let value = t.kpi();
+    let delta = crate::design::Theme::semibold(t.t_meta); // app.css .kpi-delta
     let figures = list(part, "figures")
         .iter()
         .enumerate()

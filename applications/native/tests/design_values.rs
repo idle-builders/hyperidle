@@ -1,9 +1,6 @@
 //! Refuses colours, text styles, spacing and shadows that are not tokens. The old app's
 //! `design-css-gate` did this for colours in CSS; undefined token names need no check here, the
 //! compiler refuses them.
-//!
-//! `design_values.txt` counts the raw values that are left, per file. Lower it with
-//! `LOWER_DESIGN_VALUES=1 cargo test -p hyperidle-native --test design_values`.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -12,7 +9,6 @@ use std::{
 };
 
 const TOKENS: &str = "src/design/tokens.rs";
-const LIST: &str = "tests/design_values.txt";
 
 const COLOUR: &str = "a colour of design::theme()";
 const TEXT: &str = "a text style token (t_title, t_body, t_label…)";
@@ -382,7 +378,7 @@ fn is_benign_number(tokens: &[Token], j: usize) -> bool {
         || (matches!(next, "=" | "!") && tok(tokens, j + 2) == "=")
 }
 
-/// Local `const NAME: f32 = <non-zero number>;` names, caught when passed to a size method.
+/// Local f32 constants containing a nonzero number, caught when passed to a size method.
 fn raw_f32_consts<'a>(tokens: &[Token<'a>]) -> HashSet<&'a str> {
     let mut names = HashSet::new();
     for i in 0..tokens.len() {
@@ -391,8 +387,10 @@ fn raw_f32_consts<'a>(tokens: &[Token<'a>]) -> HashSet<&'a str> {
             && tok(tokens, i + 3) == "f32"
             && tok(tokens, i + 4) == "="
         {
-            let offset = usize::from(tok(tokens, i + 5) == "-");
-            if tok(tokens, i + 6 + offset) == ";" && is_number_but_zero(tok(tokens, i + 5 + offset))
+            if tokens[i + 5..]
+                .iter()
+                .take_while(|t| t.text != ";")
+                .any(|t| is_number_but_zero(t.text))
             {
                 names.insert(tok(tokens, i + 1));
             }
@@ -455,6 +453,26 @@ fn findings(source: &str, in_design: bool) -> Vec<Finding> {
                 instead,
             });
         };
+        if token.text == "." {
+            let field = tok(&tokens, i + 1);
+            let assign = i + 2 + usize::from(matches!(tok(&tokens, i + 2), "*" | "/" | "+" | "-"));
+            if matches!(
+                field,
+                "weight" | "size" | "line_height" | "r" | "g" | "b" | "a"
+            ) && tok(&tokens, assign) == "="
+                && is_number_but_zero(tok(&tokens, assign + 1))
+                && !(in_design
+                    && comments
+                        .get(&token.line)
+                        .is_some_and(|c| c.contains(".css ") || c.contains(".tsx ")))
+            {
+                push(
+                    &mut found,
+                    format!(".{field}"),
+                    if field.len() == 1 { COLOUR } else { TEXT },
+                );
+            }
+        }
         match token.text {
             "Color" if path && COLOUR_MAKERS.contains(&member) => {
                 push(&mut found, format!("Color::{member}"), COLOUR);
@@ -564,69 +582,21 @@ fn scan(root: &Path) -> BTreeMap<String, Vec<Finding>> {
         .collect()
 }
 
-fn read_list(text: &str) -> BTreeMap<String, usize> {
-    text.lines()
-        .map(|line| {
-            let (path, count) = line.rsplit_once(' ').expect("`path count` in the list");
-            (path.into(), count.parse().expect("a count in the list"))
+/// One line for each raw value, with what to use instead.
+fn complaints(found: &BTreeMap<String, Vec<Finding>>) -> Vec<String> {
+    found
+        .iter()
+        .flat_map(|(path, values)| {
+            values
+                .iter()
+                .map(move |f| format!("{path}:{} {}: use {}", f.line, f.what, f.instead))
         })
         .collect()
 }
 
-/// The list with every count brought down to what is there; none goes up and none is new.
-fn lowered(
-    list: &BTreeMap<String, usize>,
-    found: &BTreeMap<String, Vec<Finding>>,
-) -> BTreeMap<String, usize> {
-    list.iter()
-        .map(|(path, &count)| (path.clone(), count.min(found.get(path).map_or(0, Vec::len))))
-        .filter(|&(_, count)| count > 0)
-        .collect()
-}
-
-/// What is wrong when the files and the list disagree.
-fn complaints(
-    list: &BTreeMap<String, usize>,
-    found: &BTreeMap<String, Vec<Finding>>,
-) -> Vec<String> {
-    let mut complaints = Vec::new();
-    for (path, values) in found {
-        let allowed = list.get(path).copied().unwrap_or(0);
-        if values.len() > allowed {
-            complaints.push(format!(
-                "{path} has {} raw values, {allowed} allowed:",
-                values.len()
-            ));
-            complaints.extend(
-                values
-                    .iter()
-                    .map(|f| format!("  {path}:{} {}: use {}", f.line, f.what, f.instead)),
-            );
-        }
-    }
-    for (path, &allowed) in list {
-        let count = found.get(path).map_or(0, Vec::len);
-        if count < allowed {
-            complaints.push(format!(
-                "{path} has {count} raw values, the list says {allowed}: lower the number in \
-                 {LIST}, or run with LOWER_DESIGN_VALUES=1"
-            ));
-        }
-    }
-    complaints
-}
-
 #[test]
-fn no_file_has_more_raw_values_than_listed() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let found = scan(root);
-    let mut list = read_list(&fs::read_to_string(root.join(LIST)).unwrap());
-    if std::env::var_os("LOWER_DESIGN_VALUES").is_some() {
-        list = lowered(&list, &found);
-        let text: String = list.iter().map(|(p, c)| format!("{p} {c}\n")).collect();
-        fs::write(root.join(LIST), text).unwrap();
-    }
-    let complaints = complaints(&list, &found);
+fn no_file_holds_a_raw_value() {
+    let complaints = complaints(&scan(Path::new(env!("CARGO_MANIFEST_DIR"))));
     assert!(complaints.is_empty(), "\n{}\n", complaints.join("\n"));
 }
 
@@ -668,6 +638,10 @@ fn every_kind_of_raw_value_is_found_with_its_line() {
         ("t.t_body.lh(24.)", ".lh(24.)"),
         ("t.t_body.optical_size(18.)", ".optical_size(18.)"),
         ("span.weight(650.)", ".weight(650.)"),
+        ("font.weight = 600.;", ".weight"),
+        ("font.size = 24.;", ".size"),
+        ("font.line_height = 24.;", ".line_height"),
+        ("ink.r *= 0.5;", ".r"),
         ("el.padding(5.)", ".padding(5.)"),
         ("el.padding(8)", ".padding(8)"),
         ("el.px(12f32)", ".px(12f32)"),
@@ -707,6 +681,10 @@ fn every_kind_of_raw_value_is_found_with_its_line() {
             "{source}"
         );
     }
+    assert_eq!(
+        found("const GAP: f32 = 4. + 4.;\nel.gap(GAP);"),
+        ["2 .gap(GAP)"]
+    );
     assert_eq!(found("const GAP: f32 = 8.;\nel.gap(GAP);"), ["2 .gap(GAP)"]);
     assert_eq!(
         found("el.padding(2. * 4.);"),
@@ -794,24 +772,13 @@ fn the_design_system_may_name_the_old_rule() {
 }
 
 #[test]
-fn the_list_only_shrinks() {
+fn a_raw_value_is_refused_by_file_and_line() {
     let found = BTreeMap::from([
-        ("more".into(), findings("el.gap(1.).gap(2.)", false)),
-        ("fewer".into(), findings("el.gap(1.)", false)),
-        ("new".into(), findings("el.gap(1.)", false)),
+        ("some".into(), findings("el.gap(1.)", false)),
+        ("none".into(), findings("el.gap(t.sp_2)", false)),
     ]);
-    let list = read_list("more 1\nfewer 3\ngone 2\n");
-    let said = complaints(&list, &found).join("\n");
-    assert!(said.contains("more has 2 raw values, 1 allowed"), "{said}");
-    assert!(said.contains("new has 1 raw values, 0 allowed"), "{said}");
-    assert!(
-        said.contains("new:1 .gap(1.): use a spacing token"),
-        "{said}"
+    assert_eq!(
+        complaints(&found),
+        ["some:1 .gap(1.): use a spacing token (sp_1…sp_9)"]
     );
-    assert!(
-        said.contains("fewer has 1 raw values, the list says 3: lower"),
-        "{said}"
-    );
-    assert!(said.contains("gone has 0 raw values"), "{said}");
-    assert_eq!(lowered(&list, &found), read_list("more 1\nfewer 1\n"));
 }

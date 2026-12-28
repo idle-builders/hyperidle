@@ -435,7 +435,12 @@ pub(super) fn body(state: &State) -> El {
 /// app.css `.pal-ask .pal-none`
 fn none(words: String) -> El {
     let t = theme();
-    text(words).font(t.t_meta).color(t.ink_3).wrap()
+    // The fallback font for ↵ shares the CSS line height.
+    text(words)
+        .font(t.t_meta)
+        .line_height_mode(rune::LineHeightMode::TopAligned)
+        .color(t.ink_3)
+        .wrap()
 }
 
 /// app.css `.pal-asker`

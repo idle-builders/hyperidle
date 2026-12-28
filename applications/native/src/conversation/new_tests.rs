@@ -422,6 +422,12 @@ fn a_first_start_lands_in_its_conversation_with_an_agent_offered() {
     assert_eq!(d.live.rt.state.composer.edit_range(), (8, 8));
     assert_eq!(d.live.focused().as_deref(), Some("message-draft"));
     assert_eq!(d.saved("start"), None);
+    assert!(d.live.rt.state.topics().contains("thread:start"));
+    d.live.answer("open_thread", r#"{"thread":{"id":"start","computedTitle":"Getting started"},"messages":[{"id":"m","threadId":"start","senderId":"u","type":"plain","createdAt":"2026-01-01T00:00:00Z","payload":{"text":"Written from elsewhere."}}]}"#);
+    d.live.rt.update(|s, _| s.changed("thread:start"));
+    d.until("the first live message", |live| {
+        live.shows("Written from elsewhere.")
+    });
     // Not kept: an ordinary visit later finds the box empty.
     d.go("/conversations/t");
     d.go("/conversations/start");

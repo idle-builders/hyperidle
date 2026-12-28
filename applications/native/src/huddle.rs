@@ -147,7 +147,35 @@ fn inside(message: &Value) -> Vec<String> {
         .collect()
 }
 
+// Rune snapshots have no window for WebKit. Supply just the microphone's answer.
+#[cfg(debug_assertions)]
+struct Silent(std::cell::Cell<Option<Json>>);
+
+#[cfg(debug_assertions)]
+impl Sound for Silent {
+    fn on_event(&self, wake: rune::Waker) {
+        wake();
+    }
+    fn drain(&self) -> Vec<Json> {
+        self.0.take().into_iter().collect()
+    }
+    fn receive(&self, _: &str, _: &Json) {}
+    fn offer(&self, _: &str) {}
+    fn remove(&self, _: &str) {}
+    fn mute(&self, _: bool) {}
+    fn transcribe(&self, _: bool) {}
+}
+
 fn page() -> Option<Box<dyn Sound>> {
+    #[cfg(debug_assertions)]
+    if let Ok(mic) = std::env::var("HYPERIDLE_SNAPSHOT_MIC") {
+        let event = match mic.as_str() {
+            "waiting" => None,
+            "refused" => Some(json!({"type":"microphone_failed","name":"NotAllowedError"})),
+            _ => Some(json!({"type":"ready"})),
+        };
+        return Some(Box::new(Silent(std::cell::Cell::new(event))));
+    }
     Page::open().map(|p| Box::new(p) as Box<dyn Sound>)
 }
 

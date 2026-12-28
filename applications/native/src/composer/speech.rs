@@ -552,27 +552,8 @@ echo '{"kind":"final","text":"last"}'"#,
             let scope = session.scope("thread");
             let (commands, requests) = mpsc::channel();
             let mut s = State {
-                look: Default::default(),
-                lost: false,
-                navigation: Default::default(),
-                profile: root.into(),
                 status: Ok(session),
-                notice: None,
-                pending: false,
-                name: Default::default(),
-                company: Default::default(),
-                first: Default::default(),
-                #[cfg(target_os = "macos")]
-                join: Default::default(),
                 commands: Some(commands),
-                updates: None,
-                live: None,
-                sidebar: None,
-                wake: None,
-                huddle: Default::default(),
-                pane: None,
-                moment: None,
-                find: Default::default(),
                 reader: {
                     let mut reader = Reader::test_thread();
                     reader.test_show(
@@ -580,8 +561,8 @@ echo '{"kind":"final","text":"last"}'"#,
                     );
                     reader
                 },
-                composer: Default::default(),
-                deliveries: Vec::new(),
+                moment: None,
+                ..crate::initial(root.into())
             };
             s.reader.wake = Some(std::sync::Arc::new(|| {}));
             s.open_composer("thread");

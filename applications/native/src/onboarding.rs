@@ -238,17 +238,17 @@ fn can_switch(s: &State) -> bool {
         && (s.status.is_err() || !s.composer.unsaved())
 }
 
-pub fn header(s: &State, title: El) -> El {
+/// The way to the other workspaces, where one may be chosen.
+pub fn switcher(s: &State) -> Option<El> {
     if s.navigation.finder.is_none() || !on_home(s) {
-        return title;
+        return None;
     }
     let enabled = can_switch(s);
-    rune::row().gap(16.).child(title).child(
-        button("workspaces", "Workspaces")
-            .focusable(enabled)
-            .off(!enabled)
-            .on_press(choose),
-    )
+    let button = button("workspaces", "Workspaces")
+        .focusable(enabled)
+        .off(!enabled)
+        .on_press(choose);
+    Some(button)
 }
 
 fn choose(s: &mut State, tx: &mut Tx) {

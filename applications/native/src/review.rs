@@ -409,9 +409,7 @@ fn line(words: &str, font: rune::TextStyle, color: rune::Color) -> El {
 }
 
 fn strong() -> rune::TextStyle {
-    let mut font = theme().t_strong;
-    font.weight = 600.;
-    font
+    crate::design::Theme::semibold(theme().t_strong)
 }
 
 /// Inline `.since-h` / `.overall-h` sits in a block whose line-box strut is `--t-body`.

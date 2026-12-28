@@ -2,7 +2,7 @@
 
 Independent code-level verification of all 148 rows marked `same` across `a-design-system.md` through `j-desktop-deployment.md`.
 
-**Summary:** 148 rows checked · **123 `yes`** · **23 `partly`** (10 `medium`, 13 `low`) · **2 `no`** (2 `high`).
+**Summary:** 148 rows checked · **125 `yes`** · **21 `partly`** (8 `medium`, 13 `low`) · **2 `no`** (2 `high`).
 
 | Row | Holds (yes/no/partly) | What differs, exactly | Old file:line | Rust file:line | Weight |
 |---|---|---|---|---|---|
@@ -17,7 +17,7 @@ Independent code-level verification of all 148 rows marked `same` across `a-desi
 | C38 | yes | | `layers/core-ui/src/Composer.tsx:146-182` | `applications/native/src/composer.rs:689-720` | low |
 | C44 | partly | Native silently disables Send when text exceeds 16,384 UTF-16 code units (old keeps Send enabled so server returns `text_too_long`) and sends untrimmed draft text (old trims leading/trailing whitespace via `text.trim()` before `send_message`). | `layers/core-ui/src/Composer.tsx:114-117,199` | `applications/native/src/composer.rs:352-354,465-483`, `applications/native/src/send.rs:120` | low |
 | C53 | yes | | `framework/domain-model/src/actions/thread.ts:648-664` | `crates/domain/src/access.rs:3-15`, `crates/server/src/visibility.rs:15-75`, `crates/server/src/send.rs:547-557` | low |
-| C59 | partly | Same STUN, echo/noise/AGC, offer/answer, ICE queue, and peer teardown, but native huddle audio/WebRTC is macOS-only (`#[cfg(target_os = "macos")]`), caps queued ICE candidates at 128 per peer and drops empty `candidate.candidate`, drops >64 KB signal frames, and offers only to `members[..pos]`. | `layers/core-ui/src/huddle-call.ts:10-373` | `crates/audio/src/lib.rs:1`, `crates/audio/src/call.html:18-216`, `crates/connect/src/huddle.rs:44`, `applications/native/src/reader/huddle.rs:502-508` | medium |
+| C59 | yes | Checked again: same servers, microphone settings, offers to everyone already in, candidate queueing and peer teardown. The WebKit check sends 300 early candidates and a synthetic offer over 64 KB. | `layers/core-ui/src/huddle-call.ts:10-373` | `crates/audio/src/lib.rs:1`, `crates/audio/src/call.html`, `crates/audio/src/probe.rs` (`verify_waiting_candidates`), `applications/native/src/huddle.rs` (`begin`) | medium |
 | D3 | partly | For a parent task with subtasks (`parts.length > 0`) in `blocked` or `review` state with `need === null` and `paused === null`, old formats `state` as `"X of Y done"` (not in `NEED_WORDS`) so it ranks `2` (active), while native checks `matches!(t.state, Blocked \| Review)` directly and ranks it `1` (needing attention). | `layers/core-ui/src/sidebar-lists.ts:52-60,322-350` | `applications/native/src/work/order.rs:50-85` | low |
 | D11 | yes |  | `layers/core-ui/src/Sidebar.tsx:585-596` | `applications/native/src/sidebar.rs` (`read_open_page`) | medium |
 | E22 | yes | | `layers/core-api/document/src/document-actions.ts:224-247,628-631` | `crates/server/src/document_edit.rs:142-147`, `crates/server/src/user_edit.rs:287-323` | low |
@@ -146,7 +146,7 @@ Independent code-level verification of all 148 rows marked `same` across `a-desi
 | I70 | yes | | `applications/runner/src/crash-handlers.ts:1-29` | `crates/runner/src/main.rs:1-65` | low |
 | J15 | yes | | `applications/desktop/src/main.ts` | `applications/native/src/main.rs` | low |
 | J16 | yes | | `applications/desktop/electron-builder.yml` | `tools/app-mac/Info.plist` | low |
-| J24 | partly | Loopback `127.0.0.1:52817/callback`, PKCE S256, `prompt=select_account`, 5 min timeout, stale state 400, non-`/callback` 404, and browser text match, but native requests `scope=openid profile` (dropping `email` from old's `scope=openid email profile`) and drops the provider's `error_description` / `error` detail on callback failure. | `applications/desktop/src/sign-in.ts:35-100` | `crates/connect/src/lib.rs:155-208` | medium |
+| J24 | yes | Checked again: the provider’s `error_description` / `Sign-in denied: <code>` is shown (tested). Native asks for `openid profile` without `email`: the agreed shared sign-in exception (J25) | `applications/desktop/src/sign-in.ts:35-100` | `crates/connect/src/lib.rs:155-208` | medium |
 | J28 | partly | Encrypted macOS Keychain storage and fail-closed behavior match on macOS, but native unconditionally returns `Unsupported` on non-macOS (`#[cfg(not(target_os = "macos"))]`), whereas old Electron `safeStorage` also works on Windows/Linux keyrings. | `applications/desktop/src/safe-credentials.ts:1-45` | `crates/profile/src/lib.rs:28-69` | low |
 | J33 | yes | | `applications/desktop/electron-builder.yml` | `tools/app-mac/Info.plist` | low |
 | J34 | yes | | `applications/desktop/native/speech/main.swift:1-294` | `applications/native/speech/main.swift:1-294` | low |

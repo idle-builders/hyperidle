@@ -17,7 +17,13 @@ pub fn page(parts: impl IntoIterator<Item = El>) -> El {
         .border_layout()
         .fill(t.surface)
         .no_window_drag()
-        .child(text("HyperIdle").font(t.t_title).color(t.ink))
+        .child(
+            text("HyperIdle")
+                .role("heading")
+                .level(1)
+                .font(t.t_title)
+                .color(t.ink),
+        )
         .children(parts);
     let card = t.sh_2.iter().fold(card, |card, &s| card.box_shadow(s));
     col()

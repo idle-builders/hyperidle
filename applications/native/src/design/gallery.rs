@@ -1112,9 +1112,11 @@ fn weights() -> El {
         ("600", 600.),
         ("700", 700.),
     ];
-    col()
-        .gap(t.sp_2)
-        .children(all.map(|(words, weight)| sample(t, words, TextStyle::new(15., weight).lh(24.))))
+    col().gap(t.sp_2).children(all.map(|(words, weight)| {
+        let mut style = t.t_body;
+        style.weight = weight;
+        sample(t, words, style)
+    }))
 }
 
 /// A patch of page with text and colour on it, for what floats over it to blur.

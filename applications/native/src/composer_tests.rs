@@ -8,7 +8,7 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         reader::Reader,
         send::Receipt,
     };
-    use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, col};
+    use rune::{Env, Key, KeyEvent, Mods, Runtime, col};
     use std::{fs, sync::mpsc};
 
     let profile = std::env::temp_dir().join(new_key().unwrap());
@@ -25,30 +25,11 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
     let scope = session.scope("thread");
     let (commands, requests) = mpsc::channel();
     let mut state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        profile: profile.clone(),
         status: Ok(session),
-        notice: None,
-        pending: false,
-        name: TextEdit::default(),
-        company: TextEdit::default(),
-        first: Default::default(),
-        #[cfg(target_os = "macos")]
-        join: Default::default(),
         commands: Some(commands),
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        huddle: Default::default(),
-        pane: None,
-        moment: None,
-        find: Default::default(),
         reader: Reader::test_thread(),
-        composer: Default::default(),
-        deliveries: Vec::new(),
+        moment: None,
+        ..crate::initial(profile.clone())
     };
     state.open_composer("thread");
     let mut runtime = Runtime::new(
@@ -208,7 +189,7 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
         reader::Reader,
         send::Receipt,
     };
-    use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, TextEdit, col};
+    use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime, col};
     use std::{fs, sync::mpsc};
 
     let profile = std::env::temp_dir().join(new_key().unwrap());
@@ -225,30 +206,11 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
     let scope = session.scope("thread");
     let (commands, requests) = mpsc::channel();
     let mut state = State {
-        look: Default::default(),
-        lost: false,
-        navigation: Default::default(),
-        profile: profile.clone(),
         status: Ok(session),
-        notice: None,
-        pending: false,
-        name: TextEdit::default(),
-        company: TextEdit::default(),
-        first: Default::default(),
-        #[cfg(target_os = "macos")]
-        join: Default::default(),
         commands: Some(commands),
-        updates: None,
-        live: None,
-        sidebar: None,
-        wake: None,
-        huddle: Default::default(),
-        pane: None,
-        moment: None,
-        find: Default::default(),
         reader: Reader::test_thread(),
-        composer: Default::default(),
-        deliveries: Vec::new(),
+        moment: None,
+        ..crate::initial(profile.clone())
     };
     state.open_composer("thread");
     let mut rt = Runtime::new(
@@ -940,7 +902,7 @@ mod box_and_picker {
             reader::Reader,
             send::Receipt,
         };
-        use rune::{Env, Runtime, TextEdit, col};
+        use rune::{Env, Runtime, col};
         use std::sync::mpsc;
 
         let profile = std::env::temp_dir().join(new_key().unwrap());
@@ -958,30 +920,11 @@ mod box_and_picker {
         let scope_b = session.scope("b");
         let (commands, requests) = mpsc::channel();
         let mut state = State {
-            look: Default::default(),
-            lost: false,
-            navigation: Default::default(),
-            profile: profile.clone(),
             status: Ok(session),
-            notice: None,
-            pending: false,
-            name: TextEdit::default(),
-            company: TextEdit::default(),
-            first: Default::default(),
-            #[cfg(target_os = "macos")]
-            join: Default::default(),
             commands: Some(commands),
-            updates: None,
-            live: None,
-            sidebar: None,
-            wake: None,
-            huddle: Default::default(),
-            pane: None,
-            moment: None,
-            find: Default::default(),
             reader: Reader::test_thread(),
-            composer: Default::default(),
-            deliveries: Vec::new(),
+            moment: None,
+            ..crate::initial(profile.clone())
         };
         state.reader.thread = Some("a".into());
         state.open_composer("a");

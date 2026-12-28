@@ -21,9 +21,11 @@ media.play=stream=>{
 function remove(id){
   if(typeof id!=="string"||!id)return;
   const p=peers.get(id);
+  // huddle-call.ts removes only connected peers. Early candidates wait for SDP or hangup.
+  if(!p)return;
   peers.delete(id);
   waiting.delete(id);
-  if(p){p.stop?.();p.pc.close()}
+  p.stop?.();p.pc.close();
 }
 let speech, requested=false;
 async function updateSpeech(){
@@ -133,11 +135,11 @@ async function signal(cmd){
   }
   if(op!=="signal"||!data||typeof data!=="object")return;
   if(data.type==="candidate"){
-    if(typeof data.candidate?.candidate!=="string"||!data.candidate.candidate)return;
+    if(typeof data.candidate?.candidate!=="string")return;
     if(pc?.remoteDescription)await pc.addIceCandidate(data.candidate).catch(()=>undefined);
     else{
       const q=waiting.get(id)||[];
-      if(q.length<128)q.push(data.candidate);
+      q.push(data.candidate);
       waiting.set(id,q);
     }
     return;

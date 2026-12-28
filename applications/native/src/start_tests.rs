@@ -111,6 +111,11 @@ fn says(rt: &mut Runtime<State>, sentence: &str) {
 fn the_first_start_page_has_the_old_words_and_nothing_focused() {
     let home = tempfile::tempdir().unwrap();
     let (mut rt, _sent) = first_start(&home.path().join("Local"));
+    assert!(rt.accessibility_tree().nodes.iter().any(|(_, n)| {
+        n.role() == rune::a11y::Role::Heading
+            && n.level() == Some(0) // AccessKit counts heading levels from zero.
+            && n.label().or_else(|| n.value()) == Some("HyperIdle")
+    }));
     let page = words(&rt);
     for said in [
         "HyperIdle",

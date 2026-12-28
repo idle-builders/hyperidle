@@ -472,6 +472,39 @@ fn verify_peer_remove_stops_audio() {
     println!("peer remove verified");
 }
 
+fn verify_waiting_candidates() {
+    let script = include_str!("tone.inc").replace("FREQ", "440")
+        + r#"
+        window.checkQueue=()=>sequence.then(()=>{
+          report({type:"signal",data:{type:"offer",sdp:"x".repeat(70000)},count:waiting.get("late")?.length});
+          finish();
+          report({type:"remaining",count:waiting.size});
+        });"#;
+    let page = include_str!("call.html").replace("/*TEST*/", &script);
+    let call = Call::create(&page).unwrap();
+    until("ready", &[&call], |_, event| event["type"] == "ready");
+    run(
+        &call,
+        r#"for(let i=0;i<300;i++) dispatchCall({op:"signal",peer:"late",data:{type:"candidate",candidate:{candidate:""}}});
+        dispatchCall({op:"remove",peer:"late"});
+        checkQueue()"#,
+    );
+    let mut received = false;
+    until("candidate queue cleared", &[&call], |_, event| {
+        if event["type"] == "signal" {
+            assert_eq!(event["count"], 300);
+            assert_eq!(event["data"]["sdp"].as_str().unwrap().len(), 70000);
+            received = true;
+        }
+        if event["type"] == "remaining" {
+            assert_eq!(event["count"], 0);
+            assert!(received);
+            return true;
+        }
+        false
+    });
+}
+
 fn verify_on_event() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -829,6 +862,7 @@ pub fn verify() {
     let window = window(mtm);
     verify_speech_samples();
     verify_constraints();
+    verify_waiting_candidates();
     verify_untrusted_isolation();
     verify_early_commands_and_two_way_audio();
     verify_dropping_stops_audio();

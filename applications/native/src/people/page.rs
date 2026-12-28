@@ -1237,8 +1237,7 @@ pub fn view(state: &State, base: El) -> El {
             .color(t.ink)
             .wrap();
         // Outside the box the old heading is a plain one: the body's words, bold.
-        let mut bold = t.t_body;
-        bold.weight = 700.;
+        let bold = t.heading();
         let title = text("Folders")
             .font(bold)
             .color(t.ink)
@@ -1250,7 +1249,19 @@ pub fn view(state: &State, base: El) -> El {
     }
     let kind = if model.agent { "Agent" } else { "Person" };
     let what = (!model.what.is_empty()).then(|| page::doc_state(&model.what));
-    let head = page::detail_head(std::iter::once(chip(kind)).chain(what));
+    let parts = std::iter::once(chip(kind)).chain(what);
+    // The owner's extra: a signed-in person changes workspace from their own page. It takes no
+    // height, so that the page stands where the old one does.
+    #[cfg(target_os = "macos")]
+    let parts = parts.chain(crate::onboarding::switcher(state).map(|button| {
+        rune::row()
+            .grow(1.)
+            .h(0.)
+            .justify_end()
+            .items_center()
+            .child(button)
+    }));
+    let head = page::detail_head(parts);
     let Ok(session) = &state.status else {
         return base;
     };
