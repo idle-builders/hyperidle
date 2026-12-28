@@ -91,5 +91,6 @@
 {"case": "text backslash", "steps": [{"as": "finn", "action": "search_tasks", "input": {"text": "\\"}}]},
 {"case": "ids ignores limit", "steps": [{"as": "finn", "action": "search_tasks", "input": {"ids": ["demo-task-trials", "demo-task-utc", "demo-task-proration"], "limit": 1}}]},
 {"case": "killed and excludeKilled", "steps": [{"as": "finn", "action": "edit_task", "input": {"id": "demo-task-metering", "state": "killed"}}, {"as": "finn", "action": "search_tasks", "input": {"state": "killed"}}, {"as": "finn", "action": "search_tasks", "input": {"text": "meter", "excludeKilled": true}}, {"as": "finn", "action": "search_tasks", "input": {"excludeKilled": true}}]},
-{"case": "accepted and blocked states", "steps": [{"as": "finn", "action": "edit_task", "input": {"id": "demo-task-weekly-next", "state": "accepted"}}, {"as": "finn", "action": "edit_task", "input": {"id": "demo-task-metering", "state": "blocked"}}, {"as": "finn", "action": "search_tasks", "input": {"state": "accepted"}}, {"as": "finn", "action": "search_tasks", "input": {"state": "blocked"}}]}
+{"case": "accepted and blocked states", "steps": [{"as": "finn", "action": "edit_task", "input": {"id": "demo-task-weekly-next", "state": "accepted"}}, {"as": "finn", "action": "edit_task", "input": {"id": "demo-task-metering", "state": "blocked"}}, {"as": "finn", "action": "search_tasks", "input": {"state": "accepted"}}, {"as": "finn", "action": "search_tasks", "input": {"state": "blocked"}}]},
+{"case": "limit below zero", "steps": [{"as": "finn", "action": "search_tasks", "input": {"limit": -1}}]}
 ]

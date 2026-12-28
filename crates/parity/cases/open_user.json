@@ -53,5 +53,6 @@
 {"case": "id array", "steps": [{"as": "finn", "action": "open_user", "input": {"id": ["a"]}}]},
 {"case": "id empty", "steps": [{"as": "finn", "action": "open_user", "input": {"id": ""}}]},
 {"case": "unread string", "steps": [{"as": "finn", "action": "open_user", "input": {"unread": "yes"}}]},
-{"case": "unread null", "steps": [{"as": "finn", "action": "open_user", "input": {"unread": null}}]}
+{"case": "unread null", "steps": [{"as": "finn", "action": "open_user", "input": {"unread": null}}]},
+{"case": "document narrowed after notice", "steps": [{"as": "maya", "action": "edit_user", "input": {"id": "demo-human-maya", "follows": {"add": [{"event": "document.created"}]}}}, {"as": "finn", "action": "edit_document", "input": {"title": "Fresh"}, "save": {"doc": "/data/document/id"}}, {"as": "maya", "action": "open_user", "input": {}, "settle": true}, {"action": "edit_document", "input": {"id": "$doc", "scopeKind": "user", "scopeId": "demo-founder"}, "as": "finn"}, {"action": "open_document", "input": {"id": "$doc"}, "as": "maya"}, {"as": "maya", "action": "open_user", "input": {}, "settle": true}]}
 ]

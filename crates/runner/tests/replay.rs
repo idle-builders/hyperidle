@@ -107,17 +107,17 @@ fn interrupted_ack() {
         persist_pending_report(&mut runner, "session", "bot", payload, now).unwrap();
     }
     let initial = load_pending_reports(&mut runner).unwrap();
-    flush(&mut runner, addr, now, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     assert_eq!(initial, load_pending_reports(&mut runner).unwrap());
     persist_agent_runner_key(&mut runner, "bot", "wrong", now).unwrap();
-    flush(&mut runner, addr, now, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     let queued = load_pending_reports(&mut runner).unwrap();
     assert_eq!((queued[0].attempt_count, queued[1].attempt_count), (1, 0));
     persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();
     assert!(!release_agent_runner_key(&mut runner, "bot", "secret").unwrap());
     runner.batch_execute("CREATE FUNCTION deny_ack() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'interrupted'; END $$; CREATE TRIGGER deny BEFORE DELETE ON pending_session_reports FOR EACH ROW EXECUTE FUNCTION deny_ack()").unwrap();
     let later = "2026-01-01T00:00:05.000Z";
-    assert!(flush(&mut runner, addr, later, &cancel).is_err());
+    assert!(flush(&mut runner, addr, |_| Ok(later.into()), &cancel).is_err());
     drop(runner);
     let check = |ws: &mut Client, state: &str, usage: i32, count: usize| {
         let row=ws.query_one("SELECT s.state,s.received_report_ids::text[],(t.tokens_actual_json::jsonb->>'fast')::int FROM agent_sessions s JOIN tasks t ON t.id=s.task_id WHERE s.id='session'",&[]).unwrap();
@@ -136,8 +136,27 @@ fn interrupted_ack() {
     runner
         .batch_execute("DROP TRIGGER deny ON pending_session_reports")
         .unwrap();
-    flush(&mut runner, addr, later, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(later.into()), &cancel).unwrap();
     check(&mut ws, "ended", 11, 2);
+    assert!(load_pending_reports(&mut runner).unwrap().is_empty());
+    // The first report comes due during the load. One queued after the load waits for the next sweep.
+    let due = "2026-12-17T10:00:01.000Z";
+    let payload = r#"{"state":"running","taskId":"a"}"#;
+    persist_pending_report(&mut runner, "due", "bot", payload, due).unwrap();
+    flush(
+        &mut runner,
+        addr,
+        |db| {
+            persist_pending_report(db, "next", "bot", payload, due)?;
+            Ok(due.into())
+        },
+        &cancel,
+    )
+    .unwrap();
+    let pending = load_pending_reports(&mut runner).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].session_id, "next");
+    flush(&mut runner, addr, |_| Ok(due.into()), &cancel).unwrap();
     assert!(load_pending_reports(&mut runner).unwrap().is_empty());
     assert!(release_agent_runner_key(&mut runner, "bot", "secret").unwrap());
 }
@@ -162,7 +181,7 @@ fn local_only_and_redirect_guard() {
         SocketAddr::from(([192, 0, 2, 1], 3001)),
         SocketAddr::from(([0, 0, 0, 0], 3001)),
     ] {
-        flush(&mut runner, addr, now, &cancel).unwrap();
+        flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     }
     let queued = load_pending_reports(&mut runner).unwrap();
     assert_eq!(queued.len(), 1);
@@ -185,7 +204,7 @@ fn local_only_and_redirect_guard() {
         stream.flush().unwrap();
     });
 
-    flush(&mut runner, redirector_addr, now, &cancel).unwrap();
+    flush(&mut runner, redirector_addr, |_| Ok(now.into()), &cancel).unwrap();
     handle.join().unwrap();
     assert!(matches!(
         target.accept(),
@@ -237,7 +256,7 @@ fn permanent_refusal_and_ack_validation() {
         ("200 OK", r#"{"ok":true,"data":{"id":"s-200"}}"#),
     ]);
 
-    flush(&mut runner, addr, now, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     let seen = server.join().unwrap();
     assert_eq!(seen.len(), 6);
 
@@ -276,7 +295,13 @@ fn cancellation_stops_between_reports() {
     pre_cancel.cancel();
     let unused = TcpListener::bind("127.0.0.1:0").unwrap();
     unused.set_nonblocking(true).unwrap();
-    flush(&mut runner, unused.local_addr().unwrap(), now, &pre_cancel).unwrap();
+    flush(
+        &mut runner,
+        unused.local_addr().unwrap(),
+        |_| Ok(now.into()),
+        &pre_cancel,
+    )
+    .unwrap();
     assert!(matches!(
         unused.accept(),
         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
@@ -306,7 +331,7 @@ fn cancellation_stops_between_reports() {
         ));
     });
 
-    flush(&mut runner, addr, now, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     handle.join().unwrap();
     let remaining = load_pending_reports(&mut runner).unwrap();
     assert_eq!(remaining.len(), 1);
@@ -397,7 +422,7 @@ fn key_handling_moved_away_and_mid_flush_revocation() {
     let cancel_for_flush = cancel.clone();
     let flusher = thread::spawn(move || {
         let mut conn = Client::connect(&local_for_flush, NoTls).unwrap();
-        flush(&mut conn, addr, now, &cancel_for_flush).unwrap();
+        flush(&mut conn, addr, |_| Ok(now.into()), &cancel_for_flush).unwrap();
     });
 
     let req = rx_seen.recv().unwrap();
@@ -467,12 +492,12 @@ fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
     let cancel1 = cancel.clone();
     let t1 = thread::spawn(move || {
         let mut conn = Client::connect(&local1, NoTls).unwrap();
-        flush(&mut conn, addr, now, &cancel1).unwrap();
+        flush(&mut conn, addr, |_| Ok(now.into()), &cancel1).unwrap();
     });
 
     rx_in_flight.recv().unwrap();
     // Concurrent flush on runner2 must skip immediately without sending a duplicate.
-    flush(&mut runner2, addr, now, &cancel).unwrap();
+    flush(&mut runner2, addr, |_| Ok(now.into()), &cancel).unwrap();
     tx_release.send(()).unwrap();
     t1.join().unwrap();
     server.join().unwrap();
@@ -490,13 +515,13 @@ fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
         ("200 OK", r#"{"ok":true,"data":{}}"#),
         ("200 OK", r#"{"ok":true,"data":{}}"#),
     ]);
-    let err = flush(&mut runner1, addr2, now, &cancel).unwrap_err();
+    let err = flush(&mut runner1, addr2, |_| Ok(now.into()), &cancel).unwrap_err();
     assert_eq!(err.as_db_error().map(|e| e.message()), Some("boom"));
     // Keep runner1 alive! runner2 must be able to acquire the lock and flush once trigger is dropped.
     runner2
         .batch_execute("DROP TRIGGER deny_conc ON pending_session_reports")
         .unwrap();
-    flush(&mut runner2, addr2, now, &cancel).unwrap();
+    flush(&mut runner2, addr2, |_| Ok(now.into()), &cancel).unwrap();
     server2.join().unwrap();
     assert!(load_pending_reports(&mut runner1).unwrap().is_empty());
 
@@ -509,7 +534,7 @@ fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
         .unwrap();
     let (addr3, server3) = spawn_scripted_http(vec![("200 OK", r#"{"ok":true,"data":{}}"#)]);
     runner1.batch_execute("BEGIN").unwrap();
-    let err = flush(&mut runner1, addr3, now, &cancel).unwrap_err();
+    let err = flush(&mut runner1, addr3, |_| Ok(now.into()), &cancel).unwrap_err();
     assert_eq!(err.as_db_error().map(|e| e.message()), Some("boom"));
     runner1.batch_execute("ROLLBACK").unwrap();
     runner1
@@ -544,7 +569,7 @@ fn request_timeout_matches_five_seconds() {
     });
 
     let started = Instant::now();
-    flush(&mut runner, addr, now, &cancel).unwrap();
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
     let elapsed = started.elapsed();
     let _ = tx_done.send(());
     holder.join().unwrap();

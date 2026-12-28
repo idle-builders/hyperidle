@@ -208,6 +208,214 @@ mod tests {
     use super::*;
 
     #[test]
+    fn private_roots_and_tree_documents() {
+        let mut row = json!({"title":"Note","scopeKind":"team","slot":"skill","parentKind":null});
+        let check = |input: Value, prev: Option<&Value>, expected: &str| {
+            let found = problems(&input, prev, false, false, false);
+            assert_eq!(
+                found
+                    .first()
+                    .map(|p| p["code"].as_str().unwrap())
+                    .unwrap_or(""),
+                expected,
+                "{input} {prev:?}"
+            );
+        };
+        let ordinary = "memory_needs_ordinary_slot";
+        check(
+            json!({"as":"document","scopeKind":"user","slot":"skill","title":"Note"}),
+            None,
+            ordinary,
+        );
+        check(
+            json!({"scopeKind":"user","slot":"skill","title":"Note"}),
+            None,
+            ordinary,
+        );
+        check(
+            json!({"as":"document","scopeKind":"team","scopeId":"t1","slot":"skill","title":"Note"}),
+            None,
+            "",
+        );
+        check(
+            json!({"as":"document","scopeKind":"user","slot":"skill","parent":{"kind":"document","id":"p1"},"title":"Note"}),
+            None,
+            "",
+        );
+        check(json!({"id":"d1","scopeKind":"user"}), Some(&row), ordinary);
+        row["slot"] = json!("agent_file");
+        check(
+            json!({"id":"d1","version":1,"scopeKind":"user"}),
+            Some(&row),
+            ordinary,
+        );
+        row["scopeKind"] = json!("user");
+        check(
+            json!({"id":"d1","version":1,"body":"rewritten"}),
+            Some(&row),
+            "",
+        );
+        row["slot"] = json!("ordinary");
+        row["parentKind"] = json!("document");
+        check(
+            json!({"id":"d1","scopeKind":"team","scopeId":"team-1"}),
+            Some(&row),
+            "",
+        );
+        check(
+            json!({"as":"memory","slot":"skill","title":"Note"}),
+            None,
+            "",
+        );
+        check(
+            json!({"as":"memory","parent":{"kind":"document","id":"p1"},"title":"Note"}),
+            None,
+            "memory_has_parent",
+        );
+        let create = problems(
+            &json!({"as":"memory","scopeKind":"team","title":"Note"}),
+            None,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(create[0]["code"], "memory_scope_fixed");
+        assert_eq!(
+            create[0]["message"],
+            "A memory is private to you — it has no scope to set."
+        );
+    }
+
+    #[test]
+    fn document_kinds_and_first_refusals() {
+        for (parent, scope, slot, kind) in [
+            (Some("task"), "team", "ordinary", "artifact"),
+            (Some("thread"), "user", "ordinary", "artifact"),
+            (None, "user", "ordinary", "memory"),
+            (None, "user", "skill", "document"),
+            (Some("document"), "user", "ordinary", "document"),
+            (None, "team", "ordinary", "document"),
+        ] {
+            assert_eq!(
+                document_as(&json!({"parentKind":parent,"scopeKind":scope,"slot":slot})),
+                kind
+            );
+        }
+        let row = json!({"title":"Note","scopeKind":"team","slot":"ordinary","parentKind":null});
+        let skill = json!({"slot":"skill","title":"Note"});
+        let archived = json!({"slot":"ordinary","status":"archived","title":"Note"});
+        let artifact = json!({"slot":"ordinary","parentKind":"task","title":"Out"});
+        for (input, prev, code) in [
+            (json!({"title":"   "}), None, "title_required"),
+            (json!({"id":"d1"}), Some(&row), "empty_edit"),
+            (
+                json!({"as":"artifact","title":"Out","parent":{"kind":"document","id":"p1"}}),
+                None,
+                "artifact_parent_kind",
+            ),
+            (
+                json!({"as":"artifact","title":"Out"}),
+                None,
+                "artifact_no_parent",
+            ),
+            (
+                json!({"scopeKind":"team","title":"x"}),
+                None,
+                "scope_needs_id",
+            ),
+            (
+                json!({"id":"d1","as":"memory"}),
+                Some(&row),
+                "as_is_create_only",
+            ),
+            (
+                json!({"id":"d1","slot":"skill"}),
+                Some(&row),
+                "slot_is_create_only",
+            ),
+            (
+                json!({"id":"d1","parent":{"kind":"document","id":"new-parent"}}),
+                Some(&skill),
+                "slotted_document_cannot_move",
+            ),
+            (
+                json!({"id":"d1","parent":{"kind":"document","id":"d1"}}),
+                Some(&row),
+                "self_parent",
+            ),
+            (
+                json!({"id":"d1","title":"New title"}),
+                Some(&archived),
+                "status_from_archived",
+            ),
+            (
+                json!({"id":"d1","scopeKind":"user"}),
+                Some(&artifact),
+                "artifact_cannot_be_private",
+            ),
+            (
+                json!({"title":"Identity","parent":{"kind":"agent","id":"a1"}}),
+                None,
+                "forbidden_parent_kind",
+            ),
+            (
+                json!({"title":"Prompt","parent":{"kind":"workflow","id":"s1"}}),
+                None,
+                "forbidden_parent_kind",
+            ),
+        ] {
+            assert_eq!(
+                problems(&input, prev, false, false, false)[0]["code"],
+                code,
+                "{input}"
+            );
+        }
+        let output = json!({"as":"artifact","title":"Out"});
+        assert!(problems(&output, None, true, false, false).is_empty());
+        assert_eq!(
+            problems(
+                &json!({"as":"artifact","scopeKind":"user","title":"Out"}),
+                None,
+                true,
+                false,
+                false
+            )[0]["code"],
+            "artifact_cannot_be_private"
+        );
+        let identity = json!({"title":"Identity","parent":{"kind":"agent","id":"a1"}});
+        assert!(problems(&identity, None, false, false, true).is_empty());
+        let prompt = json!({"title":"Prompt","slot":"prompt"});
+        assert_eq!(
+            problems(
+                &json!({"id":"d1","parent":{"kind":"workflow","id":"s1"}}),
+                Some(&prompt),
+                false,
+                false,
+                true
+            )[0]["code"],
+            "slotted_document_cannot_move"
+        );
+        for (input, prev) in [
+            (json!({"title":"A fine document"}), None),
+            (
+                json!({"title":"Note","parent":{"kind":"document","id":"d1"}}),
+                None,
+            ),
+            (json!({"id":"d1","title":"Renamed"}), Some(&row)),
+            (json!({"id":"d1","status":"active"}), Some(&archived)),
+            (
+                json!({"id":"d1","parent":{"kind":"document","id":"root-1"}}),
+                Some(&artifact),
+            ),
+        ] {
+            assert!(
+                problems(&input, prev, false, false, false).is_empty(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn reports_combined_problems_in_typescript_order() {
         let previous = json!({
             "title": "Identity", "scopeKind": "factory", "slot": "agent_file",

@@ -157,7 +157,7 @@ impl Delivery for Local<'_> {
 pub fn flush(
     db: &mut Client,
     addr: impl Into<Server>,
-    now: &str,
+    clock: impl FnOnce(&mut Client) -> Result<String, Error>,
     cancel: &CancellationToken,
 ) -> Result<(), Error> {
     let addr = addr.into();
@@ -172,15 +172,17 @@ pub fn flush(
         if rows.is_empty() {
             return Ok(());
         }
+        // A retry can come due while the queue loads.
+        let now = clock(lock.db)?;
         let http = build_http(REPORT_TIMEOUT);
         report_queue::deliver(
             &rows,
-            now,
+            &now,
             &mut Local {
                 db: lock.db,
                 addr,
                 http,
-                now,
+                now: &now,
                 cancel,
             },
         )

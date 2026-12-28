@@ -196,6 +196,78 @@ async fn exercise_basic(url: &str, schema: &str) {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn bundled_skills_come_back_the_same_after_removal() {
+    support::migrated(async |url, schema| {
+        let db = connect(url, schema).await;
+        seed(&db).await;
+        // A plugin of the team that was removed stands in no one's way.
+        db.batch_execute(
+            "INSERT INTO plugins(id,name,version,state,installed_at,updated_at,removed_at,scope_team_id,source_kind,source_address)
+             VALUES('role-personas@t','role-personas','1.0.0','removed','2025','2025','2025','t','bundled','role-personas')",
+        )
+        .await
+        .unwrap();
+        let db = Arc::new(tokio::sync::RwLock::new(db));
+        let tmp = tempfile::tempdir().unwrap();
+        let (addr, server) = spawn_server(db.clone(), tmp.path(), false).await;
+        let edit =
+            async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
+        let source = json!({"source":{"kind":"bundled","name":"discipline-skills","scope":{"kind":"team","teamId":"t"}}});
+        let installed = edit(source.clone()).await.1["data"].clone();
+        assert_eq!(installed["id"], "discipline-skills@t");
+        assert_eq!(installed["scope"], json!({"kind":"team","teamId":"t"}));
+        let parts = installed["contributions"].clone();
+        let mut skills: Vec<_> = parts
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                assert_eq!(
+                    (&p["kind"], &p["slot"]),
+                    (&json!("document"), &json!("skill"))
+                );
+                p["label"].as_str().unwrap()
+            })
+            .collect();
+        skills.sort();
+        assert_eq!(
+            skills,
+            [
+                "builder",
+                "designer",
+                "facilitator",
+                "growth",
+                "ops",
+                "product-manager",
+                "qa-engineer"
+            ]
+        );
+        assert_eq!(
+            edit(json!({"id":"discipline-skills@t","remove":true}))
+                .await
+                .0,
+            200
+        );
+        let again = edit(source).await.1["data"].clone();
+        assert_eq!(again["state"], "enabled");
+        assert_eq!(again["contributions"], parts);
+        let agents: i64 = db
+            .read()
+            .await
+            .query_one(
+                "SELECT count(*) FROM users WHERE kind='ai' AND role<>'system'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(agents, 1, "only the one that was there");
+        server.abort();
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn reinstall_preserves_edits_and_retires_stale() {
     support::migrated(exercise_reinstall);
 }

@@ -324,7 +324,59 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_named_after_a_program_is_mentioned_instead_of_it() {
+        let users = [json!({"id":"agent","name":"Claude"})];
+        for text in ["@claude", "@claude/design"] {
+            let result = resolve(text, &[], &[], "sender", &users, false);
+            assert_eq!(result.mentioned, ["agent"]);
+            assert!(result.programs.is_empty());
+        }
+    }
+
+    #[test]
     fn uses_javascript_whitespace_boundaries_and_utf16_lengths() {
+        let people = [
+            json!({"id":"nova-id","name":"Nova"}),
+            json!({"id":"assistant","name":"Founder's Assistant"}),
+            json!({"id":"team","name":"My Team"}),
+            json!({"id":"agent","name":"My Team Agent"}),
+        ];
+        for (text, expected) in [
+            ("", vec![]),
+            ("hi @Novak @Nova_ a@nova.io @UnknownPerson", vec![]),
+            ("@Novaé", vec![("nova-id", "@Nova")]),
+            ("@Nova's plan looks good", vec![("nova-id", "@Nova")]),
+            (
+                "cc @Founder's Assistant please look",
+                vec![("assistant", "@Founder's Assistant")],
+            ),
+            (
+                "cc @My Team Agent, thanks",
+                vec![("agent", "@My Team Agent")],
+            ),
+            (
+                "@MY TEAM AGENT and @Nova @nova",
+                vec![("agent", "@MY TEAM AGENT"), ("nova-id", "@Nova")],
+            ),
+        ] {
+            let result = resolve(text, &[], &[], "sender", &people, false);
+            let refs: Vec<_> = result
+                .refs
+                .iter()
+                .map(|r| {
+                    (
+                        r["identityId"].as_str().unwrap(),
+                        r["sourceText"].as_str().unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(refs, expected, "{text}");
+        }
+        assert!(
+            resolve("@Alice", &[], &[], "sender", &[], false)
+                .refs
+                .is_empty()
+        );
         let users = [
             json!({"id":"short","name":"Maya"}),
             json!({"id":"long","name":"Maya 🚀"}),
@@ -347,6 +399,24 @@ mod tests {
 
     #[test]
     fn program_disciplines_stop_at_combining_marks() {
+        for (text, source, discipline) in [
+            ("@claude/design", "@claude/design", Some("design")),
+            ("@CLAUDE/Équipe-2", "@CLAUDE/Équipe-2", Some("équipe-2")),
+            ("@claude/a/b", "@claude/a", Some("a")),
+            ("@claude/", "@claude", None),
+            ("@claude-foo", "@claude", None),
+        ] {
+            let result = resolve(text, &[], &[], "me", &[], false);
+            assert_eq!(
+                result.programs,
+                [(0, "claude".into(), discipline.map(str::to_owned))]
+            );
+            assert_eq!(result.refs[0]["identityId"], "program:claude");
+            assert_eq!(result.refs[0]["sourceText"], source);
+            assert!(result.mentioned.is_empty());
+        }
+        let unknown = resolve("@unknown/design", &[], &[], "me", &[], false);
+        assert!(unknown.programs.is_empty() && unknown.mentioned.is_empty());
         let result = resolve("@codex/क\u{093f}त", &[], &[], "sender", &[], false);
         assert_eq!(result.refs[0]["sourceText"], "@codex/क");
         assert_eq!(result.programs, [(0, "codex".into(), Some("क".into()))]);
@@ -386,17 +456,19 @@ mod tests {
 
     #[test]
     fn limits_new_refs_and_keeps_a_self_mention() {
-        let users: Vec<_> = (0..21)
+        let users: Vec<_> = (0..25)
             .map(|index| json!({"id":format!("u{index}"),"name":format!("User {index}")}))
             .collect();
-        let text = (0..21)
-            .map(|index| format!("@u{index} "))
-            .collect::<String>();
-        let result = resolve(&text, &[], &[], "u0", &users, false);
-        assert_eq!(result.refs.len(), 20);
-        assert_eq!(result.refs[0]["identityId"], "u0");
-        assert_eq!(result.mentioned.len(), 19);
-        assert_eq!(result.added.last().unwrap(), "u19");
+        for count in [21, 25] {
+            let text = (0..count)
+                .map(|index| format!("@u{index} "))
+                .collect::<String>();
+            let result = resolve(&text, &[], &[], "u0", &users, false);
+            assert_eq!(result.refs.len(), 20);
+            assert_eq!(result.refs[0]["identityId"], "u0");
+            assert_eq!(result.mentioned.len(), 19);
+            assert_eq!(result.added.last().unwrap(), "u19");
+        }
     }
 
     #[test]

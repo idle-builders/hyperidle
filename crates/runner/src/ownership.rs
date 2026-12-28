@@ -58,7 +58,7 @@ impl Drop for Owner {
         }
     }
 }
-fn now(db: &mut Client) -> Result<String> {
+pub(crate) fn now(db: &mut Client) -> std::result::Result<String, postgres::Error> {
     Ok(db.query_one("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",&[])?.try_get(0)?)
 }
 fn may_hold(agent: &Value, person_id: &str, person_teams: &HashSet<&str>) -> bool {

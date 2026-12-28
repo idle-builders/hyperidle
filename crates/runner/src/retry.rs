@@ -312,6 +312,7 @@ mod tests {
     #[test]
     fn classify_all_rate_limit_patterns() {
         for message in [
+            "rate_limit_error: too many requests",
             "RATE_LIMIT_ERROR: slow down",
             "Hit Rate Limit on upstream",
             "overloaded_error: API overloaded",
@@ -338,6 +339,7 @@ mod tests {
 
         for message in [
             "connect ECONNREFUSED 127.0.0.1:3001",
+            "fetch failed: ECONNREFUSED",
             "socket error: ECONNRESET",
             "request ETIMEDOUT",
             "connect EHOSTUNREACH",
@@ -459,6 +461,22 @@ mod tests {
     #[test]
     fn decide_pause_scopes_notices_and_backoff_ladders() {
         let cases = [
+            (
+                "not logged in",
+                Some("claude"),
+                2,
+                PauseScope::Account(Some("claude")),
+                300_000,
+                Some(Notice::Account),
+            ),
+            (
+                "rate limit",
+                None,
+                99,
+                PauseScope::Account(None),
+                300_000,
+                None,
+            ),
             (
                 "not logged in",
                 Some("claude"),

@@ -223,7 +223,7 @@ mod tests {
     fn rejects_reserved_and_invalid_names() -> io::Result<()> {
         let fixture = tempdir()?;
         let space = fixture.path().join("space");
-        for name in ["", ".", "..", "x/y", "x\\y", "bad\0name"] {
+        for name in ["", ".", "..", "a/b", "a\\b", "../outside", "bad\0name"] {
             assert_eq!(
                 add(&space, fixture.path(), Some(name))?,
                 json!({"ok": false, "code": "INVALID_NAME"})
@@ -259,6 +259,27 @@ mod tests {
             );
         }
         assert!(!space.exists());
+        fs::create_dir(&space)?;
+        let target = fixture.path().join("project");
+        fs::create_dir(&target)?;
+        symlink(&target, fixture.path().join("outside"))?;
+        for name in [
+            "TaSkS",
+            "AGENTS.md",
+            ".Codex",
+            "Work",
+            "Context",
+            "Knowledge",
+            ".git",
+        ] {
+            let entry = space.join(name);
+            symlink(&target, &entry)?;
+            assert_eq!(remove(&space, name)?, failure("NOT_FOUND"));
+            assert_eq!(fs::read_link(entry)?, target);
+        }
+        assert_eq!(list(&space)?, json!([]));
+        assert_eq!(remove(&space, "../outside")?, failure("NOT_FOUND"));
+        assert_eq!(fs::read_link(fixture.path().join("outside"))?, target);
         Ok(())
     }
 

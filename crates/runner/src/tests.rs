@@ -718,17 +718,19 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
     let addr = addr.to_string();
     let path = format!("/{path}");
 
-    // Wrong token path is rejected with 404.
-    let (status, _, _) = http_request(
-        &addr,
-        "POST",
-        "/api/mcp/wrong-token",
-        &[("Content-Type", "application/json")],
-        "{}",
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, 404);
+    assert_eq!(path, format!("/api/mcp/{}", b1.token));
+    for method in ["GET", "POST", "DELETE"] {
+        let (status, _, _) = http_request(
+            &addr,
+            method,
+            "/api/mcp/wrong-token",
+            &[("Content-Type", "application/json")],
+            "{}",
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 404, "{method}");
+    }
 
     // Two sequential clients (simulating fresh + resumed turns) initialize and invoke tool on b1.
     for expected in [1usize, 2usize] {
@@ -818,7 +820,7 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
     )
     .await
     .unwrap();
-    assert!((400..500).contains(&status), "{status}");
+    assert!(matches!(status, 400 | 404), "{status}");
     assert_eq!(calls1.load(Ordering::SeqCst), 2);
     assert_eq!(calls2.load(Ordering::SeqCst), 0);
 

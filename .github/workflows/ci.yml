@@ -88,6 +88,7 @@ jobs:
           cargo +1.100.1 test --locked -p hyperidle-server -- --include-ignored
           cargo +1.100.1 test --locked -p hyperidle-runner --lib worker:: -- --ignored
           cargo +1.100.1 test --locked -p hyperidle-runner --test replay --test action_bridge --test ownership --test queue --test sessions --test inbox --test process --test relay --test folder --test spaces -- --ignored
+          cargo +1.100.1 test --locked -p hyperidle-parity --test compare -- --ignored the_rust
         env:
           # Each integration test migrates an independent database. Bound concurrent DDL locks.
           RUST_TEST_THREADS: "2"

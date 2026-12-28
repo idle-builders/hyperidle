@@ -230,6 +230,34 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(win.0, 200, "{win:?}");
     assert_eq!(lose.1["problems"][0]["code"], "verdict_race", "{lose:?}");
     assert!(db.read().await.query_one("SELECT state='done' AND review_message_id IS NULL AND done_when::jsonb->0->>'state'='met' FROM tasks WHERE id='task'",&[]).await.unwrap().get::<_,bool>(0));
+    // Distinct first sends must share a direct thread without deduplicating messages.
+    let first_send = async |address, i: usize| {
+        let input = json!({"recipients":["outsider"],"text":format!("send {i}")});
+        let (status, body) = support::action(address, "send_message", Some("secret"), input).await;
+        assert_eq!(status, 200, "{body}");
+        body["data"]["thread"]["id"].as_str().unwrap().to_owned()
+    };
+    let (a, b, c, d, e) = tokio::join!(
+        first_send(addr, 0),
+        first_send(addr2, 1),
+        first_send(addr, 2),
+        first_send(addr2, 3),
+        first_send(addr, 4)
+    );
+    let row = db
+        .read()
+        .await
+        .query_one(
+            "SELECT t.id, count(m.id) FROM threads t LEFT JOIN messages m ON m.thread_id=t.id
+         WHERE t.direct_key='me:outsider:user' GROUP BY t.id",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(1), 5);
+    for id in [a, b, c, d, e] {
+        assert_eq!(id, row.get::<_, &str>(0));
+    }
     server2.abort();
     server.abort();
 }

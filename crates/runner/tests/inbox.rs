@@ -752,7 +752,13 @@ fn stop_retry_cancellation_reports_and_handoff_scoping() {
     );
 
     // Prove both persisted reports actually deliver to the real server via delivery::flush.
-    flush(&mut h.db, h.addr, NOW, &CancellationToken::new()).unwrap();
+    flush(
+        &mut h.db,
+        h.addr,
+        |_| Ok(NOW.into()),
+        &CancellationToken::new(),
+    )
+    .unwrap();
     assert!(load_pending_reports(&mut h.db).unwrap().is_empty());
     for sid in ["srv-only-retry", "srv-bad-thread"] {
         let srv_row =

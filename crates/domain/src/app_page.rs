@@ -181,6 +181,11 @@ mod tests {
 
     #[test]
     fn reads_first_title_as_text_and_decodes_once() {
+        assert_eq!(title("<p>hi</p>"), None);
+        assert_eq!(
+            title("<title>Trial &amp; price</title>").as_deref(),
+            Some("Trial & price")
+        );
         assert_eq!(
             title("<script>ignored()</script><TiTle id='x'>\u{feff}A\n&amp;lt; &quot;x&quot; &#39;y&#39; &lt; &gt;</tItLe><title>B</title>").as_deref(),
             Some("A\n&lt; \"x\" 'y' < >"),
@@ -191,6 +196,24 @@ mod tests {
 
     #[test]
     fn prefers_first_nonempty_description_capture() {
+        for (html, expected) in [
+            ("<p>hi</p>", None),
+            ("<title>Trial calculator</title>", Some("Trial calculator")),
+            (
+                "<meta content='Days left in a trial' name='description'>",
+                Some("Days left in a trial"),
+            ),
+            (
+                r#"<title>Calc</title><meta name="description" content="Prices &amp; seats">"#,
+                Some("Prices & seats"),
+            ),
+            (
+                r#"<head><meta name="description" content="Seats and plan to a monthly price"></head>"#,
+                Some("Seats and plan to a monthly price"),
+            ),
+        ] {
+            assert_eq!(summary(html).as_deref(), expected, "{html}");
+        }
         assert_eq!(
             summary("<metadata name='description' content='skip'><META content=''><meta content=' Read &amp; write ' NAME=\"Description'><title>Fallback</title>").as_deref(),
             Some("Read & write"),

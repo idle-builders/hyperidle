@@ -424,6 +424,10 @@ mod tests {
 
     #[test]
     fn send_matches_typescript() {
+        let mut input = json!({"threadId":"t1","text":"x".repeat(16_385)});
+        assert_eq!(problems(&input, false)[0]["code"], "text_too_long");
+        input["format"] = json!("html");
+        assert!(problems(&input, false).is_empty());
         assert_eq!(
             json!(problems(&json!({}), false)),
             json!([{"code": "no_target", "message": "Name a thread or recipients to send to.", "path": "threadId"}, {"code": "no_body", "message": "Send text, a review, a question, a verdict, an answer, or start a huddle.", "path": "text"}])
@@ -548,6 +552,14 @@ mod tests {
 
     #[test]
     fn send_edge_cases_match_typescript() {
+        for (kind, url) in [
+            ("preview", "javascript:alert(1)"),
+            ("image", "ftp://example.test/a.png"),
+        ] {
+            let input =
+                json!({"threadId":"t1","review":{"parts":[{"id":"p","kind":kind,"url":url}]}});
+            assert_eq!(problems(&input, false)[0]["code"], "part_url_unsupported");
+        }
         // NEL (U+0085) is NOT ECMAScript trim whitespace.
         assert_eq!(
             json!(problems(
@@ -575,6 +587,8 @@ mod tests {
                         "changed": ["Updated copy"],
                         "flags": [
                             {"id": "f1", "part": "page", "spot": {"kind": "element", "selector": "h1"}},
+                            {"id":"whole","part":"page"},
+                            {"id":"added","part":"fix","spot":{"kind":"line","file":"a.ts","line":2}},
                             {"id": "f2", "part": "fix", "spot": {"kind": "line", "file": "a.ts", "line": 1}},
                             {"id": "f3", "part": "fix", "spot": {"kind": "line", "file": "a.ts", "line": 2, "removed": true}},
                             {"id": "f4", "part": "shot", "spot": {"kind": "region", "x": 0.1, "y": 0.2, "w": 0.5, "h": 0.5}},
@@ -589,6 +603,29 @@ mod tests {
             json!([])
         );
         // Invalid pins: figure missing, item missing, empty range, empty region, context line as removed.
+        for (pin, code) in [
+            (
+                json!({"part":"fix","spot":{"kind":"line","file":"other.ts","line":1}}),
+                "pin_line_missing",
+            ),
+            (
+                json!({"part":"fix","spot":{"kind":"line","file":"a.ts","line":999}}),
+                "pin_line_missing",
+            ),
+            (
+                json!({"part":"page","spot":{"kind":"line","file":"a.ts","line":1}}),
+                "pin_wrong_kind",
+            ),
+            (
+                json!({"part":"mail","spot":{"kind":"range","start":5,"end":500}}),
+                "pin_range_outside",
+            ),
+        ] {
+            assert_eq!(
+                pin_problem(&pin, parts.as_array().unwrap(), "flag").unwrap()["code"],
+                code
+            );
+        }
         assert_eq!(
             json!(problems(
                 &json!({

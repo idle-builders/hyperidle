@@ -93,6 +93,18 @@ mod tests {
             ("killed + open review", "killed", vec![review()], None),
             ("blocked", "blocked", vec![], Some(Need::Stuck)),
             (
+                "blocked + question",
+                "blocked",
+                vec![question()],
+                Some(Need::Stuck),
+            ),
+            (
+                "blocked + review",
+                "blocked",
+                vec![review()],
+                Some(Need::Stuck),
+            ),
+            (
                 "blocked precedes cards",
                 "blocked",
                 vec![question(), review()],

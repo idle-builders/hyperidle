@@ -1131,6 +1131,18 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
             "&error=access_denied&error_description=%20Ask%20your%20admin.%20",
             "Ask your admin.",
         ),
+        (
+            "&error=access_denied&error_description=User+is+not+allowed",
+            "User is not allowed",
+        ),
+        (
+            "&error=access_denied&error_description=",
+            "Sign-in denied: access_denied",
+        ),
+        (
+            "&error_description=User+is+not+allowed",
+            "The sign-in did not finish.",
+        ),
         ("&error=access_denied", "Sign-in denied: access_denied"),
         ("", "The sign-in did not finish."),
     ] {

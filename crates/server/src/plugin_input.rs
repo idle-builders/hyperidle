@@ -174,6 +174,34 @@ mod tests {
     #[test]
     fn returns_invariants_in_order() {
         for (input, codes) in [
+            (json!({"id":"p1"}), vec!["one_change"]),
+            (
+                json!({"id":"p1","state":"enabled","remove":true}),
+                vec!["one_change"],
+            ),
+            (
+                json!({"id":"p1","source":{"kind":"folder","path":"/plugins/x","scope":{"kind":"team","teamId":"team-1"}}}),
+                vec!["id_with_source"],
+            ),
+            (
+                json!({"source":{"kind":"folder","path":"/plugins/x","scope":{"kind":"team","teamId":"team-1"}}}),
+                vec![],
+            ),
+            (json!({"state":"disabled"}), vec!["plugin_id_required"]),
+            (json!({"remove":true}), vec!["plugin_id_required"]),
+            (
+                json!({"restore":{"contribution":"p1/skill-a"}}),
+                vec!["plugin_id_required"],
+            ),
+            (
+                json!({"id":"p1","restore":{"contribution":"p1/skill-a"}}),
+                vec![],
+            ),
+            (
+                json!({"source":{"kind":"git","url":"https://x/y.git","scope":{"kind":"team","teamId":"team-1"}}}),
+                vec![],
+            ),
+            (json!({"id":"p1","state":"enabled"}), vec![]),
             (json!({}), vec!["one_change"]),
             (
                 json!({"source": {}, "state": "enabled", "id": "p"}),

@@ -156,13 +156,14 @@ impl Workspace {
         .transpose()
     }
 
-    fn log_rejected_auth(&self, method: &Method, path: &str) {
+    fn log_rejected_auth(&self, method: &Method, path: &str, request: &Request) {
         (self.log)(&format_auth_log(
             &now(),
             "WARN",
             "rejected request: invalid or missing API key",
-            method,
-            path,
+            json!({"method": method.as_str(), "path": path, "sourceIp": source_ip(
+                request, std::env::var("HYPERIDLE_TRUST_PROXY").as_deref() == Ok("true")
+            )}),
         ));
     }
 
@@ -171,8 +172,7 @@ impl Workspace {
             &now(),
             "ERROR",
             "workspace database unavailable",
-            method,
-            path,
+            json!({"method":method.as_str(), "path":path}),
         ));
     }
 }
@@ -358,17 +358,23 @@ use hyperidle_domain::log::{self, timestamp};
 fn now() -> String {
     timestamp(OffsetDateTime::now_utc())
 }
-fn format_auth_log(
-    timestamp: &str,
-    level: &str,
-    message: &str,
-    method: &Method,
-    path: &str,
-) -> String {
-    format!(
-        "{timestamp} {level} [server.auth] {message} {}",
-        json!({"method": method.as_str(), "path": path})
-    )
+fn source_ip(request: &Request, trust_proxy: bool) -> Option<&str> {
+    if !trust_proxy {
+        return None;
+    }
+    let first = request
+        .headers()
+        .get("x-forwarded-for")?
+        .to_str()
+        .ok()?
+        .split(',')
+        .next()?
+        .trim();
+    (!first.is_empty()).then_some(first)
+}
+
+fn format_auth_log(timestamp: &str, level: &str, message: &str, fields: Value) -> String {
+    format!("{timestamp} {level} [server.auth] {message} {}", fields)
 }
 
 async fn root_health() -> Json<Value> {
@@ -460,15 +466,21 @@ async fn authenticate(
 ) -> Result<Response, Failure> {
     let method = request.method().clone();
     let path = uri.path();
-    let mut keys = request.headers().get_all("x-api-key").iter();
-    let Some(key) = keys
-        .next()
-        .filter(|k| !k.as_bytes().iter().all(u8::is_ascii_whitespace) && keys.next().is_none())
-    else {
-        ws.log_rejected_auth(&method, path);
+    // Fetch joins repeated header fields before Hono looks up the key.
+    let mut key = Sha256::new();
+    let mut empty = true;
+    for (index, part) in request.headers().get_all("x-api-key").iter().enumerate() {
+        if index > 0 {
+            key.update(b", ");
+        }
+        key.update(part.as_bytes());
+        empty = index == 0 && part.is_empty();
+    }
+    if empty {
+        ws.log_rejected_auth(&method, path, &request);
         return Err(unauthorized());
-    };
-    let digest = Sha256::digest(key.as_bytes());
+    }
+    let digest = key.finalize();
     let hash = format!("{digest:x}");
     let (user_id, credential) = match ws.holder(&hash).await.map_err(|error| {
         ws.log_db_unavailable(&method, path);
@@ -479,7 +491,7 @@ async fn authenticate(
             (String::new(), Credential::Deployment)
         }
         None => {
-            ws.log_rejected_auth(&method, path);
+            ws.log_rejected_auth(&method, path, &request);
             return Err(unauthorized());
         }
     };
@@ -518,13 +530,18 @@ mod tests {
 
     #[test]
     fn auth_log_line_has_metadata_and_escapes_path() {
+        let request = axum::http::Request::builder()
+            .header("x-forwarded-for", " 192.0.2.1 , 192.0.2.2")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(source_ip(&request, false), None);
         let line = format_auth_log(
             "2026-12-23T15:00:00.000Z",
             "WARN",
             "rejected request: invalid or missing API key",
-            &Method::GET,
-            "/api/health/auth\nforged",
+            json!({"method":"GET", "path":"/api/health/auth\nforged", "sourceIp":source_ip(&request,true)}),
         );
+        assert!(line.contains("\"sourceIp\":\"192.0.2.1\""));
         assert!(line.contains("WARN [server.auth]"));
         assert!(line.contains("\"method\":\"GET\""));
         assert!(line.contains("\\nforged"));
@@ -543,7 +560,7 @@ mod tests {
         let driver = tokio::spawn(connection);
         db.batch_execute(
             "create temp table users(id text, kind text, key_hash text);
-             insert into users values ('ada', 'human', encode(sha256('valid-human-secret'), 'hex'));",
+             insert into users values ('ada', 'human', encode(sha256('valid-human-secret'), 'hex')), ('bob','human',encode(sha256('one, two'),'hex'));",
         )
         .await
         .unwrap();
@@ -582,6 +599,10 @@ mod tests {
             hit(addr, "/api/health/auth", Some("valid-human-secret")).await,
             200
         );
+        assert_eq!(
+            hit(addr, "/api/health/auth", Some("one\r\nX-API-Key: two")).await,
+            200
+        );
         assert!(logs.lock().unwrap().is_empty());
 
         // Missing key and wrong key (with query-string secret) emit WARN without leaking secrets.
@@ -611,6 +632,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("WARN [server.auth]"));
         assert!(lines[0].contains("\"/api/health/auth\""));
+        assert!(lines[0].contains("\"sourceIp\":null"));
         assert!(lines[1].contains("WARN [server.auth]"));
         assert!(lines[1].contains("\"/api/health/auth\""));
         assert!(lines[2].contains("ERROR [server.auth]"));

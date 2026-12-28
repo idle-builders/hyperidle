@@ -1228,6 +1228,26 @@ fn refuse_keeps_request_session_id_null_and_handles_retry_refusal() {
     assert_eq!(reports1[1]["outcome"], "failed");
     assert_eq!(reports1[1]["failureReason"], "no harness");
 
+    for report in &reports1 {
+        assert_eq!(report.get("threadId"), Some(&Value::Null));
+    }
+    let mut in_thread = b1.clone();
+    in_thread["callingThreadId"] = json!("thread-report");
+    queue::enqueue(&mut db, &in_thread, "ref-thread", at).unwrap();
+    let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
+        .unwrap()
+        .unwrap();
+    refuse(&mut db, &lease, "NoAvailableHarnessError", "no harness", at).unwrap();
+    let pending = load_pending_reports(&mut db).unwrap();
+    assert_eq!(pending.len(), 4);
+    assert_eq!(pending[2].session_id, pending[3].session_id);
+    assert_ne!(pending[2].session_id, srv1);
+    for (row, state) in pending[2..].iter().zip(["queued", "ended"]) {
+        let report: Value = serde_json::from_str(&row.payload_json).unwrap();
+        assert_eq!(report["state"], state);
+        assert_eq!(report["threadId"], "thread-report");
+    }
+
     // 2. Retry attempt refused: no duplicate queued report, distinct local session row,
     //    reports ended/failed to attempt 1's server session.
     let b2 = json!({"sourceKind":"task","sourceId":"t2","streamId":"task:t2","taskId":"t2","defaultAgentId":"bot","sourceCorrelation":{"taskId":"t2"}});

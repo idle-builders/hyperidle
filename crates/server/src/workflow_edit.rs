@@ -250,8 +250,9 @@ impl Edit<'_> {
                 if let Some(steps) = change["steps"].as_array() {
                     self.steps(id, &team, name, steps).await?
                 }
+                // An edited workflow is listed last: the old read had no order, so it came out as stored.
                 tx.execute(
-                    "UPDATE workflows SET name=$2,paused=coalesce($3,paused),updated_at=$4 WHERE id=$1",
+                    "UPDATE workflows SET name=$2,paused=coalesce($3,paused),updated_at=$4,seq=DEFAULT WHERE id=$1",
                     &[&id, &name, &change["paused"].as_bool(), &self.now],
                 )
                 .await?;

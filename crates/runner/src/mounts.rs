@@ -16,7 +16,7 @@ const WORKTREE: Duration = Duration::from_secs(120);
 const LOOKUP: Duration = Duration::from_secs(30);
 const LOCAL: Duration = Duration::from_secs(5);
 const EXCLUDE_MARKER: &str = "# HyperIdle scaffolding exclusion";
-const SCAFFOLDING: [&str; 10] = [
+pub(crate) const SCAFFOLDING: [&str; 10] = [
     ".fabric",
     "context",
     "knowledge",

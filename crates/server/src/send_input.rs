@@ -97,6 +97,15 @@ mod tests {
     use serde_json::json;
     #[test]
     fn only_send_fields_survive() {
+        let mut input =
+            json!({"threadId":"thread-1","review":{"title":"Review","reasoning":["looks good"]}});
+        assert_eq!(parse(input.clone()).unwrap(), input);
+        input["review"]["taskId"] = json!("task-xyz");
+        assert_eq!(parse(input.clone()).unwrap(), input);
+        let mut message = json!({"text":"@Bob","refs":[{"kind":"mention","identityId":"u-1","displayName":"Bob"}]});
+        assert!(parse(message.clone()).is_err());
+        message["refs"][0]["sourceText"] = json!("@Bob");
+        assert_eq!(parse(message.clone()).unwrap(), message);
         let v=parse(json!({"threadId":"t","refs":[{"kind":"document","id":"a","identityId":"b"}],"change":{"from":"x","to":"y","settled":{"state":"invalid"}},"verdict":{"decision":"approve","resolvesMessageId":"r","extra":"x"}})).unwrap();
         assert_eq!(v["refs"][0], json!({"kind":"document","id":"a"}));
         assert!(v["change"].get("settled").is_none());

@@ -501,6 +501,15 @@ fn dispatch_handoff_order_and_run_lifecycle() {
         let mut ws_old = ws_connect(addr, "runner-secret", &["user:agent"]).await;
         let mut ws_new = ws_connect(addr, "runner2-secret", &["user:agent2"]).await;
 
+        // The next ordinal counts the attempts, whatever numbers they carry.
+        db.read()
+            .await
+            .execute(
+                "UPDATE task_dispatch_attempts SET ordinal=9 WHERE id=$1",
+                &[&first_attempt_id],
+            )
+            .await
+            .unwrap();
         let handoff = edit(json!({"id":task_id,"ownerAgentId":"agent2"})).await;
         assert_eq!(
             handoff.0, 200,
@@ -546,6 +555,19 @@ fn dispatch_handoff_order_and_run_lifecycle() {
             .await
             .unwrap();
 
+        assert_eq!(
+            edit(json!({"id":task_id,"ownerAgentId":"agent2"})).await.0,
+            200
+        );
+        assert_eq!(
+            edit(json!({"id":task_id,"ownerAgentId":"agent"})).await.0,
+            200
+        );
+        let ordinals:Vec<i32>=db.read().await.query_one(
+            "SELECT array_agg(ordinal ORDER BY ordinal) FROM task_dispatch_attempts WHERE task_id=$1",
+            &[&task_id]).await.unwrap().get(0);
+        assert_eq!(ordinals, [2, 3, 9]);
+
         // startRun handoff on a private thread unions the new run without removing existing members,
         // refuses a second active startRun, and retires the run on done / handover.
         db.read()
@@ -570,7 +592,15 @@ fn dispatch_handoff_order_and_run_lifecycle() {
             .unwrap()
             .to_owned();
 
-        let to_run = edit(json!({"id":pt_id,"startRun":true})).await;
+        let (a, b, rename) = tokio::join!(
+            edit(json!({"id":pt_id,"startRun":true})),
+            edit(json!({"id":pt_id,"startRun":true})),
+            edit(json!({"id":pt_id,"title":"After"})),
+        );
+        assert_eq!(rename.0, 200);
+        let (to_run, refused) = if a.0 == 200 { (a, b) } else { (b, a) };
+        assert_eq!(refused.0, 422, "{refused:?}");
+        assert_eq!(refused.1["problems"][0]["code"], "run_already_owns");
         assert_eq!(to_run.0, 200, "{to_run:?}");
         let run1 = to_run.1["data"]["task"]["ownerAgentId"]
             .as_str()
@@ -587,6 +617,15 @@ fn dispatch_handoff_order_and_run_lifecycle() {
             serde_json::from_str::<Value>(&participants).unwrap(),
             json!(["me", "agent", run1])
         );
+        let row=db.read().await.query_one(
+            "SELECT title, owner_agent_id,
+                (SELECT count(*) FROM inbox WHERE object_id=$1 AND reason='task_run' AND user_id=$2),
+                (SELECT array_agg(occasion ORDER BY ordinal) FROM task_dispatch_attempts WHERE task_id=$1)
+             FROM tasks WHERE id=$1", &[&pt_id,&run1]).await.unwrap();
+        assert_eq!(row.get::<_, &str>(0), "After");
+        assert_eq!(row.get::<_, &str>(1), run1);
+        assert_eq!(row.get::<_, i64>(2), 1);
+        assert_eq!(row.get::<_, Vec<String>>(3), ["accepted", "owner_handoff"]);
         // Named predecessor stays active.
         let agent_status: String = db
             .read()
@@ -696,6 +735,37 @@ fn dispatch_handoff_order_and_run_lifecycle() {
                 .unwrap()
                 .get(0);
             assert_eq!(stops, 1, "{bad_owner} must receive task_stop");
+        }
+
+        db.read()
+            .await
+            .execute("UPDATE users SET name='Founder' WHERE id='me'", &[])
+            .await
+            .unwrap();
+        for (program, name) in [
+            ("claude", "Claude for Founder"),
+            ("codex", "Codex for Founder"),
+        ] {
+            let mut request = json!({"teamId":"t","title":name,"startRun":true});
+            if program == "codex" {
+                request["program"] = json!(program);
+            }
+            let (status, body) = edit(request).await;
+            assert_eq!(status, 200, "{body}");
+            let owner = body["data"]["task"]["ownerAgentId"].as_str().unwrap();
+            let user = db
+                .read()
+                .await
+                .query_one(
+                    "SELECT program,name FROM users WHERE id=$1 AND kind='ai' AND run",
+                    &[&owner],
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                (user.get::<_, &str>(0), user.get::<_, &str>(1)),
+                (program, name)
+            );
         }
 
         server.abort();
@@ -1105,7 +1175,8 @@ fn completion_releases_only_ready_dependents() {
  ('other','t','other','hold','ch','agent','2025','2025','["bb"]',null),
  ('percent','t','percent','hold','ch','agent','2025','2025','["%"]',null),
  ('underscore','t','underscore','hold','ch','agent','2025','2025','["_"]',null),
- ('unowned','t','unowned','hold','ch',NULL,'2025','2025','["a","b"]',null);
+ ('unowned','t','unowned','hold','ch',NULL,'2025','2025','["a","b"]',null),
+ ('malformed','t','malformed','hold','ch','agent','2025','2025','this-is-not-json',null);
  "#).await.unwrap();
         let mut ws = ws_connect(addr, "runner-secret", &["user:agent"]).await;
         let finish = async |id: &str| {

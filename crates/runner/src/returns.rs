@@ -255,6 +255,7 @@ mod tests {
     #[test]
     fn a_task_run_returns_only_by_moving_its_own_task_on() {
         for (name, args, returned) in [
+            ("edit_task", json!({"id":"other","ownerAgentId":"b"}), false),
             ("edit_task", json!({"id":"other","state":"done"}), false),
             (
                 "edit_task",
@@ -352,6 +353,9 @@ mod tests {
     #[test]
     fn a_task_run_that_mentions_someone_waits_for_them() {
         for (text, waits) in [
+            ("@codex read notes.txt", true),
+            ("please, @0df16c29-e560 reply", true),
+            ("mail tess@example.com", false),
             ("hello @Pat", true),
             ("@123 check", true),
             ("hi @Åsa", true),

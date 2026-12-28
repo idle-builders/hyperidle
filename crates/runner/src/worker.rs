@@ -1077,11 +1077,10 @@ impl Worker {
         }
     }
     fn flush(&mut self) -> Result<()> {
-        let now = timestamp(&mut self.db, 0)?;
         delivery::flush(
             &mut self.db,
             self.addr.clone(),
-            &now,
+            ownership::now,
             &CancellationToken::new(),
         )
         .map_err(|err| {

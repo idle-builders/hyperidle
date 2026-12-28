@@ -249,6 +249,11 @@ mod tests {
     #[test]
     fn a_refusal_says_why() {
         let both = Pool::new(&BOTH, None);
+        for harness in ["aider", "nonexistent-type", "claude_code"] {
+            let (name, words) = refusal(&both, Some(harness), None);
+            assert_eq!(name, "NoEligibleHarnessError");
+            assert!(words.contains(harness));
+        }
         let named = |harness: &str, reason: &str| {
             format!(
                 "No registered adapter matches harness type '{harness}' — {reason}. Sign in to an agent program on this computer (Agent programs on your page), or pick another under Runs on in the agent's Edit dialog."

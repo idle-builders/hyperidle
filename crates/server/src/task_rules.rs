@@ -171,6 +171,15 @@ mod tests {
 
     #[test]
     fn reports_combined_invariants_in_typescript_order() {
+        let valid = task(json!({
+            "doneWhen":[{"id":"dw-1","by":"check"},{"id":"dw-2","by":"review"}],
+            "reasons":[{"id":"r-1","kind":"decision","state":"made"},{"id":"r-2","kind":"assumption","state":"held"}]
+        }));
+        assert!(problems(&valid, None).is_empty());
+        let archived = task(json!({"archivedAt":"2026-01-02T00:00:00.000Z"}));
+        let errors = problems(&archived, Some(&task(json!({}))));
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["code"], "archive_needs_done");
         let prev = task(json!({ "state": "done", "paused": null }));
         let next = task(json!({
             "title": "\u{feff}\u{00a0} ",

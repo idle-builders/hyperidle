@@ -297,16 +297,63 @@ impl Smooth<'_> {
             Value::Array(list) => list.iter().map(|v| self.value(v)).collect(),
             Value::Object(map) => map
                 .iter()
-                .map(|(key, v)| (key.clone(), self.field(key, v)))
+                .map(|(key, v)| {
+                    if key == "nextRunAt"
+                        && let Some(schedule) = map.get("schedule").and_then(Value::as_str)
+                        && let Some(next) = v
+                            .as_str()
+                            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                        && let Some(label) = self.calendar_slot(schedule, next)
+                    {
+                        return (key.clone(), json!(label));
+                    }
+                    (key.clone(), self.field(key, v))
+                })
                 .collect::<Map<_, _>>()
                 .into(),
             other => other.clone(),
         }
     }
 
+    // Independent expectations for the calendar-dependent fixtures. A later
+    // legal slot still fails if the server skipped the first one.
+    fn calendar_slot(&self, schedule: &str, next: OffsetDateTime) -> Option<String> {
+        let (days, hour, minutes, label): (&[u8], u8, &[u8], &str) = match schedule {
+            "0 9 * * MON,thu" => (&[1, 4], 9, &[0], "one of MON,thu 09:00"),
+            "0 12 * * 2-4" => (&[2, 3, 4], 12, &[0], "Tue-Thu 12:00"),
+            "*/15 8 * * 3" => (&[3], 8, &[0, 15, 30, 45], "Wednesday 08:*/15"),
+            "30 9 1 6 *" => (&[], 9, &[30], "06-01 09:30"),
+            _ => return None,
+        };
+        let mut date = self.started.date();
+        while date
+            <= self.ended.date() + time::Duration::days(if days.is_empty() { 366 } else { 7 })
+        {
+            let matches = if days.is_empty() {
+                date.month() == time::Month::June && date.day() == 1
+            } else {
+                days.contains(&date.weekday().number_from_monday())
+            };
+            if matches {
+                for &minute in minutes {
+                    let slot = date.with_hms(hour, minute, 0).ok()?.assume_utc();
+                    if slot > self.started && (slot == next || slot > self.ended) {
+                        return Some(if slot == next {
+                            format!("<cron {label}>")
+                        } else {
+                            next.to_string()
+                        });
+                    }
+                }
+            }
+            date = date.next_day()?;
+        }
+        None
+    }
+
     /// The socket token and its end are new each time. Neither server orders
     /// `follows` (so PostgreSQL flips updated rows between index and seq scans),
-    /// and Rust orders workflows by id (which is random for newly created ones).
+    /// and the old one does not order workflows (new ones land anywhere).
     fn field(&mut self, key: &str, value: &Value) -> Value {
         match (key, value) {
             ("follows", Value::Array(list)) => {

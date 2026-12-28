@@ -162,8 +162,7 @@ pub(super) async fn upgrade(
             &now(),
             "WARN",
             "rejected request: invalid or missing token",
-            &Method::GET,
-            path,
+            json!({"method":"GET","path":path}),
         ));
         (
             StatusCode::UNAUTHORIZED,

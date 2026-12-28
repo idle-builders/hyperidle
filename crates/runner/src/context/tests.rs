@@ -144,6 +144,15 @@ fn clean_write_remove_and_folder_never_touch_targets_through_links() {
     assert!(!root.join("context/session.toon").is_symlink());
     assert!(!root.join(".fabric/manifest.json").is_symlink());
 
+    let toon = root.join("context/session.toon");
+    fs::set_permissions(&toon, fs::Permissions::from_mode(0o444)).unwrap();
+    prepare(&root, "session-resumed", "now", &resume).unwrap();
+    assert!(
+        fs::read_to_string(toon)
+            .unwrap()
+            .contains("session-resumed")
+    );
+
     // Outside directory was never modified or deleted.
     let mut left: Vec<_> = fs::read_dir(&outside)
         .unwrap()
@@ -286,4 +295,24 @@ fn each_kind_of_document_lands_where_it_belongs_and_nowhere_else() {
         let found = fs::read_dir(temp.path().join(folder)).unwrap().count();
         assert_eq!(found, files, "{folder}");
     }
+}
+
+/// A repository the agent works in never takes what the runner put there as its own work.
+#[test]
+fn everything_written_into_a_working_folder_is_kept_out_of_git() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("space");
+    let task = lease(json!({"contextBundle": {
+        "kind": "task", "task": {"id": "t"}, "documents": documents()
+    }}));
+    prepare(&root, "s1", "now", &task).unwrap();
+    crate::returns::install_hook(&root, "http://127.0.0.1:1/api/mcp/t", "t").unwrap();
+
+    let mut kept: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !crate::mounts::SCAFFOLDING.contains(&name.as_str()))
+        .collect();
+    kept.sort();
+    assert_eq!(kept, Vec::<String>::new());
 }

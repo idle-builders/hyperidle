@@ -45,10 +45,7 @@ pub async fn visible(
              FROM inbox
            ) AS page
            LEFT JOIN changes c ON c.id = page.change_id
-             AND (c.object <> 'document' OR EXISTS (
-                SELECT FROM documents d WHERE d.id=c.object_id AND {visible}))
-           {page} LIMIT {PAGE_SIZE}"#,
-        visible = crate::document_rows::VISIBLE
+           {page} LIMIT {PAGE_SIZE}"#
     );
 
     let mut accepted = Vec::with_capacity(PAGE_SIZE);
@@ -144,7 +141,7 @@ mod tests {
                 ('deleted', 'thread', 'gone', 'message', 'bob', NULL, 'invalid JSON', '000'),
                 ('doc-priv', 'thread', 't-doc-priv', 'message', 'bob', NULL, 'invalid JSON', '000'),
                 ('doc-own', 'thread', 't-doc-own', 'message', 'bob', NULL, '{"doc":1}', '045'),
-                ('private-document','document','doc-bob','changed','bob',NULL,'invalid JSON','049'),
+                ('private-document','document','doc-bob','changed','bob',NULL,'{"title":"Shared"}','049'),
                 ('task-ch', 'task', 'task-1', 'changed', 'bob', NULL, '{"state":"done"}', '046'),
                 ('shown', 'thread', 'team', 'message', 'bob', '{"old":true}', '{"new":true}', '010');
             INSERT INTO inbox
@@ -196,10 +193,11 @@ mod tests {
 
         let newest = visible(&db, "alice", false).await?;
         assert_eq!(newest.len(), 50);
-        assert_eq!(newest[0]["id"], "tchg");
-        assert_eq!(newest[1]["id"], "down");
+        assert_eq!(newest[0]["change"]["after"], json!({"title":"Shared"}));
+        assert_eq!(newest[1]["id"], "tchg");
+        assert_eq!(newest[2]["id"], "down");
         assert_eq!(
-            newest[2],
+            newest[3],
             serde_json::json!({
                 "id": "change", "reason": "message", "followId": "follow", "objectId": "team",
                 "createdAt": "040", "seenAt": "041", "readAt": null,
@@ -209,10 +207,10 @@ mod tests {
                 }
             })
         );
-        assert_eq!(newest[3]["id"], "read");
-        assert_eq!(newest[4]["change"], Value::Null);
-        assert_eq!(newest[5]["id"], "052");
-        assert_eq!(newest[49]["id"], "008");
+        assert_eq!(newest[4]["id"], "read");
+        assert_eq!(newest[5]["change"], Value::Null);
+        assert_eq!(newest[6]["id"], "052");
+        assert_eq!(newest[49]["id"], "009");
         Ok(())
     }
 }

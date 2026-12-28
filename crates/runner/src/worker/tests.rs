@@ -3405,7 +3405,7 @@ fn all_runner_paths_honor_same_base_path() {
     crate::delivery::flush(
         &mut local_db,
         server.clone(),
-        "2026-01-01T00:00:01.000Z",
+        |_| Ok("2026-01-01T00:00:01.000Z".into()),
         &CancellationToken::new(),
     )
     .unwrap();

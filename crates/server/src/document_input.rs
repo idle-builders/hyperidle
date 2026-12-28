@@ -94,6 +94,21 @@ mod tests {
 
     #[test]
     fn strips_parent_fields_and_checks_query_shapes_in_order() {
+        for input in [
+            json!({"as":"artifact","parent":{"kind":"task"}}),
+            json!({"parent":{"kind":"thread"}}),
+            json!({"parent":{"kind":"task","id":"t1","ids":["t1","t2"]}}),
+        ] {
+            assert_eq!(problems(&input)[0]["code"], "parent_needs_id", "{input}");
+        }
+        for input in [
+            json!({"as":"artifact","parent":{"kind":"task","id":"t1"}}),
+            json!({"parent":{"kind":"task","id":"t1"}}),
+            json!({"parent":{"kind":"task","ids":["t1"]}}),
+            json!({"inTree":true}),
+        ] {
+            assert!(problems(&input).is_empty(), "{input}");
+        }
         let parsed = parse(json!({
             "parent": {"kind": "thread", "extra": true},
             "inTree": true,

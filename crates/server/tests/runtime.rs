@@ -248,6 +248,18 @@ fn server_process() {
                 .get(0);
             assert_eq!(sys_teams, 0);
             if i == 0 {
+                let counts = client
+                    .query_one(
+                        "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM teams),
+                            (SELECT count(*) FROM follows), (SELECT count(*) FROM plugins)",
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    [0, 1, 2, 3].map(|column| counts.get::<_, i64>(column)),
+                    [1, 0, 0, 0]
+                );
                 system_created_at = created_at;
             } else {
                 assert_eq!(created_at, system_created_at);

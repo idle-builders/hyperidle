@@ -286,6 +286,15 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
         0
     );
 
+    // An edit leaves the usage counts as they were.
+    let (st, v) = call("edit_document", json!({"id":"visible","body":"rewritten"})).await;
+    assert_eq!(st, 200, "{v}");
+    let doc = &v["data"]["document"];
+    assert_eq!(
+        (&doc["readCount"], &doc["sessionUseCount"]),
+        (&json!(2), &json!(1))
+    );
+
     // Cycle safety and depth-32 cap in ancestors.
     db.read()
         .await
@@ -521,6 +530,39 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
         .unwrap();
     assert_eq!(visible["body"].as_str().unwrap().len(), 9 * 1024 * 1024);
     assert!(visible["parentChain"].is_array());
+
+    // A scope whose team or person is gone is named by its kind, never by the id.
+    db.read().await.batch_execute(
+        "INSERT INTO documents(id,title,body,format,status,updated_by,created_at,updated_at,scope_kind,scope_id,parent_kind,parent_id,slot)
+           VALUES('orphan_team','o','b','markdown','active','me','2025','2025','team','gone-team',NULL,NULL,'ordinary'),
+                 ('orphan_user','o','b','markdown','active','me','2025','2025','user',NULL,'agent','gone','agent_file');
+         INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at)
+           VALUES('talk','[\"me\"]','2025','user','me','me','2025');",
+    )
+    .await
+    .unwrap();
+    assert_eq!(open("orphan_team").await.1["data"]["scopeName"], "Team");
+    assert_eq!(open("orphan_user").await.1["data"]["scopeName"], "Private");
+    assert_eq!(open("root").await.1["data"]["scopeName"], "Factory");
+
+    // A copy put into a conversation stays as it was when its source is rewritten.
+    let write = async |input: Value| {
+        let (status, answer) = call("edit_document", input).await;
+        assert_eq!(status, 200, "{answer}");
+        answer["data"]["document"].clone()
+    };
+    let source = write(json!({"title":"Source","body":"Original","scopeKind":"factory"})).await;
+    let attached = write(
+        json!({"title":"Block","body":"Original","scopeKind":"factory",
+        "parent":{"kind":"thread","id":"talk"}}),
+    )
+    .await;
+    write(json!({"id":source["id"],"body":"Rewritten","version":source["version"]})).await;
+    let after = open(attached["id"].as_str().unwrap()).await.1["data"]["document"].clone();
+    assert_eq!(
+        (&after["body"], &after["version"]),
+        (&json!("Original"), &json!(1))
+    );
 
     driver.abort();
     let _ = driver.await;

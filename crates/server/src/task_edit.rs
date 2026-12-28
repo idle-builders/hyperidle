@@ -876,3 +876,86 @@ pub async fn stage(
         nudges: graph.nudges,
     })
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn dispatch_attempts_follow_the_previous_state_and_share_the_edit_transaction() {
+    support::migrated(async |url, db| {
+        let (mut client, conn) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(db)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        client.batch_execute(
+            "INSERT INTO teams(id,name,created_at) VALUES ('t','Team','2025');
+             INSERT INTO users(id,name,kind,role,status,created_at)
+                 SELECT id,id,'ai','agent','active','2025' FROM unnest(array['a','b','run-id']) id;
+             INSERT INTO user_teams(user_id,team_id) SELECT id,'t' FROM users;
+             INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at)
+                 VALUES ('th','team','t','a','[]','2025','2025');
+             INSERT INTO tasks(id,team_id,title,state,owner_agent_id,thread_id,created_at,updated_at)
+                 SELECT id,'t',id,'proposed','a','th','2025','2025' FROM unnest(array['first','second']) id;"
+        ).await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        for (id, steps) in [
+            (
+                "first",
+                vec![
+                    json!({"state":"accepted"}),
+                    json!({"ownerAgentId":"a"}),
+                    json!({"ownerAgentId":"b"}),
+                    json!({"state":"review","ownerAgentId":"run-id"}),
+                ],
+            ),
+            (
+                "second",
+                vec![
+                    json!({"state":"accepted"}),
+                    json!({"state":"in_progress"}),
+                    json!({"state":"review","ownerAgentId":"run-id"}),
+                ],
+            ),
+        ] {
+            for mut step in steps {
+                step["id"] = json!(id);
+                assert!(
+                    stage(&tx, "a", &step, "2026-01-01T00:00:00.000Z", true)
+                        .await
+                        .is_ok(),
+                    "{step}"
+                );
+            }
+        }
+        let rows=tx.query("SELECT task_id,ordinal,occasion,agent_id FROM task_dispatch_attempts ORDER BY task_id,ordinal",&[]).await.unwrap();
+        let attempts: Vec<(&str, i32, &str, &str)> = rows
+            .iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect();
+        assert_eq!(
+            attempts,
+            [
+                ("first", 1, "accepted", "a"),
+                ("first", 2, "owner_handoff", "b"),
+                ("first", 3, "owner_handoff", "run-id"),
+                ("second", 1, "accepted", "a"),
+                ("second", 2, "owner_handoff", "run-id")
+            ]
+        );
+        tx.rollback().await.unwrap();
+        assert!(
+            client
+                .query("SELECT id FROM task_dispatch_attempts", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    });
+}

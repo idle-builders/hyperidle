@@ -332,7 +332,21 @@ fn working_folder_routing_resume_and_cleanup() {
             json!({"agentConfig":{"name":"Bad8"},"callingThreadId":"th/bad"}),
         ),
     ];
-    for bad in &bad_cases {
+    let task_ids = ["task/bad", r"task\bad", ".", ".."].map(|id| {
+        lease(
+            "bad-task",
+            Some(id),
+            json!({"agentConfig":{"name":"Bad task"}}),
+        )
+    });
+    let thread_ids = ["", "thread/bad", "."].map(|id| {
+        lease(
+            "bad-thread",
+            None,
+            json!({"agentConfig":{"name":"Bad thread"},"callingThreadId":id}),
+        )
+    });
+    for bad in bad_cases.iter().chain(&task_ids).chain(&thread_ids) {
         assert!(
             matches!(
                 spaces::resolve(&mut db, root.path(), bad),

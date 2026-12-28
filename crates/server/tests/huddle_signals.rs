@@ -71,8 +71,10 @@ async fn exercise(url: &str, schema: &str) {
         r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash)
           SELECT id,id,'human','member','active','2025',encode(sha256(convert_to(id,'UTF8')),'hex')
           FROM unnest(array['ada','ben','cal']) id;
+          INSERT INTO documents(id,title,body,format,status,updated_by,created_at,updated_at)
+          VALUES ('doc','Call','','markdown','active','ada','2025','2025');
           INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title)
-          VALUES ('t','["ada","ben","cal"]','2025','user','ada','ada','2025','Call');"#,
+          VALUES ('t','["ada","ben","cal"]','2025','document','doc','ada','2025','Call');"#,
     )
     .await
     .unwrap();
@@ -124,6 +126,32 @@ async fn exercise(url: &str, schema: &str) {
         json!({"type":"signal_denied","huddleId":id})
     );
 
+    // Membership alone no longer lets Ben receive signals once the document is private.
+    post(
+        addr,
+        "/api/actions/edit_document",
+        "ada",
+        json!({"id":"doc","scopeKind":"user"}),
+    )
+    .await;
+    say(
+        &mut ada,
+        json!({"type":"signal","huddleId":id,"to":"ben","data":data}),
+    )
+    .await;
+    assert_eq!(
+        frame(&mut ada).await,
+        json!({"type":"signal_denied","huddleId":id})
+    );
+    db.read()
+        .await
+        .execute(
+            "UPDATE documents SET scope_kind=DEFAULT,scope_id=DEFAULT WHERE id='doc'",
+            &[],
+        )
+        .await
+        .unwrap();
+
     // Taken out only when the last socket closes.
     let inside = async || {
         let row = db
@@ -159,5 +187,20 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .expect("ada is taken out");
 
+    let mut ada = socket(addr, "ada").await;
+    let denied = json!({"type":"signal_denied","huddleId":id});
+    say(
+        &mut ada,
+        json!({"type":"signal","huddleId":id,"to":"ben","data":data}),
+    )
+    .await;
+    assert_eq!(frame(&mut ada).await, denied);
+    post(addr, "/api/actions/adjust_thread", "ben", adjust("leave")).await;
+    say(
+        &mut ben,
+        json!({"type":"signal","huddleId":id,"to":"ada","data":data}),
+    )
+    .await;
+    assert_eq!(frame(&mut ben).await, denied);
     server.abort();
 }

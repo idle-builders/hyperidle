@@ -95,6 +95,21 @@ async fn claude_gets_the_old_rights_model_and_effort() {
         cwd.display(),
         log.display()
     );
+    for effort in ["low", "max"] {
+        let options = json!({"variant":"unused","effort":effort}).to_string();
+        turn(
+            Program::Claude,
+            &configured("opus", &options),
+            dir.path(),
+            &body,
+            None,
+        )
+        .await
+        .unwrap();
+        let args = lines(log.clone());
+        assert_eq!(after(&args, "--effort"), Some(effort));
+        assert!(!args.iter().any(|arg| arg == "unused"));
+    }
     let agent = configured("opus", r#"{"effort":"high","variant":"max"}"#);
     for resume in [None, Some("s0")] {
         turn(Program::Claude, &agent, dir.path(), &body, resume)
@@ -126,6 +141,7 @@ async fn unusable_settings_leave_the_invocation_alone() {
     let log = dir.path().join("args");
     let body = format!("printf '%s\\n' \"$@\" > '{}'\n{RESULT}", log.display());
     for options in [
+        r#"{"variant":"max"}"#,
         r#"{"effort":"ludicrous"}"#,
         r#"{"effort":3}"#,
         "{}",
@@ -154,6 +170,7 @@ async fn codex_gets_model_and_effort_on_a_fresh_start_and_a_resume() {
             r#"{"model_reasoning_effort":"something-new","effort":"low"}"#,
             "something-new",
         ),
+        (r#"{"model_reasoning_effort":"xhigh"}"#, "xhigh"),
         (r#"{"model_reasoning_effort":3.0}"#, "3"),
         (r#"{"model_reasoning_effort":true}"#, "true"),
     ] {

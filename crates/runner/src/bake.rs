@@ -125,6 +125,24 @@ mod tests {
             config(&me, Some("identity")),
             json!({"kind":"agent", "status":"active", "role":"builder", "teamId":"home", "persona":"identity"})
         );
+        for (slot, parent, id, binding) in [
+            ("ordinary", None, None, None),
+            ("skill", None, None, None),
+            ("rule", None, None, None),
+            (
+                "agent_file",
+                Some("agent"),
+                Some("agent-xyz"),
+                Some("agent-xyz"),
+            ),
+            ("agent_file", None, None, None),
+            ("agent_file", Some("routine"), Some("routine-1"), None),
+            ("prompt", Some("routine"), Some("routine-1"), None),
+        ] {
+            let baked = documents(&[json!({"slot":slot,"parentKind":parent,"parentId":id})]);
+            assert_eq!(baked[0]["slot"], slot);
+            assert_eq!(baked[0].get("agentBindingId"), Some(&json!(binding)));
+        }
         let rows = [
             json!({"id":"bound", "parentKind":"agent", "parentId":"a", "private":true}),
             json!({"id":"shared", "parentKind":"team", "parentId":"t", "parentChain":[{"id":"parent"}]}),

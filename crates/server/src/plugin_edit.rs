@@ -56,7 +56,7 @@ impl Edit<'_, '_> {
             "workflow" => {
                 self.tx
                     .execute(
-                        "UPDATE workflows SET paused=$2,updated_at=$3 WHERE id=$1",
+                        "UPDATE workflows SET paused=$2,updated_at=$3,seq=DEFAULT WHERE id=$1",
                         &[&key, &!live, &self.now],
                     )
                     .await?;
@@ -131,7 +131,7 @@ impl Edit<'_, '_> {
             {
                 self.tx
                     .execute(
-                        "UPDATE workflows SET paused=$2,updated_at=$3 WHERE id=$1",
+                        "UPDATE workflows SET paused=$2,updated_at=$3,seq=DEFAULT WHERE id=$1",
                         &[&key, &paused, &self.now],
                     )
                     .await?;
@@ -155,7 +155,7 @@ impl Edit<'_, '_> {
         if restore || inserted == 0 {
             self.tx
                 .execute(
-                    "UPDATE workflows SET paused=$2,updated_at=$3 WHERE id=$1",
+                    "UPDATE workflows SET paused=$2,updated_at=$3,seq=DEFAULT WHERE id=$1",
                     &[&key, &paused, &self.now],
                 )
                 .await?;

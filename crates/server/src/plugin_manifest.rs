@@ -599,4 +599,128 @@ mod tests {
         symlink(&outside.0, fixture.0.join("skills/escape")).unwrap();
         assert_eq!(parse(&fixture.0).unwrap()["skills"], json!([]));
     }
+
+    fn manifest(fixture: &Fixture, fields: Value) -> Result<Value, String> {
+        let mut body = json!({"$schema": SCHEMA, "name": "a"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        fixture.write("plugin.json", &body.to_string());
+        parse(&fixture.0)
+    }
+
+    #[test]
+    fn names_versions_and_extensions() {
+        let fixture = Fixture::new();
+        assert!(
+            parse(&fixture.0)
+                .unwrap_err()
+                .starts_with("Cannot read plugin.json")
+        );
+        fixture.write("plugin.json", &format!(r#"{{"$schema":"{SCHEMA}"}}"#));
+        assert!(parse(&fixture.0).unwrap_err().contains("\"name\""));
+        for name in ["MyPlugin", "-bad", "a--b", &"a".repeat(65)] {
+            assert!(
+                manifest(&fixture, json!({ "name": name })).is_err(),
+                "{name}"
+            );
+        }
+        for name in ["a", "my-plugin.v2"] {
+            assert!(
+                manifest(&fixture, json!({ "name": name })).is_ok(),
+                "{name}"
+            );
+        }
+        for version in [json!(123), json!(true)] {
+            assert!(manifest(&fixture, json!({ "version": version })).is_err());
+        }
+        let said = manifest(
+            &fixture,
+            json!({"version": "1.2.3", "description": "A great plugin"}),
+        )
+        .unwrap();
+        assert_eq!(
+            (&said["version"], &said["description"]),
+            (&json!("1.2.3"), &json!("A great plugin"))
+        );
+        for extensions in [
+            json!({}),
+            json!({"com.other.client": {"anythingGoes": true}, "io.hyperidle": {"agents": []}}),
+        ] {
+            let parsed = manifest(&fixture, json!({ "extensions": extensions })).unwrap();
+            assert_eq!(parsed["warnings"], json!([]));
+        }
+        for extensions in [json!("not-an-object"), json!([1, 2, 3])] {
+            let parsed = manifest(&fixture, json!({ "extensions": extensions })).unwrap();
+            assert_eq!(parsed["warnings"][0]["code"], "NON_OBJECT_EXTENSIONS");
+        }
+        let agent = json!({"id":"a","name":"A","discipline":"ops","agentCategory":"team"});
+        let mut with_what = agent.clone();
+        with_what["what"] = json!("Keeps how we work written down.");
+        let parsed = manifest(
+            &fixture,
+            json!({"extensions": {"io.hyperidle": {"agents": [with_what, agent]}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            parsed["agents"][0]["what"],
+            "Keeps how we work written down."
+        );
+        assert_eq!(parsed["agents"][1]["what"], Value::Null);
+    }
+
+    #[test]
+    fn only_a_top_level_discipline_of_the_frontmatter_is_read() {
+        for (frontmatter, read) in [
+            ("---\ndiscipline: builder\n---\n", Some("builder")),
+            ("---\ndiscipline: \"builder\"\n---\n", Some("builder")),
+            ("---\r\ndiscipline: 'builder'\r\n---\r\n", Some("builder")),
+            ("", None),
+            ("---\ntitle: Something\n---\n", None),
+            ("---\nmetadata:\n  discipline: builder\n---\n", None),
+        ] {
+            let body = format!("{frontmatter}# Builder skill\n\ndiscipline: in the body");
+            assert_eq!(discipline(&body), read, "{frontmatter:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_read_through_a_link_out_of_the_plugin() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        outside.write("secret.md", "SERVER SECRET");
+        outside.write("SKILL.md", "SERVER SECRET");
+        outside.write("mcp.json", r#"{"leak":{"command":"x"}}"#);
+        fixture.write("skills/ok/SKILL.md", "fine");
+        fs::create_dir(fixture.0.join("skills/evil")).unwrap();
+        symlink(
+            outside.0.join("secret.md"),
+            fixture.0.join("skills/evil/SKILL.md"),
+        )
+        .unwrap();
+        fs::create_dir(fixture.0.join("skills/broken")).unwrap();
+        symlink(
+            outside.0.join("missing.md"),
+            fixture.0.join("skills/broken/SKILL.md"),
+        )
+        .unwrap();
+        symlink(&outside.0, fixture.0.join("docs")).unwrap();
+        symlink(outside.0.join("mcp.json"), fixture.0.join("mcp.json")).unwrap();
+        let parsed = manifest(
+            &fixture,
+            json!({"extensions": {"io.hyperidle": {"agents": [{
+                "id":"a","name":"A","discipline":"ops","agentCategory":"team",
+                "identity":"docs/secret.md"
+            }]}}}),
+        )
+        .unwrap();
+        assert_eq!(parsed["agents"][0]["identity"], Value::Null);
+        assert_eq!(
+            parsed["skills"],
+            json!([{"dirName":"ok","discipline":null,"body":"fine"}])
+        );
+        assert!(mcp(&fixture.0).is_empty());
+    }
 }

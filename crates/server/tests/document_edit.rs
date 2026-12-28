@@ -183,13 +183,16 @@ async fn exercise(url: &str, schema: &str) {
         200
     );
     assert_eq!(
-        edit(json!({"id":"c_child","title":"CChild","scopeKind":"team","scopeId":"me","parent":{"kind":"document","id":"c_root"}}))
+        edit(json!({"id":"c_child","title":"CChild","scopeKind":"team","scopeId":"me","slot":"skill","parent":{"kind":"document","id":"c_root"}}))
             .await
             .0,
         200
     );
     let mut c_child_ws = ws_connect(addr, "secret", &["document:c_child"]).await;
-    assert_eq!(edit(json!({"id":"c_root","scopeKind":"user"})).await.0, 200);
+    // A child in a named place is narrowed too, and stays in its place.
+    let (status, narrowed) = edit(json!({"id":"c_root","scopeKind":"user"})).await;
+    assert_eq!(status, 200, "{narrowed}");
+    assert_eq!(narrowed["data"]["children"][0]["slot"], "skill");
     let c_evt = next_ws(&mut c_child_ws).await;
     assert_eq!(
         c_evt["data"]["before"],

@@ -590,4 +590,23 @@ mod tests {
             "# Bot — identity#\n\nBody"
         );
     }
+
+    #[test]
+    fn only_a_first_heading_that_is_the_title_is_taken_off() {
+        for (body, left) in [
+            ("# How we onboard\r\n\r\nBody text", "Body text"),
+            ("# How we onboard ##\n\nBody text", "Body text"),
+            ("\nHow we onboard\n==============\n\nBody text", "Body text"),
+            ("# How we onboard", ""),
+        ] {
+            assert_eq!(strip_leading_title_heading(body, "How we onboard"), left);
+        }
+        for kept in [
+            "# HOW WE ONBOARD\n\nBody text",
+            "Body text\n\n# How we onboard",
+            "    # How we onboard",
+        ] {
+            assert_eq!(strip_leading_title_heading(kept, "How we onboard"), kept);
+        }
+    }
 }

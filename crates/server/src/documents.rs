@@ -218,4 +218,88 @@ mod tests {
         let ids: Vec<_> = docs.iter().map(|d| d["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["fac", "tm", "about_pat"]);
     }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_session_gets_what_its_team_its_craft_and_itself_reach() {
+        let connection_string = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+        let (db, connection) = tokio_postgres::connect(&connection_string, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        db.batch_execute(
+            "CREATE TEMP TABLE users (id text PRIMARY KEY, kind text NOT NULL, discipline text, owner_user_id text);
+             CREATE TEMP TABLE user_teams (user_id text NOT NULL, team_id text NOT NULL);
+             CREATE TEMP TABLE documents (
+                id text PRIMARY KEY, scope_kind text NOT NULL, scope_id text,
+                title text NOT NULL, body text NOT NULL DEFAULT '', format text DEFAULT 'markdown',
+                status text DEFAULT 'active', version integer DEFAULT 1, slot text NOT NULL,
+                parent_kind text, parent_id text, position integer DEFAULT 0, confidence text,
+                meta text, read_count integer DEFAULT 0, last_read_at text,
+                session_use_count integer DEFAULT 0, last_used_at text, updated_by text DEFAULT 'seed',
+                created_at text DEFAULT '2025-01-01', updated_at text DEFAULT '2025-01-01T00:00:00.000Z',
+                discipline text, icon text
+             );
+             INSERT INTO users VALUES ('designer','ai','design',NULL), ('loner','ai',NULL,NULL),
+                ('pat','human',NULL,NULL), ('sam','human',NULL,NULL), ('bot','ai',NULL,NULL);
+             INSERT INTO user_teams VALUES ('designer','t1');
+             INSERT INTO documents (id, scope_kind, scope_id, title, slot, discipline, status, parent_kind, parent_id) VALUES
+                ('untagged','team','t1','a','ordinary',NULL,'active',NULL,NULL),
+                ('design','team','t1','b','ordinary','Design','active',NULL,NULL),
+                ('eng','team','t1','needle','ordinary','Engineering','active',NULL,NULL),
+                ('other_team','team','t2','c','ordinary',NULL,'active',NULL,NULL),
+                ('skill_factory','factory',NULL,'d','skill',NULL,'active',NULL,NULL),
+                ('skill_team','team','t1','e','skill',NULL,'active',NULL,NULL),
+                ('skill_other_team','team','t2','f','skill',NULL,'active',NULL,NULL),
+                ('skill_design','factory',NULL,'g','skill','design','active',NULL,NULL),
+                ('skill_eng','factory',NULL,'h','skill','engineering','active',NULL,NULL),
+                ('skill_designer','user','designer','i','skill',NULL,'active',NULL,NULL),
+                ('skill_loner','user','loner','j','skill',NULL,'active',NULL,NULL),
+                ('rule','team','t1','k','rule',NULL,'active',NULL,NULL),
+                ('prompt_factory','factory',NULL,'l','prompt',NULL,'active',NULL,NULL),
+                ('prompt_team','team','t1','m','prompt',NULL,'active',NULL,NULL),
+                ('me','user','designer','n','agent_file','engineering','active','agent','designer'),
+                ('about_pat','user','pat','o','agent_file',NULL,'active','agent','pat'),
+                ('about_sam','user','sam','p','agent_file',NULL,'archived','agent','sam'),
+                ('about_bot','user','bot','q','agent_file',NULL,'active','agent','bot');",
+        )
+        .await
+        .unwrap();
+        let reach = async |actor: &str, input: Value| {
+            let mut ids: Vec<String> = session(&db, actor, &input)
+                .await
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(
+            reach("designer", json!({"about": "needle"})).await,
+            [
+                "design",
+                "me",
+                "rule",
+                "skill_design",
+                "skill_designer",
+                "skill_factory",
+                "skill_team",
+                "untagged"
+            ]
+        );
+        assert_eq!(
+            reach("loner", json!({"about": ""})).await,
+            ["skill_factory", "skill_loner"]
+        );
+        assert_eq!(
+            reach(
+                "loner",
+                json!({"about": "", "people": ["pat", "sam", "bot"]})
+            )
+            .await,
+            ["about_pat", "skill_factory", "skill_loner"]
+        );
+    }
 }
