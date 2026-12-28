@@ -41,7 +41,10 @@ async fn drain(ws: &mut Ws) -> Vec<String> {
 
 /// A person made or changed: the frame the old server sent, with nothing more in it.
 async fn person_told(ws: &mut Ws, topic: &str, kind: &str, id: &str) -> Value {
-    let frame = next_ws(ws).await;
+    person_frame(next_ws(ws).await, topic, kind, id)
+}
+
+fn person_frame(frame: Value, topic: &str, kind: &str, id: &str) -> Value {
     let (change, at) = (frame["data"]["id"].clone(), frame["data"]["at"].clone());
     assert!(change.is_string() && at.is_string(), "{frame}");
     assert_eq!(
@@ -384,7 +387,12 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(st, 200, "{v2}");
     let key2 = v2["data"]["key"].as_str().unwrap();
     assert_ne!(key2, key);
-    person_told(&mut ws, "users", "user.changed", &id).await;
+    // The change, and that the old socket has gone: whichever is first.
+    let mut told = [next_ws(&mut ws).await, next_ws(&mut ws).await];
+    told.sort_by_key(|frame| frame["kind"].is_null());
+    let [change, presence] = told;
+    person_frame(change, "users", "user.changed", &id);
+    assert_eq!(presence, json!({"type":"update","topic":"users"}));
     // Old bot WS must close instead of receiving the update.
     let bot_next = tokio::time::timeout(Duration::from_secs(2), bot_ws.next())
         .await
@@ -392,11 +400,6 @@ async fn exercise(url: &str, schema: &str) {
     assert!(
         matches!(bot_next, None | Some(Ok(Message::Close(_)))),
         "expected old runner WS disconnect, got {bot_next:?}"
-    );
-    // Disconnect triggers a presence `users` update.
-    assert_eq!(
-        next_ws(&mut ws).await,
-        json!({"type":"update","topic":"users"})
     );
     assert_eq!(
         edit(addr, &key, json!({"id":id,"what":"second"})).await.0,

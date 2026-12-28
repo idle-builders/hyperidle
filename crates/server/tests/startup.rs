@@ -123,7 +123,7 @@ async fn exercise(url: &str, schema: &str) {
         // Nobody can join: the route is not there, so it asks for a key like any other.
         assert_eq!(get(server.local(), "/api/join").await.0, 401);
         let (_, health) = get(server.local(), "/api/health").await;
-        assert_eq!(health["version"], "1.0.0");
+        assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
         let (status, root) = get(server.local(), "/health").await;
         assert_eq!((status, &root["status"]), (200, &json!("ok")));
         if server.addr.is_ipv6() {
@@ -539,11 +539,11 @@ fn migrates_the_schema_the_role_works_in() {
     std::fs::create_dir(broken.path().join("meta")).unwrap();
     std::fs::write(
         broken.path().join("meta/_journal.json"),
-        r#"{"dialect":"postgresql","entries":[{"when":1,"tag":"0000_twice"}]}"#,
+        r#"{"dialect":"postgresql","entries":[{"when":1,"tag":"0000_easy_ted_forrester"}]}"#,
     )
     .unwrap();
     std::fs::write(
-        broken.path().join("0000_twice.sql"),
+        broken.path().join("0000_easy_ted_forrester.sql"),
         "CREATE TABLE users(id text PRIMARY KEY);
          INSERT INTO users VALUES ('private'); INSERT INTO users VALUES ('private');",
     )
@@ -552,7 +552,7 @@ fn migrates_the_schema_the_role_works_in() {
     assert!(!out.status.success());
     let said = String::from_utf8(out.stderr).unwrap();
     assert!(
-        said.contains("migration 0000_twice failed: db error: 23505 duplicate key"),
+        said.contains("migration 0000_easy_ted_forrester failed: db error: 23505 duplicate key"),
         "{said}"
     );
     assert!(!said.contains("private"), "{said}");
