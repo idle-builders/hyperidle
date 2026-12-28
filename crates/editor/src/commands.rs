@@ -272,6 +272,8 @@ impl Cmd {
             scratch.delete_range(from, to);
         }
         let split_at = scratch.map(from, true);
+        // The block the words began in turns into a paragraph.
+        let retype = !at_end && f.parent_offset() == 0 && f.parent().ty != Ty::Paragraph;
         let mut can = can_split(&scratch.doc, split_at, 1, &types);
         if types.is_empty()
             && !can
@@ -283,6 +285,13 @@ impl Cmd {
         if !can {
             return false;
         }
+        // Where that block went with the words, the old command fails on what stands there.
+        if retype && from < to {
+            let before = scratch.map(f.before(d), true);
+            if node_at(&scratch.doc, before).is_some_and(|n| !n.ty.textblock()) {
+                return false;
+            }
+        }
         let first = self.tr.steps.len();
         if from < to {
             self.tr.delete_range(from, to);
@@ -290,7 +299,7 @@ impl Cmd {
         let map = |tr: &Tr, p| tr.steps[first..].iter().fold(p, |p, s| s.map(p, true));
         let pos = map(&self.tr, from);
         self.tr.split(pos, 1, &types);
-        if !at_end && f.parent_offset() == 0 && f.parent().ty != Ty::Paragraph {
+        if retype {
             let before = map(&self.tr, f.before(d));
             let index = self.at(before).index(self.at(before).depth());
             if can_replace_with(f.node(d - 1), index, index + 1, Ty::Paragraph) {

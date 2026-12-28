@@ -791,6 +791,30 @@ fn waits(event: &KeyEvent) -> bool {
     edits && !event.mods.cmd && !event.mods.ctrl
 }
 
+/// Whether the key is the browser's own work in a text, which a box does not get: keys on it reach
+/// the old editor's keymap, and what Chrome types within a block or yanks over a selection.
+fn browsers(f: &Field, event: &KeyEvent) -> bool {
+    let sel = f.editor.selection();
+    let head = sel.head;
+    // The keymap deletes a selection and joins blocks; a letter is the browser's to delete.
+    let back = sel.is_empty() && head.offset > 0;
+    let forth = sel.is_empty() && head.offset < f.len(head.block);
+    match &event.key {
+        Key::Backspace => back,
+        Key::Delete => forth,
+        Key::Text(t) if event.mods.ctrl && !event.mods.cmd => match t.as_str() {
+            "h" => back,
+            "d" => forth,
+            "y" => sel.is_empty(),
+            _ => true,
+        },
+        // The old keymap types over a selection only when it is not words of one block.
+        Key::Text(_) => sel.is_empty() || f.editor.within_a_block(),
+        Key::Left | Key::Right | Key::Up | Key::Down => true,
+        _ => false,
+    }
+}
+
 /// The keys as the old window's: the Mac's text keys, TipTap's own shortcuts, and typing.
 fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> Act {
     let Mods {
@@ -801,12 +825,7 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
         ..
     } = event.mods;
     let head = f.editor.selection().head;
-    // Keys on a box reach the old editor's keymap, but nothing the browser does in a text.
-    let typed = matches!(
-        event.key,
-        Key::Text(_) | Key::Backspace | Key::Delete | Key::Left | Key::Right | Key::Up | Key::Down
-    );
-    if !f.focused && typed {
+    if !f.focused && browsers(f, event) {
         return Act::Pass;
     }
     if !matches!(event.key, Key::Up | Key::Down) {
@@ -875,6 +894,19 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
             // A picked piece and the gap know no extending.
             if !cmd && !alt && (!shift || f.held()) && f.editor.arrow(forward) {
                 return Act::Done;
+            }
+            // Beside a line break, a word or a stretched line is only the break, as in Chrome.
+            // In code the line keys stay on their line.
+            let at = head.offset;
+            let text = f.text(head.block);
+            let broken = match forward {
+                true => text[at..].starts_with('\n'),
+                false => text[..at].ends_with('\n'),
+            };
+            let code = matches!(f.editor.blocks()[head.block].kind, Kind::Code(_));
+            if broken && (alt && !cmd || cmd && shift && !code) {
+                let to = if forward { at + 1 } else { at - 1 };
+                return go(f, Pos::new(head.block, to), shift);
             }
             if cmd {
                 line_edge(f, target, forward, shift, tx)
@@ -1161,6 +1193,19 @@ fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
     if extend && stuck {
         return Act::Done;
     }
+    // Nor out of a table: from its last cell's end nothing moves, and from its first cell's start
+    // the caret goes to the line before. The old tables lose no words there.
+    let blocks = f.editor.blocks();
+    let table = blocks[at.block].table();
+    let cell = |i: usize| blocks.get(i).is_some_and(|b| b.table() == table);
+    if extend && table.is_some() {
+        if forward && !cell(at.block + 1) && at.offset == f.len(at.block) {
+            return Act::Done;
+        }
+        if !forward && !word && at.offset == 0 && at.block > 0 && !cell(at.block - 1) {
+            return go(f, Pos::new(at.block - 1, f.len(at.block - 1)), false);
+        }
+    }
     // ⇧⌥ at a block's edge only crosses to the next one.
     let edge = if forward { f.len(sel.head.block) } else { 0 };
     let word = word && !(extend && sel.head.offset == edge);
@@ -1169,6 +1214,10 @@ fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
     } else {
         f.editor.step(sel.head, forward, word)
     };
+    // With no word further on, Chrome leaves a selection as it is, though not behind a box.
+    if word && !extend && !stuck && to == sel.head {
+        return Act::Done;
+    }
     go(f, to, extend)
 }
 

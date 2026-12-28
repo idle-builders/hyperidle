@@ -54267,5 +54267,1175 @@
   ],
   "out": "- [ ] ",
   "pressed": "checklist"
+ },
+ {
+  "name": "text: Shift+Enter in code leaves it for a new line",
+  "in": "```\nab\n```\n\ncd",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "q"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "```\nab\n```\n\nq\n\ncd",
+  "pressed": null
+ },
+ {
+  "name": "text: Shift+Enter in code keeps the selected words",
+  "in": "```\nab\n```\n\ncd",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    2
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "q"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "```\nab\n```\n\nq\n\ncd",
+  "pressed": null
+ },
+ {
+  "name": "text: Return from empty code into a quote takes only the words",
+  "in": "```\n\n```\n\n> one\\\n> two\n>\n> the plan",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    2
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    0
+   ]
+  ],
+  "out": "```\nz\n```\n\n> e\\\n> two\n>\n> the plan",
+  "pressed": "quote"
+ },
+ {
+  "name": "text: Return from empty code to a quote's end joins what is left",
+  "in": "```\n\n```\n\n> one\\\n> two\n>\n> the plan",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    2,
+    3
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "```\nz plan\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "text: a mark shortcut after a line break stays words",
+  "in": "ab",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "**x** z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    10
+   ],
+   [
+    0,
+    10
+   ]
+  ],
+  "out": "ab\\\n\\*\\*x\\*\\* z",
+  "pressed": null
+ },
+ {
+  "name": "text: a list shortcut after a line break at the start stays words",
+  "in": "ok",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "key",
+    "Meta+Enter"
+   ],
+   [
+    "type",
+    "[x] "
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    5
+   ]
+  ],
+  "out": "\\\n\\[x\\] ok",
+  "pressed": null
+ },
+ {
+  "name": "text: --- in a heading makes a rule before it",
+  "in": "## ab",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "---z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "---\n\n## zab",
+  "pressed": "heading"
+ },
+ {
+  "name": "text: a block made code from struck words is a step of its own",
+  "in": "~~gone~~ kept",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    2
+   ],
+   [
+    "type",
+    "1"
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "~~1ne~~ kept",
+  "pressed": null
+ },
+ {
+  "name": "text: typing after code turned into a paragraph is a step of its own",
+  "in": "```\na\nb\n```",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "type",
+    "xy"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "out": "a\\\nb",
+  "pressed": null
+ },
+ {
+  "name": "text: keys ⌫ on a box deletes a selection",
+  "in": "abc\n\ndef\n\n- [ ] one\n- [ ] two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "af\n\n- [ ] one\n\n- [ ] two",
+  "pressed": null
+ },
+ {
+  "name": "text: keys ⌫ on a box deletes all selected",
+  "in": "abc\n\ndef\n\n- [ ] one\n- [ ] two",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "key",
+    "Meta+a"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "text: keys ⌥⌫ on a box at a block's start joins",
+  "in": "abc\n\ndef\n\n- [ ] one\n- [ ] two",
+  "steps": [
+   [
+    "at",
+    1,
+    0
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "key",
+    "Alt+Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "out": "abcdef\n\n- [ ] one\n\n- [ ] two",
+  "pressed": null
+ },
+ {
+  "name": "text: keys ⌦ on a box at a block's end joins",
+  "in": "abc\n\ndef\n\n- [ ] one\n- [ ] two",
+  "steps": [
+   [
+    "at",
+    2,
+    99
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "key",
+    "Delete"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    2,
+    3
+   ],
+   [
+    2,
+    3
+   ]
+  ],
+  "out": "abc\n\ndef\n\n- [ ] onetwo",
+  "pressed": "checklist"
+ },
+ {
+  "name": "text: keys letters on a box take the selection's place",
+  "in": "abc\n\n- [ ] one\n- [ ] two",
+  "steps": [
+   [
+    "sel",
+    0,
+    1,
+    1,
+    2
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "xy"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    2
+   ],
+   [
+    0,
+    2
+   ]
+  ],
+  "out": "axe\n\n- [ ] two",
+  "pressed": null
+ },
+ {
+  "name": "text: Delete over two items from the first's end takes the words",
+  "in": "- done!\n- beta",
+  "steps": [
+   [
+    "sel",
+    1,
+    2,
+    0,
+    99
+   ],
+   [
+    "key",
+    "Delete"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    5
+   ]
+  ],
+  "out": "- done!ta",
+  "pressed": "list"
+ },
+ {
+  "name": "text: typing over a cell's end to the next cell is a caret's typing",
+  "in": "| Name | Owner |\n|---|---|\n| Editor | Finn |\n\nomega",
+  "steps": [
+   [
+    "sel",
+    2,
+    6,
+    3,
+    0
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    2,
+    7
+   ],
+   [
+    2,
+    7
+   ]
+  ],
+  "out": "| Name | Owner |\n| --- | --- |\n| Editory | Finn |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "text: typing from a cell's start into the next takes that cell's words",
+  "in": "| Name | Owner |\n|---|---|\n| Editor | Finn |\n\nomega",
+  "steps": [
+   [
+    "sel",
+    2,
+    0,
+    3,
+    0
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    2,
+    1
+   ],
+   [
+    2,
+    1
+   ]
+  ],
+  "out": "| Name | Owner |\n| --- | --- |\n| y | Finn |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "text: typing from the last cell out of the table takes no words",
+  "in": "| Name | Owner |\n|---|---|\n| Editor | Finn |\n\nomega",
+  "steps": [
+   [
+    "sel",
+    3,
+    4,
+    4,
+    0
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    3,
+    1
+   ],
+   [
+    3,
+    1
+   ]
+  ],
+  "out": "| Name | Owner |\n| --- | --- |\n| Editor | y |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "text: keys a word back over a line break",
+  "in": "one\\\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    4,
+    0,
+    4
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    4
+   ],
+   [
+    0,
+    4
+   ]
+  ],
+  "out": "oney\\\ntwo",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a word on over a line break",
+  "in": "one\\\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    3,
+    0,
+    3
+   ],
+   [
+    "key",
+    "Alt+ArrowRight"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    5
+   ]
+  ],
+  "out": "one\\\nytwo",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a line stretched back over a line break",
+  "in": "one\\\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    4,
+    0,
+    4
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    4
+   ],
+   [
+    0,
+    4
+   ]
+  ],
+  "out": "oneytwo",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a line stretched on over a line break",
+  "in": "one\\\ntwo",
+  "steps": [
+   [
+    "sel",
+    0,
+    3,
+    0,
+    3
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    4
+   ],
+   [
+    0,
+    4
+   ]
+  ],
+  "out": "oneytwo",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a word back over a line of code",
+  "in": "```\nab cd\nef gh\n```",
+  "steps": [
+   [
+    "sel",
+    0,
+    6,
+    0,
+    6
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    6
+   ],
+   [
+    0,
+    6
+   ]
+  ],
+  "out": "```\nab cdy\nef gh\n```",
+  "pressed": "code"
+ },
+ {
+  "name": "text: bold taken off inside bold and undone",
+  "in": "a **bold** b",
+  "steps": [
+   [
+    "sel",
+    0,
+    3,
+    0,
+    3
+   ],
+   [
+    "type",
+    "zz"
+   ],
+   [
+    "format",
+    "bold"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    5
+   ]
+  ],
+  "out": "a **bzzold** b",
+  "pressed": "bold"
+ },
+ {
+  "name": "text: keys letters on a box leave words of one block alone",
+  "in": "(see)\n\n- [x] aa",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    0,
+    1
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "c"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "(see)\n\n- [x] aa",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a bar button after Tab hands the keys back",
+  "in": "- [x] ab",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "format",
+    "italic"
+   ],
+   [
+    "type",
+    "1"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "out": "- [x] ab*1*",
+  "pressed": "checklist"
+ },
+ {
+  "name": "text: keys a word on past the last word keeps the selection",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    3,
+    0,
+    11
+   ],
+   [
+    "key",
+    "Alt+ArrowRight"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    4
+   ],
+   [
+    0,
+    4
+   ]
+  ],
+  "out": "hely",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a word back from the first place keeps the selection",
+  "in": "hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    8,
+    0,
+    0
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "yrld",
+  "pressed": null
+ },
+ {
+  "name": "text: keys a word back behind a box drops the selection",
+  "in": "- [ ] hello world",
+  "steps": [
+   [
+    "sel",
+    0,
+    8,
+    0,
+    0
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "- [ ] yhello world",
+  "pressed": "checklist"
+ },
+ {
+  "name": "text: keys a letter stretched back out of a table takes no words",
+  "in": "beta\n\n| A | B |\n|---|---|\n| c | d |",
+  "steps": [
+   [
+    "sel",
+    1,
+    0,
+    1,
+    0
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    5
+   ],
+   [
+    0,
+    5
+   ]
+  ],
+  "out": "betay\n\n| A | B |\n| --- | --- |\n| c | d |\n",
+  "pressed": null
+ },
+ {
+  "name": "text: Shift+Tab from the first cell lifts its bullet item",
+  "in": "- abc",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "a\n\n| y |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nbc",
+  "pressed": "table"
+ },
+ {
+  "name": "text: Shift+Tab from the first cell lifts its task item",
+  "in": "- [ ] abc",
+  "steps": [
+   [
+    "at",
+    0,
+    1
+   ],
+   [
+    "format",
+    "table"
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ],
+   [
+    "type",
+    "y"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "a\n\n| y |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |\n\nbc",
+  "pressed": "table"
+ },
+ {
+  "name": "text: typing over empty code through the end of a quote stays in code",
+  "in": "```\n```\n\n> after\n\nlast",
+  "steps": [
+   [
+    "sel",
+    0,
+    0,
+    1,
+    5
+   ],
+   [
+    "type",
+    "xyz"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "out": "```\nxyz\n```\n\nlast",
+  "pressed": "code"
+ },
+ {
+  "name": "text: Delete from a list into a paragraph takes the whole selection",
+  "in": "- one\n- two\n\nend",
+  "steps": [
+   [
+    "sel",
+    0,
+    3,
+    2,
+    1
+   ],
+   [
+    "key",
+    "Delete"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "out": "- onend",
+  "pressed": "list"
+ },
+ {
+  "name": "text: code over a line break undoes apart from typing at the start",
+  "in": "one\\\ntwo",
+  "steps": [
+   [
+    "at",
+    0,
+    0
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "format",
+    "code"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "xone\\\ntwo",
+  "pressed": null
  }
 ]

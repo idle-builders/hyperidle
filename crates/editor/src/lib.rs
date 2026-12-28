@@ -247,6 +247,8 @@ pub struct Editor {
     browsed: bool,
     /// The change being made starts a step of its own.
     closes: bool,
+    /// The change being made shows nothing, and undo still counts it.
+    hidden: bool,
     /// Where the last change stands.
     last: Vec<(usize, usize)>,
     now: f64,
@@ -276,6 +278,7 @@ impl Editor {
             steps: Vec::new(),
             browsed: false,
             closes: false,
+            hidden: false,
             last: Vec::new(),
             now: 0.0,
             changed_at: 0.0,
@@ -322,11 +325,31 @@ impl Editor {
         self.sel
     }
 
+    /// Whether the selection is words of one block: not empty, a piece, or all of it.
+    pub fn within_a_block(&self) -> bool {
+        let sel = self.sel;
+        let text = sel.hold == Hold::Text && !self.all_selected;
+        text && !sel.is_empty() && sel.anchor.block == sel.head.block
+    }
+
     /// The person put the caret somewhere.
     pub fn select(&mut self, anchor: Pos, head: Pos) {
+        let (mut anchor, mut head) = (self.clamp(anchor), self.clamp(head));
+        // The old tables take no words from one cell, or from outside, to another's start: from a
+        // cell's end to the next one is a caret, and anything else the whole of the first piece.
+        let (from, to) = (anchor.min(head), anchor.max(head));
+        let (one, two) = (&self.blocks[from.block], &self.blocks[to.block]);
+        if from != to && to.offset == 0 && one.cell() != two.cell() {
+            let next = from.offset == one.len() && to.block == from.block + 1;
+            if next && one.table() == two.table() {
+                (anchor, head) = (from, from);
+            } else {
+                (anchor, head) = (Pos::new(from.block, 0), Pos::new(from.block, one.len()));
+            }
+        }
         self.set_selection(Selection {
-            anchor: self.clamp(anchor),
-            head: self.clamp(head),
+            anchor,
+            head,
             hold: Hold::Text,
         });
     }
@@ -361,6 +384,13 @@ impl Editor {
             let inv = self.apply_diff(diff);
             self.redo.push(inv);
         }
+    }
+
+    /// How many steps undo and redo hold, to compare with the old editor's history.
+    pub fn depths(&mut self) -> (usize, usize) {
+        self.settle();
+        let open = usize::from(self.open_undo.is_some());
+        (self.undo.len() + open, self.redo.len())
     }
 
     pub fn redo(&mut self) {
@@ -438,13 +468,14 @@ impl Editor {
     /// history does: a change joins when it comes within half a second and touches the last one.
     fn settle(&mut self) {
         let closes = std::mem::take(&mut self.closes);
+        let hidden = std::mem::take(&mut self.hidden);
         let mut steps = std::mem::take(&mut self.steps);
         let Some((before, at)) = self.unsettled.take() else {
             return;
         };
         let (same, _) = history::common(&before.blocks, &self.blocks);
         let same = same == before.blocks.len() && same == self.blocks.len();
-        if same && steps.iter().all(|map| *map == [(0, 0, 0); 2]) {
+        if same && !hidden && steps.iter().all(|map| *map == [(0, 0, 0); 2]) {
             return;
         }
         if steps.is_empty() {

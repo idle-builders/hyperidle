@@ -250,11 +250,50 @@ impl Tr {
         });
         for pos in found {
             if can_change(&self.doc, pos, like.ty) {
+                let Some(node) = node_at(&self.doc, pos) else {
+                    continue;
+                };
+                let code = node.ty == Ty::Code;
+                // The old editor's steps, in its order: undo groups by the first and the last.
+                // Line breaks and newlines take each other's place, a step for each.
+                let breaks = if (like.ty == Ty::Code) == code {
+                    Vec::new()
+                } else {
+                    line_breaks(&node, pos)
+                };
+                if like.ty == Ty::Code {
+                    self.note_each(&breaks);
+                    if node.kids.iter().any(|k| k.marks != Default::default()) {
+                        self.note_marks();
+                    }
+                }
                 self.put(pos, like, true);
                 self.marked_up(pos);
+                if code {
+                    self.note_each(&breaks);
+                }
             }
         }
     }
+
+    fn note_each(&mut self, places: &[usize]) {
+        for &at in places {
+            self.note(at, at + 1, 1);
+        }
+    }
+}
+
+/// Where the line breaks and newlines of the textblock at `pos` stand.
+fn line_breaks(node: &Node, pos: usize) -> Vec<usize> {
+    let (mut at, mut places) = (pos + 1, Vec::new());
+    for k in &node.kids {
+        match k.ty {
+            Ty::Break => places.push(at),
+            _ => places.extend(k.text.match_indices('\n').map(|m| at + m.0)),
+        }
+        at += k.size();
+    }
+    places
 }
 
 pub(crate) fn can_change(doc: &Node, pos: usize, ty: Ty) -> bool {

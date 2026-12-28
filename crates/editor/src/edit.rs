@@ -122,6 +122,11 @@ pub(crate) fn next(text: &str, at: usize) -> usize {
     text.len()
 }
 
+/// The white space an input rule sees: a line break is none.
+fn spaced(c: char) -> bool {
+    c != '\n' && c.is_whitespace()
+}
+
 impl Editor {
     fn id(&mut self) -> u32 {
         self.next_id += 1;
@@ -352,7 +357,15 @@ impl Editor {
                 let offset = next(&self.blocks[at.block].text(), at.offset);
                 self.marks_at(Pos::new(at.block, offset))
             });
+        let empty_code = |b: &Rc<Block>| b.is_code() && b.is_empty();
+        let end = self.sel.end();
+        let from_code = self.sel.start().block != end.block
+            && end.offset < self.blocks[end.block].len()
+            && empty_code(&self.blocks[self.sel.start().block]);
         self.delete_selected();
+        // Words typed over a selection from empty code into another block leave Chrome's caret
+        // at the start of what is left of that one.
+        let onward = from_code && empty_code(&self.blocks[self.sel.head.block]);
         // With a whole table selected the old editor types into its last cell.
         if let Some(tid) = table {
             let (_, to) = self.span(self.sel.head.block, tid);
@@ -374,6 +387,9 @@ impl Editor {
         self.replace(at.block, at.offset, at.offset, run(text, marks));
         self.caret(Pos::new(at.block, at.offset + text.len()));
         self.shortcut(text);
+        if onward && at.block + 1 < self.blocks.len() {
+            self.caret(Pos::new(at.block + 1, 0));
+        }
         self.finish();
     }
 
@@ -422,7 +438,10 @@ impl Editor {
             return false;
         };
         let exact = &typed[..typed.len() - last.len_utf8()];
-        let start = last.is_whitespace().then(|| exact.trim_start());
+        // A line break is not the space the old rules skip.
+        let start = last
+            .is_whitespace()
+            .then(|| exact.trim_start_matches(spaced));
         if let Some(start) = start {
             let node = |ty| crate::commands::new_list(ty);
             if (1..=6).contains(&exact.len()) && exact.bytes().all(|b| b == b'#') {
@@ -471,10 +490,9 @@ impl Editor {
                 }
             }
         }
-        let block = &self.blocks[at.block];
         let rule =
             matches!(typed, "---" | "—-") || start.is_some() && matches!(exact, "___" | "***");
-        if block.kind != Kind::Paragraph || !rule {
+        if !rule {
             return false;
         }
         self.record_step();
@@ -527,7 +545,7 @@ impl Editor {
             let lead = rest[..open].chars().next_back();
             let free = match fence {
                 "`" => lead != Some('`'),
-                _ => lead.is_none_or(char::is_whitespace),
+                _ => lead.is_none_or(spaced),
             };
             if inner.is_empty() || inner.contains(&fence[..1]) || !free {
                 continue;
@@ -745,21 +763,17 @@ impl Editor {
             return self.break_held();
         }
         self.record();
-        self.delete_selected();
         let at = self.sel.head;
-        if self.blocks[at.block].is_code() {
-            if self
-                .blocks
-                .get(at.block + 1)
-                .is_none_or(|b| b.kind == Kind::Rule)
-            {
-                let path = self.blocks[at.block].path.clone();
-                self.insert(at.block + 1, Block::new(path, Kind::Paragraph));
-            }
+        // In code the old editor leaves it, words selected and all, for a new line after it.
+        if self.blocks[at.block].is_code() && self.sel.anchor.block == at.block {
+            let path = self.blocks[at.block].path.clone();
+            self.insert(at.block + 1, Block::new(path, Kind::Paragraph));
             self.caret(Pos::new(at.block + 1, 0));
             self.finish();
             return;
         }
+        self.delete_selected();
+        let at = self.sel.head;
         // The break itself takes no marks, as the old editor's; what is typed next keeps them.
         let kept = self.marks_kept().map(|marks| Marks {
             link: None,
@@ -1024,8 +1038,9 @@ impl Editor {
     /// when there is nothing to do, and the key moves the focus on.
     pub fn tab(&mut self, back: bool) -> bool {
         let i = self.sel.head.block;
-        if self.blocks[i].table().is_some() {
-            return self.next_cell(back);
+        // With no previous cell, Shift+Tab still reaches the enclosing list.
+        if self.blocks[i].table().is_some() && self.next_cell(back) {
+            return true;
         }
         let (mut cmd, spots) = self.command();
         cmd.tab(back);
@@ -1315,6 +1330,13 @@ impl Editor {
             }
             let on = !get(&marks);
             set(&mut marks, on);
+            // Turning a mark off inside marked text is a change of its own to the old editor,
+            // though nothing shows: undo takes it first.
+            if !on && self.inside(self.sel.head, get) {
+                self.record();
+                self.restyled();
+                self.hidden = true;
+            }
             self.pending = Some(marks);
             return;
         }
@@ -1339,6 +1361,20 @@ impl Editor {
             }
             self.restyle(i, from, to, runs);
         }
+    }
+
+    /// Whether `at` is within one piece of text that has the mark, not at its edge or a break's.
+    fn inside(&self, at: Pos, has: impl Fn(&Marks) -> bool) -> bool {
+        let mut start = 0;
+        self.blocks[at.block].runs.iter().any(|r| {
+            let from = at.offset.wrapping_sub(start);
+            start += r.text.len();
+            from > 0
+                && from < r.text.len()
+                && has(&r.marks)
+                && !r.text[..from].ends_with('\n')
+                && !r.text[from..].starts_with('\n')
+        })
     }
 
     /// The selected part of each block: block, from, to.

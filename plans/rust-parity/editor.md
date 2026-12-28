@@ -19,6 +19,7 @@ node tools/parity/record-paste.mjs <old checkout>    # re-records paste.json (pa
 cargo test -p hyperidle-editor --test paste           # PASTE_CASES=<file> runs another recording
 cargo test -p hyperidle-native -- a_key_press_in --ignored --nocapture
 cargo test -p hyperidle-native -- real_page_speed_in_long_document_and_large_table --ignored --nocapture
+node tools/parity/random-editor.mjs <old checkout> <out dir> <seed> <count> [--shrink]   # random sessions, old against native
 ```
 
 The format bar, the link box and the line under the text are in `writing.rs`; which button shows
@@ -145,37 +146,58 @@ A mark picked for typing is forgotten by the next key that is not typing. ⇧⌘
 
 Tab with nothing to indent leaves the words for the page's next stop. That is first a task's box, if
 the document has one, then the line under the text. On a box the editor's own keys still work (⌘Z,
-⌘B, Return), letters and arrows do nothing, and Space ticks it and goes back to the words. ⌘Z from
+⌘B, Return), arrows do nothing, letters do nothing unless the
+selection runs over more than one line, and Space ticks it and goes back to the words. ⌘Z from
 elsewhere on the page reaches the text once it was typed in.
 
-Random sessions start without rules or tables but can add them. Each editor stops at the first
-key that moves focus outside the text and its checkboxes. The comparison checks the final Markdown
-first, then the selection. It counts a missing target as a failure. It skips selection checks for
-whole-document selections, cell selections and positions outside the text. It does not compare
-focus itself, what happens on the rest of the page, or intermediate steps that cancel out.
+### Words that vanish, double or move (T-epthaf)
 
-| Sessions | Same Markdown | Also passed the selection check |
-|---|---|---|
-| A (1,765) | 1,701 (96.4%) | 1,694 (96.0%) |
-| B (1,767) | 1,687 (95.5%) | 1,673 (94.7%) |
-| C (2,352) | 2,244 (95.4%) | 2,228 (94.7%) |
-| Review (seed 917312, 332 of 340 recorded) | 318 (95.8%) | 317 (95.5%) |
+`tools/parity/random-editor.mjs` makes sessions from a seed, records them in the old editor, runs
+them in the native window and sorts every one that differs: WORDS (the letters and digits of the
+saved text, after the last step or after any one ⌘Z or ⇧⌘Z, are not the same in the same order),
+then MARKS or blocks, then undo DEPTH, then SELECTION. A session counts once, under the first that
+applies, so a difference in Markdown is never hidden by one in selection. `--shrink` cuts each WORDS
+case to its shortest steps. PARTED is a session whose next step names a place native no longer has.
+Recordings are not kept: the seed and count make the same sessions again. Sets A, B, C and the
+review set came from an earlier generator, so their sessions are not remade by these seeds.
 
-Of 6,216 sessions, 985 stopped when focus left the native text. All four sets helped find fixes.
-Eight review sessions named a missing target in the old editor. Before review, C had 112 known Markdown differences plus one missing target. Checking
-the selection first had hidden 52 of those differences. The 98% / 97% goal is still open.
+| Sessions | Same before → now | WORDS or PARTED before → now | MARKS | DEPTH | SELECTION |
+|---|---|---|---|---|---|
+| A (1,765) | 1,649 → 1,678 (95.1%) | 27 → 13 | 32 | 36 | 6 |
+| B (1,767) | 1,624 → 1,670 (94.5%) | 30 → 8 | 39 | 42 | 8 |
+| C (2,352) | 2,180 → 2,220 (94.4%) | 45 → 29 | 54 | 39 | 10 |
+| Review (917312, 332 of 340) | 308 → 311 (93.7%) | 3 → 0 | 10 | 9 | 2 |
+| D (602214, 1,943 of 2,000) | looked at only at the end: 1,843 (94.9%) | 14 | 56 | 24 | 6 |
 
-Remaining differences include actual changes to words. Cases to reproduce with the original seeds:
+Fewer sessions are "same" than the older counting said, because it now compares every ⌘Z and the
+undo depth. Before review, 64 of 8,159 sessions differed in words or parted. In
+many of them native keeps words the old editor drops. What they are:
 
-- B 9001.522 starts in empty code and selects into a quote. After Return, two spaces and Tab,
-  native can lose the unselected end of the quote.
-- C 42420.308 selects backwards from a task through two code blocks. After Return, list shortcuts
-  and undo, native can leave out both code blocks.
-- C 42424.102 types inside bold, toggles Bold three times, undoes and types again. Native undoes
-  the typed words where the old page keeps them.
-- Review 917312.96 replaces a selection of the whole document with an emoji. Native drops the
-  heading. Other differences include marks near links, vertical movement around lists, the
-  selection after inserting a table, and keys after Return on a focused checkbox.
+| Cause | A, B, C, D | Shortest case (old → native) | Why it stays |
+|---|---|---|---|
+| Keys while a task's box has focus, after Tab. Once Return or a join redraws the box, native gives the keys back to the text; the old editor leaves them on the box, or drops them when the box is gone | 4, 1, 10, 4 | `- [ ] a` / empty line, Tab, ⌘A, type `more` → `m` / `more` | Rune moves the focus itself when it redraws the box; keeping it needs the focused box tracked through every edit |
+| Where ↑ or ↓ (also with ⇧ or ⌥) lands depends on the drawn line | 3, 1, 8, 5 | `- see [link](https://x.com) now` / `- the plan 😀`, ↑ from the end of line 2, type `1` → `now1` / `no1w` | The two text layouts place the letters differently |
+| The old editor cuts an emoji in half when a mark lands on it | 2, 2, 2, 1 | `### http://x.com`, ⌘B at the start, type 😀 → two broken characters / 😀 | An old fault that loses the person's emoji; native keeps it |
+| Everything else, one or two sessions each | 4, 4, 9, 4 | See below | Not found to share a cause; fixing each is a rule of its own |
+
+The others in D, shortest steps: Backspace twice after an empty code block at the end takes a letter
+in the old editor and only the empty line in native (976). Typing `ab cd`, ⌥⌫, →, ⌥←, ⌥⌦ beside an
+emoji leaves different words (1214). A table made inside a list item, then ⇧Tab, a selection and `@`,
+ended the list only in the old editor (1807). This case now matches. One session (730) differs in the whole run
+and not when run alone. In A, B and C the same group also holds: typing over a selection that runs
+from a code block into other blocks, or over everything just made into code, where the old editor
+drops more than native; table cells chosen together (the old editor has a selection of cells, native
+does not); and two sessions that also differ only in the whole run.
+
+Review seed 991816 recorded 492 of 500 sessions. Eight named a place missing from the old
+document. Four differed in words before review, three after (176, 392, 469). None parted.
+Shift+Tab from the first cell now reaches the enclosing list, fixing 234 and D 1807. Typing from
+empty code through the end of a quote stays in code. The table above gives the original runs.
+
+Also not the same: ⇧→ from the end of a table's last cell leaves the old selection somewhere else
+(on the header, or before the table); native does not move. After six ⇧→ presses from the start
+of “Finn” in the field test, the old editor copies both headers and native copies “Finn”.
+Dragging or Shift-clicking across cells can replace different words for the same reason.
 
 Tab reaches the first built box. On the test page, 71 short paragraphs before a checklist still
 let Tab reach it. With 72, Tab goes to the line under the text. The boundary depends on layout.

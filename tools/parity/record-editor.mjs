@@ -478,6 +478,62 @@ text("keys ⌘Backspace on a box leaves the words alone", "abc\n\n- [ ] task\n- 
 text("typing over a break after bold", "**a**\n\nbc", ["sel", 0, 1, 1, 1], ["type", "xy"]);
 text("Bold around a single emoji between letters", "abc", ["at", 0, 1], key("Meta+b"), ["type", "😀"]);
 
+const CODE = "```\nab\n```\n\ncd";
+text("Shift+Enter in code leaves it for a new line", CODE, ["at", 0, 1], key("Shift+Enter"), ["type", "q"]);
+text("Shift+Enter in code keeps the selected words", CODE, ["sel", 0, 0, 0, 2], key("Shift+Enter"), ["type", "q"]);
+const QUOTED = "```\n\n```\n\n> one\\\n> two\n>\n> the plan";
+text("Return from empty code into a quote takes only the words", QUOTED, ["sel", 0, 0, 1, 2], key("Enter"), ["type", "z"]);
+text("Return from empty code to a quote's end joins what is left", QUOTED, ["sel", 0, 0, 2, 3], key("Enter"), ["type", "z"]);
+text("a mark shortcut after a line break stays words", "ab", ["at", 0, 2], key("Shift+Enter"), ["type", "**x** z"]);
+text("a list shortcut after a line break at the start stays words", "ok", ["at", 0, 0], key("Meta+Enter"), ["type", "[x] "]);
+text("--- in a heading makes a rule before it", "## ab", ["at", 0, 0], ["type", "---z"]);
+text("a block made code from struck words is a step of its own", "~~gone~~ kept", ["sel", 0, 0, 0, 2], ["type", "1"], ["format", "code"], Z);
+text("typing after code turned into a paragraph is a step of its own", "```\na\nb\n```", ["at", 0, 0], ["format", "code"], ["type", "xy"], Z);
+
+text("keys letters on a box take the selection's place", "abc\n\n- [ ] one\n- [ ] two", ["sel", 0, 1, 1, 2], key("Tab"), ["type", "xy"]);
+text("Delete over two items from the first's end takes the words", "- done!\n- beta", ["sel", 1, 2, 0, 99], key("Delete"));
+for (const [name, pre, ...keys] of [
+	["⌫ on a box deletes a selection", ["sel", 0, 1, 1, 2], "Backspace"],
+	["⌫ on a box deletes all selected", ["at", 0, 1], "Meta+a", "Backspace"],
+	["⌥⌫ on a box at a block's start joins", ["at", 1, 0], "Alt+Backspace"],
+	["⌦ on a box at a block's end joins", ["at", 2, 99], "Delete"],
+]) {
+	const TWO = "abc\n\ndef\n\n- [ ] one\n- [ ] two";
+	const [first, ...rest] = keys;
+	const all = first === "Meta+a" ? [key(first), TAB, ...rest.map(key)] : [TAB, ...keys.map(key)];
+	text(`keys ${name}`, TWO, pre, ...all);
+}
+
+text("Shift+Tab from the first cell lifts its bullet item", "- abc", ["at", 0, 1], ["format", "table"], key("Shift+Tab"), ["type", "y"]);
+text("Shift+Tab from the first cell lifts its task item", "- [ ] abc", ["at", 0, 1], ["format", "table"], key("Shift+Tab"), ["type", "y"]);
+text("typing over empty code through the end of a quote stays in code", "```\n```\n\n> after\n\nlast", ["sel", 0, 0, 1, 5], ["type", "xyz"]);
+text("Delete from a list into a paragraph takes the whole selection", "- one\n- two\n\nend", ["sel", 0, 3, 2, 1], key("Delete"));
+text("code over a line break undoes apart from typing at the start", "one\\\ntwo", ["at", 0, 0], ["type", "x"], ["format", "code"], key("Meta+z"));
+
+const CELLS = "| Name | Owner |\n|---|---|\n| Editor | Finn |\n\nomega";
+text("typing over a cell's end to the next cell is a caret's typing", CELLS, ["sel", 2, 6, 3, 0], ["type", "y"]);
+text("typing from a cell's start into the next takes that cell's words", CELLS, ["sel", 2, 0, 3, 0], ["type", "y"]);
+text("typing from the last cell out of the table takes no words", CELLS, ["sel", 3, 4, 4, 0], ["type", "y"]);
+
+const BREAK = "one\\\ntwo";
+text("keys a word back over a line break", BREAK, ["sel", 0, 4, 0, 4], key("Alt+ArrowLeft"), ["type", "y"]);
+text("keys a word on over a line break", BREAK, ["sel", 0, 3, 0, 3], key("Alt+ArrowRight"), ["type", "y"]);
+text("keys a line stretched back over a line break", BREAK, ["sel", 0, 4, 0, 4], key("Meta+Shift+ArrowLeft"), ["type", "y"]);
+text("keys a line stretched on over a line break", BREAK, ["sel", 0, 3, 0, 3], key("Meta+Shift+ArrowRight"), ["type", "y"]);
+text("keys a word back over a line of code", "```\nab cd\nef gh\n```", ["sel", 0, 6, 0, 6], key("Alt+ArrowLeft"), ["type", "y"]);
+text("bold taken off inside bold and undone", "a **bold** b", ["sel", 0, 3, 0, 3], ["type", "zz"], ["format", "bold"], key("Meta+z"));
+
+text("keys letters on a box leave words of one block alone", "(see)\n\n- [x] aa", ["sel", 0, 0, 0, 1], key("Tab"), ["type", "c"]);
+text("keys a bar button after Tab hands the keys back", "- [x] ab", ["at", 0, 2], key("Tab"), ["format", "italic"], ["type", "1"]);
+
+text("keys a word on past the last word keeps the selection", "hello world", ["sel", 0, 3, 0, 11], key("Alt+ArrowRight"), ["type", "y"]);
+
+text("keys a word back from the first place keeps the selection", "hello world", ["sel", 0, 8, 0, 0], key("Alt+ArrowLeft"), ["type", "y"]);
+
+text("keys a word back behind a box drops the selection", "- [ ] hello world", ["sel", 0, 8, 0, 0], key("Alt+ArrowLeft"), ["type", "y"]);
+
+text("keys a letter stretched back out of a table takes no words", "beta\n\n| A | B |\n|---|---|\n| c | d |", ["sel", 1, 0, 1, 0], key("Shift+ArrowLeft"), ["type", "y"]);
+
 /** Where on the page a step's `[kind, n, where]` is. */
 async function spot(page, [kind, n, where]) {
 	const tag = { rule: "hr", table: "table", quote: "blockquote", p: ".tiptap :is(p, h1, h2, h3, pre)" }[kind];
@@ -554,11 +610,16 @@ let pressed = 0;
 async function type(page, text) {
 	page.cdp ??= await page.context().newCDPSession(page);
 	for (const c of text) {
-		if (/[ -~]/.test(c) || c.length > 1) await page.keyboard.type(c);
+		// No picker puts an emoji into a box: there it is a key like any other.
+		const onBox = c.length > 1 && (await page.evaluate(() => document.activeElement.tagName === "INPUT"));
+		if (/[ -~]/.test(c) || (c.length > 1 && !onBox)) await page.keyboard.type(c);
 		else {
 			await page.cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: c, text: c });
 			await page.cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: c });
 		}
+		// A space ticks a box, which gives the text back its keys only at the next frame: no hand is
+		// that fast.
+		if (c === " ") await frames(page);
 	}
 }
 
@@ -623,12 +684,22 @@ async function run(page, [verb, ...args], one) {
 	await frames(page);
 }
 
+/** The saved text and how many steps undo and redo hold. */
+const history = (page) =>
+	page.evaluate(() => {
+		const { storage, state } = document.querySelector(".doc-text .tiptap").editor;
+		const { done, undone } = state.plugins.find((p) => p.key.startsWith("history$")).getState(state);
+		return [storage.markdown.getMarkdown(), done.eventCount, undone.eventCount];
+	});
+
 const own = process.env.CASES;
 const list = own ? JSON.parse(fs.readFileSync(own, "utf-8")) : cases;
 const dropped = new Set();
 await withOldEditor(old, async (page) => {
 	for (const [n, one] of list.entries()) {
 		if (n % 200 === 0) console.log(`${n} of ${list.length}`);
+		// What the old editor hangs on is found by the last name.
+		if (own) console.log(`> ${one.name}`);
 		await page.mouse.move(0, 0);
 		// The kill ring is the whole page's: a case that asks for it starts from a known word.
 		if (own) {
@@ -653,11 +724,13 @@ await withOldEditor(old, async (page) => {
 		}
 		for (const step of one.steps) {
 			if ((await run(page, step, one)) === false) dropped.add(one);
+			if (own && step[0] === "key" && step[1].endsWith("+z")) (one.history ??= []).push(await history(page));
 			// A case from a file ends where the focus leaves the text: what follows is the page's.
 			if (own && step[0] === "key" && !(await page.evaluate(() => !!document.activeElement.closest(".doc-text .tiptap")))) break;
 		}
 		await page.waitForTimeout(20);
 		if (dropped.has(one)) continue;
+		if (own) one.depth = (await history(page)).slice(1);
 		if (own || /^(beside: |text: |bar: table in (cells|outofquote)$)/.test(one.name)) one.sel = await selected(page);
 		const read = await page.evaluate(() => ({
 			out: document.querySelector(".doc-text .tiptap").editor.storage.markdown.getMarkdown(),
@@ -671,5 +744,7 @@ await withOldEditor(old, async (page) => {
 
 const made = list.filter((c) => !dropped.has(c));
 const kept = own ? [] : JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !/^(bar|menu|beside|text): /.test(c.name));
-fs.writeFileSync(own ? `${own}.out` : file, `${JSON.stringify([...kept, ...made], null, 1)}\n`);
+// The old editor can split an emoji in two, which the native tests cannot read.
+const whole = (_, v) => (typeof v === "string" ? v.toWellFormed() : v);
+fs.writeFileSync(own ? `${own}.out` : file, `${JSON.stringify([...kept, ...made], own ? whole : null, 1)}\n`);
 console.log(`${made.length} cases, ${dropped.size} without the piece to press`);

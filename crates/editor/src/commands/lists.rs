@@ -409,11 +409,16 @@ impl Cmd {
     /// TipTap's list keymap for Delete at the end of an item.
     pub(super) fn list_delete(&mut self, item: Ty) -> bool {
         let (from, to) = (self.from(), self.to());
+        // All of the selection in such items, however deep they stand.
+        let held = self.active(|n| n.ty == item);
         let at = self.at(from);
         let Some(d) = (1..=at.depth()).rev().find(|&d| at.node(d).ty == item) else {
             return false;
         };
-        if from + 1 != at.end(d) || (from < to && to <= at.end(at.depth())) {
+        // The old keymap asks where the selection's anchor is, not where it starts, and whether
+        // the items hold all of it.
+        let end = self.anchor + 1 == at.end(d);
+        if !end || (from < to && to <= at.end(at.depth())) || !held {
             return false;
         }
         // The old editor looks four places on for the next list.

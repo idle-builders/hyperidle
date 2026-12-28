@@ -262,25 +262,29 @@ fn dragging_and_typing_replace_across_blocks() {
 }
 
 #[test]
-fn shift_arrows_cross_into_and_out_of_a_table_and_a_list() {
+fn shift_arrows_stop_at_the_table_edges() {
     let mut w = Window::open(DOC);
     w.start_of("nested");
     for _ in 0.."nested".len() + 3 {
         w.key_with(Key::Right, shift());
     }
-    assert_eq!(w.head(), ("Name".into(), 2));
+    // The old editor's selection does not stretch into a table from before it.
+    assert_eq!(w.head(), ("nested".into(), 6));
     for _ in 0..3 {
         w.key_with(Key::Left, shift());
     }
-    assert_eq!(w.head(), ("nested".into(), 6));
+    assert_eq!(w.head(), ("nested".into(), 3));
     w.start_of("Finn");
     for _ in 0..6 {
         w.key_with(Key::Right, shift());
     }
-    assert_eq!(w.head(), ("omega".into(), 1));
+    // Native stops here. The old editor jumps back and selects both header cells.
+    assert_eq!(w.head(), ("Finn".into(), 4));
+    w.command('c');
+    assert_eq!(w.board.text().as_deref().map(String::as_str), Some("Finn"));
     w.write("y");
-    // As in the old editor, what is left of the paragraph joins the cell.
-    assert!(w.saved().contains("| Editor | ymega |"), "{}", w.saved());
+    assert!(w.saved().contains("| Editor | y |"), "{}", w.saved());
+    assert!(w.saved().ends_with("omega"), "{}", w.saved());
 }
 
 #[test]
@@ -1704,6 +1708,13 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
     };
     let cases: Vec<Value> = serde_json::from_str(&recorded).unwrap();
     let (mut run, mut gone, mut wrong) = (0, 0, Vec::new());
+    // What another recording's cases end as here, for tools/parity/random-editor.mjs.
+    let mut here_all = Vec::new();
+    let state = |w: &mut Window| {
+        let out = w.saved();
+        let (done, undone) = w.rt.state.field.editor.depths();
+        json!([out, done, undone])
+    };
     'cases: for case in &cases {
         let steps = case["steps"].as_array().unwrap();
         // Another recording runs whole, and starts each case with a known word killed.
@@ -1720,7 +1731,7 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         }
         field.set_text(case["in"].as_str().unwrap());
         let mut w = Window::of(app_of(field));
-        let mut left = false;
+        let (mut left, mut parted, mut history) = (false, false, Vec::new());
         for step in steps {
             match step[0].as_str().unwrap() {
                 // A caret, or with two places a selection.
@@ -1741,6 +1752,10 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                     };
                     let Some(from) = from else {
                         // The old editor had this place: the documents had already parted.
+                        parted = true;
+                        if file.is_some() {
+                            break;
+                        }
                         run += 1;
                         let name = case["name"].as_str().unwrap();
                         wrong.push(format!("{name}: old place {step} is not here"));
@@ -1750,6 +1765,8 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                     let to = to.unwrap_or(Pos::new(0, 0));
                     let at = w.rect(from.block);
                     w.click((at[0] + 1., at[1] + 4.));
+                    // A click misses a block below the window.
+                    w.rt.update(|_, tx| tx.focus(super::KEY, false));
                     w.rt.state.field.editor.select(from, to);
                     w.settle();
                 }
@@ -1784,9 +1801,14 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                         let format = bar(button);
                         w.rt.update(|s, _| s.field.editor.format(format));
                     }
+                    // The bar hands the text its keys back, as `add_format` does.
+                    w.rt.update(|_, tx| tx.focus(super::KEY, false));
                     w.settle();
                 }
                 _ => continue 'cases,
+            }
+            if file.is_some() && step[1].as_str().is_some_and(|k| k.ends_with("+z")) {
+                history.push(state(&mut w));
             }
             // Tab moved on to the page: a whole run ends there, as what follows is the page's.
             // A task's box is in the text too: the old run goes on from it.
@@ -1804,6 +1826,13 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         run += 1;
         gone += usize::from(left);
         let here = picked(w.editor());
+        if file.is_some() {
+            let now = state(&mut w);
+            here_all.push(
+                json!({"name": name, "out": now[0], "sel": here, "parted": parted, "left": left,
+                "history": history, "depth": [now[1], now[2]]}),
+            );
+        }
         // A place outside the text is nowhere a caret can be.
         // Cells picked together are the table's own selection, compared by what it does.
         let outside = case["sel"][1][0].as_i64() == Some(-1)
@@ -1831,8 +1860,14 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         }
     }
     assert!(file.is_some() || run > 100, "{run}");
-    if file.is_some() {
+    if let Some(file) = &file {
+        std::fs::write(format!("{file}.here"), json!(here_all).to_string()).unwrap();
         println!("{gone} of {run} left the text");
+        // The random runner classifies differences itself. A failed test still means a failed run.
+        if std::env::var_os("STEP_REPORT").is_some() {
+            assert_eq!(run, cases.len(), "incomplete native recording");
+            return;
+        }
     }
     assert!(
         wrong.is_empty(),

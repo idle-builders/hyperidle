@@ -334,6 +334,11 @@ impl Tr {
         }
     }
 
+    /// A change of marks: a step that moves nothing.
+    pub fn note_marks(&mut self) {
+        self.note(0, 0, 0);
+    }
+
     pub fn note_insert(&mut self, at: usize, size: usize) {
         self.note(at, at, size);
     }
