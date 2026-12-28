@@ -265,7 +265,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         .as_ref()
         .is_ok_and(|session| !session.user.is_empty())
     {
-        changed |= state.poll_find();
+        changed |= state.poll_find(tx);
         if state.navigation.is_home() {
             changed |= state.poll_conversation(tx);
             changed |= state.poll_reader(tx);
@@ -345,17 +345,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             base
         }
     };
-    let find_key = |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
-        if event.mods.cmd && matches!(event.key, rune::Key::Command('f')) {
-            if s.find.active {
-                tx.focus("find-query", false);
-            } else {
-                s.show_find(tx);
-            }
-            return true;
-        }
-        false
-    };
     let screen = match &state.status {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
@@ -372,7 +361,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             // review's.
             let review = state.navigation.review.is_some();
             let edge = review || state.reader.thread.is_some() || state.on_new_page();
-            let page = make_base(edge).on_key_preview(find_key);
+            let page = make_base(edge);
             if review {
                 review::view(state, cx, page)
             } else {
@@ -417,35 +406,6 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             )
         }
     };
-    // Find lies over the open screen without unmounting it, so scroll and unsent edits survive.
-    let screen = if state.signed_in() && state.find.active {
-        let overlay = if state.conversation.open {
-            conversation::view(
-                state,
-                make_base(false).on_key_preview(|s: &mut State, event, tx| {
-                    let plain =
-                        !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
-                    if plain
-                        && matches!(event.key, rune::Key::Escape)
-                        && !s.conversation.preediting()
-                    {
-                        s.cancel_conversation(tx);
-                        return true;
-                    }
-                    false
-                }),
-            )
-        } else {
-            find::view(state, make_base(false))
-        };
-        col()
-            .w_full()
-            .h_full()
-            .child(screen.hidden(true))
-            .child(overlay)
-    } else {
-        screen
-    };
     let screen = if state.sidebar.is_some() && state.signed_in() {
         frame(state, screen, theme, cx.window_size().0)
     } else {
@@ -453,12 +413,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     };
     // One part of a review may lie over the whole window.
     let screen = match review::wide(state, cx) {
-        Some(wide) if state.signed_in() && !state.find.active => col()
+        Some(wide) if state.signed_in() => col()
             .w_full()
             .h_full()
             .child(screen.hidden(true))
-            .child(wide)
-            .on_key_preview(find_key),
+            .child(wide),
         _ => screen,
     };
     // ReviewPart.tsx also hears Escape when a field or overlay handles it.
@@ -469,11 +428,13 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         false
     });
-    // A dialog lies over the whole window, and waits under Find.
-    let dialog = (state.signed_in() && !state.find.active)
+    // Find lies over the whole window, and a dialog over Find, as the old app stacks them.
+    let find = (state.signed_in() && state.find.active).then(|| find::view(state));
+    let dialog = state
+        .signed_in()
         .then(|| people::dialogs::view(state))
         .flatten();
-    let screen = screen.children(dialog);
+    let screen = screen.children(find).children(dialog);
     // The old window walks its history on the mouse's side buttons, and on nothing else.
     screen
         .on_window_focus(|s: &mut State, focused, tx| {

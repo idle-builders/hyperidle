@@ -518,18 +518,3 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
     let dlg_occs = &rt.native_views()[0].occluders;
     assert!(!dlg_occs.is_empty(), "dialog must occlude the native view");
 }
-
-#[test]
-fn leaving_overlaid_page_with_creating_conversation_stays_put() {
-    let mut live = app();
-    go(&mut live, "/conversations/th");
-    live.rt.update(|s, tx| {
-        s.show_find(tx);
-        s.conversation.creating = true;
-    });
-    // Overlaid + creating must not be bypassed by the same-page `?app=` shortcut.
-    live.rt.update(|s, tx| {
-        assert!(!s.go(Route::parse("/conversations/th?app=d"), tx));
-    });
-    assert_eq!(address(&live), "/conversations/th");
-}

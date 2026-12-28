@@ -650,7 +650,7 @@ impl State {
     }
 
     pub fn poll_reader(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = self.poll_find();
+        let mut changed = false;
         for (visit, after, mut pending) in std::mem::take(&mut self.reader.writes) {
             let shown = visit == self.reader.visit;
             match Pending::poll(&mut pending, UNSENT) {

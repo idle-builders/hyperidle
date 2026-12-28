@@ -220,16 +220,16 @@ mod tests {
         use crate::reader::Failure;
 
         let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-        let search = |port| crate::find::load(&client, &link(port), "Day 7 & %");
-        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7"}],"work":[],"documents":[],"apps":[]}"#;
+        let search = |port| crate::find::load(&client, &link(port), "Day 7 & %!*");
+        let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","team":null,"at":"2030-01-07T09:00:00Z"}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
         assert_eq!(search(port).map(|hits| hits.len()), Ok(1));
         let request = server.join().unwrap();
-        assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25 "));
+        assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25!* "));
         assert!(request.contains("X-API-Key: k\r\n"));
 
         let (port, server) = serve_once("403 Forbidden", "", body);
-        assert_eq!(search(port), Err(Failure::Denied));
+        assert_eq!(search(port), Err(Failure::Other));
         server.join().unwrap();
     }
 

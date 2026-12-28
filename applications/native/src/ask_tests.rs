@@ -142,7 +142,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     let mut rt = Runtime::new(
         state_with(profile.clone(), Ok(s1.clone()), commands),
         crate::view,
-        (720., 580.),
+        (720., 900.),
         Env::new(false, 2.),
     );
 
@@ -152,7 +152,7 @@ fn find_ask_agent_end_to_end_closes_find_persists_recovers_lost_ack_and_preserve
     let _ = requests.try_recv(); // the first read
     rt.paste("What changed?");
     rt.frame(1. / 60.);
-    click(&mut rt, "ask-from-find");
+    click(&mut rt, "find-mode-ask");
 
     assert!(rt.state.conversation.open);
     assert_eq!(focused_key(&rt).as_deref(), Some("ask-question"));
@@ -257,14 +257,14 @@ fn find_ask_program_omits_members_prefixes_mention_enforces_limit_and_recovers_a
     let mut rt = Runtime::new(
         state_with(profile.clone(), Ok(s1.clone()), commands),
         crate::view,
-        (720., 580.),
+        (720., 900.),
         Env::new(false, 2.),
     );
 
     rt.update(|s, tx| s.show_find(tx));
     rt.frame(1. / 60.);
     let _ = requests.try_recv();
-    click(&mut rt, "ask-from-find");
+    click(&mut rt, "find-mode-ask");
     let Command::Conversation(_, Request::SearchAsk(_), search_reply) =
         requests.try_recv().unwrap()
     else {
@@ -367,7 +367,7 @@ fn cancel_ask_and_unknown_create_restore_focus_preserve_query_and_handle_ime() {
     let mut rt = Runtime::new(
         state_with(profile.clone(), Ok(s1), commands),
         crate::view,
-        (720., 580.),
+        (720., 900.),
         Env::new(false, 2.),
     );
 
@@ -393,19 +393,21 @@ fn cancel_ask_and_unknown_create_restore_focus_preserve_query_and_handle_ime() {
     rt.frame(1. / 60.);
     assert!(rt.state.conversation.open);
 
-    // After IME commit, Escape closes Ask, restores focus to ask-from-find, and keeps Find text.
+    // After IME commit, Escape closes Find from Ask, as in the old box.
     rt.ime(Ime::Commit("あ".into()));
     rt.frame(1. / 60.);
     rt.key(escape.clone());
     rt.key_up(escape);
     rt.frame(1. / 60.);
-    assert!(!rt.state.conversation.open);
-    assert!(rt.state.find.active);
-    assert_eq!(focused_key(&rt).as_deref(), Some("ask-from-find"));
-    assert_eq!(rt.state.find.ask_initial_text(), "Draft search");
+    assert!(!rt.state.conversation.open && !rt.state.find.active);
+    assert_eq!(focused_key(&rt), None);
 
+    rt.update(|s, tx| s.show_find(tx));
+    rt.frame(1. / 60.);
+    rt.paste("Draft search");
+    rt.frame(1. / 60.);
     // Uncertain create locks out duplicates, preserves readable question, and focuses Cancel.
-    click(&mut rt, "ask-from-find");
+    click(&mut rt, "find-mode-ask");
     let Command::Conversation(_, Request::SearchAsk(_), search_reply) =
         requests.try_recv().unwrap()
     else {
@@ -437,7 +439,7 @@ fn cancel_ask_and_unknown_create_restore_focus_preserve_query_and_handle_ime() {
     click(&mut rt, "cancel-conversation");
     assert!(!rt.state.conversation.open);
     assert!(rt.state.find.active);
-    assert_eq!(focused_key(&rt).as_deref(), Some("ask-from-find"));
+    assert_eq!(focused_key(&rt).as_deref(), Some("find-query"));
     assert!(requests.try_recv().is_err());
 
     fs::remove_dir_all(profile).unwrap();
@@ -459,7 +461,7 @@ fn ask_preserves_existing_target_draft_and_clears_on_navigation_denial_or_identi
     let mut rt = Runtime::new(
         state_with(profile.clone(), Ok(s1.clone()), commands),
         crate::view,
-        (720., 580.),
+        (720., 900.),
         Env::new(false, 2.),
     );
 

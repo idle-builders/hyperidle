@@ -51,6 +51,18 @@ pub fn rule() -> [Color; 2] {
     [Color::srgb(0x9a9a9a), Color::srgb(0xeeeeee)]
 }
 
+/// app.css .pal-in and .pal-askrow-ic.
+pub fn find_input() -> TextStyle {
+    TextStyle::new(17., 400.).lh(1.4)
+}
+
+pub fn find_arrow(body: TextStyle) -> TextStyle {
+    TextStyle {
+        weight: 700.,
+        ..body
+    }
+}
+
 /// splash.html `.status`: 13px of the Mac's own font at its natural line height.
 pub fn splash_status() -> TextStyle {
     TextStyle::new(13., 400.)

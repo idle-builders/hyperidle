@@ -975,8 +975,10 @@ fn the_same_person_survives_find_and_aliases_but_not_a_workspace_change() {
     go(&mut live, "/people/me");
     says(&mut live, &["About you"]);
     live.asked();
-    live.rt.update(|s, tx| s.show_find(tx));
-    back(&mut live);
+    live.rt.update(|s, tx| {
+        s.show_find(tx);
+        s.close_find(tx);
+    });
     go(&mut live, "/people/u");
     assert!(live.shows("About you"));
     assert!(!live.asked().contains(&"open_user".to_owned()));

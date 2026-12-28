@@ -727,7 +727,7 @@ fn a_switch_alone_survives_a_reread_and_a_refused_save() {
 }
 
 #[test]
-fn find_covers_the_draft_and_a_workspace_change_discards_it() {
+fn find_opens_behind_a_dialog_and_a_workspace_change_discards_the_draft() {
     let mut live = app(AGENT);
     live.rt.update(|s, _| s.sync_sidebar());
     go(&mut live, "/people/bot");
@@ -747,12 +747,17 @@ fn find_covers_the_draft_and_a_workspace_change_discards_it() {
         };
         assert!(crate::sidebar::keys(s, &event, tx));
     });
-    until(&mut live, |l| l.rt.state.find.active && !has(l, "dialog"));
-    live.rt.update(|s, tx| {
-        s.back(tx);
+    // Find opens behind the dialog and takes the keyboard; one Escape closes both.
+    until(&mut live, |l| {
+        l.rt.state.find.active && has(l, "dialog") && l.focused().as_deref() == Some("find-query")
     });
-    says(&mut live, &["Edit builder"]);
     user(&mut live, |u| assert_eq!(u.name.text, "builderx"));
+    live.rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    until(&mut live, |l| !l.rt.state.find.active && !open(l));
+    press(&mut live, "person-edit");
     live.rt
         .update(|s, _| s.status.as_mut().unwrap().link.workspace = "elsewhere".into());
     until(&mut live, |l| !open(l));

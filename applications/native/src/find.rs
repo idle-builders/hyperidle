@@ -1,199 +1,168 @@
-use crate::design::controls::{button, input};
+//! Find or ask (Find.tsx, find-hits.ts): the box over the page that lists what matched as one
+//! types, with a preview beside it, and the switch to Ask.
+
+use crate::design::controls::{self, seg_button};
+use crate::design::{palette, surfaces, theme};
 use crate::{
-    State, app,
+    State,
     local::{Connection, json},
+    navigation::{self, Pending},
     reader::Failure,
-    route::{AppRef, Page, Route},
+    route::{AppRef, Route},
 };
-use rune::{El, Key, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el};
 use rune_http::{Client, Request};
 use rune_json::Value;
-use std::{
-    fmt::Write as _,
-    sync::mpsc::{self, Receiver},
-    time::Duration,
-};
+use std::{collections::HashSet, ops::Range};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Category {
-    Conversation,
-    Work,
-    Document,
-    App,
-}
+/// How long typing rests before the server is asked.
+const WAIT: f64 = 0.15;
 
-impl Category {
-    fn meta(self) -> (&'static str, &'static str, &'static str) {
-        match self {
-            Self::Conversation => ("conversations", "Conversation", "Untitled conversation"),
-            Self::Work => ("work", "Work", "Untitled task"),
-            Self::Document => ("documents", "Knowledge", "Untitled document"),
-            Self::App => ("apps", "App", "Untitled app"),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Target {
-    Conversation(String),
-    Work(String),
-    Document(String),
-    /// Beside the conversation or task it was made in.
-    App(Route),
-}
+/// The groups as they are listed: the server's name, the heading, and the preview's word.
+const GROUPS: [(&str, &str, &str); 4] = [
+    ("documents", "Knowledge", "Document"),
+    ("apps", "Apps", "App"),
+    ("conversations", "Conversations", "Thread"),
+    ("work", "Work", "Task"),
+];
 
 #[derive(Debug, PartialEq)]
 pub struct Hit {
-    category: Category,
-    target: Target,
+    key: String,
+    group: usize,
     title: String,
     snippet: String,
+    team: Option<String>,
+    at: String,
+    to: Route,
 }
 
-impl Hit {
-    fn key(&self) -> String {
-        let prefix = self.category.meta().0;
-        match &self.target {
-            Target::Conversation(id) | Target::Work(id) | Target::Document(id) => {
-                format!("{prefix}-{id}-")
+/// Where an app opens: beside the conversation or task it was made in, else as its own page.
+fn app_route(value: &Value, id: &str) -> Option<Route> {
+    let on = value.get("on").filter(|on| !matches!(on, Value::Null));
+    let Some(on) = on else {
+        return Some(Route::document(id));
+    };
+    let at = on.get("id")?.as_str()?;
+    let beside = match on.get("kind")?.as_str()? {
+        "thread" => Route::conversation(at),
+        "task" => Route::task(at),
+        _ => return None,
+    };
+    let app = match value.get("kind")?.as_str()? {
+        "message" => AppRef::Message {
+            thread: at.to_owned(),
+            id: id.to_owned(),
+        },
+        _ => AppRef::Document(id.to_owned()),
+    };
+    Some(Route {
+        app: Some(app),
+        ..beside
+    })
+}
+
+/// HTML collapses spaces and line breaks in a hit.
+fn words(text: &str) -> String {
+    text.split([' ', '\n', '\r', '\t'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse(data: &Value) -> Option<Vec<Hit>> {
+    let mut hits = Vec::new();
+    let mut addresses = HashSet::new();
+    for (group, (source, _, _)) in GROUPS.into_iter().enumerate() {
+        for value in data.get(source)?.as_array()? {
+            let string = |key| Some(value.get(key)?.as_str()?.to_owned());
+            let id = string("id")?;
+            let to = match source {
+                "documents" => Route::document(id),
+                "apps" => app_route(value, &id)?,
+                "conversations" => Route::conversation(id),
+                _ => Route::task(id),
+            };
+            let mut key = format!("find-hit-{to}");
+            if !addresses.insert(key.clone()) {
+                key.push_str(&format!("#{}", hits.len()));
             }
-            Target::App(route) => match (&route.app, &route.page) {
-                (Some(AppRef::Message { thread, id }), _) => format!("{prefix}-{thread}-{id}"),
-                (Some(AppRef::Document(id)), _) | (_, Page::Document { id, .. }) => {
-                    format!("{prefix}-{id}-")
-                }
-                _ => prefix.to_owned(),
-            },
+            hits.push(Hit {
+                key,
+                to,
+                group,
+                title: words(value.get("title")?.as_str()?),
+                snippet: words(value.get("snippet")?.as_str()?),
+                team: string("team"),
+                at: string("at")?,
+            });
         }
     }
-
-    fn parse(value: &Value) -> Option<Self> {
-        let string = |key| value.get(key)?.as_str().map(str::to_owned);
-        let id = string("id").filter(|id| !id.is_empty())?;
-        Some(Self {
-            category: Category::Conversation,
-            target: Target::Conversation(id),
-            title: string("title")?,
-            snippet: string("snippet")?,
-        })
-    }
+    Some(hits)
 }
 
 pub fn load(client: &Client, link: &Connection, query: &str) -> Result<Vec<Hit>, Failure> {
-    let mut url = format!("{}/api/search?q=", link.endpoint);
-    for byte in query.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            url.push(char::from(byte));
-        } else {
-            write!(url, "%{byte:02X}").unwrap();
-        }
-    }
+    let url = format!(
+        "{}/api/search?q={}",
+        link.endpoint,
+        crate::route::component(query)
+    );
     let response = client
-        .send(
-            &Request::get(url)
-                .header("X-API-Key", &link.key)
-                .timeout(Duration::from_secs(5)),
-        )
+        .send(&Request::get(url).header("X-API-Key", &link.key))
         .map_err(|_| Failure::Other)?;
-    match response.status() {
-        200 => {}
-        401 | 403 => return Err(Failure::Denied),
-        _ => return Err(Failure::Other),
+    if response.status() != 200 {
+        return Err(Failure::Other);
     }
     let bytes = response
         .read_to_end_limited(8 * 1024 * 1024)
         .map_err(|_| Failure::Other)?;
-    let data = std::str::from_utf8(&bytes)
+    std::str::from_utf8(&bytes)
         .ok()
         .and_then(json)
-        .ok_or(Failure::Other)?;
-    parse_hits(&data)
+        .as_ref()
+        .and_then(parse)
+        .ok_or(Failure::Other)
 }
 
-fn parse_hits(data: &Value) -> Result<Vec<Hit>, Failure> {
-    let mut hits = Vec::new();
-    for source in ["conversations", "work", "documents", "apps"] {
-        let rows = data
-            .get(source)
-            .and_then(Value::as_array)
-            .ok_or(Failure::Other)?;
-        for value in rows {
-            if source == "conversations" {
-                hits.push(Hit::parse(value).ok_or(Failure::Other)?);
-                continue;
-            }
-            let str_field = |v: &Value, k| v.get(k).and_then(Value::as_str).map(str::to_owned);
-            let id = str_field(value, "id")
-                .filter(|id| !id.is_empty())
-                .ok_or(Failure::Other)?;
-            let (title, snippet) = (
-                str_field(value, "title").ok_or(Failure::Other)?,
-                str_field(value, "snippet").ok_or(Failure::Other)?,
-            );
-            let (category, target) = match source {
-                "work" => (Category::Work, Target::Work(id)),
-                "documents" => (Category::Document, Target::Document(id)),
-                "apps" => match str_field(value, "kind").as_deref() {
-                    Some("document") => {
-                        let route = match value.get("on") {
-                            None | Some(Value::Null) => Route::document(id),
-                            Some(on) => {
-                                let at = str_field(on, "id")
-                                    .filter(|s| !s.is_empty())
-                                    .ok_or(Failure::Other)?;
-                                let beside = match str_field(on, "kind").as_deref() {
-                                    Some("thread") => Route::conversation(at),
-                                    Some("task") => Route::task(at),
-                                    _ => return Err(Failure::Other),
-                                };
-                                Route {
-                                    app: Some(AppRef::Document(id)),
-                                    ..beside
-                                }
-                            }
-                        };
-                        (Category::App, Target::App(route))
-                    }
-                    Some("message") => {
-                        let on = value.get("on").ok_or(Failure::Other)?;
-                        if str_field(on, "kind").as_deref() != Some("thread") {
-                            return Err(Failure::Other);
-                        }
-                        let thread = str_field(on, "id")
-                            .filter(|s| !s.is_empty())
-                            .ok_or(Failure::Other)?;
-                        let route = Route {
-                            app: Some(AppRef::Message {
-                                thread: thread.clone(),
-                                id,
-                            }),
-                            ..Route::conversation(thread)
-                        };
-                        (Category::App, Target::App(route))
-                    }
-                    _ => return Err(Failure::Other),
-                },
-                _ => return Err(Failure::Other),
-            };
-            hits.push(Hit {
-                category,
-                target,
-                title,
-                snippet,
-            });
-        }
-    }
-    Ok(hits)
+/// The bytes of `text` the first match of `query` covers, ignoring case; empty without one.
+/// Counted in UTF-16 units, as the old app cut it.
+pub(crate) fn found_at(text: &str, query: &str) -> Range<usize> {
+    let lower = text.to_lowercase();
+    let Some(at) = lower
+        .find(&query.to_lowercase())
+        .filter(|_| !query.is_empty())
+    else {
+        return 0..0;
+    };
+    let start = lower[..at].encode_utf16().count();
+    let end = start + query.encode_utf16().count();
+    let byte = |units: usize| {
+        let mut seen = 0;
+        text.char_indices()
+            .find(|(_, c)| {
+                let here = seen >= units;
+                seen += c.len_utf16();
+                here
+            })
+            .map_or(text.len(), |(at, _)| at)
+    };
+    byte(start)..byte(end)
 }
 
 #[derive(Default)]
 pub struct Find {
     pub active: bool,
+    pressed_inside: Option<bool>,
     pub(crate) ask: Option<(crate::draft::Scope, String)>,
     edit: TextEdit,
-    submitted: Option<String>,
-    pending: Option<(String, Receiver<Result<Vec<Hit>, Failure>>)>,
-    result: Option<Result<Vec<Hit>, Failure>>,
+    /// The row picked; past the list's end it means the last, before its start none.
+    sel: isize,
+    /// The words the wait or the request is for.
+    asked: String,
+    due: Option<f64>,
+    pending: Option<Pending<Option<Vec<Hit>>>>,
+    /// The last answer, kept while newer words wait and when they are refused.
+    found: Option<Vec<Hit>>,
 }
 
 impl Find {
@@ -202,15 +171,11 @@ impl Find {
     }
 
     pub(crate) fn ask_initial_text(&self) -> String {
-        if self.edit.preedit().is_none() {
-            self.edit.text.trim().to_owned()
-        } else {
+        if self.preediting() {
             String::new()
+        } else {
+            self.edit.text.clone()
         }
-    }
-
-    pub(crate) fn blur(&mut self) {
-        self.edit.focused = false;
     }
 
     #[cfg(test)]
@@ -218,74 +183,113 @@ impl Find {
         self.edit = TextEdit::new(query);
     }
 
-    pub fn purge(&mut self) {
-        self.result = None;
-        self.submitted = None;
+    /// Asking takes over: nothing is waited for.
+    pub(crate) fn pause(&mut self) {
+        self.edit.focused = false;
+        self.asked.clear();
+        self.due = None;
         self.pending = None;
     }
 
-    fn query(&self) -> Option<&str> {
-        let query = self.edit.text.trim();
-        (self.edit.preedit().is_none() && (1..=200).contains(&query.encode_utf16().count()))
-            .then_some(query)
+    #[cfg(test)]
+    pub(crate) fn searching(&self) -> bool {
+        self.due.is_some() || self.pending.is_some()
     }
 
-    pub fn finish(&mut self, query: String, result: Result<Vec<Hit>, Failure>) {
-        if !self.active || self.submitted.as_deref() != Some(&query) {
+    /// Asks a moment from now, unless these words are already asked.
+    fn search(&mut self, tx: &mut Tx) {
+        let display;
+        let query = if self.preediting() {
+            display = self.edit.display().0;
+            display.trim()
+        } else {
+            self.edit.text.trim()
+        };
+        if query == self.asked {
             return;
         }
-        self.result = Some(result);
+        if self.preediting() {
+            self.sel = 0;
+        }
+        self.asked = query.to_owned();
+        self.pending = None;
+        self.due = (!query.is_empty()).then(|| tx.clock() + WAIT);
+        if let Some(due) = self.due {
+            tx.wake_at(due);
+        }
+    }
+
+    /// What is listed: the last answer, none while the box is empty.
+    fn hits(&self) -> &[Hit] {
+        match &self.found {
+            Some(hits) if !self.asked.is_empty() => hits,
+            _ => &[],
+        }
+    }
+
+    fn picked(&self) -> Option<usize> {
+        let last = self.hits().len().checked_sub(1)?;
+        usize::try_from(self.sel).ok().map(|sel| sel.min(last))
+    }
+
+    /// Takes the words that come back to Find from Ask.
+    pub(crate) fn resume(&mut self, question: &str, tx: &mut Tx) {
+        if question != self.edit.text {
+            self.edit = TextEdit::new(question);
+        }
+        self.search(tx);
+        tx.focus("find-query", false);
     }
 }
 
 impl State {
-    fn submit_find(&mut self) {
-        let Some(query) = self.find.query().map(str::to_owned) else {
-            self.find.purge();
-            return;
-        };
-        let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
-            return;
-        };
-        let (reply, response) = mpsc::channel();
-        if commands
-            .send(app::Command::Find(session.clone(), query.clone(), reply))
-            .is_ok()
-        {
-            self.find.result = None;
-            self.find.submitted = Some(query.clone());
-            self.find.pending = Some((query, response));
+    pub(crate) fn poll_find(&mut self, tx: &mut Tx) -> bool {
+        if !self.find.active {
+            return false;
         }
-    }
-
-    pub(crate) fn poll_find(&mut self) -> bool {
-        let result =
-            self.find
-                .pending
-                .as_ref()
-                .and_then(|(_, response)| match response.try_recv() {
-                    Ok(result) => Some(result),
-                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(Failure::Other)),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                });
-        let Some(result) = result else {
+        if !tx.pressing()
+            && let Some(inside) = self.find.pressed_inside.take()
+            && inside != tx.is_hovered("palette")
+        {
+            self.close_find(tx);
+            return true;
+        }
+        if self.conversation.open {
+            return false;
+        }
+        // The input method can change the displayed words before it commits them.
+        self.find.search(tx);
+        if let Some(due) = self.find.due {
+            if tx.clock() < due {
+                tx.wake_at(due);
+                return false;
+            }
+            self.find.due = None;
+            let Ok(session) = &self.status else {
+                return false;
+            };
+            let link = session.link.clone();
+            let query = self.find.asked.clone();
+            // A slow search must not hold up newer words or the workspace worker.
+            self.find.pending = Some(navigation::apart(self.wake.clone(), move || {
+                load(&crate::transport::client(), &link, &query).ok()
+            }));
+        }
+        let Some(Ok(Some(hits))) = Pending::poll(&mut self.find.pending, crate::load::NO_REASON)
+        else {
             return false;
         };
-        let (query, _) = self.find.pending.take().unwrap();
-        self.find.finish(query, result);
+        self.find.found = Some(hits);
         true
     }
 
     pub fn show_find(&mut self, tx: &mut Tx) {
-        if self.conversation.creating {
+        if self.find.active || self.conversation.creating {
             return;
         }
         self.find.active = true;
         tx.clear_text_selection();
         tx.focus("find-query", false);
-        if self.find.query().is_some() {
-            self.submit_find();
-        }
     }
 
     pub fn close_find(&mut self, tx: &mut Tx) {
@@ -294,255 +298,198 @@ impl State {
         }
         if self.conversation.open {
             self.conversation = Default::default();
+            self.reader.refresh_now();
         }
         self.find = Find::default();
         tx.clear_text_selection();
-        tx.focus("open-find", false);
+        tx.blur();
     }
 
-    fn open_find_hit(&mut self, target: Target, tx: &mut Tx) {
-        match target {
-            Target::Work(id) => {
-                self.go(Route::task(id), tx);
-            }
-            Target::Document(id) => {
-                self.go(Route::document(id), tx);
-            }
-            Target::Conversation(id) => {
-                self.go(Route::conversation(id), tx);
-            }
-            Target::App(route) => {
-                // Find lies over the page: put away, the page is as it was, with the app beside it.
-                self.find = Find::default();
-                self.go(route, tx);
+    /// Escape in the box, which the dialog behind it hears too.
+    fn escape_find(&mut self, tx: &mut Tx) {
+        self.close_find(tx);
+        self.close_dialog(tx);
+    }
+
+    fn open_find_hit(&mut self, to: Route, tx: &mut Tx) {
+        self.close_find(tx);
+        self.go(to, tx);
+    }
+
+    /// The agent asked unless another is picked: your oldest, then anyone's, then a program.
+    fn asker(&self) -> Option<String> {
+        let data = &self.sidebar.as_ref()?.data;
+        fn field<'a>(user: &'a Value, key: &str) -> &'a str {
+            user.get(key).and_then(Value::as_str).unwrap_or("")
+        }
+        let run = |user: &Value| user.get("run").and_then(Value::as_bool) == Some(true);
+        let users: Vec<&Value> = data
+            .users()
+            .filter(|u| !run(u) && field(u, "role") != "system")
+            .collect();
+        let oldest = users
+            .iter()
+            .filter(|u| field(u, "kind") == "ai" && field(u, "status") != "retired")
+            .min_by_key(|u| (field(u, "ownerUserId") != data.you(), field(u, "createdAt")));
+        if let Some(agent) = oldest {
+            return Some(field(agent, "name").to_owned());
+        }
+        if data.people().is_none() {
+            return None;
+        }
+        ["claude", "codex"]
+            .into_iter()
+            .find(|program| {
+                !users
+                    .iter()
+                    .any(|u| field(u, "name").eq_ignore_ascii_case(program))
+            })
+            .map(|program| format!("@{program}"))
+    }
+}
+
+/// The box's own keys; the field keeps the rest.
+fn field_keys(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.find.preediting() {
+        return false;
+    }
+    let last = s.find.hits().len() as isize - 1;
+    match event.key {
+        Key::Tab => s.open_ask(tx),
+        Key::Escape => s.escape_find(tx),
+        Key::Down => s.find.sel = (s.find.sel + 1).min(last),
+        Key::Up => s.find.sel = (s.find.sel - 1).max(0),
+        Key::Enter => {
+            if let Some(at) = s.find.picked() {
+                let to = s.find.hits()[at].to.clone();
+                s.open_find_hit(to, tx);
             }
         }
+        _ => return false,
     }
+    true
 }
 
-pub fn view(state: &State, base: El) -> El {
+pub fn view(state: &State) -> El {
     let find = &state.find;
-    let mut base = base
-        .on_key_preview(|s: &mut State, event, tx| {
-            let plain = !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.shift;
-            if plain && matches!(event.key, Key::Escape) && !s.find.preediting() {
-                s.close_find(tx);
-                return true;
-            }
-            false
+    let asking = state.conversation.open;
+    let modes = controls::seg("Mode")
+        .child(seg_button("find-mode-find", "Find", !asking).on_press(State::cancel_conversation))
+        .child(seg_button("find-mode-ask", "Ask", asking).on_press(State::open_ask));
+    let parts = if asking {
+        let t = theme();
+        // Today's Ask form fills what it is given: room for it until Ask is the old one.
+        let panel = col().h(460.).gap(t.sp_3).padding(t.sp_5);
+        let panel = crate::conversation::view(state, panel);
+        [
+            palette::top(modes, el().grow(1.)),
+            col()
+                .key("find-ask")
+                .shrink()
+                .min_h(0.)
+                .scroll(ScrollSpec::default())
+                .child(panel),
+            palette::foot(&[("Tab", "back to find")]),
+        ]
+    } else {
+        let field = palette::field(
+            &find.edit,
+            "find-query",
+            "Find",
+            "Find threads, tasks, documents, apps…",
+        )
+        .on_edit(|s: &mut State| &mut s.find.edit)
+        .on_input_change(|s: &mut State, tx: &mut Tx| {
+            s.find.sel = 0;
+            s.find.search(tx);
         })
-        .child(button("close-find", "Close").on_press(State::close_find))
-        .child(
-            row()
-                .gap(8.)
-                .child(
-                    input(
-                        &find.edit,
-                        "find-query",
-                        "Find work, knowledge and conversations",
-                    )
-                    .on_edit(|s: &mut State| &mut s.find.edit)
-                    .on_input_change(|s: &mut State, _| s.find.purge())
-                    .on_submit(|s: &mut State, _| s.submit_find()),
-                )
-                .child(button("submit-find", "Search").on_press(|s: &mut State| s.submit_find())),
-        );
-    base = base.child(button("ask-from-find", "Ask an agent or program").on_press(State::open_ask));
-    let mut results = col().gap(8.).w_full();
-    let status = match (&find.submitted, &find.result) {
-        (Some(query), result) if find.query() == Some(query) => match result {
-            None => "Searching…",
-            Some(Err(Failure::Denied)) => "Search access unavailable.",
-            Some(Err(_)) => "Search unavailable. Try again.",
-            Some(Ok(hits)) if hits.is_empty() => "No matches.",
-            Some(Ok(hits)) => {
-                for hit in hits {
-                    let id = hit.key();
-                    let target = hit.target.clone();
-                    let (_, kind, untitled) = hit.category.meta();
-                    let title = if hit.title.is_empty() {
-                        untitled
-                    } else {
-                        &hit.title
-                    };
-                    let label = format!("{kind} · {title}");
-                    results = results.child(
-                        col()
-                            .gap(3.)
-                            .child(button(format!("find-hit-{id}"), &label).on_press(
-                                move |s: &mut State, tx: &mut Tx| {
-                                    s.open_find_hit(target.clone(), tx);
-                                },
-                            ))
-                            .child(
-                                text(hit.snippet.clone())
-                                    .color(crate::design::theme().ink)
-                                    .wrap(),
-                            ),
-                    );
-                }
-                ""
-            }
-        },
-        _ if find.edit.text.trim().encode_utf16().count() > 200 => "Use 200 characters or fewer.",
-        _ => "",
+        .on_key_preview(field_keys);
+        [
+            palette::top(modes, field),
+            body(state),
+            palette::foot(&[("↑↓", "move"), ("↵", "open"), ("Tab", "ask instead")]),
+        ]
     };
-    if !status.is_empty() {
-        base = base.child(text(status).color(crate::design::theme().ink_2).wrap());
+    // A click that starts and ends on different sides of the box targets the veil.
+    let palette =
+        surfaces::palette(parts, State::close_find).on_any_press(|s: &mut State, button, _, tx| {
+            if button == rune::PointerButton::Primary && tx.is_hovered("palette-back") {
+                s.find.pressed_inside = Some(tx.is_hovered("palette"));
+            }
+        });
+    if !asking {
+        return palette;
     }
-    base.child(
-        col()
-            .grow(1.)
-            .shrink()
-            .w_full()
-            .scroll(ScrollSpec::default())
-            .child(results),
-    )
+    // Asking, Tab and Escape are the box's wherever in it the keyboard is.
+    palette.on_key_preview(|s: &mut State, event, tx| match event.key {
+        _ if s.conversation.preediting() => false,
+        Key::Tab => {
+            s.cancel_conversation(tx);
+            true
+        }
+        Key::Escape => {
+            s.escape_find(tx);
+            true
+        }
+        _ => false,
+    })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_all_sources_and_exact_app_message() {
-        let hits = parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"document","id":"a","title":"App Doc","snippet":"doc","on":{"kind":"task","id":"w"}},{"kind":"message","id":"m","title":"App","snippet":"metadata","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap();
-        assert_eq!(hits.len(), 5);
-        // An app opens beside where it was made, else as its own page.
-        let at = |hit: &Hit| match &hit.target {
-            Target::App(route) => route.to_string(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(at(&hits[3]), "/work/w?app=a");
-        assert_eq!(at(&hits[4]), "/conversations/t?app=message%3At%3Am");
-        // Conversation hit and app message hit on the same thread+message keep distinct keys.
-        assert_ne!(hits[0].key(), hits[4].key());
-        assert_ne!(hits[2].key(), hits[3].key());
-        // Rejects malformed app document `on`.
-        assert!(parse_hits(&json(r#"{"conversations":[],"work":[],"documents":[],"apps":[{"kind":"document","id":"a","title":"App","snippet":"s","on":{"kind":"bogus","id":"x"}}]}"#).unwrap()).is_err());
+fn body(state: &State) -> El {
+    let find = &state.find;
+    let query = find.asked.as_str();
+    let hits = find.hits();
+    let picked = find.picked();
+    let clock = state.clock();
+    let place = |hit: &Hit| {
+        let (_, group, _) = GROUPS[hit.group];
+        let home = hit
+            .team
+            .clone()
+            .unwrap_or_else(|| crate::sidebar_lists::age(&hit.at, clock));
+        format!("{group} · {home}")
+    };
+    let mut list = Vec::new();
+    if !query.is_empty()
+        && let Some(agent) = state.asker()
+    {
+        list.push(palette::ask_row("ask-from-find", &agent, query).on_press(State::open_ask));
     }
-
-    #[test]
-    fn rune_find_back_focus_and_denial_across_categories() {
-        use crate::{app::Command, app::Session, local::Connection};
-        use rune::{Env, Runtime};
-        use std::{path::PathBuf, sync::mpsc};
-
-        let (commands, jobs) = mpsc::channel();
-        let state = State {
-            look: Default::default(),
-            lost: false,
-            navigation: Default::default(),
-            profile: PathBuf::new(),
-            status: Ok(Session {
-                link: Connection {
-                    workspace: "w".into(),
-                    boot: "b".into(),
-                    endpoint: crate::local::Endpoint::Local(1),
-                    key: "k".into(),
-                },
-                user: "u".into(),
-            }),
-            notice: None,
-            pending: false,
-            name: Default::default(),
-            company: Default::default(),
-            commands: Some(commands),
-            reader: Default::default(),
-            find: Default::default(),
-            conversation: Default::default(),
-            composer: Default::default(),
-            deliveries: Vec::new(),
-            updates: None,
-            live: None,
-            sidebar: None,
-            wake: None,
-            huddle: Default::default(),
-            pane: None,
-            moment: None,
-        };
-        let focused = |rt: &Runtime<State>| {
-            rt.elements()
-                .into_iter()
-                .find(|e| e.focused && !e.exiting)
-                .and_then(|e| e.key)
-        };
-        let deliver_find = |rt: &mut Runtime<State>, res: Result<Vec<Hit>, Failure>| {
-            let Command::Find(_, _, reply) = jobs.try_recv().unwrap() else {
-                panic!()
-            };
-            reply.send(res).unwrap();
-            rt.update(|s, tx| assert!(s.poll_reader(tx)));
-            rt.frame(1. / 60.);
-        };
-        let hits = || {
-            parse_hits(&json(r#"{"conversations":[{"id":"t","title":"Thread","snippet":"hit"}],"work":[{"id":"w","title":"Work","snippet":"task"}],"documents":[{"id":"d","title":"Doc","snippet":"text"}],"apps":[{"kind":"message","id":"m","title":"App","snippet":"meta","on":{"kind":"thread","id":"t"}}]}"#).unwrap()).unwrap()
-        };
-        let mut rt = Runtime::new(state, crate::view, (720., 580.), Env::new(false, 2.));
-        rt.update(|s, tx| {
-            s.find.edit = TextEdit::new("hit");
-            s.show_find(tx);
-        });
-        deliver_find(&mut rt, Ok(hits()));
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("find-hit-apps-t-m"))
+    for (at, hit) in hits.iter().enumerate() {
+        if at == 0 || hits[at - 1].group != hit.group {
+            list.push(palette::group(GROUPS[hit.group].1));
+        }
+        let to = hit.to.clone();
+        let selected = picked.is_some_and(|i| hits[i].to == hit.to);
+        list.push(
+            palette::hit(hit.key.clone(), &hit.title, &place(hit), selected)
+                .on_hover_change(move |s: &mut State, inside, _| {
+                    if inside {
+                        s.find.sel = at as isize;
+                    }
+                })
+                .on_press(move |s: &mut State, tx: &mut Tx| s.open_find_hit(to.clone(), tx)),
         );
-
-        let address =
-            |rt: &Runtime<State>| rt.state.navigation.places.history.current().to_string();
-
-        // An app hit goes beside where it was made, with Find put away.
-        rt.update(|s, tx| {
-            let route = Route {
-                app: Some(AppRef::Document("d".into())),
-                ..Route::conversation("t")
-            };
-            s.open_find_hit(Target::App(route), tx);
-        });
-        assert_eq!(address(&rt), "/conversations/t?app=d");
-        assert!(!rt.state.find.active);
-        rt.update(|s, tx| assert!(s.back(tx)));
-        rt.update(|s, tx| s.show_find(tx));
-        let _ = jobs.try_iter().count();
-        rt.frame(1. / 60.);
-
-        // Find lies over the page, so Back from a hit leaves to where Find was opened.
-        rt.update(|s, tx| s.open_find_hit(Target::Work("w".into()), tx));
-        rt.frame(1. / 60.);
-        assert_eq!(
-            (address(&rt).as_str(), focused(&rt).as_deref()),
-            ("/work/w", None)
-        );
-        rt.update(|s, tx| assert!(s.back(tx)));
-        rt.frame(1. / 60.);
-        assert_eq!(address(&rt), "/conversations");
-        assert!(!rt.state.find.active && rt.state.navigation.is_home());
-        while jobs.try_recv().is_ok() {}
     }
-
-    #[test]
-    fn find_parses_title_only_rejects_empty_and_expires_or_drops_stale_results() {
-        assert!(Hit::parse(&json(r#"{"id":"s","title":"T"}"#).unwrap()).is_none());
-        let hit =
-            Hit::parse(&json(r#"{"id":"s","title":"Day 7","snippet":"Day 7"}"#).unwrap()).unwrap();
-        assert_eq!(hit.target, Target::Conversation("s".into()));
-
-        let mut find = Find {
-            active: true,
-            edit: TextEdit::new("Day 7"),
-            submitted: Some("Day 7".into()),
-            ..Default::default()
-        };
-        assert_eq!(find.query(), Some("Day 7"));
-        find.finish("Day 7".into(), Ok(vec![hit]));
-        assert!(matches!(find.result, Some(Ok(ref hits)) if hits.len() == 1));
-        find.finish("Day 7".into(), Err(Failure::Denied));
-        assert_eq!(find.result, Some(Err(Failure::Denied)));
-        find.purge();
-        assert_eq!(find.submitted, None);
-        find.finish("Day 7".into(), Ok(vec![]));
-        assert_eq!(find.result, None);
+    if query.is_empty() {
+        list.push(palette::none(
+            "Type to find threads, tasks, documents and apps.",
+        ));
+    } else if find.found.is_some() && hits.is_empty() {
+        list.push(palette::none(&format!(
+            "Nothing found for “{query}”. Tab asks an agent instead."
+        )));
     }
+    let preview = picked.map(|at| {
+        let hit = &hits[at];
+        (hit, place(hit))
+    });
+    let preview = palette::preview(preview.as_ref().map(|(hit, place)| palette::Preview {
+        kind: GROUPS[hit.group].2,
+        title: &hit.title,
+        place,
+        snippet: &hit.snippet,
+        mark: found_at(&hit.snippet, query),
+    }));
+    palette::body(list, preview)
 }

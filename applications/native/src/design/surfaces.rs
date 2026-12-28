@@ -618,6 +618,7 @@ pub fn palette<S: 'static>(
         .shrink()
         .on_background_press(|_: &mut S, _: &mut Tx| {});
     over("palette-back")
+        .instant_changes() // the old box takes its new height at once
         .px(24.) // app.css .pal
         .child(scrim().on_background_press(close))
         .child(el().h_frac(0.12)) // app.css .pal-back

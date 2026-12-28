@@ -407,11 +407,13 @@ impl State {
         self.search_members();
     }
 
+    /// Back from Ask to Find, with what was typed.
     pub fn cancel_conversation(&mut self, tx: &mut Tx) {
-        if !self.conversation.creating {
-            self.conversation = Panel::default();
+        if self.conversation.open && !self.conversation.creating {
+            let panel = std::mem::take(&mut self.conversation);
+            let question = panel.question.text.clone();
             self.reader.refresh_now();
-            tx.focus("ask-from-find", false);
+            self.find.resume(&question, tx);
         }
     }
 
@@ -461,8 +463,7 @@ impl State {
                     self.leave_screens();
                 }
                 self.conversation = Panel::default();
-                self.find.active = false;
-                self.find.purge();
+                self.find = Default::default();
                 let route = crate::route::Route::conversation(&id);
                 let history = &mut self.navigation.places.history;
                 if matches!(

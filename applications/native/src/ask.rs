@@ -3,11 +3,11 @@ use rune::{TextEdit, Tx};
 
 impl State {
     pub(crate) fn open_ask(&mut self, tx: &mut Tx) {
-        if self.conversation.creating {
+        if self.conversation.creating || self.conversation.open {
             return;
         }
         let initial = self.find.ask_initial_text();
-        self.find.blur();
+        self.find.pause();
         let edit = if initial.is_empty() {
             TextEdit::default()
         } else {

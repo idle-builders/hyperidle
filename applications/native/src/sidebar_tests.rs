@@ -18,6 +18,9 @@ mod knowledge_list;
 #[path = "sidebar_bell_tests.rs"]
 mod bell_list;
 
+#[path = "find_tests.rs"]
+mod find_overlay;
+
 const MOMENT: &str = "2030-01-07T10:00:00Z";
 
 fn thread_row(id: &str, title: &str, at: &str, more: &str) -> String {
@@ -119,6 +122,15 @@ fn label(live: &Live, key: &str) -> String {
         .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.label)
         .unwrap_or_else(|| panic!("no {key}"))
+}
+
+/// Escape in the box.
+fn escape(live: &mut Live) {
+    live.rt.key(KeyEvent {
+        key: rune::Key::Escape,
+        mods: Mods::default(),
+    });
+    live.rt.frame(1.);
 }
 
 /// The keys of the sidebar's rows, top to bottom.
@@ -563,7 +575,8 @@ fn cmd_k_and_ctrl_k_find_from_any_screen() {
             live.rt.update(|s, tx| took = keys(s, &event, tx));
             live.poll();
             assert!(took && live.rt.state.find.active, "{screen}");
-            assert!(live.shows("Ask an agent or program"), "{screen}");
+            assert_eq!(live.focused().as_deref(), Some("find-query"), "{screen}");
+            escape(&mut live);
         }
         live.click("open-find");
         assert!(live.rt.state.find.active);
@@ -658,14 +671,13 @@ fn section_memory_handles_teams_workflows_query_addresses_deleted_pages_and_acti
 fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     let mut live = app();
 
-    // 1. You page survives Find (closed by Close button and by Escape).
+    // 1. You page survives Find.
     live.click("open-you");
     live.poll();
     assert_eq!(address(&live), "/people/me");
     live.click("open-find");
     assert!(live.rt.state.find.active);
-    assert!(live.shows("Ask an agent or program"));
-    live.click("close-find");
+    escape(&mut live);
     assert!(!live.rt.state.find.active);
     assert!(live.rt.state.on_your_page());
     assert_eq!(address(&live), "/people/me");
@@ -687,7 +699,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     assert!(live.shows("Maya"));
     live.click("open-find");
     assert!(live.rt.state.find.active);
-    live.click("close-find");
+    escape(&mut live);
     assert!(!live.rt.state.find.active);
     assert!(live.rt.state.on_new_page());
     assert_eq!(live.rt.state.composer.draft_text(), "Maya");
@@ -716,7 +728,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     live.rt.frame(1.);
     live.click("open-find");
     assert!(live.rt.state.find.active);
-    live.click("close-find");
+    escape(&mut live);
     assert!(!live.rt.state.find.active);
     assert_eq!(live.rt.state.reader.thread_id(), Some("th-ask"));
     assert_eq!(live.rt.state.composer.draft_text(), "unsent reply");
@@ -734,7 +746,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
         live.rt.state.writing(),
         "focus mode stays active under Find"
     );
-    live.click("close-find");
+    escape(&mut live);
     assert!(!live.rt.state.find.active);
     assert!(live.rt.state.writing());
     assert!(live.shown().iter().any(|t| t.contains("unsent-doc-text")));
@@ -802,7 +814,7 @@ fn cmd_k_and_ctrl_k_respect_first_start_and_do_not_edit_text_when_signed_in() {
     live.rt.update(|s, tx| assert!(keys(s, &ctrl_k, tx)));
     live.poll();
     assert!(live.rt.state.find.active);
-    live.click("close-find");
+    escape(&mut live);
     assert!(live.shown().iter().any(|t| t.contains("keep-this-line")));
 }
 

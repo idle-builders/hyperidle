@@ -745,27 +745,7 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
     settle(&mut live);
     assert_eq!(sent_writes(&sent), [marked(r#"["n-task"]"#)]);
 
-    // 3. Clicking a row while Find is open closes both bell and Find, even for the page under Find.
-    let (mut live, _) = bell(&four());
-    go(&mut live, "/conversations/th-new");
-    live.click("open-find");
-    assert!(live.rt.state.find.active);
-    live.click("bell");
-    live.click("note-n-thread");
-    assert!(!is_open(&live));
-    assert!(!live.rt.state.find.active);
-    assert_eq!(address(&live), "/conversations/th-new");
-
-    // Footer link while Find is open also closes both and opens your page.
-    live.click("open-find");
-    assert!(live.rt.state.find.active);
-    live.click("bell");
-    live.click("notes-settings");
-    assert!(!is_open(&live));
-    assert!(!live.rt.state.find.active);
-    assert_eq!(address(&live), "/people/me?open=start");
-
-    // 4. Clicking a row while writing in a document: the same document stays written, another
+    // 3. Clicking a row while writing in a document: the same document stays written, another
     //    page saves what was written.
     let (mut live, sent) = bell(&four());
     live.answer("edit_document", r#"{"document":{"version":2}}"#);

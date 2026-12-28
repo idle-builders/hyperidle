@@ -2,7 +2,6 @@ use crate::{
     api,
     draft::{Record, Scope},
     local::{Connection, connection},
-    reader::Failure,
     send::{Receipt, deliver},
 };
 use rune_http::Client;
@@ -44,11 +43,6 @@ pub enum Command {
     Check,
     Screen(Session, crate::navigation::Job),
     Bind((Session, String, String)),
-    Find(
-        Session,
-        String,
-        std::sync::mpsc::Sender<Result<Vec<crate::find::Hit>, Failure>>,
-    ),
     Conversation(
         Session,
         crate::conversation::Request,
@@ -190,23 +184,6 @@ pub fn run(
                     }
                 } else {
                     Err(Failure::Unavailable)
-                };
-                left = reply.send(result).is_err();
-                wake();
-            }
-            Ok(Command::Find(session, query, reply)) => {
-                let result = if !session.user.is_empty()
-                    && status.as_ref() == Ok(&session)
-                    && health(&client, &profile).as_ref() == Ok(&session)
-                {
-                    let result = crate::find::load(&client, &session.link, &query);
-                    if health(&client, &profile).as_ref() == Ok(&session) {
-                        result
-                    } else {
-                        Err(Failure::Other)
-                    }
-                } else {
-                    Err(Failure::Other)
                 };
                 left = reply.send(result).is_err();
                 wake();

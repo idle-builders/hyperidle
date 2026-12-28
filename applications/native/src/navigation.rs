@@ -425,17 +425,11 @@ impl State {
             return false;
         }
         let screen = screen_of(&self.navigation.places.history.current().page);
-        self.find.active
-            || self.navigation.destination != screen
-            || (screen == Destination::Home && self.conversation.open)
+        self.navigation.destination != screen
     }
 
     /// Lifts the screen lying over the current address.
     pub(crate) fn uncover(&mut self, tx: &mut Tx) {
-        if self.find.active {
-            self.close_find(tx);
-            return;
-        }
         self.follow_address();
         // A conversation stays loaded underneath, where the person had scrolled it.
         let current = self.navigation.places.history.current();
@@ -486,12 +480,7 @@ impl State {
         let page = self.navigation.places.history.current().page.clone();
         let screen = screen_of(&page);
         let left = self.navigation.destination;
-        let was_plain = left == Destination::Home && !self.find.active;
-        self.find.active = false;
-        self.find.purge();
-        if self.conversation.open {
-            self.conversation = Default::default();
-        }
+        let was_plain = left == Destination::Home;
         // Leaving a new conversation throws away what was typed there.
         if self.composer.starts() && !matches!(page, Page::NewConversation { .. }) {
             self.composer = Default::default();

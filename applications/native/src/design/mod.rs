@@ -28,6 +28,7 @@ pub mod nav;
 pub mod page;
 #[cfg(test)]
 mod page_tests;
+pub mod palette;
 pub mod splash;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod surfaces;

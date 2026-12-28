@@ -313,7 +313,7 @@ fn encode(text: &str, plain: &[u8], space: &str) -> String {
 }
 
 /// encodeURIComponent.
-fn component(text: &str) -> String {
+pub(crate) fn component(text: &str) -> String {
     encode(text, b"-_.!~*'()", "%20")
 }
 
