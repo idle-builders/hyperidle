@@ -26,4 +26,4 @@ These are `extra` and stay: the first-start screen for creating or joining a wor
 
 ## Reports
 
-`a` to `j` cover one area each. `k-rest.md` covers old code and tests the first ten did not name. `l-same-recheck.md` tests every `same` verdict again; where it disagrees, it wins. `plan.md` gives every gap to one piece of the rebuild.
+`a` to `j` cover one area each. `k-rest.md` covers old code and tests the first ten did not name. `l-same-recheck.md` tests every `same` verdict again; where it disagrees, it wins. `plan.md` gives every gap to one piece of the rebuild. `release-by-hand.md` lists manual checks for the first release candidates and stable release.

@@ -277,6 +277,20 @@ async fn serve(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn listens_on_every_interface_unless_told_to_stay_here() {
+        for loopback in [false, true] {
+            let ip = super::listen(loopback, 0)
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .ip();
+            assert_eq!(ip.is_unspecified(), !loopback, "{ip}");
+            assert_eq!(ip.is_loopback(), loopback, "{ip}");
+        }
+    }
+
     #[test]
     fn port_falls_back_as_before() {
         for (raw, want) in [

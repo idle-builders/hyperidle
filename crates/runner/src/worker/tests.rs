@@ -3871,7 +3871,7 @@ fn resumed_run_leftover_knowledge_matches_old_app() {
             "SELECT d.title, d.body, p.title FROM documents d
              LEFT JOIN documents p ON p.id = d.parent_id
              WHERE d.id NOT IN ('doc-keep','doc-edit','doc-parent','doc-child')
-             ORDER BY d.title",
+             ORDER BY d.title COLLATE \"C\"",
             &[],
         )
         .unwrap()

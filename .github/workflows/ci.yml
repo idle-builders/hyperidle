@@ -17,14 +17,14 @@ jobs:
   native:
     name: Native macOS
     runs-on: macos-latest
-    timeout-minutes: 30
+    # A full run is about 40 minutes: tests up to 23, release build 10, the rest 7.
+    timeout-minutes: 55
     env:
       RUSTUP_TOOLCHAIN: "1.100.1"
       MACOSX_DEPLOYMENT_TARGET: "14.0"
       CARGO_PROFILE_RELEASE_LTO: thin
     steps:
       - uses: actions/checkout@v7
-      - run: test -x /usr/bin/lockf
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - name: Limit native checks to Cargo and macOS tools
         run: |

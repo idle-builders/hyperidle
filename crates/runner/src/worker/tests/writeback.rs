@@ -101,6 +101,8 @@ impl Rig {
         let path = self.path(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, body).unwrap();
+        // Files are taken in the order of writing, and Linux counts their times in steps of up to 10 ms.
+        std::thread::sleep(Duration::from_millis(11));
     }
 
     fn rename(&self, from: &str, to: &str) {

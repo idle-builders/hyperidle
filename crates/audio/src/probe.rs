@@ -1,6 +1,6 @@
 use super::*;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, rc::Retained, runtime::AnyObject};
-use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowStyleMask};
+use objc2_app_kit::{NSBackingStoreType, NSWindow, NSWindowOcclusionState, NSWindowStyleMask};
 use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::WKMediaCaptureState;
 use serde_json::{Value, json};
@@ -770,8 +770,8 @@ fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     window
 }
 
-/// The page shows nothing and counts as on screen, and its sound goes on when the window is put
-/// away.
+/// The page shows nothing and counts as on screen when the window does, and its sound goes on
+/// when the window is put away.
 fn verify_in_the_apps_window(window: &NSWindow) {
     let page = |hz: &str| {
         include_str!("call.html").replace(
@@ -782,7 +782,10 @@ fn verify_in_the_apps_window(window: &NSWindow) {
     };
     let a = Call::create(&page("440")).unwrap();
     let b = Call::create(&page("880")).unwrap();
-    assert!(unsafe { a.host.superview() }.is_some(), "not in the window");
+    for call in [&a, &b] {
+        assert_eq!(call.web.window().as_deref(), Some(window));
+        assert!(!call.web.isHiddenOrHasHiddenAncestor());
+    }
     assert_eq!(a.host.alphaValue(), 0.);
     assert_eq!(a.web.alphaValue(), 0.);
     // Hidden host must never take clicks, keyboard focus, or accessibility focus.
@@ -817,7 +820,18 @@ fn verify_in_the_apps_window(window: &NSWindow) {
             "hidden call host must reject a11y hit test"
         );
     }
-    until("on screen", &[&a], |_, e| e["state"] == "visible");
+    // A window ordered on screen can still be completely covered. WebKit checks both.
+    let mut shown = false;
+    until("the window's own visibility", &[&a], |_, e| {
+        if e["type"] != "seen" || !window.isVisible() {
+            return false;
+        }
+        shown = window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible);
+        e["state"] == if shown { "visible" } else { "hidden" }
+    });
+    println!("window shown by macOS: {shown}");
     let flow = |what: &str| {
         let mut heard = [false; 2];
         until(what, &[&a, &b], |i, e| {
