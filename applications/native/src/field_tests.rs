@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::design::{self, Look};
-use rune::clipboard::MemoryClipboard;
+use rune::clipboard::{ClipboardContent, MemoryClipboard};
 use rune::{App, AppSpec, Cx, Env, Runtime};
 
 struct Page {
@@ -511,7 +511,7 @@ fn copy_cut_paste_undo_and_redo() {
     w.command('c');
     assert_eq!(
         w.board.text().as_deref().map(String::as_str),
-        Some("Head\n\none\n\ntwo")
+        Some("Head\n\n\n\n\n\none\n\n\n\ntwo")
     );
     w.start_of("end");
     w.key_with(Key::Right, cmd());
@@ -539,6 +539,48 @@ fn copy_cut_paste_undo_and_redo() {
     w.board.set_text("from elsewhere");
     w.command('v');
     assert_eq!(w.saved(), "from elsewhere");
+}
+
+#[test]
+fn another_apps_text_pastes_with_its_shape_or_plain() {
+    let html = "<h2>Plan</h2><ul><li><a href=\"ftp://a.example\">one</a></li></ul>";
+    let from = |text: &str| ClipboardContent::new(text).with_html(html);
+    let mut w = Window::open("");
+    w.click(w.middle(""));
+    w.board.set_content(from("Plan one"));
+    w.command('v');
+    assert_eq!(w.saved(), "## Plan\n\n- [one](ftp://a.example)");
+    // ⇧⌘V and ⌥⇧⌘V take the words alone.
+    for key in ['v', '◊'] {
+        w.command('a');
+        let mods = Mods {
+            shift: true,
+            alt: key == '◊',
+            ..cmd()
+        };
+        w.key_with(Key::Command(key), mods);
+        assert_eq!(w.saved(), "Plan one");
+    }
+}
+
+#[test]
+fn code_from_vs_code_pastes_as_a_code_block() {
+    // Chromium's list of named forms: one, `vscode-editor-data`.
+    let mut data = vec![0; 4];
+    data.extend(1u32.to_le_bytes());
+    for word in ["vscode-editor-data", r#"{"mode":"rust"}"#] {
+        let units: Vec<u16> = word.encode_utf16().collect();
+        data.extend((units.len() as u32).to_le_bytes());
+        data.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+        data.resize(data.len().next_multiple_of(4), 0);
+    }
+    let mut w = Window::open("");
+    w.click(w.middle(""));
+    let content =
+        ClipboardContent::new("let a = 1;").with_type("org.chromium.web-custom-data", data);
+    w.board.set_content(content);
+    w.command('v');
+    assert_eq!(w.saved(), "```rust\nlet a = 1;\n```");
 }
 
 #[test]
@@ -820,4 +862,98 @@ fn a_key_press_in_a_long_document() {
             assert!(times[30] < 8., "{name} at the {place}: {:.2} ms", times[30]);
         }
     }
+}
+
+#[test]
+fn paste_stays_in_the_document_that_requested_it() {
+    let mut w = Window::open("old");
+    w.start_of("old");
+    w.board.set_text("copied");
+    w.rt.key(KeyEvent {
+        key: Key::Command('v'),
+        mods: cmd(),
+    });
+    w.clock += 0.05;
+    w.rt.frame(w.clock);
+    w.rt.state.field.set_text("new");
+    w.settle();
+    assert_eq!(w.saved(), "new");
+}
+
+#[test]
+fn paste_reads_html_with_a_byte_order_mark() {
+    for bytes in [
+        "\u{feff}<b>été</b>".as_bytes().to_vec(),
+        "\u{feff}<b>été</b>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+        "\u{feff}<b>été</b>"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    ] {
+        let mut w = Window::open("");
+        w.click(w.middle(""));
+        w.board
+            .set_content(ClipboardContent::new("été").with_type("text/html", bytes));
+        w.command('v');
+        assert_eq!(w.saved(), "**été**");
+    }
+}
+
+#[test]
+fn two_rapid_pastes_keep_their_order() {
+    let mut w = Window::open("");
+    w.click(w.middle(""));
+    for text in ["one", "two"] {
+        w.board
+            .set_content(ClipboardContent::new(text).with_html(format!("<b>{text}</b>")));
+        w.rt.key(KeyEvent {
+            key: Key::Command('v'),
+            mods: cmd(),
+        });
+        w.clock += 0.05;
+        w.rt.frame(w.clock);
+    }
+    w.settle();
+    assert_eq!(w.saved(), "**onetwo**");
+}
+
+#[test]
+fn keys_after_paste_follow_the_pasted_words() {
+    let mut w = Window::open("");
+    w.click(w.middle(""));
+    w.board.set_text("pasted");
+    w.rt.key(KeyEvent {
+        key: Key::Command('v'),
+        mods: cmd(),
+    });
+    let next = ["?", "!"].map(|t| Key::Text(t.into()));
+    for key in [Key::Backspace, Key::Enter].into_iter().chain(next) {
+        let mods = Mods::default();
+        w.rt.key(KeyEvent { key, mods });
+    }
+    w.settle();
+    assert_eq!(w.saved(), "paste\n\n?!");
+}
+
+#[test]
+fn html_can_stand_alone_and_non_text_offers_leave_the_selection_alone() {
+    let mut w = Window::open("words");
+    w.start_of("words");
+    w.command('a');
+    for offer in [
+        ClipboardContent::new("").with_files(["/tmp/example.txt".into()]),
+        ClipboardContent::new("").with_type("image/png", b"image".to_vec()),
+        ClipboardContent::new("").with_rtf(r"{\rtf1\b words}"),
+    ] {
+        w.board.set_content(offer);
+        w.command('v');
+        assert_eq!(w.saved(), "words");
+    }
+    w.board
+        .set_content(ClipboardContent::new("").with_html("<b>rich</b>"));
+    w.command('v');
+    assert_eq!(w.saved(), "**rich**");
 }

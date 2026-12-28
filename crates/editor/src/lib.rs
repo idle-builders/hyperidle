@@ -5,14 +5,21 @@
 //! list and item, table, row and cell); neighbours with the same container id are in the same one.
 
 mod active;
+mod dom;
 mod edit;
+mod html;
+mod links;
 mod parse;
+mod paste;
+mod transform;
+mod tree;
 mod write;
 
 use std::rc::Rc;
 
 pub use active::Active;
 pub use edit::Format;
+pub use paste::{Clip, copy_between};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum ListKind {
@@ -48,6 +55,8 @@ pub enum Frame {
         id: u32,
         header: bool,
         align: Align,
+        /// Spans other cells: pasted only, and the old editor cannot write such a table.
+        merged: bool,
     },
 }
 
@@ -56,13 +65,6 @@ impl Frame {
         match *self {
             Frame::Quote(id) | Frame::Table(id) | Frame::Row(id) => id,
             Frame::List { id, .. } | Frame::Item { id, .. } | Frame::Cell { id, .. } => id,
-        }
-    }
-
-    pub(crate) fn set_id(&mut self, new: u32) {
-        match self {
-            Frame::Quote(id) | Frame::Table(id) | Frame::Row(id) => *id = new,
-            Frame::List { id, .. } | Frame::Item { id, .. } | Frame::Cell { id, .. } => *id = new,
         }
     }
 }
@@ -84,6 +86,8 @@ pub struct Marks {
     pub code: bool,
     /// Address and title.
     pub link: Option<(String, String)>,
+    /// A `\n` that came with pasted code: shown as a line break, saved as a plain newline.
+    pub soft: bool,
 }
 
 /// Text with one set of marks. A `\n` outside a code block is a hard line break.
@@ -222,7 +226,6 @@ pub struct Editor {
     /// The text as typed, before the last mark shortcut; Backspace goes back to it.
     revert: Option<Snapshot>,
     next_id: u32,
-    copied: Option<(String, Vec<Block>)>,
 }
 
 impl Editor {
@@ -242,7 +245,6 @@ impl Editor {
             changed_at: 0.0,
             revert: None,
             next_id,
-            copied: None,
         };
         editor.finish();
         editor.sel = Selection::caret(editor.first_text(0));

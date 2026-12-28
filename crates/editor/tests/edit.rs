@@ -2,7 +2,7 @@
 //! made by pressing the keys in the old editor itself. The rest tests what the old editor's
 //! Markdown cannot show: undo, copy and paste, and highlights.
 
-use hyperidle_editor::{Active, Editor, Format, Kind, Pos};
+use hyperidle_editor::{Active, Clip, Editor, Format, Kind, Pos};
 use serde_json::Value;
 
 /// Step lists known not to end as in the old editor, with why.
@@ -203,23 +203,23 @@ fn changes_half_a_second_apart_are_undone_one_by_one() {
 fn copy_and_paste_keep_blocks_and_styles() {
     let mut editor = Editor::load("## Head\n\n- **one**\n- two\n\nend");
     editor.select(Pos::new(0, 0), Pos::new(2, 3));
-    let copied = editor.copy().unwrap();
-    assert_eq!(copied, "Head\n\none\n\ntwo");
-    let end = Pos::new(3, 3);
-    editor.select(end, end);
-    editor.paste(&copied);
-    assert_eq!(
-        editor.save(),
-        "## Head\n\n- **one**\n- two\n\nendHead\n\n- **one**\n- two"
-    );
+    let (text, html) = editor.copy().unwrap();
+    assert_eq!(text, "Head\n\n\n\n\n\none\n\n\n\ntwo");
+    let mut other = Editor::load("");
+    other.paste_clip(Clip {
+        html: Some(&html),
+        text: &text,
+        ..Clip::default()
+    });
+    assert_eq!(other.save(), "## Head\n\n- **one**\n- two");
 }
 
 #[test]
-fn pasted_lines_become_paragraphs() {
+fn pasted_lines_become_paragraphs_and_marks_typed_in_them_count() {
     let mut editor = Editor::load("ab");
     editor.select(Pos::new(0, 1), Pos::new(0, 1));
     editor.paste("1\r\n\r\n**2**");
-    assert_eq!(editor.save(), "a1\n\n\\*\\*2\\*\\*b");
+    assert_eq!(editor.save(), "a1\n\n**2**b");
 }
 
 #[test]

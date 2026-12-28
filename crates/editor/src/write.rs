@@ -111,6 +111,14 @@ fn inlines(block: &Block) -> Vec<Inline> {
     let mut out = Vec::new();
     for run in &block.runs {
         let marks = Mark::of(&run.marks);
+        if run.marks.soft {
+            out.push(Inline {
+                text: run.text.clone(),
+                marks,
+                br: false,
+            });
+            continue;
+        }
         for (i, part) in run.text.split('\n').enumerate() {
             if i > 0 {
                 out.push(Inline {
@@ -287,7 +295,7 @@ impl Writer {
         let simple = rows.iter().enumerate().all(|(i, row)| {
             let Node::Branch(_, cells) = row else { return false };
             cells.iter().all(|cell| {
-                matches!(cell, Node::Branch(Frame::Cell { header, .. }, c) if *header == (i == 0) && c.len() == 1)
+                matches!(cell, Node::Branch(Frame::Cell { header, merged: false, .. }, c) if *header == (i == 0) && c.len() == 1)
             })
         });
         if !simple {
@@ -327,6 +335,12 @@ impl Writer {
     /// without its marker.
     fn cell(&mut self, first: &Node) {
         match first {
+            // Code's own line breaks stay as they are.
+            Node::Leaf(b) if b.is_code() => {
+                let mut b = (*b).clone();
+                b.runs.iter_mut().for_each(|r| r.marks.soft = true);
+                self.line(&inlines(&b), true);
+            }
             Node::Leaf(b) => self.line(&inlines(b), true),
             Node::Branch(Frame::List { kind, .. }, items) => {
                 for item in items {
@@ -442,9 +456,9 @@ impl Writer {
             } else {
                 if n.text.contains(['<', '>']) {
                     let text = n.text.replace('<', "&lt;").replace('>', "&gt;");
-                    self.text(&text, !self.autolink);
+                    self.text(&text, true);
                 } else {
-                    self.text(&n.text, !self.autolink);
+                    self.text(&n.text, true);
                 }
                 self.trim_marks();
             }

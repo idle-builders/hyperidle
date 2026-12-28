@@ -1,6 +1,5 @@
 //! What the keys and buttons do, as the old editor does it.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::parse::merge;
@@ -41,6 +40,16 @@ pub(crate) fn slice(runs: &[Run], from: usize, to: usize) -> Vec<Run> {
         at = end;
     }
     out
+}
+
+/// Splits the runs at both offsets and gives those between them.
+pub(crate) fn split_runs(runs: &mut Vec<Run>, from: usize, to: usize) -> &mut [Run] {
+    let head = slice(runs, 0, from);
+    let middle = slice(runs, from, to);
+    let (a, b) = (head.len(), head.len() + middle.len());
+    let tail = slice(runs, to, usize::MAX);
+    *runs = [head, middle, tail].concat();
+    &mut runs[a..b]
 }
 
 fn run(text: &str, marks: Marks) -> Vec<Run> {
@@ -214,6 +223,12 @@ impl Editor {
 
     /// The marks typed text takes at `at`: those of the character before it.
     pub(crate) fn marks_at(&self, at: Pos) -> Marks {
+        let mut marks = self.marks_before(at);
+        marks.soft = false;
+        marks
+    }
+
+    fn marks_before(&self, at: Pos) -> Marks {
         let block = &self.blocks[at.block];
         if block.is_code() || block.runs.is_empty() {
             return Marks::default();
@@ -1016,6 +1031,7 @@ impl Editor {
                 id: self.id(),
                 header: false,
                 align: Align::default(),
+                merged: false,
             });
             self.insert(at + k, Block::new(path, Kind::Paragraph));
         }
@@ -1424,7 +1440,7 @@ impl Editor {
     /// Applies `href` as a link to the selection, or inserts it as a linked URL when empty.
     pub fn set_link(&mut self, href: &str) {
         // TipTap refuses some addresses on words, not on the address it puts in itself.
-        if href.is_empty() || !(self.sel.is_empty() || allowed_address(href)) {
+        if href.is_empty() || !(self.sel.is_empty() || crate::parse::allowed(href)) {
             return;
         }
         self.record_step();
@@ -1537,6 +1553,7 @@ impl Editor {
                         id: self.id(),
                         header: row == 0,
                         align: Align::default(),
+                        merged: false,
                     },
                 ]);
                 let at = i + row * 3 + column;
@@ -1665,93 +1682,6 @@ impl Editor {
         self.select(Pos::new(end, 0), Pos::new(end, self.blocks[end].len()));
     }
 
-    /// The selection as plain text; pasting it here again keeps blocks and styles.
-    pub fn copy(&mut self) -> Option<String> {
-        if self.sel.is_empty() {
-            return None;
-        }
-        let parts: Vec<Block> = self
-            .selected_ranges()
-            .into_iter()
-            .map(|(i, from, to)| {
-                let b = &self.blocks[i];
-                Block {
-                    path: b.path.clone(),
-                    kind: b.kind.clone(),
-                    runs: slice(&b.runs, from, to),
-                }
-            })
-            .collect();
-        let text = parts
-            .iter()
-            .map(Block::text)
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        self.copied = Some((text.clone(), parts));
-        Some(text)
-    }
-
-    pub fn paste(&mut self, text: &str) {
-        let text = text.replace("\r\n", "\n");
-        if text.is_empty() {
-            return;
-        }
-        self.record_step();
-        self.delete_selected();
-        let at = self.sel.head;
-        let own = self.copied.clone().filter(|c| c.0 == text).map(|c| c.1);
-        if let Some(parts) = own.filter(|_| !self.blocks[at.block].is_code()) {
-            self.paste_blocks(parts);
-        } else if self.blocks[at.block].is_code() {
-            self.replace(at.block, at.offset, at.offset, run(&text, Marks::default()));
-            self.caret(Pos::new(at.block, at.offset + text.len()));
-        } else {
-            for (n, line) in text.split('\n').filter(|l| !l.is_empty()).enumerate() {
-                if n > 0 {
-                    let cur = self.sel.head;
-                    self.split(cur.block, cur.offset);
-                    self.block(cur.block + 1).kind = Kind::Paragraph;
-                    self.caret(Pos::new(cur.block + 1, 0));
-                }
-                let at = self.sel.head;
-                self.replace(at.block, at.offset, at.offset, run(line, self.marks_at(at)));
-                self.caret(Pos::new(at.block, at.offset + line.len()));
-            }
-        }
-        self.grouping = false;
-        self.finish();
-    }
-
-    /// The first and last part join the text around the caret; the rest come with their
-    /// containers, under new ids.
-    fn paste_blocks(&mut self, mut parts: Vec<Block>) {
-        let at = self.sel.head;
-        let first = parts.remove(0);
-        let added: usize = first.len();
-        self.replace(at.block, at.offset, at.offset, first.runs);
-        let mut end = Pos::new(at.block, at.offset + added);
-        if !parts.is_empty() {
-            self.split(at.block, end.offset);
-            let mut ids = HashMap::new();
-            let outer = self.blocks[at.block].path.clone();
-            let mut i = at.block;
-            for mut part in parts {
-                i += 1;
-                for f in &mut part.path {
-                    if outer.iter().any(|o| o.id() == f.id()) {
-                        continue;
-                    }
-                    let id = *ids.entry(f.id()).or_insert_with(|| self.id());
-                    f.set_id(id);
-                }
-                end = Pos::new(i, part.len());
-                self.insert(i, part);
-            }
-            self.join(i);
-        }
-        self.caret(end);
-    }
-
     pub fn select_all(&mut self) {
         let start = self.first_text(0);
         let mut last = self.blocks.len() - 1;
@@ -1800,27 +1730,4 @@ impl Editor {
                 .map_or(at, |i| Pos::new(i, self.blocks[i].len()))
         }
     }
-}
-
-/// TipTap's `isAllowedUri`: an address with a scheme it does not know is refused.
-fn allowed_address(href: &str) -> bool {
-    const SCHEMES: [&str; 10] = [
-        "http", "https", "ftp", "ftps", "mailto", "tel", "callto", "sms", "cid", "xmpp",
-    ];
-    let href: String = href
-        .chars()
-        .filter(|&c| !c.is_whitespace() && c != '\u{180e}' && !c.is_control())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    if SCHEMES
-        .iter()
-        .any(|s| href.strip_prefix(s).is_some_and(|r| r.starts_with(':')))
-    {
-        return true;
-    }
-    if !href.starts_with(|c: char| c.is_ascii_lowercase() || matches!(c, '+' | '.' | '-')) {
-        return true;
-    }
-    let end = href[1..].find(|c: char| !(c.is_ascii_lowercase() || matches!(c, '+' | '.' | '-')));
-    end.is_none_or(|at| !href[at + 1..].starts_with(':'))
 }

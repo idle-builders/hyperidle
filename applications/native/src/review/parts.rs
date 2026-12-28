@@ -22,6 +22,7 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{
+        Arc,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -87,7 +88,7 @@ pub(super) struct Shown {
     pub(super) wake: Waker,
     images: ImageCache,
     pictures: HashMap<(String, String), Picture>,
-    texts: Vec<Option<Vec<doc::Block>>>,
+    texts: Vec<Option<Arc<[doc::Block]>>>,
     /// Where each word of a text stands in its source.
     words: Vec<Vec<spots::Word>>,
     codes: Vec<Option<Vec<CodeRow>>>,
@@ -129,7 +130,7 @@ impl Shown {
                     let blocks = doc::parse(&soft_breaks(body));
                     self.words.resize_with(self.texts.len(), Vec::new);
                     self.words.push(spots::words(&blocks, body));
-                    self.texts.push(Some(blocks));
+                    self.texts.push(Some(blocks.into()));
                     self.codes.push(None);
                 }
                 Some("code") => {
@@ -441,12 +442,13 @@ impl Shown {
                 .border_layout()
                 .children(meta)
         });
-        let blocks = self.texts.get(index)?.as_deref()?;
+        let blocks = self.texts.get(index)?.as_ref()?;
         let key = format!("review-text-{slot}");
         let mut version = DefaultHasher::new();
         (self.version, &marks.at).hash(&mut version);
         let body =
             doc::marked::<State>(&key, version.finish(), blocks, reader::follow, Some(marks));
+        let body = doc::copies(body, blocks);
         let mail = pins::mail_key(slot);
         Some(
             col()

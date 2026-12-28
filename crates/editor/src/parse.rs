@@ -166,8 +166,11 @@ fn show(text: &str) -> String {
 
 /// TipTap's `Link` `isAllowedUri`: no link mark for an address that is empty or has a scheme
 /// outside its list. The words stay.
-fn allowed(href: &str) -> bool {
-    let clean: String = href.chars().filter(|c| !c.is_whitespace()).collect();
+pub(crate) fn allowed(href: &str) -> bool {
+    // TipTap's UNICODE_WHITESPACE_PATTERN includes invisible formatting characters.
+    let clean: String = href.chars().filter(|c| !matches!(c,
+        '\0'..=' ' | '\u{a0}' | '\u{1680}' | '\u{180e}' | '\u{2000}'..='\u{2029}' | '\u{205f}' | '\u{3000}'
+    )).collect();
     if clean.is_empty() {
         return false;
     }
@@ -178,11 +181,11 @@ fn allowed(href: &str) -> bool {
     if schemes.iter().any(|scheme| lower.starts_with(scheme)) {
         return true;
     }
-    let after = clean
-        .bytes()
-        .position(|b| !(b.is_ascii_alphanumeric() || b"+.-".contains(&b)));
-    !(clean.as_bytes()[0].is_ascii_alphabetic()
-        && after.is_some_and(|i| clean.as_bytes()[i] == b':'))
+    // TipTap's pattern also takes a word holding a digit for something that is no scheme.
+    !clean.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !clean
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic() || "+.-".contains(c))
+            .starts_with(':')
 }
 
 /// An address as markdown-it keeps it: unsafe characters percent-encoded.
@@ -433,6 +436,7 @@ impl Reader<'_> {
                         Some(Alignment::Right) => Align::End,
                         _ => Align::Start,
                     },
+                    merged: false,
                 });
                 self.column += 1;
                 self.textblock();

@@ -5,16 +5,19 @@
 use super::controls::Css;
 use super::tokens::{self, checkbox as browser};
 use super::{Theme, theme};
-use hyperidle_editor::{Align as Column, Editor, Frame, Kind, ListKind, Pos, Selection};
+use hyperidle_editor::{
+    Align as Column, Editor, Frame, Kind, ListKind, Pos, Selection, copy_between,
+};
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, Link, LinkPaint, Span, SpanBox, TextDecoration,
-    TextHighlight, TextStyle, Tx, col, el, row, text,
+    TextHighlight, TextSelection, TextStyle, Tx, col, el, row, text,
 };
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 pub use hyperidle_editor::Block;
 
@@ -809,6 +812,33 @@ fn look<'a, S>(mode: &'a Mode<'a, S>) -> Look<'a, S> {
         ink: t.ink,
         mode,
     }
+}
+
+/// A text that is read copies as the one being written does: its shape, not the drawn letters.
+/// `text` is what [`marked`] or [`commented`] drew of `blocks`.
+pub fn copies(text: El, blocks: &Arc<[Block]>) -> El {
+    let both = |blocks: Arc<[Block]>, html: bool| {
+        move |selection: &TextSelection| {
+            let ends = selection.texts().iter().filter(|t| t.is_selected());
+            let ends = ends.filter_map(|t| {
+                let (_, i) = t.key()?.rsplit_once('t')?;
+                let i: usize = i.parse().ok()?;
+                let block = blocks.get(i)?;
+                let at = |byte| Pos::new(i, block_offset(block, byte));
+                Some((at(t.range().start), at(t.range().end)))
+            });
+            let (from, to) = ends.reduce(|all, one| (all.0, one.1))?;
+            let (plain, rich) = copy_between(&blocks, from, to);
+            // Chromium's mark, without which other apps misread the letters.
+            Some(if html {
+                format!("<meta charset='utf-8'>{rich}")
+            } else {
+                plain
+            })
+        }
+    };
+    text.selection_copy(both(Arc::clone(blocks), false))
+        .selection_copy_html(both(Arc::clone(blocks), true))
 }
 
 /// app.css `.doc-body` and `.tiptap`: the text, each top block drawn again only when `rev` or the

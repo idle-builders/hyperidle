@@ -1196,16 +1196,19 @@ fn detail(state: &State, id: &str) -> El {
         };
         vec![
             page::page_title(&title).key("knowledge-doc-title"),
-            margin::body(doc::commented(
-                &format!("document-body-{}", doc.id),
-                doc.rev,
+            margin::body(doc::copies(
+                doc::commented(
+                    &format!("document-body-{}", doc.id),
+                    doc.rev,
+                    &doc.blocks,
+                    open_link,
+                    &doc::Picks {
+                        comments: &marks,
+                        prefix: margin::READ,
+                        over: <State as crate::field::Writes>::block,
+                    },
+                ),
                 &doc.blocks,
-                open_link,
-                &doc::Picks {
-                    comments: &marks,
-                    prefix: margin::READ,
-                    over: <State as crate::field::Writes>::block,
-                },
             )),
         ]
     };

@@ -7,12 +7,15 @@ pub(crate) mod menu;
 use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
-use hyperidle_editor::{Active, Editor, Format, Kind, Pos};
+use hyperidle_editor::{Active, Clip, Editor, Format, Kind, Pos};
 use rune::a11y::Action;
+use rune::clipboard::ClipboardContent;
 use rune::{
     A11yTextAction, Align, Color, Cursor, Drag, El, HighlightLayoutBatch, Ime, Key, KeyEvent, Mods,
     Phase, Side, TextEdit, Tx, col, el, text_input,
 };
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -40,6 +43,7 @@ fn now() -> f64 {
 /// The text of a document being written.
 pub(crate) struct Field {
     editor: Editor,
+    pastes: VecDeque<Rc<RefCell<Paste>>>,
     /// What an input method is composing, shown at the caret but not yet in the text.
     preedit: String,
     /// Where the input method's own cursor is in `preedit`.
@@ -68,6 +72,7 @@ impl Default for Field {
     fn default() -> Self {
         Field {
             editor: Editor::load(""),
+            pastes: VecDeque::new(),
             preedit: String::new(),
             preedit_at: 0,
             caret: [0.; 4],
@@ -87,6 +92,7 @@ impl Default for Field {
 impl Field {
     /// Takes `markdown` as the text, with the caret at its start.
     pub(crate) fn set_text(&mut self, markdown: &str) {
+        self.pastes.clear();
         self.editor = Editor::load(markdown);
         self.preedit.clear();
         self.goal = None;
@@ -408,6 +414,7 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     let Some(field) = (target.field)(state) else {
         return;
     };
+    field.pastes.clear();
     field.focused = on;
     field.assisted = assisted;
     field.blink = now();
@@ -610,6 +617,12 @@ fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut T
     let mut taken = true;
     edit(state, target, tx, |f, tx| {
         f.assisted = assisted;
+        if let Some(paste) = f.pastes.back()
+            && waits(event)
+        {
+            paste.borrow_mut().keys.push(event.clone());
+            return;
+        }
         let offered = menu.and_then(|people| f.menu(|| people));
         if let Some(menu) = offered
             && let Some(took) = menu::key(f, menu, &event.key)
@@ -630,6 +643,22 @@ fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut T
         }
     });
     taken
+}
+
+/// What is pressed right after ⌘V comes after what it pastes.
+fn waits(event: &KeyEvent) -> bool {
+    let edits = matches!(
+        event.key,
+        Key::Text(_)
+            | Key::Enter
+            | Key::Backspace
+            | Key::Delete
+            | Key::Left
+            | Key::Right
+            | Key::Up
+            | Key::Down
+    );
+    edits && !event.mods.cmd && !event.mods.ctrl
 }
 
 /// The keys as the old window's: the Mac's text keys, TipTap's own shortcuts, and typing.
@@ -779,21 +808,21 @@ fn command<S: Writes>(
             return Act::Done;
         }
         ('c' | 'x', false, false) => {
-            if let Some(copied) = f.editor.copy() {
-                tx.copy(copied);
-                if c == 'x' {
-                    f.editor.backspace();
-                }
+            let copied = if c == 'x' {
+                f.editor.cut()
+            } else {
+                f.editor.copy()
+            };
+            if let Some((text, html)) = copied {
+                // Chromium's mark, without which other apps misread the letters.
+                let html = format!("<meta charset='utf-8'>{html}");
+                tx.copy_rich(ClipboardContent::new(text).with_html(html));
             }
             return Act::Done;
         }
-        ('v', _, false) => {
-            tx.read_clipboard(move |s: &mut S, content, tx| {
-                edit(s, target, tx, |f, tx| {
-                    f.editor.paste(content.text());
-                    follow(tx, target, true);
-                });
-            });
+        // ⌘V, and Paste and Match Style as ⇧⌘V or ⌥⇧⌘V.
+        ('v', false, false) | ('v' | '◊', true, _) => {
+            paste(f, target, shift, tx);
             return Act::Later;
         }
         // TipTap's shortcuts. The keys name what they type with Shift or Option held.
@@ -817,6 +846,113 @@ fn command<S: Writes>(
     };
     f.editor.format(format);
     Act::Done
+}
+
+#[derive(Default)]
+struct Paste {
+    content: ClipboardContent,
+    html: Option<String>,
+    vscode: Option<String>,
+    plain: bool,
+    remaining: u8,
+    keys: Vec<KeyEvent>,
+}
+
+/// Ask for every form in the same frame. A later frame may already see another copy.
+/// Only the requesting field holds the queue, which it drops on blur or document change.
+fn paste<S: Writes>(field: &mut Field, target: Target<S>, plain: bool, tx: &mut Tx) {
+    let request = Rc::new(RefCell::new(Paste {
+        plain,
+        remaining: 3,
+        ..Default::default()
+    }));
+    field.pastes.push_back(request.clone());
+    let received = move |s: &mut S, tx: &mut Tx, request: &RefCell<Paste>| {
+        let mut paste = request.borrow_mut();
+        paste.remaining -= 1;
+        if paste.remaining != 0 {
+            return;
+        }
+        drop(paste);
+        edit(s, target, tx, |f, tx| {
+            while let Some(next) = f.pastes.pop_front_if(|p| p.borrow().remaining == 0) {
+                let paste = next.borrow();
+                f.editor.paste_clip(Clip {
+                    html: paste.html.as_deref().or(paste.content.html()),
+                    text: paste.content.text(),
+                    vscode: paste.vscode.as_deref(),
+                    plain: paste.plain,
+                });
+                for event in &paste.keys {
+                    act(f, target, event, tx);
+                }
+                follow(tx, target, true);
+            }
+        });
+    };
+    let content = request.clone();
+    tx.read_clipboard(move |s: &mut S, data, tx| {
+        content.borrow_mut().content = data.clone();
+        received(s, tx, &content);
+    });
+    let html = request.clone();
+    tx.read_clipboard_format("text/html", move |s: &mut S, data, tx| {
+        html.borrow_mut().html = data.and_then(clipboard_html);
+        received(s, tx, &html);
+    });
+    tx.read_clipboard_format(CHROMIUM_DATA, move |s: &mut S, data, tx| {
+        request.borrow_mut().vscode =
+            data.and_then(|data| chromium_data(&data, "vscode-editor-data"));
+        received(s, tx, &request);
+    });
+}
+
+/// AppKit normally returns UTF-8. A custom text/html offer can carry UTF-16 bytes.
+fn clipboard_html(raw: Vec<u8>) -> Option<String> {
+    let decode = match raw.as_slice() {
+        [0xff, 0xfe, ..] => u16::from_le_bytes,
+        [0xfe, 0xff, ..] => u16::from_be_bytes,
+        _ => {
+            let mut html = String::from_utf8(raw).ok()?;
+            if html.starts_with('\u{feff}') {
+                html.remove(0);
+            }
+            return Some(html);
+        }
+    };
+    let units = raw[2..].chunks_exact(2).map(|b| decode([b[0], b[1]]));
+    char::decode_utf16(units)
+        .collect::<Result<String, _>>()
+        .ok()
+}
+
+/// Where Chromium apps keep the forms a web page named itself.
+const CHROMIUM_DATA: &str = "org.chromium.web-custom-data";
+
+/// One named form out of it: its length, then how many, then each name and value as a
+/// length and that many UTF-16 units, filled up to four bytes.
+fn chromium_data(data: &[u8], wanted: &str) -> Option<String> {
+    let number = |at: usize| {
+        let bytes = data.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?) as usize)
+    };
+    let word = |at: &mut usize| {
+        let size = number(*at)?.checked_mul(2)?;
+        let start = *at + 4;
+        let units = data.get(start..start.checked_add(size)?)?;
+        *at = start + size.next_multiple_of(4);
+        let units = units.chunks_exact(2);
+        let units = units.map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        Some(String::from_utf16_lossy(&units.collect::<Vec<_>>()))
+    };
+    let mut at = 8;
+    for _ in 0..number(4)? {
+        let (name, value) = (word(&mut at)?, word(&mut at)?);
+        if name == wanted {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn go(f: &mut Field, to: Pos, extend: bool) -> Act {

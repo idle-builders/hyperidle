@@ -70,3 +70,52 @@ fn link_underline_turns_ink_under_selection() {
         (4..12, None)
     );
 }
+
+fn read_page(_: &(), _: &mut rune::Cx<()>) -> El {
+    let blocks: Arc<[Block]> = parse("## Head\n\n- **one**\n- two\n\n```\n\tx\n```").into();
+    let marks = Marks {
+        prefix: "read".into(),
+        at: Vec::new(),
+    };
+    let text = marked::<()>("doc", 0, &blocks, |_, _, _| {}, Some(&marks));
+    col().selection_group(true).child(copies(text, &blocks))
+}
+
+#[test]
+fn a_read_text_copies_with_its_shape() {
+    use rune::{App, AppSpec, Env, Key, KeyEvent, Mods};
+    let app = App::new(AppSpec {
+        fonts: crate::design::FONTS,
+        families: (crate::design::FONT_UI, crate::design::FONT_MONO),
+        ..AppSpec::without_init("Read", (900., 600.), read_page)
+    })
+    .with_state(());
+    let mut rt = app.headless_runtime((900., 600.), Env::new(false, 1.));
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.frame(0.05);
+    let head = rt.find("readt0").expect("the heading");
+    rt.pointer_down(head.0, head.1);
+    rt.pointer_up(head.0, head.1);
+    let mut clock = 0.05;
+    for c in ['a', 'c'] {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        rt.key(KeyEvent {
+            key: Key::Command(c),
+            mods,
+        });
+        for _ in 0..3 {
+            clock += 0.05;
+            rt.frame(clock);
+        }
+    }
+    let text = board.text().expect("copied");
+    assert_eq!(text.as_str(), "Head\n\n\n\n\n\none\n\n\n\ntwo\n\n\tx");
+    let html = board.read_format("text/html").expect("copied as HTML");
+    let html = String::from_utf8(html).unwrap();
+    assert!(html.contains("<h2 data-pm-slice"), "{html}");
+    assert!(html.contains("<strong>one</strong>"), "{html}");
+}
