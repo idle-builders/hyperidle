@@ -34,16 +34,26 @@ pub fn pane_at_most<S>(cx: &Cx<S>, limit: f32) -> bool {
 
 /// app.css `.detail`: the header stays, the rest scrolls under it.
 pub fn detail(head: Option<El>, body: impl IntoIterator<Item = El>) -> El {
-    framed(head, body, |scroll| scroll)
+    framed(head, body, None, |scroll| scroll)
 }
 
-/// [`detail`] that keeps `height` at what the part that scrolls stands at.
-pub fn detail_watching(
+/// [`detail`] that keeps `height` at what the part that scrolls stands at, and moves sideways
+/// too when something in it reaches `reach` from its left edge, past its room, as the old
+/// `.detail-scroll` does.
+pub fn detail_watching<S>(
+    cx: &Cx<S>,
     head: Option<El>,
     body: impl IntoIterator<Item = El>,
+    reach: f32,
     height: Rc<Cell<f32>>,
 ) -> El {
-    framed(head, body, |scroll| {
+    // @lore: `scroll_xy` lays its content out unwrapped unless the content has a width of its own.
+    // Rune settles layout reads in the same commit, before painting.
+    let room = cx
+        .layout_size(SCROLL)
+        .filter(|_| reach > 0.)
+        .map(|[width, _]| (width - 2. * theme().sp_6, reach)); // app.css .detail-scroll
+    framed(head, body, room, |scroll| {
         scroll.on_layout_any(move |[_, _, _, h], tx: &mut Tx| {
             height.set(h);
             tx.live_only();
@@ -54,11 +64,11 @@ pub fn detail_watching(
 fn framed(
     head: Option<El>,
     body: impl IntoIterator<Item = El>,
+    room: Option<(f32, f32)>,
     watch: impl FnOnce(El) -> El,
 ) -> El {
     let t = theme();
-    let scroll = col()
-        .key(SCROLL)
+    let scroll = scrolls_by_keys(SCROLL)
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -68,8 +78,39 @@ fn framed(
             stick_bottom: false,
         })
         // A drag held past an edge scrolls on, as a text selection does on a web page.
-        .scroll_drag_auto_scroll(DragAutoScroll::default().on_pointer_drag(true))
-        .children(body);
+        .scroll_drag_auto_scroll(DragAutoScroll::default().on_pointer_drag(true));
+    let scroll = match room {
+        Some((width, reach)) => scroll
+            .scroll_xy()
+            // Rune locks a gesture to one axis. The browser applies both deltas.
+            .on_wheel_any(|wheel, tx| {
+                if wheel.dx == 0. || wheel.dy == 0. {
+                    return false;
+                }
+                tx.scroll_by_f64(
+                    SCROLL,
+                    Some(-f64::from(wheel.dx)),
+                    Some(-f64::from(wheel.dy)),
+                );
+                tx.live_only();
+                true
+            })
+            .child(
+                col()
+                    .key("detail-content")
+                    .w(width)
+                    .gap(t.sp_5)
+                    .children(body),
+            )
+            // @lore: Rune scrolls as far as the viewport's own children reach, not theirs.
+            .child(
+                el().key("detail-reach")
+                    .absolute(0., 0.)
+                    .size(reach, 0.)
+                    .a11y_hidden(),
+            ),
+        None => scroll.children(body),
+    };
     col()
         .key("detail")
         .w_full()
@@ -77,6 +118,47 @@ fn framed(
         .min_h(0.)
         .children(head)
         .child(watch(scroll))
+}
+
+/// As on a web page, a press on what takes none leaves the arrow keys with what scrolls.
+pub fn scrolls_by_keys(key: impl Into<String>) -> El {
+    let key = key.into();
+    col()
+        .key(key.clone())
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
+        .on_key_any(move |event, tx| {
+            let mods = event.mods;
+            if mods.ctrl || mods.alt || mods.shift || tx.text_focused() {
+                return false;
+            }
+            if !mods.cmd {
+                // Rune handles arrows on the viewport itself. A focused button passes them up.
+                if tx.focused() == Some(&key) {
+                    return false;
+                }
+                let (dx, dy) = match event.key {
+                    rune::Key::Up => (None, Some(-40.)),
+                    rune::Key::Down => (None, Some(40.)),
+                    rune::Key::Left => (Some(-40.), None),
+                    rune::Key::Right => (Some(40.), None),
+                    _ => return false,
+                };
+                tx.scroll_by_f64(&key, dx, dy);
+                tx.live_only();
+                return true;
+            }
+            if tx.focused() != Some(&key) {
+                return false;
+            }
+            match event.key {
+                rune::Key::Up => tx.scroll_to_y(&key, 0.),
+                rune::Key::Down => tx.scroll_to_bottom(&key),
+                _ => return false,
+            }
+            true
+        })
 }
 
 /// app.css `.detail-head`: a kind's chip, a title and what goes beside it.

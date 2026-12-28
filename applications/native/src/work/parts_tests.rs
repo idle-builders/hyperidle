@@ -121,6 +121,13 @@ fn the_parts_open_as_chips_with_what_hangs_on_them_and_pick_and_unfold() {
     live.click("work-part-next");
     live.poll();
     says(&mut live, &["Title deep comes after"]);
+    live.refuse("open_task", "Gone.");
+    live.rt.update(|s, _| s.changed("task:root"));
+    says(&mut live, &["This task did not load."]);
+    live.answer("open_task", &view(&many(), ""));
+    live.click("failed-retry");
+    says(&mut live, &["Title next"]);
+    assert!(live.shows("5 earlier, done"));
 }
 
 #[test]
@@ -169,6 +176,8 @@ fn tab_walks_the_chips_in_the_old_order_and_return_space_escape_focus_and_voiceo
     until(&mut live, |live| ends(live, " · 1 doc · 1 review"));
     live.settle();
 
+    live.rt.set_viewport((900., 700.), 2.);
+    live.rt.frame(1.);
     // Landmarks & accessibility tree: decorative arrows/corners/lines are hidden.
     let nodes = live.rt.accessibility_tree().nodes;
     let map = nodes
@@ -212,18 +221,18 @@ fn tab_walks_the_chips_in_the_old_order_and_return_space_escape_focus_and_voiceo
     assert!(asks_name.contains("1 doc · 1 review"), "{asks_name}");
     assert!(!asks_name.contains('✓') && !asks_name.contains('○'));
 
-    // Focus ring clearance: chips sit at least 4pt inside `mp-scroll` on top, left, bottom.
-    let mp_scroll = live
+    // Focus ring clearance: chips sit at least 4pt inside what scrolls, on top, left, bottom.
+    let pane = live
         .rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("mp-scroll"))
-        .expect("mp-scroll")
+        .find(|e| e.key.as_deref() == Some("detail-scroll"))
+        .expect("detail-scroll")
         .rect;
     let first_chip = fold_el.rect;
     assert!(
-        first_chip[0] >= mp_scroll[0] + 3.5 && first_chip[1] >= mp_scroll[1] + 3.5,
-        "focus ring clipped: chip={first_chip:?} mp_scroll={mp_scroll:?}"
+        first_chip[0] >= pane[0] + 3.5 && first_chip[1] >= pane[1] + 3.5,
+        "focus ring clipped: chip={first_chip:?} pane={pane:?}"
     );
 
     // Tab walks pre-order DFS: fold chip -> siblings -> expanded children.
@@ -249,6 +258,12 @@ fn tab_walks_the_chips_in_the_old_order_and_return_space_escape_focus_and_voiceo
         .find(|(_, n)| n.author_id() == Some("crumbs"))
         .expect("crumbs");
     assert_eq!(crumbs.1.label(), Some("Where you are in this task"));
+
+    hit(&mut live, Key::Down);
+    for n in 0..60 {
+        live.rt.frame(2. + f64::from(n) / 60.);
+    }
+    assert_eq!(live.rt.scroll_offset_f64("detail-scroll").unwrap().1, 40.);
 
     // Escape leaves the picked part open; Back returns to the whole task.
     hit(&mut live, Key::Escape);

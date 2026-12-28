@@ -556,7 +556,8 @@ fn ago_rounds_half_hours_half_days_and_future_times_as_js_did() {
         ("2026-10-04T04:00:00.000Z", "3 weeks ago"), // 17.5d -> 18d
         ("2026-10-21T16:30:00+02:00", "2h ago"),
         ("2026-10-21T09:00:00-05:30", "2h ago"),
-        ("not-a-date", "1 min ago"),
+        ("not-a-date", "NaN weeks ago"),
+        ("", "NaN weeks ago"),
     ] {
         assert_eq!(ago(iso, now), expected, "{iso}");
     }

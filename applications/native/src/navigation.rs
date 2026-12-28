@@ -594,7 +594,7 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
         Destination::Person => crate::people::page::view(state, base),
         Destination::Team => crate::people::team::view(state, base),
         Destination::Plugin => crate::plugins::view(state, base),
-        Destination::Work => crate::work::view(state, base),
+        Destination::Work => crate::work::view(state, cx, base),
         Destination::Workflow => crate::workflows::view(state, cx, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
     }

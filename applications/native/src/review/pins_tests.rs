@@ -1355,3 +1355,38 @@ fn questions_follow_names_answers_and_approval_across_theme_changes() {
     now(live, &rows);
     says(live, &["Settled", "Answered"]);
 }
+
+#[test]
+fn leaving_more_space_remounts_the_open_pin_input() {
+    let (_, mut page) = pointed("", &[]);
+    let live = &mut page.live;
+    press(live, "review-wide-code");
+    press(live, "code-code-1");
+    typing(live);
+    live.rt.paste("Unsaved");
+    live.poll();
+    assert_eq!(value(live, "Comment"), "Unsaved");
+    click(live, "review-done");
+    says(live, &["Send"]);
+    assert_eq!(value(live, "Comment"), "");
+    typing(live);
+}
+
+#[test]
+fn a_failed_refresh_unmounts_the_inputs_but_keeps_the_pin() {
+    let (rows, mut page) = pointed("", &[]);
+    let live = &mut page.live;
+    type_in(live, "message-draft", "Overall");
+    press(live, "item-items-0");
+    typing(live);
+    live.rt.paste("Unsaved");
+    live.refuse("open_thread", "Try later");
+    live.rt.update(|s, _| s.changed("thread:t"));
+    says(live, &["This review did not load."]);
+    live.answer("open_thread", &thread(&rows));
+    click(live, "review-failed-retry");
+    says(live, &["Send", "Anything overall?"]);
+    assert_eq!(value(live, "Comment"), "");
+    assert_eq!(live.rt.state.composer.draft_text(), "");
+    typing(live);
+}

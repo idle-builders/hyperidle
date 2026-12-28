@@ -219,6 +219,16 @@ fn a_task_that_does_not_load_says_why_and_tries_again() {
     assert!(!live.shows("Title root"));
     live.click("failed-retry");
     says(&mut live, &["Tried again just now. No task with that id."]);
+    live.refuse("open_task", "");
+    live.click("failed-retry");
+    until(&mut live, |live| {
+        !live.shows("Tried again just now. No task with that id.")
+    });
+    assert!(
+        live.shown()
+            .iter()
+            .any(|line| line.trim() == "Tried again just now.")
+    );
     live.answer("open_task", &view(&launch(), ""));
     live.click("failed-retry");
     says(&mut live, &["Title root"]);

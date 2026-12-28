@@ -839,7 +839,7 @@ fn graph_states() -> El {
     col()
         .key("m-graph")
         .w(700.)
-        .child(graph(false, vec![price, page], waits))
+        .child(graph(false, vec![price, page], waits).0)
 }
 
 fn choice(t: Theme, look: Look, chosen: bool) -> El {

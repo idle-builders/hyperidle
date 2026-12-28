@@ -124,6 +124,11 @@ impl Load {
         }
     }
 
+    pub fn set_query(&mut self, input: Value, topic: String) {
+        self.topics = vec![topic];
+        self.set_input(input);
+    }
+
     pub fn reload(&mut self) {
         let (send, receive) = mpsc::channel();
         self.answer = Some(receive);

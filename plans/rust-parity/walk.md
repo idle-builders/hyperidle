@@ -21,7 +21,6 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
 | 3 | Text in documents (`document-blocks`, narrow `comments-*`, `document-*`) | Old counts the space at a line’s end in the line’s width (ProseMirror `white-space: break-spaces`), new lets it hang: a line can hold one word more, a table cell breaks at another word, a very narrow cell loses old’s empty lines, menus stand a few px elsewhere | medium | 14.5 |
 | 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.5 |
-| 5 | Narrow, task with a wide parts map (`task-part-email`, `task-part-page` narrow) | Old scrolls the detail pane sideways, title included (552 px viewport, 624 px content on email). Native `design/graph.rs` puts horizontal scrolling on the map alone | medium | 14.4 |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
 | 25 | Document selection and spelling (DO80) | Highlight ends at the last glyph. Spelling dots can start one pixel farther right | low | 14.5 |
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
@@ -29,6 +28,7 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | 13 | New comment with a proposed change (`comments-change-new`) | Old: the grown card covers the `2 comments` line below it. New: the line moves down and shows. Looks like an old fault; owner decides whether to copy it | low | 14.5 |
 | 14 | Narrow, link box while writing (`document-writing-link` narrow) | Old hides it behind the two-line format bar; new draws it on top. Old fault; owner decides | low | 14.5 |
 | 15 | Narrow, long reply in a comment (`comments-reply-long` narrow) | Page scrolled about 10 px less far | low | 14.5 |
+| 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
 
 Previously recorded exceptions (see the named rows for scope):
 
@@ -36,7 +36,7 @@ Previously recorded exceptions (see the named rows for scope):
 |---|---|---|---|
 | 6 | Pages inside reviews and cards (`review-pages`, `review-wide-*`) | Words a few px narrower; the page’s own button looks flatter | The page is drawn by two different web engines (Chromium in old, WebKit in new). The app cannot change that |
 | 16 | View menu (MC6, J12) | Zoom kept by workspace folder instead of server host. Development builds lack Reload and Developer Tools | Forced difference in J12 |
-| 17 | Leaving a conversation (BX16) | Draft kept on disk | C46 |
+| 17 | Leaving a conversation or task, or losing the send response (BX16, TK62) | Draft kept on disk and delivery can be checked | C46 |
 | 18 | Dictation (HU9) | Empty result keeps selection, draft saved, stuck helper stopped | C61 |
 | 19 | Startup errors (MC14, MC31) | Short host reason and no shared-mode dialog for a missing URL | Workspace model, J38 |
 | 21 | Runner stops where notifications are unsupported (MC26) | Old has an error box for a system without notifications | Cannot happen: Electron calls them unsupported only on a system without a notification service, and every Mac has one |
@@ -64,8 +64,8 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Messages and message box | 23 | 21 | 2 | 0 |
 | Huddles and dictation | 10 | 7 | 2 | 1 |
 | Work | 2 | 2 | 0 | 0 |
-| Tasks | 58 | 56 | 1 | 1 |
-| Reviews | 44 | 40 | 3 | 1 |
+| Tasks | 62 | 60 | 2 | 0 |
+| Reviews | 45 | 41 | 3 | 1 |
 | Knowledge | 1 | 1 | 0 | 0 |
 | Documents and editor | 81 | 61 | 14 | 6 |
 | Apps in documents | 6 | 5 | 1 | 0 |
@@ -74,7 +74,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 35 | 0 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 604 | 558 | 32 | 14 |
+| **All** | 609 | 563 | 33 | 13 |
 
 ## Shell and navigation
 
@@ -355,20 +355,20 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
-| WK1 | /work with nothing picked: "Tasks and their progress show up here." | `Work.tsx:9` | test `sidebar_tests::work_without_tasks_says_so_and_bare_knowledge_is_empty` | same |  | B10 |
-| WK2 | Work list, order, rows: see A | `Sidebar.tsx:1063` | work | same |  | D12 |
+| WK1 | /work with nothing picked: "Tasks and their progress show up here." | `Work.tsx:9` | test `sidebar_tests::work_without_tasks_says_so_and_bare_knowledge_is_empty` | same |  | D2 |
+| WK2 | Work list, order, rows. An invalid timestamp reads “Invalid Date”. | `Sidebar.tsx:1063` | work-order, work-drag, work-team, work-empty-team, work-archived-open; test `sidebar_lists_tests::ages_step_from_now_to_a_date` | same |  | D3–D8 |
 
 ## Tasks
 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
 | TK1 | Header: Task chip and state words | `Shift.tsx:233` | task-trials; test `work/page_tests::a_whole_task_says_where_it_stands` | same |  | D29 |
-| TK2 | Loading: empty pane | `Shift.tsx:122` | try it in both apps | not tried | After Work loads, pause open_task for Trials, click Trials and compare panes before releasing the response. | D15 |
+| TK2 | Loading: empty pane | `Shift.tsx:122` | both apps with `open_task` held: from the list, from another task, refused; a part with `open_thread` held; a review with its `open_thread` held | same | Same blank pane, same kept page round a part’s unread conversation, same “This task did not load.” words. A task that is gone is a refusal from the server. A link opens through the same door as the list. | D15 |
 | TK3 | Failed: "This task did not load." and Try again | `Shift.tsx:111` | failed-task; test `work/page_tests::a_task_that_does_not_load_says_why_and_tries_again` | same |  | D16 |
 | TK4 | A part's address leads to its task with ?part= | `Shift.tsx:108` | task-part-build; test `work/page_tests::a_part_shows_under_its_task_and_its_own_address_leads_there` | same |  | D16 |
 | TK5 | Title and stand line | `Shift.tsx:240` | task-trials | same |  | D15 |
 | TK6 | Stand: stopped, on hold, called off words | `task-page.ts:195` | task-box-stopped, task-box-hold; test `work/task_page_tests::the_stand_line` | same |  | D14 |
-| TK7 | Stand: done "X days ago. All n parts are finished." | `task-page.ts:203` | task-weekly; test `work/task_page_tests::a_finished_task_says_how_it_closed` | same |  | D14 |
+| TK7 | Stand: done "X days ago. All n parts are finished." An empty or invalid date reads “NaN weeks ago”. | `task-page.ts:203` | task-weekly; test `work/task_page_tests::a_finished_task_says_how_it_closed`; test `work/task_page_tests::ago_rounds_half_hours_half_days_and_future_times_as_js_did` | same |  | D14 |
 | TK8 | Stand: parts done and needs/running | `task-page.ts:208` | task-trials; test `work/task_page_tests::the_tally_of_a_tasks_parts` | same |  | D14 |
 | TK9 | Stand: stuck, asked a question, review, working, waits for, not started | `task-page.ts:221` | task-part-numbers; test `work/task_page_tests::the_stand_line` | same |  | D31 |
 | TK10 | Need mark before stand line | `Shift.tsx:325` | task-proration | same |  | D27 |
@@ -376,7 +376,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | TK12 | Description in formatted words | `Shift.tsx:469` | task-trials; test `work/page_tests::descriptions_handle_rich_text_links_blank_and_html_on_part` | same |  | D17 |
 | TK13 | Description as app card | `Shift.tsx:471` | test `work/page_tests::an_app_as_a_description_opens_beside_the_task` | same |  | E44 |
 | TK14 | Parts heading with tally | `Shift.tsx:247` | task-trials | same |  | D15 |
-| TK15 | Graph: parts and subtasks, up to three levels | `Shift.tsx:170` | task-trials | differs | Finding 5: in a narrow window a wide parts map scrolls by itself; old scrolls the whole page sideways. 1440 wide is the same. | D32 |
+| TK15 | Graph: parts and subtasks, up to three levels | `Shift.tsx:170` | task-trials, task-part-email narrow, scrolled to the end in both; test `design/graph_tests::arrows_follow_layout_fold_pick_resize_and_both_scrolls_without_lag_or_overflow` | same | The whole pane scrolls sideways, title and box with it; the header stays. | D29 |
 | TK16 | Graph mark per part: need, running avatar, ✓, ■, ◐, ○ | `Shift.tsx:581` | task-trials-marks | same |  | D29 |
 | TK17 | Part words: Done, paused, "n of m done", need, "X is on it", state | `task-page.ts:139` | task-trials; test `work/task_page_tests::a_parts_chip_says_how_it_stands` | same |  | D29 |
 | TK18 | Part extra: n docs, n reviews, needs inside | `Shift.tsx:559` | task-trials | same |  | D28 |
@@ -399,7 +399,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | TK35 | Messages, events, question answered in place | `Shift.tsx:425` | task-conversation-question, task-conversation-answered; test `work/conversation_tests::it_shows_the_blocks_and_events_and_nothing_else` | same |  | D66 |
 | TK36 | Press a question in the box scrolls to it | `Shift.tsx:398` | task-conversation-asked; test `work/conversation_tests::a_question_in_the_box_brings_it_to_the_middle_of_the_page` | same |  | D40 |
 | TK37 | Reply box: "Tell X something, or @someone…" | `Shift.tsx:453` | task-conversation-typed; test `work/conversation_tests::the_reply_box_asks_for_the_owner_and_sends_to_the_part` | same |  | D40 |
-| TK38 | Send and refused send | `Shift.tsx:403` | test `work/conversation_tests::lost_send_shows_retry_discard_and_answer_without_response_and_double_click` | same |  | D40 |
+| TK38 | Send and refused send | `Shift.tsx:403` | test `work/conversation_tests::the_reply_box_asks_for_the_owner_and_sends_to_the_part` | same |  | D40 |
 | TK39 | Right box: title and state | `Shift.tsx:952` | task-trials | same |  | D33 |
 | TK40 | Follow / Following | `Shift.tsx:958` | task-trials; test `work/task_box_tests::follow_adds_and_removes_the_follow_and_reads_who_you_are_again` | same |  | D33 |
 | TK41 | Archive / Unarchive on a done root task | `Shift.tsx:963` | task-weekly, task-box-archived; test `work/task_box_tests::a_finished_task_is_archived_and_back` | same |  | F59 |
@@ -413,13 +413,17 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | TK49 | Facts: owns, Finished/Started/Not started/Starting, Came from thread, closing | `Shift.tsx:912` | task-trials, task-weekly; test `work/task_page_tests::came_from_a_conversation_that_was_there_first` | same |  | D40 |
 | TK50 | Questions section with "n open" | `Shift.tsx:1059` | task-trials; test `work/task_page_tests::an_ask_found_from_several_parts_shows_once_where_it_says_it_belongs` | same |  | D31 |
 | TK51 | Reviews section, opens review | `Shift.tsx:879` | task-part-build-below; test `work/task_box_tests::what_is_attached_opens_where_the_old_app_opens_it` | same |  | D39 |
-| TK52 | Documents section: documents and apps, "Draft by/By X · when" | `Shift.tsx:887` | task-box-documents; test `work/task_box_tests::what_is_attached_is_listed_with_who_when_and_where` | same |  | D39 |
+| TK52 | Documents and apps show "Draft by/By X · when". An unreadable response keeps both documents and questions from the last complete read. | `Shift.tsx:887` | task-box-documents; test `work/task_box_tests::what_is_attached_is_listed_with_who_when_and_where`, `work/around::an_unreadable_answer_keeps_the_last_complete_set_of_attachments` | same |  | D39 |
 | TK53 | "Show n more, made while working on its parts" / Hide | `Shift.tsx:1072` | task-box-documents; test `work/task_box_tests::problem_and_show_more_clear_or_keep_at_the_old_moments` | same |  | D31 |
 | TK54 | "on <part>" link in a box row | `Shift.tsx:935` | task-trials; test `work/task_box_tests::the_part_named_after_on_is_picked` | same |  | D35 |
 | TK55 | Runs list: Running, Queued, failure, notes, Ended, when | `Shift.tsx:1087` | task-box-failed, task-box-running; test `work/task_page_tests::runs_use_the_full_name_and_show_a_failure_only_for_a_failed_outcome` | same |  | F62 |
 | TK56 | Box stays on screen while scrolling (sticky) | `app.css .tbox` | task-trials-below, task-part-build-below | same |  | none |
 | TK57 | Long titles wrap in title and graph | `app.css` | task-long-titles (all three looks) | same |  | none |
 | TK58 | Live update as the tree changes | `Shift.tsx:105` | test `work/parts_tests::a_change_to_the_parts_redraws_them_and_reads_their_counts_again` | same |  | D16 |
+| TK59 | A word wider than the pane | `app.css .detail-scroll` | long web addresses at 900 and 1440 in the title, brief, chip, summary, facts box and review text | differs | Finding 29. | none |
+| TK60 | Arrows scroll after a press in the page or on a part. ⌘↑ and ⌘↓ reach the ends with the pane focused | `app.css .detail-scroll`, `.rev-scroll` | old: Playwright; native: tests `design/graph_tests`, `work/parts_tests` and `review/tests::a_press_on_the_page_leaves_the_arrow_keys_with_it` | same | Task, person, team, plugin and workflow pages, a review and its wide view. | none |
+| TK61 | A failed refresh replaces the task. Retry starts with finished parts folded again | `Shift.tsx:111–155` | `work/parts_tests::the_parts_open_as_chips_with_what_hangs_on_them_and_pick_and_unfold` | same |  | D16, D30 |
+| TK62 | Unsent task reply on leaving a part, or a send with no answer | `Shift.tsx:266–278,403` | `work/conversation_tests::a_draft_stays_with_its_thread_and_the_conversations_page_keeps_its_own`, `lost_send_shows_retry_discard_and_answer_without_response_and_double_click` | differs | Finding 17. The owner asked for safe retries. | D40, C46 |
 
 ## Reviews
 
@@ -427,9 +431,9 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 |---|---|---|---|---|---|---|
 | RV1 | Header: Thread chip back, stage "Review · stage · round n", title, sender · task | `Judge.tsx:343` | review; test `review/tests::the_header_says_the_round_who_raised_it_and_what_is_open` | same |  | D45 |
 | RV2 | Loading: empty pane | `Judge.tsx:79` | test `review/tests::it_is_blank_until_the_thread_is_read` | same |  | none |
-| RV3 | Failed or not in this conversation: "This review did not load." | `Judge.tsx:60` | failed-review; test `review/tests::a_review_that_is_not_there_or_does_not_load_says_so` | same |  | none |
+| RV3 | Failed or not in this conversation: "This review did not load." A failed refresh drops unsent pin and overall text. Retry reopens the selected pin. | `Judge.tsx:60` | failed-review; test `review/tests::a_review_that_is_not_there_or_does_not_load_says_so`; test `review/pins_tests::a_failed_refresh_unmounts_the_inputs_but_keeps_the_pin` | same |  | none |
 | RV4 | Verdict area: n open | `Judge.tsx:356` | review | same |  | D45 |
-| RV5 | Reject and Approve when it is yours | `Judge.tsx:289` | review; test `review/tests::only_its_reviewer_or_anyone_but_its_sender_decides` | same |  | D48 |
+| RV5 | Reject and Approve when it is yours. Until open_user succeeds, the page treats your ID as empty. | `Judge.tsx:289` | review; test `review/tests::only_its_reviewer_or_anyone_but_its_sender_decides`; test `review/tests::a_refused_profile_leaves_the_named_reviewer_unknown` | same |  | D48 |
 | RV6 | "Needs review by X" when not yours | `Judge.tsx:389` | team-not-mine; test `review/tests::only_its_reviewer_or_anyone_but_its_sender_decides`; review-no-parts | same |  | D46 |
 | RV7 | Approved chip with work item closed, unanswered comments | `Judge.tsx:358` | review-approved; test `review/tests::approval_says_what_stays_unanswered_and_when_the_work_item_closed` | same |  | D45 |
 | RV8 | Rejected chip "sent to X" | `Judge.tsx:284` | test `review/tests::a_rejection_needs_a_reason_and_cancel_keeps_it` (reads “Rejected · sent to Builder”) | same |  | D48 |
@@ -441,7 +445,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | RV14 | Rejected box with why and next round link | `Judge.tsx:465` | review-round-1 | same |  | D59 |
 | RV15 | Reasoning lines | `Judge.tsx:482` | review | same |  | D59 |
 | RV16 | Changed since round n | `Judge.tsx:488` | review | same |  | D59 |
-| RV17 | How this closes and Decisions above the work | `Judge.tsx:497` | review | same |  | D59 |
+| RV17 | How this closes and Decisions above the work. Read by thread until a task is named, then follow the named task and its updates. | `Judge.tsx:497` | review; test `review/tests::the_task_follows_the_round_even_when_its_task_changes` | same |  | D59 |
 | RV18 | Part bar: kind, title, More space | `Judge.tsx:511` | review-pages; test `review/tests::each_kind_of_part_shows_at_rest` | same |  | D60 |
 | RV19 | Code title "+a −r" | `ReviewPart.tsx:580` | review-pages-cards; review-kinds | same |  | E47 |
 | RV20 | Preview: Use it / Comment | `ReviewPart.tsx:311` | review-pages-comment; test `review/live_tests::comment_lays_a_point_over_the_page_and_escape_goes_back_to_use_it` | same |  | D53 |
@@ -464,11 +468,12 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | RV37 | Questions on this review: counts and rows Open/Answered/Settled | `Judge.tsx:462` | review-questions; test `review/pins_tests::questions_follow_names_answers_and_approval_across_theme_changes` | same |  | none |
 | RV38 | Press a row scrolls to its pin and opens it | `Judge.tsx:171` | review-questions; test `review/pins_tests::a_pin_on_a_line_out_of_view_is_reached_from_the_list` | same |  | D58 |
 | RV39 | Anything overall? box | `Judge.tsx:500` | review-words; test `review/tests::the_box_comments_on_the_whole_thing` | same |  | none |
-| RV40 | More space: full width, Desktop/Tablet/Phone, Done | `Judge.tsx:287` | review-wide-page, review-wide-tablet, review-wide-phone, review-wide-site, review-wide-code, review-wide-image; test `review/live_tests::more_space_gives_one_part_the_window_at_three_widths` | differs | As RV21, at all three widths (finding 6, accepted). | D44 |
+| RV40 | More space: full width, Desktop/Tablet/Phone, Done. Done keeps the selected pin and focuses its empty input. | `Judge.tsx:287` | review-wide-page, review-wide-tablet, review-wide-phone, review-wide-site, review-wide-code, review-wide-image; test `review/live_tests::more_space_gives_one_part_the_window_at_three_widths`; test `review/pins_tests::leaving_more_space_remounts_the_open_pin_input` | differs | As RV21, at all three widths (finding 6, accepted). | D44 |
 | RV41 | Review with no parts | `Judge.tsx:511` | review-no-parts | same |  | D60 |
 | RV42 | Long title cut | `Judge.tsx:353` | review-long | same |  | D45 |
 | RV43 | Live update when another judges | `Judge.tsx:44` | test `review/tests::it_follows_what_others_do_while_open` | same |  | none |
 | RV44 | Live review page delivers pointer events | `ReviewPart.tsx:292` | review-pages-comment, `viewer/preview_tests::pointing` | not tried | The WebKit test checks a hover by coordinates. To check the real pointer open the inline review, choose Comment, hover Add a card, move off it, then press it. Check the outline appears and clears, and the pin names the button. | D53 |
+| RV45 | After a successful retry, a later failure starts without “Tried again just now.” A missing reason uses “It is not in this conversation.” | `Judge.tsx:68–89`, `Failed.tsx:16–27` | `review/tests::a_review_that_is_not_there_or_does_not_load_says_so` | same |  | RV3 |
 
 ## Knowledge
 

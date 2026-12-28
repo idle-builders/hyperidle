@@ -15,7 +15,7 @@ use crate::design::{
     graph::{Arrow, Branch},
     marks, page, surfaces, theme,
 };
-use crate::load::{Load, NO_REASON};
+use crate::load::Load;
 use crate::route::{AppRef, Page, Route};
 use crate::{
     State,
@@ -26,7 +26,7 @@ use crate::{
 };
 use graph::Slot;
 use hyperidle_domain::transitions::TaskState;
-use rune::{El, Tx, col};
+use rune::{Cx, El, Tx, col};
 use rune_json::Value;
 use std::{
     cell::Cell,
@@ -89,6 +89,7 @@ struct Picked {
 impl Open {
     /// `open_task`'s answer, once it is for a whole task.
     fn data(&self) -> Option<&Value> {
+        self.view.problem().is_none().then_some(())?;
         self.view.data().filter(|d| top_of(d).is_none())
     }
 
@@ -431,6 +432,14 @@ impl State {
             && open.view.problem().is_some()
         {
             // The old page goes, with what it had read.
+            open.users = None;
+            open.running = None;
+            open.workflow = None;
+            open.me = None;
+            open.picked = None;
+            open.unfolded.clear();
+            open.focus = None;
+            open.writes.clear();
             open.around = Default::default();
             open.problem = None;
         }
@@ -463,7 +472,6 @@ impl Panel {
     /// The thread of the picked part, where its reply box writes.
     pub(crate) fn reply_thread(&self) -> Option<&str> {
         let open = self.open.as_ref()?;
-        open.view.problem().is_none().then_some(())?;
         open.data()?;
         let picked = open.picked.as_ref()?;
         (string(open.selected()?, "id") == Some(&picked.id)).then_some(&picked.thread_id)
@@ -845,7 +853,12 @@ fn branches<'a>(
 }
 
 /// The parts of the task as a graph, around the picked one.
-fn parts<'a>(tree: &Tree<'a>, sel: &'a Value, open: &Open, said: &graph::Said<'a, '_>) -> El {
+fn parts<'a>(
+    tree: &Tree<'a>,
+    sel: &'a Value,
+    open: &Open,
+    said: &graph::Said<'a, '_>,
+) -> (El, f32) {
     let focus = graph::Focus::new(tree, sel);
     let slots = graph::slots(tree, focus.from, &focus, &open.unfolded);
     let drawn = graph::drawn(&slots);
@@ -864,13 +877,12 @@ fn parts<'a>(tree: &Tree<'a>, sel: &'a Value, open: &Open, said: &graph::Said<'a
     design::graph::graph(focus.columns > 2, chips, arrows)
 }
 
-pub fn view(state: &State, base: El) -> El {
+pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let Some(open) = &state.navigation.work.open else {
         return base;
     };
     let chip = marks::chip(marks::Chip::Quiet, "Task").self_center();
     if let Some(why) = open.view.problem() {
-        let why = if why.is_empty() { NO_REASON } else { why };
         let failed = surfaces::failed(
             "failed",
             "This task",
@@ -947,6 +959,7 @@ pub fn view(state: &State, base: El) -> El {
         main.push(page::wf_made(&lead, link).key("task-workflow-row"));
     }
     main.extend(description(root));
+    let mut reach = 0.;
     let mut column = page::column(main);
 
     if !tree.children(root).is_empty() {
@@ -972,11 +985,9 @@ pub fn view(state: &State, base: El) -> El {
             documents: &open.around.documents,
             asks: &open.around.asks,
         };
-        column = column.child(
-            map.child(parts(&tree, sel, open, &said))
-                .role("region")
-                .label("Parts of this task"),
-        );
+        let (graph, wide) = parts(&tree, sel, open, &said);
+        reach = wide;
+        column = column.child(map.child(graph).role("region").label("Parts of this task"));
     }
 
     let mut part = Vec::new();
@@ -1027,8 +1038,10 @@ pub fn view(state: &State, base: El) -> El {
     let head = page::detail_head([chip, page::doc_state(&head_words(root))]);
     let height = state.navigation.work.height.clone();
     base.child(page::detail_watching(
+        cx,
         Some(head),
         [page::page(column, side)],
+        reach,
         height,
     ))
 }

@@ -386,6 +386,7 @@ fn reordering_moves_an_item_to_the_target_slot() {
 #[test]
 fn ages_step_from_now_to_a_date() {
     for (at, words) in [
+        ("", "Invalid Date"),
         ("2027-01-01T00:00:00.000Z", "now"),
         ("2026-10-21T11:59:00.001Z", "now"),
         ("2026-10-21T11:59:00.000Z", "1m"),

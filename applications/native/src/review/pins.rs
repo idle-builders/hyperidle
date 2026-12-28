@@ -62,6 +62,14 @@ impl Pointing {
             .map(|(_, drag)| *drag)
     }
 
+    /// The inputs are gone from the page, with what was typed in them. The open pin stays.
+    pub(super) fn unmount(&mut self) {
+        self.say_of = None;
+        self.say = TextEdit::default();
+        self.drag = None;
+        self.selecting = false;
+    }
+
     /// Nothing is pointed at and no thread is open.
     pub(super) fn close(&mut self) {
         self.open = None;

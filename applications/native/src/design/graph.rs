@@ -76,20 +76,24 @@ pub fn arrow_path(way: Way, from: [f32; 4], to: [f32; 4]) -> (String, [f32; 2]) 
     }
 }
 
-const RING: f32 = 4.; // app.css :focus-visible reaches this far out
 const STUB: f32 = 18.; // app.css .st-kid::before
 const TOP: f32 = 19.; // app.css .st-kid::before
 const BETWEEN: f32 = 14.; // app.css .st-kids
 const TO_PARTS: f32 = 36.; // app.css .st-kids
 
-/// `deep` is three columns, which need narrower chips to fit beside the box.
-pub fn graph(deep: bool, first: Vec<Branch>, arrows: Vec<Arrow>) -> El {
-    let t = theme();
-    let widths: [f32; 2] = if deep {
+/// The chips of the first, second and third column.
+fn columns(deep: bool) -> [f32; 2] {
+    if deep {
         [196., 216.] // app.css .mp--deep
     } else {
         [240., 320.] // app.css .st-kids--first, .st-kids
-    };
+    }
+}
+
+/// `deep` is three columns, which need narrower chips to fit beside the box.
+pub fn graph(deep: bool, first: Vec<Branch>, arrows: Vec<Arrow>) -> (El, f32) {
+    let t = theme();
+    let widths = columns(deep);
     // What the arrows are measured from: two points at the corners of each chip they touch,
     // and one at the corner of the graph, because the points move as it scrolls.
     let ends: BTreeSet<&str> = arrows
@@ -141,31 +145,21 @@ pub fn graph(deep: bool, first: Vec<Branch>, arrows: Vec<Arrow>) -> El {
                 None => shape,
             })
     });
-    let mp = col()
+    let mut reach = 0.;
+    let map = col()
         .key("mp")
         .w_full()
-        .padding(RING) // app.css :focus-visible
-        // app.css .mp, and the room its scrolling part leaves after it.
-        .pr(t.sp_6 * 2. + RING) // app.css :focus-visible
+        .pr(t.sp_6) // app.css .mp
         .children(lines)
         .child(
             col()
                 .key("parts")
                 .items_start()
                 .gap(BETWEEN) // app.css .st-kids
-                .children(first.into_iter().map(|b| branch(b, widths, 0))),
+                .children(first.into_iter().map(|b| branch(b, widths, 0., &mut reach))),
         )
         .children(corners);
-    // A graph wider than its column moves sideways, as the old page's scrolling part does, and is
-    // cut off where that part ends. The room around it, taken back outside, keeps a chip's focus
-    // ring whole.
-    col()
-        .key("mp-scroll")
-        .scroll_x()
-        .ml(-RING) // app.css :focus-visible
-        .mr(-RING - t.sp_6) // app.css :focus-visible
-        .my(-RING) // app.css :focus-visible
-        .child(mp)
+    (map, reach)
 }
 
 /// app.css `.wait` and its head, `marker#wait-end`.
@@ -196,9 +190,11 @@ fn draw(shape: Shape, (d, [dx, dy]): (String, [f32; 2]), color: rune::Color) -> 
 }
 
 /// A chip, level with the first of its parts, which stand to its right.
-fn branch(b: Branch, widths: [f32; 2], column: usize) -> El {
+fn branch(b: Branch, widths: [f32; 2], left: f32, reach: &mut f32) -> El {
     let t = theme();
-    let width = widths[column.min(1)];
+    let [width, next] = widths;
+    let right = left + width;
+    *reach = reach.max(right);
     let mut out = row()
         // Never the chip's own key, which the arrows look for.
         .key(format!("of-{}", b.key))
@@ -231,7 +227,7 @@ fn branch(b: Branch, widths: [f32; 2], column: usize) -> El {
             el().key(format!("under-{}", kid.key))
                 .child(across)
                 .children(upright)
-                .child(branch(kid, widths, column + 1))
+                .child(branch(kid, [next, next], right + TO_PARTS, reach))
         });
         out = out.child(
             col()

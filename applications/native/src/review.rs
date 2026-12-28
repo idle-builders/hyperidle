@@ -45,7 +45,8 @@ pub(crate) struct Open {
     view: Load,
     people: Load,
     /// Read once the review is known, since it names the task.
-    tasks: Option<Load>,
+    me: Load,
+    tasks: Load,
     /// `view`'s messages, oldest first and without deleted ones.
     messages: Vec<Value>,
     /// Counts changes to `messages` or `people` (memo key for the questions list).
@@ -80,23 +81,19 @@ impl Open {
     pub(crate) fn reread_all(&mut self) {
         self.view.reload();
         self.people.reload();
-        if let Some(tasks) = &mut self.tasks {
-            tasks.reload();
-        }
+        self.me.reload();
+        self.tasks.reload();
     }
 
     pub(crate) fn changed(&mut self, topic: &str) {
         self.view.changed(topic);
         self.people.changed(topic);
-        if let Some(tasks) = &mut self.tasks {
-            tasks.changed(topic);
-        }
+        self.tasks.changed(topic);
     }
 
     pub(crate) fn topics(&self) -> Vec<String> {
-        [Some(&self.view), Some(&self.people), self.tasks.as_ref()]
+        [&self.view, &self.people, &self.tasks]
             .into_iter()
-            .flatten()
             .flat_map(|load| load.topics().iter().cloned())
             .collect()
     }
@@ -111,7 +108,8 @@ impl Open {
     pub(crate) fn loaded(&self) -> bool {
         !self.view.pending()
             && !self.people.pending()
-            && (self.round().is_none() || self.tasks.as_ref().is_some_and(|t| !t.pending()))
+            && !self.me.pending()
+            && !self.tasks.pending()
     }
 
     /// The reply box belongs on the page.
@@ -141,8 +139,8 @@ fn sender(message: &Value) -> &str {
 }
 
 /// The task a review is of: the one whose parent was not read with it.
-fn task_of(tasks: Option<&Load>) -> Option<&Value> {
-    let all = tasks?.data()?.as_array()?;
+fn task_of(tasks: &Load) -> Option<&Value> {
+    let all = tasks.data()?.as_array()?;
     all.iter().find(|task| {
         let parent = string(task, "parentTaskId");
         !all.iter()
@@ -174,6 +172,15 @@ impl State {
             &["users"],
             wake.clone(),
         );
+        let me = Load::new(&session.link, "open_user", "{}", &[], wake.clone());
+        let input = object([("threadId", thread.as_str().into())]);
+        let tasks = Load::new(
+            &session.link,
+            "search_tasks",
+            input.to_string(),
+            &["tasks"],
+            wake.clone(),
+        );
         self.save_edit();
         self.suspend_composer();
         tx.clear_text_selection();
@@ -182,7 +189,8 @@ impl State {
             review,
             view,
             people,
-            tasks: None,
+            me,
+            tasks,
             messages: Vec::new(),
             pins_rev: 0,
             shown: parts::Shown::new(wake),
@@ -207,22 +215,19 @@ impl State {
             return heard;
         };
         for load in [
-            Some(&mut open.view),
-            Some(&mut open.people),
-            open.tasks.as_mut(),
-        ]
-        .into_iter()
-        .flatten()
-        {
+            &mut open.view,
+            &mut open.people,
+            &mut open.me,
+            &mut open.tasks,
+        ] {
             load.reconnect(&session.link);
         }
         let mut changed = open.people.poll() || heard;
         if changed {
             open.pins_rev += 1;
         }
-        if let Some(tasks) = &mut open.tasks {
-            changed |= tasks.poll();
-        }
+        changed |= open.me.poll();
+        changed |= open.tasks.poll();
         for (rejects, pending) in &mut open.sending {
             match Pending::poll(pending, "") {
                 Some(Ok(refused)) => {
@@ -250,9 +255,30 @@ impl State {
             .map(|data| timeline::messages(list(data, "messages")))
             .unwrap_or_default();
         open.pins_rev += 1;
-        let Some(round) = rounds_of(&open.messages, &open.review).pop() else {
+        let round = rounds_of(&open.messages, &open.review).pop();
+        let task = round
+            .and_then(|r| string(payload(r), "taskId"))
+            .filter(|id| !id.is_empty());
+        match task {
+            Some(id) => open.tasks.set_query(
+                object([("ids", Value::Array(vec![id.into()]))]),
+                format!("task:{id}"),
+            ),
+            None => open.tasks.set_query(
+                object([("threadId", open.thread.as_str().into())]),
+                "tasks".into(),
+            ),
+        }
+        let Some(round) = round.filter(|_| open.view.problem().is_none()) else {
+            open.point.unmount();
+            #[cfg(target_os = "macos")]
+            open.shown.stop_pages();
+            if self.composer.is_any_review() {
+                self.suspend_composer();
+            }
             return true;
         };
+        open.tried = false;
         open.shown.read(list(payload(round), "parts"));
         if open.wide.is_some() && wide_part(open).is_none() {
             self.less_space();
@@ -265,29 +291,8 @@ impl State {
             &session.link.endpoint.to_string(),
         );
         open.keep_box();
-        let Some(round) = rounds_of(&open.messages, &open.review).pop() else {
-            return true;
-        };
-        if open.tasks.is_none() {
-            let thread = open.thread.clone();
-            let review = open.review.clone();
-            let (input, topic) = match string(payload(round), "taskId").filter(|s| !s.is_empty()) {
-                Some(task) => (
-                    object([("ids", Value::Array(vec![task.into()]))]),
-                    format!("task:{task}"),
-                ),
-                None => (
-                    object([("threadId", thread.as_str().into())]),
-                    "tasks".into(),
-                ),
-            };
-            open.tasks = Some(Load::new(
-                &session.link,
-                "search_tasks",
-                input.to_string(),
-                &[&topic],
-                open.shown.wake.clone(),
-            ));
+        if open.wide.is_none() {
+            let (thread, review) = (open.thread.clone(), open.review.clone());
             self.open_review_composer(&thread, &review, OVERALL);
         }
         true
@@ -300,6 +305,7 @@ impl State {
         };
         open.wide = Some(slot);
         open.point.close();
+        open.point.unmount();
         self.restart_pages();
         // The box for the whole review goes with its page, and what was not sent with it.
         if self.composer.is_any_review() {
@@ -313,6 +319,7 @@ impl State {
             return;
         };
         open.wide = None;
+        open.point.unmount();
         let (thread, review) = (open.thread.clone(), open.review.clone());
         self.restart_pages();
         self.open_review_composer(&thread, &review, OVERALL);
@@ -447,8 +454,7 @@ fn head_frame() -> El {
 /// app.css `.rev-scroll`.
 fn scroll_frame(key: &str) -> El {
     let t = theme();
-    col()
-        .key(format!("review-scroll-{key}"))
+    page::scrolls_by_keys(format!("review-scroll-{key}"))
         .w_full()
         .grow(1.)
         .min_h(0.)
@@ -837,7 +843,12 @@ fn overall_view(state: &State, open: &Open) -> Option<El> {
     )
 }
 
-fn names_of<'a>(open: &'a Open, you: &'a str) -> Names<'a> {
+fn names_of(open: &Open) -> Names<'_> {
+    let you = open
+        .me
+        .data()
+        .and_then(|m| string(m.get("user")?, "id"))
+        .unwrap_or_default();
     let people = open.people.data().and_then(Value::as_array);
     Names {
         you,
@@ -858,7 +869,7 @@ fn wide_part(open: &Open) -> Option<(usize, String, &Value)> {
 /// app.css `.wide`: one part over the whole window.
 pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
     let t = theme();
-    let (Ok(session), Some(open)) = (&state.status, &state.navigation.review) else {
+    let (Ok(_), Some(open)) = (&state.status, &state.navigation.review) else {
         return None;
     };
     if open.view.problem().is_some() {
@@ -867,7 +878,7 @@ pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
     let (index, slot, part) = wide_part(open)?;
     let round = open.round()?;
     let preview = string(part, "kind") == Some("preview");
-    let names = names_of(open, &session.user);
+    let names = names_of(open);
     let pins = open.pins();
     let layer = pins::Layer {
         cx,
@@ -938,8 +949,7 @@ pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
             .on_background_press(|_: &mut State| {})
             .child(bar)
             .child(
-                col()
-                    .key("wide-body")
+                page::scrolls_by_keys("wide-body")
                     .w_full()
                     .grow(1.)
                     .min_h(0.)
@@ -956,7 +966,7 @@ pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
 
 pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let t = theme();
-    let (Ok(session), Some(open)) = (&state.status, &state.navigation.review) else {
+    let (Ok(_), Some(open)) = (&state.status, &state.navigation.review) else {
         return base;
     };
     let page = col().key("review").w_full().h_full().min_h(0.);
@@ -969,7 +979,7 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
             let failed = surfaces::failed(
                 "review-failed",
                 "This review",
-                problem.unwrap_or(NOT_THERE),
+                open.view.reason().unwrap_or(NOT_THERE),
                 open.tried,
                 |s: &mut State, _| {
                     if let Some(open) = self::open(s) {
@@ -989,7 +999,7 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     if wide_part(open).is_some() {
         return base.child(page);
     }
-    let names = names_of(open, &session.user);
+    let names = names_of(open);
     let review = payload(round);
     let round_id = id(round);
     let from = sender(round);
@@ -1007,13 +1017,13 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     );
     let unanswered = pins.iter().filter(|p| p.state == PinState::Open).count();
     let reviewer = string(review, "reviewer").filter(|r| !r.is_empty());
-    let yours = from != session.user && reviewer.is_none_or(|r| r == session.user);
+    let yours = from != names.you && reviewer.is_none_or(|r| r == names.you);
     let next = next_round_of(&open.messages, round_id);
-    let task = task_of(open.tasks.as_ref());
+    let task = task_of(&open.tasks);
 
     let ctx = ShownReview {
         open,
-        you: &session.user,
+        you: names.you,
         names,
         rounds,
         review,
@@ -1046,15 +1056,19 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     body.extend(pins::questions(round_id, open.pins_rev, &pins, &ctx.names));
     body.extend(overall_view(state, open));
 
-    let sent = open.problem.as_ref().map(|problem| {
-        // app.css .composer-problem
-        row()
-            .key("review-problem")
-            .w_full()
-            .px(t.sp_6)
-            .pt(t.sp_2)
-            .child(words(problem.clone(), t.t_meta, t.ink_2))
-    });
+    let sent = open
+        .problem
+        .as_ref()
+        .filter(|why| !why.is_empty())
+        .map(|problem| {
+            // app.css .composer-problem
+            row()
+                .key("review-problem")
+                .w_full()
+                .px(t.sp_6)
+                .pt(t.sp_2)
+                .child(words(problem.clone(), t.t_meta, t.ink_2))
+        });
     base.child(
         page.child(header_view(&ctx))
             .children(sent)

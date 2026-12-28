@@ -250,7 +250,10 @@ fn upper(s: &str) -> String {
 /// "12 min ago", "6h ago", "yesterday", "9 days ago", "2 weeks ago".
 pub fn ago(iso: &str, now_ms: i64) -> String {
     let round = |n: i64, by: i64| (n + by / 2).div_euclid(by);
-    let since = now_ms - parse_iso_ms(iso).unwrap_or(now_ms);
+    let Some(at) = parse_iso_ms(iso) else {
+        return "NaN weeks ago".into();
+    };
+    let since = now_ms - at;
     let minutes = round(since, 60_000).max(1);
     if minutes < 60 {
         return format!("{minutes} min ago");

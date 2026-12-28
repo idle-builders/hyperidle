@@ -285,11 +285,10 @@ pub(crate) const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sept", "Oct", "Nov", "Dec",
 ];
 
-/// How long ago, the way a list row says it: now, 12m, 8h, yesterday, Mon, 3 Sept. Empty for a
-/// time that does not read.
+/// How long ago, the way a list row says it: now, 12m, 8h, yesterday, Mon, 3 Sept.
 pub fn age(at: &str, clock: Clock) -> String {
     let Some(at) = parse_iso_ms(at) else {
-        return String::new();
+        return "Invalid Date".into();
     };
     let ms = clock.now_ms - at;
     if ms < MINUTE {

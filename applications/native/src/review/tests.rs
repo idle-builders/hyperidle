@@ -4,6 +4,7 @@ use crate::navigation::Destination;
 use crate::navigation::refresh_tests::Live;
 use crate::route::Route;
 use crate::work::tests::until;
+use rune::{Key, KeyEvent, Mods};
 
 #[cfg(target_os = "macos")]
 #[path = "live_tests.rs"]
@@ -69,6 +70,7 @@ fn app(rows: &[String]) -> Page {
     live.rt.set_viewport((1440., 2400.), 2.);
     live.answer("open_thread", &thread(rows));
     live.answer("search_users", USERS);
+    live.answer("open_user", r#"{"user":{"id":"u"}}"#);
     live.answer("search_tasks", &task("in_progress"));
     Page { live, profile }
 }
@@ -295,6 +297,13 @@ fn a_refusal_is_said_under_the_header() {
     live.answer("send_message", r#"={"ok":false,"problems":[{}]}"#);
     click(live, "review-approve");
     says(live, &["It did not send."]);
+    live.refuse("send_message", "");
+    click(live, "review-approve");
+    until(live, |live| !live.shows("It did not send."));
+    assert!(!has(live, "review-problem"));
+    live.refuse("send_message", "It did not send.");
+    click(live, "review-approve");
+    says(live, &["It did not send."]);
     live.answer("send_message", "{}");
     click(live, "review-approve");
     until(live, |live| !live.shows("It did not send."));
@@ -329,6 +338,17 @@ fn a_review_that_is_not_there_or_does_not_load_says_so() {
     live.refuse("open_thread", "You are not in it.");
     click(live, "review-failed-retry");
     says(live, &["Tried again just now. You are not in it."]);
+    live.answer("open_thread", &thread(&[review("nope", "")]));
+    click(live, "review-failed-retry");
+    says(live, &["Trial-end explainer"]);
+    live.answer("open_thread", r#"={"ok":false,"problems":[]}"#);
+    live.rt.update(|s, _| s.changed("thread:t"));
+    says(live, &["This review did not load."]);
+    assert!(
+        live.shows("It is not in this conversation."),
+        "{:?}",
+        live.shown()
+    );
     live.answer("open_thread", &thread(&[]));
     click(live, "review-back");
     until(live, |live| live.rt.find("review-head").is_none());
@@ -866,4 +886,50 @@ fn fifty_parts_and_five_thousand_line_diff_redraw_and_scroll_smoothly() {
         "BENCH 50 parts + 5000 diff lines: first={first_frame:?} scroll={scroll_frame:?} redraw={redraw_frame:?}"
     );
     assert!(has(live, "reject"));
+}
+
+#[test]
+fn a_press_on_the_page_leaves_the_arrow_keys_with_it() {
+    let mut page = open(&two_rounds(), "r2");
+    let live = &mut page.live;
+    live.rt.set_viewport((900., 400.), 2.);
+    says(live, &["Round two part"]);
+    let at = |live: &Live| live.rt.scroll_offset_f64("review-scroll-r2").map(|o| o.1);
+    let [x, y, ..] = live
+        .rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("review-scroll-r2"))
+        .expect("the page")
+        .rect;
+    live.rt.pointer_down(x + 4., y + 4.);
+    live.rt.pointer_up(x + 4., y + 4.);
+    let down = KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    };
+    live.rt.key(down.clone());
+    live.rt.key_up(down);
+    until(live, |live| at(live) == Some(40.));
+}
+
+#[test]
+fn a_refused_profile_leaves_the_named_reviewer_unknown() {
+    let mut page = app(&[review("r1", FINNS)]);
+    let live = &mut page.live;
+    live.refuse("open_user", "Unavailable");
+    go(live, "/conversations/t?review=r1");
+    ready(live);
+    assert!(live.shows("Needs review by Finn"));
+    assert!(!has(live, "review-approve"));
+}
+
+#[test]
+fn the_task_follows_the_round_even_when_its_task_changes() {
+    let mut page = open(&[review("r1", "")], "r1");
+    let live = &mut page.live;
+    live.answer("search_tasks", "[]");
+    now(live, &[review("r1", FINNS)]);
+    ready(live);
+    assert!(!live.shows("How this closes"));
 }

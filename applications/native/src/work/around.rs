@@ -71,6 +71,12 @@ impl Around {
         if round.documents.pending() || round.threads.iter().any(|t| t.1.pending()) {
             return;
         }
+        // A rejected Promise.all publishes neither half. A server refusal still answers.
+        let unanswered = |load: &Load| load.data().is_none() && load.problem().is_none();
+        if unanswered(&round.documents) || round.threads.iter().any(|(_, load)| unanswered(load)) {
+            self.round = None;
+            return;
+        }
         let answer = |load: &Load| load.data().filter(|_| load.problem().is_none()).cloned();
         let found = answer(&round.documents);
         self.documents = rows(found.as_ref()).to_vec();
@@ -141,5 +147,26 @@ mod tests {
         assert!(!asked_at(&said(r#""type":"text","payload":{}"#), "a"));
         let settled = r#"{"type":"questionnaire","resolvedAt":"now","deletedAt":null}"#;
         assert!(!asked_at(&json(settled).unwrap(), "a"));
+    }
+
+    #[test]
+    fn an_unreadable_answer_keeps_the_last_complete_set_of_attachments() {
+        use super::super::page_tests::{app, go, task, view};
+        use super::super::tests::until;
+        let mut live = app();
+        live.answer("open_task", &view(&task("root", "", &[]), ""));
+        live.answer(
+            "search_documents",
+            r#"[{"id":"doc","parentId":"root","title":"Spec","updatedAt":"2030-01-07T09:00:00Z"}]"#,
+        );
+        go(&mut live, "/work/root");
+        until(&mut live, |live| live.shows("Spec"));
+        live.answer("search_documents", "@500 Error\nnot json");
+        live.rt.update(|s, _| s.changed("task:root"));
+        until(&mut live, |live| {
+            let open = live.rt.state.navigation.work.open.as_ref().unwrap();
+            !open.view.pending() && open.around.round.is_none()
+        });
+        assert!(live.shows("Spec"));
     }
 }

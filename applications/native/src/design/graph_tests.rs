@@ -3,7 +3,7 @@
 //! header or side box.
 use super::*;
 use crate::design::{Look, apply, page};
-use rune::{Cx, Env, Runtime, text};
+use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, text};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -22,7 +22,7 @@ fn chip_box(key: &str, label: &str) -> El {
         .child(text(label.to_owned()).wrap())
 }
 
-fn view(s: &S, _: &mut Cx<S>) -> El {
+fn view(s: &S, cx: &mut Cx<S>) -> El {
     s.views.set(s.views.get() + 1);
     apply(Look::Light, false, false);
     let mut first = vec![];
@@ -69,17 +69,21 @@ fn view(s: &S, _: &mut Cx<S>) -> El {
             open: true,
         });
     }
+    let (map, wide) = graph(s.picked, first, arrows);
     let body = page::column([
-        el().w_full().h(30.),
-        graph(s.picked, first, arrows),
+        el().key("title-row").w_full().h(30.),
+        map,
         el().w_full().h(600.),
     ]);
     let head = page::detail_head([el().key("head-chip").size(40., 20.)]);
     let side = page::tbox("About this task", [el().key("side-body").w_full().h(200.)]);
-    col()
-        .w_full()
-        .h_full()
-        .child(page::detail(Some(head), [page::page(body, side)]))
+    col().w_full().h_full().child(page::detail_watching(
+        cx,
+        Some(head),
+        [page::page(body, side)],
+        wide,
+        Default::default(),
+    ))
 }
 
 fn open_arrow_instances(rt: &Runtime<S>) -> Vec<[f32; 4]> {
@@ -168,6 +172,7 @@ fn arrows_follow_layout_fold_pick_resize_and_both_scrolls_without_lag_or_overflo
     rt.frame(1.);
     check_down_arrow(&rt, 2.);
 
+    rt.frame(1.5);
     // Rests: no extra frame and no view rebuild.
     let views_at_rest = views.get();
     assert!(!rt.frame(2.), "nothing changes, so nothing paints on");
@@ -230,37 +235,85 @@ fn arrows_follow_layout_fold_pick_resize_and_both_scrolls_without_lag_or_overflo
     check_down_arrow(&rt, 2.);
     check_right_arrow(&rt, 2.);
 
-    // Resize window narrow so the 3-column graph overflows `mp-scroll` horizontally.
+    // Resize window narrow so the 3-column graph overflows its column.
     rt.set_viewport((560., 500.), 2.);
     rt.frame(9.);
+    assert_eq!(rect_of(&rt, "title-row")[2], 560. - 2. * theme().sp_6);
+    rt.frame(9.5);
     check_down_arrow(&rt, 2.);
     check_right_arrow(&rt, 2.);
 
-    // Horizontal scroll inside `mp-scroll` + commit while horizontally scrolled.
-    let mp = rect_of(&rt, "mp-scroll");
+    // app.css `.detail-scroll`: the whole pane moves sideways, the header stays.
+    let pane = rect_of(&rt, "detail-scroll");
     let a_x_pre = rect_of(&rt, "a")[0];
+    let title_pre = rect_of(&rt, "title-row")[0];
+    let head_pre = rect_of(&rt, "head-chip")[0];
     let views_before_hscroll = views.get();
-    rt.wheel_xy(mp[0] + 40., mp[1] + 40., -80., 0.);
-    rt.frame(10.);
-    assert!(
-        rect_of(&rt, "a")[0] < a_x_pre - 10.,
-        "horizontal wheel did not scroll mp-scroll"
-    );
+    rt.wheel_xy(pane[0] + 40., pane[1] + 40., -40., 0.);
+    rt.frame(9.8);
     assert_eq!(
         views.get(),
         views_before_hscroll,
         "pure horizontal scroll must not rerun view"
     );
+    let y = rect_of(&rt, "a")[1];
+    rt.wheel_xy(pane[0] + 40., pane[1] + 40., -80., -20.);
+    rt.frame(10.);
+    assert!(rect_of(&rt, "a")[1] < y);
+    let x = rect_of(&rt, "a")[0];
+    rt.wheel(200., 250., 20.);
+    rt.frame(10.1);
+    assert_eq!(rect_of(&rt, "a")[1], y);
+    assert_eq!(rect_of(&rt, "a")[0], x);
+    assert!(
+        rect_of(&rt, "a")[0] < a_x_pre - 10.,
+        "horizontal wheel did not scroll the pane"
+    );
+    assert_eq!(
+        rect_of(&rt, "title-row")[0] - title_pre,
+        rect_of(&rt, "a")[0] - a_x_pre
+    );
+    assert_eq!(rect_of(&rt, "head-chip")[0], head_pre);
+
     check_right_arrow(&rt, 2.);
 
+    // As the old pane: after a press in it, the arrow keys move it 40 at a time.
+    rt.pointer_down(pane[0] + 8., pane[1] + 8.);
+    rt.pointer_up(pane[0] + 8., pane[1] + 8.);
+    rt.frame(10.2);
+    let x = rect_of(&rt, "a")[0];
+    let right = KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    };
+    rt.key(right.clone());
+    rt.key_up(right);
+    for n in 0..60 {
+        rt.frame(10.3 + f64::from(n) / 60.);
+    }
+    assert!((x - rect_of(&rt, "a")[0] - 40.).abs() < 1., "arrow key");
+
+    let cmd = KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            cmd: true,
+            ..Default::default()
+        },
+    };
+    rt.key(cmd.clone());
+    rt.key_up(cmd);
+    for n in 0..60 {
+        rt.frame(11.4 + f64::from(n) / 60.);
+    }
+    assert_eq!(rt.scroll_offset_f64("detail-scroll").unwrap().1, 0.);
     rt.update(|s, _| s.title_a = "Changed while scrolled sideways".into());
-    rt.frame(11.);
+    rt.frame(12.5);
     check_right_arrow(&rt, 2.);
 
     // Resize back to 2-column mode where `tbox` sits to the right of the graph:
     // `tbox`'s opaque background must paint AFTER (on top of) every open arrow instance.
     rt.set_viewport((900., 500.), 2.);
-    rt.frame(12.);
+    rt.frame(13.);
     let tbox = rect_of(&rt, "tbox");
     assert!(tbox[0] > 400., "expected 2-column layout, tbox={tbox:?}");
     let ink = crate::design::Theme::light().ink_3;
