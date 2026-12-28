@@ -11,6 +11,9 @@ use rune::{Key, KeyEvent, Mods};
 use rune_json::Value;
 use std::time::Instant;
 
+#[path = "editor_tests.rs"]
+mod editor;
+
 const USERS: &str = r#"[
 {"id":"u","name":"Finn Olsen","kind":"human","status":"active","teams":[{"id":"t","name":"Product"}]},
 {"id":"growth","name":"Growth","kind":"ai","status":"active","teams":[{"id":"t","name":"Product"}]}]"#;
@@ -411,11 +414,6 @@ fn a_page_shows_its_team_state_and_steps() {
     live.answer("search_workflows", &listed(&[&ship(false)]));
     go(&mut live, "/workflows/ship");
     says(&mut live, &["Ship a change"]);
-    // The step editor comes with T-mqpnad: a press changes nothing yet.
-    press(&mut live, "wf-step-0");
-    press(&mut live, "wf-add-step");
-    live.poll();
-    assert!(edits(&live).is_empty());
     press(&mut live, "wf-team");
     there(&mut live, "/teams/Product");
 }

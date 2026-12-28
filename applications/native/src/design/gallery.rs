@@ -500,10 +500,12 @@ fn control_states(t: Theme, fields: &Fields) -> El {
             controls::input(&fields.filled, "c-in-filled", "Name")
                 .on_edit(|s: &mut Gallery| &mut s.fields.filled),
         )
-        .child(
-            controls::time(&fields.time, "c-time", "Time")
+        .child(controls::time::<Gallery>(
+            &fields.time,
+            "c-time",
+            controls::input(&fields.time, "c-time", "Time")
                 .on_edit(|s: &mut Gallery| &mut s.fields.time),
-        )
+        ))
         .child(controls::select(
             "c-select",
             "How often",

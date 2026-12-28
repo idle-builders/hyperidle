@@ -7,7 +7,7 @@ use super::words::{self, Pair};
 use crate::design::{content::js_space, controls, page, surfaces, theme};
 use crate::load::{Answer, Call, Load};
 use crate::route::{Page, Route};
-use crate::workflows::words::{Choice, Often, cron_of, cron_words, offered};
+use crate::workflows::words::{Choice, Often, WEEK, cron_of, cron_words, offered};
 use crate::{
     State,
     navigation::{self, Pending},
@@ -17,15 +17,6 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_json::Value;
 
 const FAILED: &str = "That did not work.";
-const DAYS: [&str; 7] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-];
 const OFTEN: [(Often, &str); 3] = [
     (Often::Day, "day"),
     (Often::Week, "week"),
@@ -128,7 +119,12 @@ struct Time {
 
 impl Time {
     fn cron(&self) -> String {
-        cron_of(self.often, self.day, &self.time.text)
+        let time = controls::clock(&self.time.text);
+        cron_of(
+            self.often,
+            self.day,
+            time.as_deref().unwrap_or(&self.time.text),
+        )
     }
 }
 
@@ -1093,11 +1089,13 @@ fn time_row(i: usize, time: &Time) -> El {
         .iter()
         .find(|(often, _)| *often == time.often)
         .map_or("week", |(_, name)| name);
-    let how_often = controls::select(
+    let how_often = controls::form_select(
         format!("dlg-often-{i}"),
         "How often",
         often,
         &OFTEN.map(|(_, name)| (name, name)),
+        false,
+        State::submit_dialog,
         move |s: &mut State, picked, _| {
             if let Some((often, _)) = OFTEN.iter().find(|(_, name)| *name == picked) {
                 change(s, &|time| time.often = *often);
@@ -1107,27 +1105,30 @@ fn time_row(i: usize, time: &Time) -> El {
     let mut parts = vec![said("Every"), how_often];
     if time.often == Often::Week {
         parts.push(said("on"));
-        parts.push(controls::select(
+        parts.push(controls::form_select(
             format!("dlg-day-{i}"),
             "Day",
             time.day,
-            &DAYS.map(|day| (day, day)),
+            &WEEK.map(|day| (day, day)),
+            false,
+            State::submit_dialog,
             move |s: &mut State, picked, _| {
-                if let Some(day) = DAYS.iter().find(|day| **day == picked) {
+                if let Some(day) = WEEK.iter().find(|day| **day == picked) {
                     change(s, &|time| time.day = day);
                 }
             },
         ));
     }
     parts.push(said("at"));
-    let clock = controls::unhinted(controls::time(&time.time, &format!("dlg-time-{i}"), "Time"))
+    let key = format!("dlg-time-{i}");
+    let clock = controls::unhinted(controls::input(&time.time, &key, "Time"))
         .on_edit_opt(move |s: &mut State| {
             s.start_form()
                 .and_then(|f| f.times.get_mut(i))
                 .map(|t| &mut t.time)
         })
         .on_submit(State::submit_dialog);
-    parts.push(clock);
+    parts.push(controls::time::<State>(&time.time, &key, clock));
     parts.push(
         controls::in_x(format!("dlg-remove-{i}"), "Remove this time").on_press(
             move |s: &mut State| {

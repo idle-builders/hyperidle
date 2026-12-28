@@ -72,6 +72,17 @@ pub fn cron_words(schedule: &str) -> String {
     }
 }
 
+/// The days as the "At a time" rows offer them.
+pub const WEEK: [&str; 7] = [
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Often {
     Day,

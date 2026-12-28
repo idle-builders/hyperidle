@@ -366,16 +366,20 @@ pub struct WfStep<'a> {
     pub what: &'a str,
     /// Where it loops back to; often nothing.
     pub end: &'a str,
+    /// Run from this page.
+    pub started: bool,
 }
 
 /// app.css `.wf-step`: when a step starts, over its number, who, prompt and loop words. `narrow`
 /// puts the prompt and the loop words under who.
 pub fn wf_step(key: impl Into<String>, step: WfStep<'_>, narrow: bool) -> El {
     let t = theme();
-    let end = if step.end.is_empty() {
-        String::new()
-    } else {
-        format!("↺{}", step.end)
+    let looped = !step.end.is_empty();
+    let end = match (looped, step.started) {
+        (true, true) => format!("↺{} · Started", step.end),
+        (true, false) => format!("↺{}", step.end),
+        (false, true) => "Started".to_owned(),
+        (false, false) => String::new(),
     };
     let said = [step.on, step.n, step.who, step.what, &end]
         .into_iter()
@@ -387,16 +391,13 @@ pub fn wf_step(key: impl Into<String>, step: WfStep<'_>, narrow: bool) -> El {
     let who = words(step.who, t.t_strong, t.ink).wrap_anywhere();
     let what = words(step.what, t.t_body, t.ink).wrap_anywhere();
     let back = (!end.is_empty()).then(|| {
-        let mark = "↺".len();
-        let gap = SpanStyle::new(0, mark).letter_spacing(6.); // app.css .wf-loop
-        wf_end(
-            rich(end.clone(), vec![])
-                .span_style(gap)
-                .font(t.t_meta)
-                .color(t.ink_3)
-                .wrap_anywhere(),
-            narrow,
-        )
+        let said = rich(end.clone(), vec![]);
+        let said = if looped {
+            said.span_style(SpanStyle::new(0, "↺".len()).letter_spacing(6.)) // app.css .wf-loop
+        } else {
+            said
+        };
+        wf_end(said.font(t.t_meta).color(t.ink_3).wrap_anywhere(), narrow)
     });
     let body = if narrow {
         let under = col()

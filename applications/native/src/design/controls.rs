@@ -412,11 +412,46 @@ pub fn unhinted(field: El) -> El {
     field.placeholder("", super::tokens::placeholder())
 }
 
+/// A complete 24-hour time, with or without the colon.
+pub fn clock(typed: &str) -> Option<String> {
+    let (hour, minute) = match typed.split_once(':') {
+        Some(parts) => parts,
+        None if typed.is_ascii() && matches!(typed.len(), 3 | 4) => typed.split_at(typed.len() - 2),
+        None => return None,
+    };
+    if !(1..=2).contains(&hour.len())
+        || minute.len() != 2
+        || !hour
+            .bytes()
+            .chain(minute.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let h = hour.parse::<u8>().ok()?;
+    let m = minute.parse::<u8>().ok()?;
+    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
+}
+
 /// app.css `.in--time`.
-pub fn time(edit: &TextEdit, key: &str, label: &str) -> El {
+pub fn time<S: 'static>(edit: &TextEdit, key: &str, field: El) -> El {
     let width = theme().t_body.size * 4.75; // app.css .in--time
-    // It keeps its width: a full row runs over, as the browser's does.
-    input(edit, key, label).w(width).min_w(width)
+    // Rune selects on keyboard focus. Give the first click the same behaviour.
+    let first = (!edit.focused).then(|| {
+        let key = key.to_owned();
+        el().absolute(0., 0.)
+            .w_full()
+            .h_full()
+            .cursor(Cursor::Text)
+            .a11y_hidden()
+            .tab_index(-1)
+            .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false))
+    });
+    col()
+        .w(width)
+        .min_w(width)
+        .child(field.select_all_on_focus(true))
+        .children(first)
 }
 
 /// app.css `.fld-in`: grows with its text up to 220 pt, then scrolls. `one` starts one line tall.
@@ -453,12 +488,74 @@ pub fn growing(
         .child(field)
 }
 
+/// app.css `.wf-prompt`: the text of a `textarea.in`, `height` tall with its border. It goes in
+/// an [`area_box`].
+pub fn area(edit: &TextEdit, key: &str, label: &str, hint: &str, height: f32) -> El {
+    let t = theme();
+    field_text(edit, key, label, t)
+        .placeholder(hint, super::tokens::placeholder())
+        .return_inserts_newline(true)
+        .min_h(height - 2. * t.line_w)
+        .px(t.sp_3)
+        .py(t.sp_2)
+}
+
+/// The box of an [`area`]: what does not fit in it scrolls.
+pub fn area_box(edit: &TextEdit, key: &str, height: f32, field: El) -> El {
+    let t = theme();
+    let (edge, fill) = field_colors(edit.focused, t);
+    col()
+        .key(format!("{key}-box"))
+        .w_full()
+        .h(height)
+        .radius(t.r_sm)
+        .border(t.line_w, edge)
+        .border_layout()
+        .fill(fill)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(field)
+}
+
 /// A controlled select. React shows the first option if the saved id isn't listed.
 pub fn select<S: 'static>(
     key: impl Into<std::rc::Rc<str>>,
     label: &str,
     current: &str,
     options: &[(&str, &str)],
+    change: impl Fn(&mut S, &str, &mut rune::Tx) + 'static,
+) -> El {
+    picker(key, label, current, options, false, change)
+}
+
+/// Return on a closed select submits its form.
+pub fn form_select<S: 'static>(
+    key: impl Into<std::rc::Rc<str>>,
+    label: &str,
+    current: &str,
+    options: &[(&str, &str)],
+    wide: bool,
+    submit: fn(&mut S, &mut rune::Tx),
+    change: impl Fn(&mut S, &str, &mut rune::Tx) + 'static,
+) -> El {
+    picker(key, label, current, options, wide, change).on_key_preview(
+        move |s: &mut S, event, tx| {
+            let enter = event.key == rune::Key::Enter && event.mods == rune::Mods::default();
+            if enter {
+                submit(s, tx);
+            }
+            enter
+        },
+    )
+}
+
+fn picker<S: 'static>(
+    key: impl Into<std::rc::Rc<str>>,
+    label: &str,
+    current: &str,
+    options: &[(&str, &str)],
+    wide: bool,
     change: impl Fn(&mut S, &str, &mut rune::Tx) + 'static,
 ) -> El {
     use rune::{Key, PopupMenu, Tx};
@@ -469,8 +566,8 @@ pub fn select<S: 'static>(
         .position(|(id, _)| *id == current)
         .unwrap_or(0);
     let value = options.get(selected).map_or("", |(_, name)| *name);
-    let button =
-        select_box(&key, label, value, options.iter().map(|(_, name)| *name)).expanded(false);
+    let names = options.iter().map(|(_, name)| *name);
+    let button = select_box(&key, label, value, names, wide).expanded(false);
     if options.is_empty() {
         return button;
     }
@@ -526,6 +623,7 @@ fn select_box<'a>(
     label: &str,
     value: &str,
     options: impl Iterator<Item = &'a str>,
+    wide: bool,
 ) -> El {
     let t = theme();
     let longest = options
@@ -534,10 +632,14 @@ fn select_box<'a>(
     let width = longest + 35.; // the browser's select around app.css select.in
     let chevron = vec![[0., 0.], [3.5, 3.5], [7., 0.]]; // the browser's select arrow
     let arrow = el()
-        .absolute(width - 11.5, 14.5) // the browser's select arrow
+        .right_frac(0.)
+        .top_frac(0.)
+        // Chrome sets it nearer the edge of a stretched select.
+        .mr(if wide { 2.5 } else { 4.5 }) // the arrow of app.css select.in
+        .mt(14.5) // the arrow of app.css select.in
         .size(7., 3.5) // the browser's select arrow
         .shape(Shape::new().stroke(chevron, 2., t.ink)); // the browser's select arrow
-    pressable(key, label)
+    let button = pressable(key, label)
         .role("combobox")
         .a11y_value(value.to_owned())
         .self_start()
@@ -552,8 +654,17 @@ fn select_box<'a>(
         .no_focus_ring()
         .focus_border(t.ink_3)
         .focus_fill(t.surface)
-        .child(text(value.to_owned()).font(t.t_body).color(t.ink))
-        .child(arrow)
+        // A name too long for a narrow box is cut before the arrow.
+        .child(
+            row()
+                .shrink()
+                .min_w(0.)
+                .mr(7.) // app.css select.in: where Chrome cuts a long name
+                .clip_x()
+                .child(text(value.to_owned()).font(t.t_body).color(t.ink)),
+        )
+        .child(arrow);
+    if wide { button.w_full() } else { button }
 }
 
 /// app.css `.in-row`: a field and what goes with it on one line.

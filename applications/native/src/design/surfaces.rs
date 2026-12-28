@@ -355,23 +355,6 @@ pub fn reject<S: 'static>(
             stick_bottom: false,
         })
         .child(field);
-    // The browser's resize corner: two slanted lines.
-    let grip = el()
-        .key("reject-grip")
-        .a11y_hidden()
-        .size(12., 12.) // app.css .reject textarea
-        .right_frac(0.)
-        .bottom_frac(0.)
-        .mr(t.line_w)
-        .mb(t.line_w)
-        .cursor(Cursor::ResizeRow)
-        .shape(grip_lines(t))
-        .on_drag(move |s: &mut S, drag: &mut Drag, tx: &mut Tx| {
-            if drag.phase == Phase::Down {
-                drag.data = height;
-            }
-            resize(s, (drag.data + drag.dy).max(2. * (t.sp_2 + t.line_w)), tx);
-        });
     let panel = col()
         .key("reject")
         .role("dialog")
@@ -386,7 +369,13 @@ pub fn reject<S: 'static>(
         .raise();
     glass(panel, t.r, &t.sh_2)
         .child(words(ask, heading, t.ink))
-        .child(col().child(scroll).child(grip))
+        .child(resizable(
+            scroll,
+            "reject-grip",
+            height,
+            2. * (t.sp_2 + t.line_w),
+            resize,
+        ))
         .child(words(
             &format!("Goes back to {sender} and the session that raised this review."),
             t.t_meta,
@@ -411,10 +400,39 @@ pub fn reject<S: 'static>(
         )
 }
 
+/// A text box with the browser's corner to drag it taller or shorter, never under `min`.
+pub fn resizable<S: 'static>(
+    boxed: El,
+    grip: &str,
+    height: f32,
+    min: f32,
+    resize: impl Fn(&mut S, f32, &mut Tx) + 'static,
+) -> El {
+    let t = theme();
+    // Two slanted lines.
+    let grip = el()
+        .key(grip.to_owned())
+        .a11y_hidden()
+        .size(12., 12.) // app.css .reject textarea
+        .right_frac(0.)
+        .bottom_frac(0.)
+        .mr(t.line_w)
+        .mb(t.line_w)
+        .cursor(Cursor::ResizeRow)
+        .shape(grip_lines(t))
+        .on_drag(move |s: &mut S, drag: &mut Drag, tx: &mut Tx| {
+            if drag.phase == Phase::Down {
+                drag.data = height;
+            }
+            resize(s, (drag.data + drag.dy).max(min), tx);
+        });
+    col().w_full().child(boxed).child(grip)
+}
+
 fn grip_lines(t: Theme) -> rune::Shape {
     rune::Shape::new()
-        .stroke(vec![[3., 10.], [10., 3.]], t.line_w, t.ink_3) // app.css .reject textarea
-        .stroke(vec![[7., 10.], [10., 7.]], t.line_w, t.ink_3) // app.css .reject textarea
+        .stroke(vec![[3.5, 9.5], [10., 3.]], t.line_w, t.ink_2) // app.css .reject textarea
+        .stroke(vec![[7.5, 9.5], [10., 7.]], t.line_w, t.ink_2) // app.css .reject textarea
 }
 
 /// app.css `.picker`: agents and people, or other rows, to pick from while a field keeps the

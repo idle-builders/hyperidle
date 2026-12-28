@@ -1,6 +1,7 @@
 //! Workflows.tsx: a team's list of workflows with the examples (`TeamWorkflows`), and a
-//! workflow's page (`WorkflowScreen`). The step editor comes with T-mqpnad.
+//! workflow's page (`WorkflowScreen`), whose steps open in place (`editor`).
 
+mod editor;
 pub(crate) mod words;
 
 use crate::design::content::collapse_space;
@@ -92,6 +93,9 @@ struct Open {
     saving: bool,
     tried: bool,
     visit: u64,
+    editor: Option<editor::Editor>,
+    /// The step last run from here.
+    ran: Option<String>,
 }
 
 impl Open {
@@ -120,6 +124,10 @@ enum Change {
     Add,
     Name,
     Paused,
+    /// A step saved, added or removed.
+    Steps,
+    /// Runs that step.
+    Run(String),
     /// Leads there once it is removed.
     Remove(Route),
 }
@@ -171,6 +179,8 @@ impl State {
             saving: false,
             tried: false,
             visit: crate::work::next_rev(),
+            editor: None,
+            ran: None,
         });
     }
 
@@ -279,11 +289,28 @@ impl State {
         open.saving = false;
         match answer {
             Ok(data) => {
-                if let Some(saved) = data.as_array().and_then(|rows| rows.first()) {
-                    open.saved = Some(saved.clone());
+                match change {
+                    Change::Name => open.naming = false,
+                    Change::Steps => open.editor = None,
+                    Change::Run(step) => {
+                        open.ran = Some(step.clone());
+                        open.editor = None;
+                    }
+                    _ => {}
                 }
-                if matches!(change, Change::Name) {
-                    open.naming = false;
+                if let Some(saved) = data.as_array().and_then(|rows| rows.first()) {
+                    // The old page keeps the row number even when it falls past the last
+                    // row. A different step or a row returning to view opens afresh.
+                    if let Some(editor) = &open.editor {
+                        let index = editor.index;
+                        let hidden = open
+                            .workflow()
+                            .is_some_and(|wf| index > list(wf, "steps").len());
+                        if hidden || !editor.fits(saved) {
+                            open.editor = Some(editor::Editor::new(saved, index));
+                        }
+                    }
+                    open.saved = Some(saved.clone());
                 }
             }
             Err(why) => open.problem = Some(why),
@@ -319,6 +346,69 @@ impl State {
         let visit = open.visit;
         let input = object([(field, Value::Array(vec![value]))]);
         self.send_workflow(visit, change, input);
+    }
+
+    fn editing_step(&self) -> Option<(&editor::Editor, &Value, &[Value])> {
+        let open = self.navigation.workflow.open.as_ref()?;
+        Some((
+            open.editor.as_ref()?,
+            open.workflow()?,
+            rows(Some(&open.users)),
+        ))
+    }
+
+    /// Saves the open step, or adds it, among the others as they are.
+    fn save_step(&mut self, tx: &mut Tx) {
+        let Some((editor, wf, users)) = self.editing_step() else {
+            return;
+        };
+        let Some(draft) = editor.draft(wf, users, &full_names(users)) else {
+            return;
+        };
+        let mut steps: Vec<Value> = list(wf, "steps").iter().map(editor::as_input).collect();
+        match steps.get_mut(editor.index) {
+            Some(step) => *step = draft,
+            None => steps.push(draft),
+        }
+        self.send_steps(steps, tx);
+    }
+
+    fn remove_step(&mut self, tx: &mut Tx) {
+        let Some((editor, wf, _)) = self.editing_step() else {
+            return;
+        };
+        let index = editor.index;
+        let steps = list(wf, "steps")
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, step)| editor::as_input(step))
+            .collect();
+        self.send_steps(steps, tx);
+    }
+
+    fn send_steps(&mut self, steps: Vec<Value>, tx: &mut Tx) {
+        let Some(open) = &self.navigation.workflow.open else {
+            return;
+        };
+        let Some(id) = open.workflow().and_then(|wf| string(wf, "id")) else {
+            return;
+        };
+        let change = object([("id", id.into()), ("steps", Value::Array(steps))]);
+        tx.blur();
+        self.change_workflow(Change::Steps, "change", change);
+    }
+
+    fn run_step(&mut self, tx: &mut Tx) {
+        let Some((editor, wf, _)) = self.editing_step() else {
+            return;
+        };
+        let step = list(wf, "steps").get(editor.index);
+        let Some(id) = step.and_then(|s| string(s, "id")).map(str::to_owned) else {
+            return;
+        };
+        tx.blur();
+        self.change_workflow(Change::Run(id.clone()), "run", id.as_str().into());
     }
 
     fn save_name(&mut self, tx: &mut Tx) {
@@ -525,11 +615,14 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
         page::wf_crumb_line(crumb, "· Workflows").key("wf-crumb"),
         title.key("wf-title"),
         page::wf_h("Steps").key("wf-steps-h"),
-        steps(wf, &names, open.saving, narrow).key("wf-steps"),
+        steps(open, wf, users, &names, narrow).key("wf-steps"),
     ];
-    if list(wf, "steps").len() < MOST_STEPS {
-        // The step editor comes with T-mqpnad.
-        parts.push(page::wf_add("wf-add-step", "Add a step").disabled(open.saving));
+    let count = list(wf, "steps").len();
+    if open.editor.is_none() && count < MOST_STEPS {
+        let add = page::wf_add("wf-add-step", "Add a step")
+            .disabled(open.saving)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_step(count, tx));
+        parts.push(add);
     }
     if let Some(problem) = open.problem.as_deref().filter(|p| !p.is_empty()) {
         parts.push(page::wf_problem(problem).key("wf-problem"));
@@ -568,9 +661,19 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
     page::wf_page(parts)
 }
 
-fn steps(wf: &Value, names: &Names, saving: bool, narrow: bool) -> El {
+/// The steps as rows, the open one as its editor, and a new one after them.
+fn steps(open: &Open, wf: &Value, users: &[Value], names: &Names, narrow: bool) -> El {
     let steps = list(wf, "steps");
+    let edited = open.editor.as_ref();
+    let editor_at = |i: usize| {
+        edited
+            .filter(|e| e.index == i)
+            .map(|e| editor::view(e, wf, users, names, open.saving, narrow))
+    };
     let lines = steps.iter().enumerate().map(|(i, step)| {
+        if let Some(editor) = editor_at(i) {
+            return editor;
+        }
         let who = who_name(step.get("who").unwrap_or(&Value::Null), names);
         // The old page shows line ends and runs of spaces as one space.
         let what = collapse_space(filled(step, "prompt").unwrap_or("No prompt yet."));
@@ -580,11 +683,13 @@ fn steps(wf: &Value, names: &Names, saving: bool, narrow: bool) -> El {
             who: &who,
             what: &what,
             end: &loop_words(steps, i),
+            started: open.ran.is_some() && open.ran.as_deref() == string(step, "id"),
         };
-        // The step editor comes with T-mqpnad.
-        page::wf_step(format!("wf-step-{i}"), line, narrow).disabled(saving)
+        page::wf_step(format!("wf-step-{i}"), line, narrow)
+            .disabled(open.saving)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_step(i, tx))
     });
-    page::wf_rows(lines)
+    page::wf_rows(lines.chain(editor_at(steps.len())))
 }
 
 /// The name as a field with Cancel and Save. Nothing but spaces is not sent.

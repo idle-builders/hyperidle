@@ -352,6 +352,8 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		if (screen.writes) {
 			await context.route("**/api/actions/{edit_plugin,edit_workflow}", (route) => route.continue());
 		}
+		// The change a screen makes is never answered, or answered with nothing done.
+		if (screen.stub === "hang") await context.route("**/api/actions/edit_workflow", () => {});
 		const page = await context.newPage();
 		await page.goto(address + (screen.start ?? screen.address), { waitUntil: "networkidle" });
 		for (const step of screen.old ?? []) await oldStep(page, step);
@@ -590,11 +592,41 @@ const LOADING =
 const NATIVE_ERROR =
 	/Workspace (?:unavailable|access denied)|Unexpected workspace response|Could not (?:load|open)|Unable to open/;
 
+/** The same for the native app: it is pointed at a server of its own in front of the real one. */
+async function stubbed(dir, stub, take) {
+	if (!stub) return take();
+	const file = path.join(dir, "connection.json");
+	const real = fs.readFileSync(file, "utf-8");
+	const connection = JSON.parse(real);
+	const server = http.createServer((req, res) => {
+		if (req.url.endsWith("/edit_workflow")) {
+			if (stub === "ok") res.end(JSON.stringify({ ok: true, data: [] }));
+			return;
+		}
+		const to = { host: "127.0.0.1", port: connection.port, method: req.method, path: req.url, headers: req.headers };
+		const onward = http.request(to, (answer) => {
+			res.writeHead(answer.statusCode, answer.headers);
+			answer.pipe(res);
+		});
+		onward.on("error", () => res.destroy());
+		req.pipe(onward);
+	});
+	await new Promise((done) => server.listen(0, "127.0.0.1", done));
+	fs.writeFileSync(file, JSON.stringify({ ...connection, port: server.address().port }));
+	try {
+		return await take();
+	} finally {
+		fs.writeFileSync(file, real);
+		server.closeAllConnections();
+		server.close();
+	}
+}
+
 async function nativePicture(dir, screen, look) {
 	const tree = path.join(TEMP, "tree.json");
 	const outFile = picture(screen, "native", look.look);
 	for (let take = 1; ; take++) {
-		await nativeTake(dir, screen, look, tree, take);
+		await stubbed(dir, screen.stub, () => nativeTake(dir, screen, look, tree, take));
 		const raw = fs.readFileSync(tree, "utf-8");
 		const loading = LOADING.exec(raw);
 		if (!loading) {

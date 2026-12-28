@@ -1,0 +1,118 @@
+{
+ "workflows": [
+  {
+   "id": "wf-editor-pictures",
+   "team_id": "demo-team-product",
+   "name": "Step editor",
+   "paused": false,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wf-editor-loop",
+   "team_id": "demo-team-product",
+   "name": "Ship with a loop",
+   "paused": false,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  }
+ ],
+ "workflow_steps": [
+  {
+   "id": "wfe-1",
+   "workflow_id": "wf-editor-pictures",
+   "position": 0,
+   "who": "{\"type\":\"program\",\"program\":\"claude\"}",
+   "event": null,
+   "filter": null,
+   "schedule": "*/15 9-17 * * 1-5",
+   "next_run_at": "2040-01-01T00:00:00.000Z",
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfe-2",
+   "workflow_id": "wf-editor-pictures",
+   "position": 1,
+   "who": "{\"type\":\"program\",\"program\":\"codex\"}",
+   "event": "task.changed",
+   "filter": "{\"step\":\"wfe-1\",\"state\":\"done\"}",
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfe-3",
+   "workflow_id": "wf-editor-pictures",
+   "position": 2,
+   "who": "{\"type\":\"agent\",\"agentId\":\"demo-agent-growth\"}",
+   "event": "task.changed",
+   "filter": "{\"objectId\":\"demo-task-trials\",\"state\":\"blocked\"}",
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfe-4",
+   "workflow_id": "wf-editor-pictures",
+   "position": 3,
+   "who": "{\"type\":\"program\",\"program\":\"claude\"}",
+   "event": "thread.created",
+   "filter": null,
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfe-5",
+   "workflow_id": "wf-editor-pictures",
+   "position": 4,
+   "who": "{\"type\":\"person\",\"userId\":\"demo-founder\"}",
+   "event": null,
+   "filter": null,
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfl-1",
+   "workflow_id": "wf-editor-loop",
+   "position": 0,
+   "who": "{\"type\":\"program\",\"program\":\"claude\"}",
+   "event": "task.changed",
+   "filter": "{\"step\":\"wfl-2\",\"state\":\"killed\"}",
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfl-2",
+   "workflow_id": "wf-editor-loop",
+   "position": 1,
+   "who": "{\"type\":\"program\",\"program\":\"codex\"}",
+   "event": "task.changed",
+   "filter": "{\"step\":\"wfl-1\",\"state\":\"done\"}",
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  },
+  {
+   "id": "wfl-3",
+   "workflow_id": "wf-editor-loop",
+   "position": 2,
+   "who": "{\"type\":\"person\",\"userId\":\"demo-founder\"}",
+   "event": "task.changed",
+   "filter": "{\"step\":\"wfl-2\",\"state\":\"done\"}",
+   "schedule": null,
+   "next_run_at": null,
+   "created_at": "2026-12-22T16:37:04.457Z",
+   "updated_at": "2026-12-22T16:37:04.457Z"
+  }
+ ]
+}

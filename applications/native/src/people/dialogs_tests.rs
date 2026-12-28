@@ -757,3 +757,20 @@ fn find_covers_the_draft_and_a_workspace_change_discards_it() {
         .update(|s, _| s.status.as_mut().unwrap().link.workspace = "elsewhere".into());
     until(&mut live, |l| !open(l));
 }
+
+#[test]
+fn clock_entry_and_return_on_a_closed_select() {
+    let mut live = app(AGENT);
+    go(&mut live, "/people/bot");
+    press(&mut live, "person-add-start");
+    press(&mut live, "dlg-add-time");
+    press(&mut live, "dlg-time-0");
+    live.write("930");
+    says(&mut live, &["Every Monday at 09:30"]);
+    tab_to(&mut live, "dlg-day-0");
+    hit(&mut live, Key::Enter);
+    says(
+        &mut live,
+        &["Name what these reasons make it do; that is the document it reads."],
+    );
+}
