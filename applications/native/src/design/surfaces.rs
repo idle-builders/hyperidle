@@ -367,10 +367,7 @@ pub fn reject<S: 'static>(
         .border_layout()
         .fill(t.canvas)
         .focus_within_ring(2., 2., t.accent) // app.css :focus-visible
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(field);
+        .child(controls::fixed_textarea("reject-reason", field, height));
     let panel = col()
         .key("reject")
         .role("dialog")

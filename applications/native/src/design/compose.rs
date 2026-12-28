@@ -6,7 +6,7 @@ use super::icons::{self, Format};
 use super::surfaces::glass;
 use super::{content::js_space, theme};
 use crate::spelling::marked;
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, TextEdit, Tx, col, el, row, text};
 
 /// FormatBar.tsx `DOC_FORMATS`.
 pub const DOC_FORMATS: [Format; 10] = [
@@ -249,6 +249,7 @@ pub fn message_field(edit: &TextEdit, key: &str, label: &str, placeholder: &str)
         .px(t.sp_4)
         .py(t.sp_2)
         .wrap_anywhere()
+        .line_home_end(true)
         .return_inserts_newline(true)
         .indent_with_tab(false)
         .no_focus_ring();
@@ -289,15 +290,7 @@ pub fn link_field(edit: &TextEdit, key: &str) -> El {
 /// with the text from 40 to 160 and then scrolls.
 pub fn message_box(key: &str, parts: MessageBox) -> El {
     let t = theme();
-    let scroll = col()
-        .key(format!("{key}-scroll"))
-        .w_full()
-        .min_h(40.) // app.css .composer-box textarea
-        .max_h(160.) // app.css .composer-box textarea
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(parts.field);
+    let scroll = super::controls::textarea_scroll(key, parts.field, 40., 160.); // app.css .composer-box textarea
     let acts = row()
         .items_center()
         .gap(t.sp_3)

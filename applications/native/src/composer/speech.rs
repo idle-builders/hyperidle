@@ -17,52 +17,38 @@ mod imp {
     const STOPPED: &str = "The speech helper stopped unexpectedly.";
     static NEXT_CAPTURE_ID: AtomicU64 = AtomicU64::new(1);
 
+    /// Composer.tsx keeps the text on either side of the selection at the start of dictation.
     struct Selection {
-        from: usize,
-        to: usize,
+        before: String,
+        after: String,
     }
     impl Selection {
         fn new(edit: &TextEdit) -> Self {
             let (from, to) = edit.range();
-            Self { from, to }
+            Self {
+                before: edit.text[..from].to_owned(),
+                after: edit.text[to..].to_owned(),
+            }
         }
-        fn replace(&mut self, edit: &mut TextEdit, said: &str) {
-            let from = edit
-                .text
-                .floor_char_boundary(self.from.min(edit.text.len()));
-            let to = edit
-                .text
-                .floor_char_boundary(self.to.min(edit.text.len()))
-                .max(from);
-            self.from = from;
-            self.to = to;
-            let before = &edit.text[..from];
-            let after = &edit.text[to..];
-            let after_len = after.len();
-            let lead = !said.is_empty() && before.chars().next_back().is_some_and(|c| !js_space(c));
-            let tail = !said.is_empty()
-                && after
+        fn replace(&self, edit: &mut TextEdit, said: &str) {
+            let mut text = self.before.clone();
+            if !said.is_empty() && text.chars().next_back().is_some_and(|c| !js_space(c)) {
+                text.push(' ');
+            }
+            text.push_str(said);
+            let caret = text.len();
+            if !said.is_empty()
+                && self
+                    .after
                     .chars()
                     .next()
-                    .is_some_and(|c| !js_space(c) && !".,;:!?)]".contains(c));
-            let mut insert = String::new();
-            if lead {
-                insert.push(' ');
+                    .is_some_and(|c| !js_space(c) && !".,;:!?)]".contains(c))
+            {
+                text.push(' ');
             }
-            insert.push_str(said);
-            if tail {
-                insert.push(' ');
-            }
-            edit.set_selection(from, to);
-            edit.insert(&insert);
-            let new_to = edit
-                .text
-                .floor_char_boundary(edit.text.len().saturating_sub(after_len).max(from));
-            self.to = new_to;
-            let caret = edit
-                .text
-                .floor_char_boundary(new_to.saturating_sub(usize::from(tail)));
-            edit.set_selection(caret, caret);
+            text.push_str(&self.after);
+            edit.replace_text(text);
+            edit.set_caret(caret);
         }
     }
 
@@ -299,6 +285,7 @@ mod imp {
                                 c.spoke = true;
                             }
                             c.selection.replace(&mut self.composer.edit, &s);
+                            self.composer.last_text.clone_from(&self.composer.edit.text);
                             self.composer.active = 0;
                             self.save_edit();
                         }
@@ -380,9 +367,12 @@ mod imp {
             let mut edit = TextEdit::new("🍵 before OLD, after");
             let from = edit.text.find("OLD").unwrap();
             edit.set_selection(from + 3, from);
-            let mut selection = Selection::new(&edit);
+            let selection = Selection::new(&edit);
             selection.replace(&mut edit, "first");
             assert_eq!(edit.text, "🍵 before first, after");
+            // A format button can edit the box between two results. Composer.tsx uses the
+            // text from when Record was pressed for every result.
+            edit.insert("**bold**");
             selection.replace(&mut edit, "next 🦀");
             assert_eq!(edit.text, "🍵 before next 🦀, after");
             assert_eq!(
@@ -391,7 +381,7 @@ mod imp {
             );
             let mut edit = TextEdit::new("ab");
             edit.set_selection(1, 1);
-            let mut selection = Selection::new(&edit);
+            let selection = Selection::new(&edit);
             selection.replace(&mut edit, "β");
             assert_eq!(edit.text, "a β b");
             selection.replace(&mut edit, "γ");
@@ -403,7 +393,7 @@ mod imp {
             let start = "日本語e\u{0301}".len();
             let end = start + "👨‍👩‍👧‍👦".len();
             unicode.set_selection(end, start);
-            let mut sel = Selection::new(&unicode);
+            let sel = Selection::new(&unicode);
             sel.replace(&mut unicode, "こんにちは");
             assert_eq!(unicode.text, "日本語e\u{0301} こんにちは 世界");
             assert_eq!(
@@ -942,6 +932,13 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
             }
             rt.frame(1. / 60.);
 
+            let (x, y) = rt.find("format-bold").unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1. / 60.);
+            let formatted = rt.state.composer.edit.text.clone();
+            assert_ne!(formatted, "Hi 世界!");
+
             // Typing, paste, IME, and Cmd+Enter cannot mutate or send while recording.
             rt.key(KeyEvent {
                 key: Key::Text("X".into()),
@@ -957,7 +954,7 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
                 },
             });
             rt.frame(1. / 60.);
-            assert_eq!(rt.state.composer.edit.text, "Hi 世界!");
+            assert_eq!(rt.state.composer.edit.text, formatted);
             assert!(requests.try_recv().is_err());
 
             // Click Stop button explicitly.

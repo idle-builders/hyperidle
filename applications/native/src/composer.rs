@@ -13,7 +13,7 @@ use crate::{
     send::Receipt,
 };
 use mention::Mentionable;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune::{El, InputCause, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[cfg(target_os = "macos")]
 pub(crate) use speech::speech_path;
 use std::sync::mpsc::{self, Receiver};
@@ -102,6 +102,8 @@ pub struct Composer {
     closed_at: Option<usize>,
     /// The picker's chosen row.
     active: usize,
+    /// The text after the person's last change, which an undo is told apart from.
+    last_text: String,
     /// The picker shows everyone without an `@` typed.
     opening: bool,
     checked: bool,
@@ -196,6 +198,11 @@ impl Composer {
     }
 
     #[cfg(test)]
+    pub(crate) fn edit(&self) -> &TextEdit {
+        &self.edit
+    }
+
+    #[cfg(test)]
     pub(crate) fn edit_mut(&mut self) -> &mut TextEdit {
         &mut self.edit
     }
@@ -221,9 +228,6 @@ impl Composer {
 
     /// What the picker is asked for.
     fn query(&self) -> Option<&str> {
-        if self.capture.is_some() {
-            return None;
-        }
         self.typed()
             .map(|(_, query)| query)
             .or_else(|| self.opening.then_some(""))
@@ -252,9 +256,6 @@ impl State {
 
     fn pick_mention(&mut self, name: &str, tx: &mut Tx) {
         let composer = &mut self.composer;
-        if composer.capture.is_some() {
-            return;
-        }
         let caret = composer.edit.range().0;
         let typed = composer.typed().map(|(at, _)| at);
         let from = typed.unwrap_or(caret);
@@ -263,10 +264,9 @@ impl State {
             .next_back()
             .is_some_and(|c| !js_space(c));
         let lead = if typed.is_none() && inside { " " } else { "" };
-        composer.edit.undo_group(|edit| {
-            edit.set_selection(from, caret);
-            edit.insert(&format!("{lead}@{name} "));
-        });
+        composer.edit.set_selection(from, caret);
+        composer.edit.insert(&format!("{lead}@{name} "));
+        composer.edit.clear_history();
         composer.active = 0;
         composer.closed_at = Some(from + lead.len());
         composer.opening = false;
@@ -275,8 +275,10 @@ impl State {
     }
 
     /// The person typed, pasted, cut or undid something.
-    fn typed_in_box(&mut self) {
+    fn typed_in_box(&mut self, cause: Option<InputCause>) {
         let composer = &mut self.composer;
+        textarea_edit(&mut composer.edit, &composer.last_text, cause);
+        composer.last_text.clone_from(&composer.edit.text);
         composer.active = 0;
         composer.opening = false;
         // Escape closes the picker for that one `@`; once it is gone, a new one opens it again.
@@ -292,9 +294,6 @@ impl State {
             return false;
         }
         let sends = event.key == Key::Enter && !event.mods.shift;
-        if self.composer.capture.is_some() {
-            return sends;
-        }
         if self.composer.edit.is_composing() {
             return false;
         }
@@ -308,9 +307,105 @@ impl State {
                 composer.opening = false;
             }
             None if sends => self.submit_message(),
-            None => return false,
+            None if event.key == Key::Escape => return true,
+            None => return self.composer.capture.is_none() && self.textarea_key(event),
         }
         true
+    }
+
+    /// Where a Mac textarea moves or deletes differently from Rune's field. Returns whether the
+    /// key is used up; a move only sets where Rune starts from.
+    fn textarea_key(&mut self, event: &KeyEvent) -> bool {
+        let edit = &mut self.composer.edit;
+        let (from, to) = edit.range();
+        let mods = event.mods;
+        let control = |letter: &str| {
+            mods.ctrl && !mods.cmd && !mods.alt && matches!(&event.key, Key::Text(t) if t == letter)
+        };
+        // Chromium drops the insert command in Control+O, leaving only moveBackward.
+        if control("o") {
+            let at = if from == to {
+                rune::edit::prev_char(&edit.text, from)
+            } else {
+                from
+            };
+            edit.set_selection(at, at);
+            return true;
+        }
+        if mods.cmd && event.key == Key::Delete {
+            return true;
+        }
+        if control("t") && from == to {
+            transpose(edit);
+            self.typed_in_box(Some(InputCause::Typed));
+            return true;
+        }
+        let line = |i: usize| edit.text.as_bytes().get(i) == Some(&b'\n');
+        let back = event.key == Key::Backspace;
+        if (back || event.key == Key::Delete) && (mods.alt || mods.cmd) && from == to {
+            // At a line's edge only the line break goes.
+            let gone = if back {
+                from.checked_sub(1)
+            } else {
+                Some(from)
+            };
+            let Some(at) = gone.filter(|&at| line(at)) else {
+                return false;
+            };
+            edit.set_selection(at, at + 1);
+            edit.insert("");
+            self.typed_in_box(Some(InputCause::Delete));
+            return true;
+        }
+        // A word move does not cross a line's edge: Left stays, Right goes to the next line.
+        let focus = edit.focus;
+        if mods.alt && event.key == Key::Left && focus.checked_sub(1).is_some_and(line) {
+            return true;
+        }
+        if mods.alt && event.key == Key::Right && line(focus) {
+            let anchor = if mods.shift { edit.anchor } else { focus + 1 };
+            edit.set_selection(anchor, focus + 1);
+            return true;
+        }
+        // Shift+Home and Shift+End pick up to the document's ends, not the line's.
+        if mods.shift && !mods.cmd && matches!(event.key, Key::Home | Key::End) {
+            let to_end = event.key == Key::End;
+            let anchor = if to_end { from } else { to };
+            let end = if to_end { edit.text.len() } else { 0 };
+            edit.set_selection(anchor, end);
+            return true;
+        }
+        if from == to {
+            return false;
+        }
+        let forwards = match &event.key {
+            Key::Right | Key::Down if mods.cmd => Some(true),
+            Key::Left | Key::Up if mods.cmd => Some(false),
+            _ if control("e") => Some(true),
+            _ if control("a") => Some(false),
+            _ => None,
+        };
+        // With Shift, a move to a line's or the text's end keeps the far end of what is picked.
+        if mods.shift {
+            if let Some(forwards) = forwards {
+                let (anchor, focus) = if forwards { (from, to) } else { (to, from) };
+                edit.set_selection(anchor, focus);
+            }
+            return false;
+        }
+        // Without it, a move starts from one end of what is picked, not on it.
+        let at = match &event.key {
+            Key::Left | Key::Right if mods.alt => Some(focus),
+            Key::Right if mods.cmd => Some(focus),
+            Key::Down | Key::End => Some(to),
+            Key::Home => Some(from),
+            _ if control("n") => Some(to),
+            _ => forwards.map(|forwards| if forwards { to } else { from }),
+        };
+        if let Some(at) = at {
+            edit.set_selection(at, at);
+        }
+        false
     }
 
     fn delivery_for(&self, scope: &Scope) -> Option<&Delivery> {
@@ -327,6 +422,67 @@ impl State {
         self.composer.pending.is_some()
             && (self.composer.checked || !self.current_delivery().is_some_and(|d| !d.lookup))
     }
+}
+
+/// What the old textarea does to its text and undo steps that Rune's field does not.
+fn textarea_edit(edit: &mut TextEdit, before: &str, cause: Option<InputCause>) {
+    match cause {
+        // Undoing a deletion picks what came back.
+        Some(InputCause::Undo) => {
+            let (from, to) = edit.range();
+            let back = edit.text.len().saturating_sub(before.len());
+            if back > 0 && from == to {
+                let without = |a: usize| {
+                    (edit.text.get(..a))
+                        .zip(edit.text.get(a + back..))
+                        .is_some_and(|(head, tail)| before.strip_prefix(head) == Some(tail))
+                };
+                if let Some(a) = [from.checked_sub(back), Some(from)]
+                    .into_iter()
+                    .flatten()
+                    .find(|a| without(*a))
+                {
+                    edit.set_selection(a, a + back);
+                }
+            }
+        }
+        Some(InputCause::Redo) => {}
+        _ => {
+            // A textarea's value has no carriage returns.
+            if edit.text.contains('\r') {
+                let caret = edit.text[..edit.range().0].replace("\r\n", "\n").len();
+                let text = edit.text.replace("\r\n", "\n").replace('\r', "\n");
+                edit.amend_text(text);
+                edit.set_selection(caret, caret);
+            }
+            // React writes defaultValue after each change. In Chrome only the first two
+            // letters typed into an empty box share an undo step.
+            if cause != Some(InputCause::Typed) || !before.is_empty() {
+                edit.break_history_group();
+            }
+        }
+    }
+}
+
+/// Control+T in a Mac textarea: the two letters around the caret change places.
+fn transpose(edit: &mut TextEdit) {
+    let caret = edit.range().0;
+    let text = &edit.text;
+    let end = if text[caret..].is_empty() || text[caret..].starts_with('\n') {
+        caret
+    } else {
+        rune::edit::next_char(text, caret)
+    };
+    let mid = rune::edit::prev_char(text, end);
+    let start = rune::edit::prev_char(text, mid);
+    let pair = &text[start..end];
+    // Chromium exchanges exactly two UTF-16 units, never part of a grapheme.
+    if start == mid || pair.contains('\n') || pair.encode_utf16().count() != 2 {
+        return;
+    }
+    let swapped = format!("{}{}", &text[mid..end], &text[start..mid]);
+    edit.set_selection(start, end);
+    edit.insert(&swapped);
 }
 
 /// A message going out, or being looked up: at most one per conversation.
@@ -757,7 +913,8 @@ impl State {
                 self.composer.pending = None;
                 if delivered {
                     self.composer.delivered = false;
-                    self.composer.edit = TextEdit::default();
+                    self.composer.edit.replace_text("");
+                    self.composer.last_text.clear();
                     self.composer.closed_at = None;
                     self.composer.active = 0;
                 }
@@ -844,14 +1001,11 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
         None,
         false,
         |s: &mut State, kind, tx: &mut Tx| {
-            // While recording, the words being heard would write over it.
-            if !s.composer.is_open()
-                || s.composer.capture.is_some()
-                || s.composer.edit.is_composing()
-            {
+            if !s.composer.is_open() || s.composer.edit.is_composing() {
                 return;
             }
             compose::apply_format(&mut s.composer.edit, kind);
+            s.composer.edit.clear_history();
             s.composer.closed_at = None;
             s.composer.active = 0;
             s.save_edit();
@@ -859,12 +1013,12 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
         },
     );
     let field = compose::message_field(&composer.edit, FIELD, place.label, placeholder)
+        .read_only(composer.capture.is_some())
         .bind_field(|s: &mut State| {
-            (s.composer.is_open() && s.composer.capture.is_none() && !s.unknown_delivery())
-                .then_some(&mut s.composer.edit)
+            (s.composer.is_open() && !s.unknown_delivery()).then_some(&mut s.composer.edit)
         })
         .on_key_preview(|s: &mut State, event, tx| s.box_key(event, tx))
-        .on_input_change(|s: &mut State, _| s.typed_in_box());
+        .on_input_change(|s: &mut State, tx| s.typed_in_box(tx.input_cause()));
     let send = btn(Kind::Accent, Size::Composer, "send-message", "Send")
         .focusable(enabled)
         .on_press(|s: &mut State| s.submit_message());

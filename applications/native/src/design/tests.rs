@@ -334,7 +334,8 @@ fn field_focus_and_growing_scroll() {
     // Growing box starts one line tall, caps at 220 pt when tall, scrolls on wheel, and accepts newlines.
     let (one_h, tall_box) = (elem(&rt, "g-one-box").rect[3], elem(&rt, "g-tall-box"));
     assert!((one_h - 42.).abs() < 1. && (tall_box.rect[3] - 220.).abs() < 1.);
-    assert!(elem(&rt, "g-tall").rect[3] > 220. && tall_box.scroll_axes[1]);
+    let scroll = elem(&rt, "g-tall-scroll");
+    assert!(elem(&rt, "g-tall").rect[3] > 220. && scroll.scroll_axes[1]);
     rt.wheel(tall_box.rect[0] + 20., tall_box.rect[1] + 20., -180.);
     rt.frame(1.1);
     rt.frame(1.5);

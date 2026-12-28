@@ -447,13 +447,15 @@ fn pressing_a_format_leaves_the_text_its_focus() {
 #[test]
 fn the_text_grows_from_40_to_160_and_then_scrolls() {
     let mut rt = run(S::default(), (600., 900.), parts_view);
-    assert_eq!(rect(&rt, "field-scroll")[3], 40.);
+    // The scrolled area reaches 3 below the box's text, over empty leading (controls.rs).
+    let tall = |rt: &Runtime<S>| rect(rt, "field-scroll")[3] - 3.;
+    assert_eq!(tall(&rt), 40.);
     rt.update(|s, _| s.text = TextEdit::new("one\ntwo\nthree"));
     frames(&mut rt);
-    assert_eq!(rect(&rt, "field-scroll")[3], 3. * 24. + 16.);
+    assert_eq!(tall(&rt), 3. * 24. + 16.);
     rt.update(|s, _| s.text = TextEdit::new("line\n".repeat(12)));
     frames(&mut rt);
-    assert_eq!(rect(&rt, "field-scroll")[3], 160.);
+    assert_eq!(tall(&rt), 160.);
     assert!(rect(&rt, "field")[3] > 300.);
 
     // Typing past 160pt scrolls the box so the caret stays visible inside field-scroll.
@@ -468,12 +470,12 @@ fn the_text_grows_from_40_to_160_and_then_scrolls() {
     }
     let scroll_box = rect(&rt, "field-scroll");
     let field_box = rect(&rt, "field");
-    assert_eq!(scroll_box[3], 160.);
+    assert_eq!(scroll_box[3], 163.);
     assert!(
         field_box[1] < scroll_box[1],
         "field scrolled up inside viewport: field={field_box:?}, scroll={scroll_box:?}"
     );
-    let caret_y = field_box[1] + field_box[3] - 8.;
+    let caret_y = field_box[1] + field_box[3] - 11.;
     assert!(
         caret_y >= scroll_box[1] && caret_y <= scroll_box[1] + scroll_box[3] + 1.,
         "caret stays visible: caret_y={caret_y}, scroll={scroll_box:?}"
@@ -600,4 +602,61 @@ fn a_button_is_one_step_to_undo() {
     assert_eq!((typed.text.as_str(), typed.range()), ("hello", (0, 5)));
     typed.undo();
     assert_eq!(typed.text.as_str(), "");
+}
+
+/// app.css `.composer-box textarea`: at 160 px Chromium scrolls just far enough to show the
+/// caret, which is the font's box in the middle of its line, not the whole line.
+#[test]
+fn a_long_message_scrolls_as_far_as_the_old_box() {
+    fn view(s: &S, cx: &mut Cx<S>) -> El {
+        let field = compose::message_field(&s.text, "field", "Reply", "Reply")
+            .on_edit(|s: &mut S| &mut s.text);
+        base(cx).child(compose::message_box(
+            "field",
+            MessageBox {
+                field,
+                bar: el(),
+                record: None,
+                send: el(),
+                above: Vec::new(),
+                problem: Vec::new(),
+            },
+        ))
+    }
+    let at = |lines: usize| {
+        let typed = (1..=lines).map(|n| format!("line {n}")).collect::<Vec<_>>();
+        let mut rt = run(S::default(), (900., 900.), view);
+        rt.update(|_, tx| tx.focus("field", false));
+        rt.frame(rt.t + 0.1);
+        rt.paste(&typed.join("\n"));
+        rt.frame(rt.t + 0.1);
+        rt.frame(rt.t + 0.5);
+        (
+            rt.scroll_offset_f64("field-scroll").map(|o| o.1.round()),
+            rect(&rt, "composer-box")[3],
+        )
+    };
+    let six = at(6);
+    assert_eq!(at(2).1, at(1).1 + 24.);
+    assert_eq!(at(1).1, six.1 - 120.);
+    assert_eq!(six.0, Some(0.));
+    assert_eq!(at(7), (Some(13.), six.1));
+    assert_eq!(at(8), (Some(37.), six.1));
+
+    let mut rt = run(S::default(), (900., 900.), view);
+    rt.update(|_, tx| tx.focus("field", false));
+    frames(&mut rt);
+    rt.paste(&"line\n".repeat(15));
+    frames(&mut rt);
+    let [x, y, _, h] = rect(&rt, "field-scroll");
+    rt.pointer_down(x + 20., y + h - 5.);
+    frames(&mut rt);
+    assert_eq!(rt.state.text.focus, rt.state.text.text.len());
+    rt.pointer_move(x + 20., y - 20.);
+    frames(&mut rt);
+    rt.pointer_up(x + 20., y - 20.);
+    frames(&mut rt);
+    let (from, to) = rt.state.text.range();
+    assert!(from < to);
+    assert_eq!(to, rt.state.text.text.len());
 }

@@ -32,7 +32,8 @@ async function updateSpeech(){
   const previous=speech;
   speech=null;
   if(previous)previous.close().catch(()=>undefined);
-  if(!(requested&&local)||muted||ended)return;
+  // Mute does not stop this: a muted track sends silence, so a sentence cut off still ends.
+  if(!(requested&&local)||ended)return;
   let context,url;
   try{
     speech=context=new AudioContext({sampleRate:16000});
@@ -86,7 +87,6 @@ function setMute(value){
   if(ended)return;
   muted=Boolean(value);
   for(const t of local?.getAudioTracks()??[])t.enabled=!muted;
-  void updateSpeech();
 }
 window.addEventListener("pagehide",finish);
 function makePeer(id){

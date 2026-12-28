@@ -504,6 +504,27 @@ pub fn time<S: 'static>(edit: &TextEdit, key: &str, field: El) -> El {
         .children(first)
 }
 
+/// Chromium scrolls a textarea until the font's box of the caret shows, which ends this far above
+/// its line's end; Rune shows the whole line. The box's scrolled area reaches that much further
+/// down, over the empty leading, so both cut the first line at the same height.
+const CARET_LEADING: f32 = 3.; // app.css --t-body: half of its line height less the font's own
+
+pub(super) fn textarea_scroll(key: &str, field: El, min: f32, max: f32) -> El {
+    col()
+        .key(format!("{key}-scroll"))
+        .w_full()
+        .max_h(max + CARET_LEADING)
+        .mb(-CARET_LEADING) // app.css --t-body
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            field
+                .min_h(min + CARET_LEADING)
+                .pb(theme().sp_2 + CARET_LEADING), // app.css --t-body
+        )
+}
+
 /// app.css `.fld-in`: grows with its text up to 220 pt, then scrolls. `one` starts one line tall.
 pub fn growing(
     edit: &TextEdit,
@@ -518,24 +539,21 @@ pub fn growing(
     let field = bind(
         marked(field_text(edit, key, label, t), edit, t.t_body, false)
             .return_inserts_newline(true)
-            .min_h(min_h - 2. * t.line_w)
             .px(t.sp_3)
-            .py(t.sp_2)
+            .pt(t.sp_2)
             .animate_edit_layout(),
     );
+    let border = 2. * t.line_w;
+    let scroll = textarea_scroll(key, field, min_h - border, 220. - border); // app.css .fld-in
     col()
         .key(format!("{key}-box"))
         .w_full()
         .min_h(min_h)
-        .max_h(220.) // app.css .fld-in
         .radius(t.r_sm)
         .border(t.line_w, edge)
         .border_layout()
         .fill(fill)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(field)
+        .child(scroll)
 }
 
 /// app.css `.wf-prompt`: the text of a `textarea.in`, `height` tall with its border. It goes in
@@ -562,10 +580,12 @@ pub fn area_box(edit: &TextEdit, key: &str, height: f32, field: El) -> El {
         .border(t.line_w, edge)
         .border_layout()
         .fill(fill)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(field)
+        .child(fixed_textarea(key, field, height))
+}
+
+pub(super) fn fixed_textarea(key: &str, field: El, height: f32) -> El {
+    let inner = height - 2. * theme().line_w;
+    textarea_scroll(key, field, inner, inner)
 }
 
 /// A controlled select. React shows the first option if the saved id isn't listed.

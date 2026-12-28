@@ -813,3 +813,27 @@ fn a_thousand_virtualized_memoized_messages_stay_fast_on_redraw() {
         "virtualized memoized redraw took {redraw:?}"
     );
 }
+
+/// app.css `.review-head`: everything in it may shrink, the chip's words too, down to their longest.
+#[test]
+fn a_narrow_review_head_wraps_its_chip_inside_the_card() {
+    let view = |_: &(), cx: &mut Cx<()>| {
+        let t = apply(Look::Light, false, false);
+        controls::defaults(cx, t);
+        col().child(col().w(224.).child(content::review_head(
+            super::marks::chip(super::marks::Chip::Quiet, "Review"),
+            "Trial-end explainer",
+            [super::marks::chip(super::marks::Chip::Flag, "Needs review")],
+        )))
+    };
+    let mut rt = Runtime::new((), view, (400., 200.), Env::new(false, 2.));
+    rt.frame(0.);
+    let found = rt.elements();
+    let chip = found
+        .iter()
+        .find(|e| e.text.as_deref() == Some("Needs review"))
+        .expect("the chip's words");
+    let [x, _, w, h] = chip.rect;
+    assert!(x + w <= 224. - 16., "{:?}", chip.rect);
+    assert!(h > 20., "two lines: {:?}", chip.rect);
+}

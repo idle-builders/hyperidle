@@ -147,13 +147,20 @@ pub fn chip(kind: Chip, words: &str) -> El {
         Chip::Flag => t.need,
         Chip::App => t.accent,
     };
-    chip_box(row(), kind).child(
+    let chip = chip_box(row(), kind).child(
         text(words.to_owned())
             .font(t.t_label)
             .color(ink)
             .wrap()
             .shrink(),
-    )
+    );
+    // app.css leaves a chip to shrink like any flex item, so a narrow row wraps its words. Rune
+    // would shrink one word past its own width too, which a browser never does.
+    if words.contains(' ') {
+        chip.shrink()
+    } else {
+        chip
+    }
 }
 
 /// app.css `button.chip--quiet`: underlined while pointed at.

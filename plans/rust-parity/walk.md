@@ -19,13 +19,11 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | 23 | Document edits around rules, lists and code (DO51, DO75–77) | Different text can survive Delete or typing. Native cannot drag a selected rule to move it. See the 58 exceptions in field_tests.rs and the short examples below | medium | 14.5 |
 | 24 | Document keyboard focus (DO78–79) | Tab skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
 | 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
-| 2 | Narrow, app beside a conversation (`conversation-app-beside` narrow) | “Needs review” chip on the review card is cut to “Needs revie”; old wraps it in a 53 × 36 px chip. Native asks for wrapping too (`design/marks.rs`), but the chip extends beyond the card | medium | 14.3 |
 | 3 | Text in documents (`document-blocks`, narrow `comments-*`, `document-*`) | Old counts the space at a line’s end in the line’s width (ProseMirror `white-space: break-spaces`), new lets it hang: a line can hold one word more, a table cell breaks at another word, a very narrow cell loses old’s empty lines, menus stand a few px elsewhere | medium | 14.5 |
 | 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.5 |
 | 5 | Narrow, task with a wide parts map (`task-part-email`, `task-part-page` narrow) | Old scrolls the detail pane sideways, title included (552 px viewport, 624 px content on email). Native `design/graph.rs` puts horizontal scrolling on the map alone | medium | 14.4 |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
 | 25 | Document selection and spelling (DO80) | Highlight ends at the last glyph. Spelling dots can start one pixel farther right | low | 14.5 |
-| 8 | Message box with long text (`box-long`, `box-refused`) | Top of the first visible line cut by about 2 px | low | 14.3 |
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
 | 12 | An app’s page source (row E43) | A tab is 4 columns wide, old 8 | low | 14.5 |
 | 13 | New comment with a proposed change (`comments-change-new`) | Old: the grown card covers the `2 comments` line below it. New: the line moves down and shows. Looks like an old fault; owner decides whether to copy it | low | 14.5 |
@@ -42,6 +40,8 @@ Previously recorded exceptions (see the named rows for scope):
 | 18 | Dictation (HU9) | Empty result keeps selection, draft saved, stuck helper stopped | C61 |
 | 19 | Startup errors (MC14, MC31) | Short host reason and no shared-mode dialog for a missing URL | Workspace model, J38 |
 | 21 | Runner stops where notifications are unsupported (MC26) | Old has an error box for a system without notifications | Cannot happen: Electron calls them unsupported only on a system without a notification service, and every Mac has one |
+| 26 | Huddle, leaving and joining again quickly (HU5) | New connects both, old can leave both silent | The old silence is an accident of timing, not something the app does. Shown to the owner, 2026-12-28 |
+| 27 | Keys in the message box (BX22) | Caret or selection differs in a few key cases; Return with unfinished Japanese letters does not send, old sends them | The caret places need the drawn lines, which only the UI library has. Return belongs to the input method. Shown to the owner, 2026-12-28 |
 | 28 | Start at login (MC13) | Off until chosen, old registers once | Owner choice, J20 |
 | 22 | Silent shared server at login (MC32) | Box after ten minutes of tries, old after 30 seconds | The owner’s own “Start at login” (J20): the network is often not up when a Mac logs in |
 | 9 | Cut text in sidebar rows, headers, card previews (SH22) | `trial...`, old `trial ...` | Forced by the UI library: its cut always drops the space before the dots, with no switch |
@@ -56,13 +56,13 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | Area | Rows | same | differs | not tried |
 |---|---|---|---|---|
-| Shell and navigation | 79 | 76 | 2 | 1 |
+| Shell and navigation | 79 | 77 | 1 | 1 |
 | Find and Ask | 36 | 36 | 0 | 0 |
 | Notifications | 15 | 14 | 0 | 1 |
 | First start, joining, settings | 13 | 13 | 0 | 0 |
 | Conversations | 64 | 62 | 2 | 0 |
-| Messages and message box | 23 | 20 | 2 | 1 |
-| Huddles and dictation | 10 | 7 | 1 | 2 |
+| Messages and message box | 23 | 21 | 2 | 0 |
+| Huddles and dictation | 10 | 7 | 2 | 1 |
 | Work | 2 | 2 | 0 | 0 |
 | Tasks | 58 | 56 | 1 | 1 |
 | Reviews | 44 | 40 | 3 | 1 |
@@ -74,7 +74,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 35 | 0 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 604 | 556 | 32 | 16 |
+| **All** | 604 | 558 | 32 | 14 |
 
 ## Shell and navigation
 
@@ -86,7 +86,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | SH4 | Unknown address goes to Conversations | `App.tsx:103` | test `route_tests::every_address_reads_as_the_old_app_reads_it` | same |  | B8 |
 | SH5 | Bare /conversations and /work open the last or first row | `Sidebar.tsx:674` | conversations, work; test `sidebar_tests::bare_conversations_and_work_open_their_first_item_without_adding_history` | same |  | D2 |
 | SH6 | Bare /knowledge shows an empty pane beside the list | `App.tsx:96` | knowledge; test `sidebar_tests::work_without_tasks_says_so_and_bare_knowledge_is_empty` | same |  | B8 |
-| SH7 | App beside a screen (?app=) splits the frame | `App.tsx:43` | conversation-app-beside; test `pane_tests::the_address_opens_the_pane_and_close_takes_only_it_away` | differs | Finding 2: in a narrow window the review card’s “Needs review” chip is cut to “Needs revie”; old wraps it to two lines. 1440 wide is the same. | B2 |
+| SH7 | App beside a screen (?app=) splits the frame | `App.tsx:43` | conversation-app-beside; test `pane_tests::the_address_opens_the_pane_and_close_takes_only_it_away` | same |  | B2 |
 | SH8 | Review opens in place of its thread (?review=) | `App.tsx:52` | review; test `review/tests::a_card_opens_the_page_and_back_returns_to_the_conversation` | same |  | D42 |
 | SH9 | Looks: Light, Dark, Like this computer; repaints when the Mac changes | `looks.ts:7` | person-me; test `people/page_tests::pressing_a_look_repaints_at_once_and_is_kept_for_this_workspace` | same |  | B5 |
 | SH10 | Find or ask button with ⌘K hint | `Sidebar.tsx:818` | conversations | same |  | B26 |
@@ -314,7 +314,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 |---|---|---|---|---|---|---|
 | BX1 | Box: one-line grows with text; placeholder Reply, or @someone… | `Composer.tsx:176` | box-empty | same |  | C40 |
 | BX2 | Typed: Send enabled | `Composer.tsx:212` | box-typed | same |  | none |
-| BX3 | Long text grows, then scrolls | `Composer.tsx:178` | box-long; box-refused | differs | Finding 8: the first visible line of a long text is cut about 2 px more at the top. | C43 |
+| BX3 | Long text grows, then scrolls | `Composer.tsx:178` | box-long; box-refused | same |  | C43 |
 | BX4 | Format bar: bold, italic, code, link, list, quote, mention | `FormatBar.tsx:16` | box-empty | same |  | A79 |
 | BX5 | Format button wraps selection / line | `rich-text.ts:92` | test `design/page_tests::each_button_writes_what_rich_text_ts_writes` | same |  | C34 |
 | BX6 | ↵ sends, ⇧↵ new line | `Composer.tsx:215` | test `composer_tests::shift_return_starts_a_line_and_the_picker_follows_the_caret` | same |  | A83 |
@@ -329,11 +329,11 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | BX15 | Programs @claude, @codex "Starts a new run" | `mentionables.ts:54` | box-picker; test `composer/mention::programs_are_offered_unless_a_named_agent_answers_to_the_name` | same |  | C41 |
 | BX16 | Unsent text kept? (none in old: gone on leaving) | `Composer.tsx:42` | test `conversation/new_tests::leaving_throws_away_what_was_typed` | differs | Accepted (C46 of `c-conversation.md`): old loses the text on leaving a thread; new keeps a draft per thread on disk. The new-conversation box drops it, as old. | A83 |
 | BX17 | Record button (desktop) | `Composer.tsx:206` | box-record | same |  | none |
-| BX18 | Recording: Stop, box read-only, words arrive at cursor | `Composer.tsx:104` | box-recording; test `composer/speech::spoken_words_get_the_spaces_around_them`; test `composer/speech::full_ui_flow_blocks_edits_ime_send_and_huddle_overlap` | same |  | C61 |
+| BX18 | Recording: Stop, box read-only, words arrive at cursor | `Composer.tsx:104` | box-recording; test `composer/speech::spoken_words_get_the_spaces_around_them`; test `composer/speech::full_ui_flow_blocks_edits_ime_send_and_huddle_overlap` | same |  | C33, C40, C61 |
 | BX19 | Record off during huddle, with title | `Composer.tsx:203` | huddle-strip; test `huddle/tests::in_a_huddle_record_is_off_and_a_recording_under_way_stops` | same |  | none |
 | BX20 | Speech problem line | `Composer.tsx:118` | test `composer/speech::blank_error_message_falls_back_to_generic_failure` | same |  | C45 |
 | BX21 | Leaving the thread stops the microphone | `Composer.tsx:66` | test `composer/speech::partial_saves_without_sending_and_switch_ends_capture` | same |  | A83 |
-| BX22 | Cursor, selection, undo, clipboard in the box | `Composer.tsx:176` | try it in both apps | not tried | Try in both, in the reply box: move by word and line, ⇧ select, undo after a picked name, copy and paste formatted words. `composer_tests` covers only undo of a picked name. | C40 |
+| BX22 | Cursor, selection, undo, clipboard in the box | `Composer.tsx:176` | `composer_tests::box_and_picker::keys_do_in_the_box_what_they_did_in_the_old_one` (510 presses and 66 flows from `tools/parity/record-box.mjs`) | differs | Recorded text, sends, picker and focus match. Home/End follow wrapped lines, Shift reaches the ends of the text. Ctrl+K opens Find, Ctrl+O moves back, ⌘⌦ does nothing and Ctrl+Y restores the text removed by ⌘⌫. Caret and selection exceptions in `DIFFERS` cover drawn columns, ⇧⌥↑↓, moving across a selection and undo after formatting. A long jump centres the old line, while native scrolls just enough. With `Input.imeSetComposition` and Return (229, isComposing), Chrome sent にほん. Native does not send. Copy and cut targeted the selection in intercepted Chrome events and native clipboard requests. System clipboard and physical IME untested. | C35, C43 |
 | BX23 | Autofocus in new conversation | `Composer.tsx:164` | new-conversation | same |  | C61 |
 
 ## Huddles and dictation
@@ -344,11 +344,11 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | HU2 | Join adds you and connects to those in | `Thread.tsx:412` | test `huddle/tests::another_persons_huddle_is_named_and_joining_offers_once_the_microphone_opens` | same |  | C3 |
 | HU3 | Leave stops the call and marks you left | `Thread.tsx:433` | test `huddle/tests::leaving_waits_for_the_server_before_reloading_and_malformed_roster_never_ends_a_call` | same |  | C1 |
 | HU4 | Mute stops sending your sound | `Thread.tsx:437` | test `huddle/tests::mute_is_accented_stays_within_the_call_and_is_off_again_in_the_next` | same |  | C1 |
-| HU5 | Call audio between people (WebRTC) | `huddle-call.ts` | test `huddle/tests::signals_reach_the_page_only_for_this_huddle_and_from_others_and_its_own_go_out` | not tried | Test proves only that signals are relayed. Try: two Macs with test people join one huddle and hear each other. | none |
+| HU5 | Call audio between people (WebRTC) | `huddle-call.ts` | `HYPERIDLE_TEST_WEBKIT=1 cargo test -p hyperidle-audio` (two call pages hear each other’s made tones); test `huddle/tests::signals_reach_the_page_only_for_this_huddle_and_from_others_and_its_own_go_out` | differs | A second offer from someone still connected replaces the old connection, so a person who leaves and rejoins before it is noticed is heard. The old app sets it on the old connection, and in Chromium no sound then passes either way. The lead accepted this difference because the silence depended on timing. Two real Macs and networks were not tried. | none |
 | HU6 | Your words written down into the huddle | `huddle-call.ts` | test `huddle/tests::what_is_said_is_sent_to_the_huddles_conversation_from_anywhere_until_the_helper_fails`; test `huddle/tests::sentences_arrive_in_order_flush_before_leave_and_ignore_send_failures` | same |  | none |
 | HU7 | Switching conversation keeps the call | `huddle-call.ts` | test `huddle/tests::the_call_goes_on_while_the_person_is_elsewhere` | same |  | none |
 | HU8 | Mic refused words | `huddle-call.ts` | huddle-refused; test `huddle/tests::a_microphone_that_does_not_open_leaves_the_huddle_and_says_why` | same |  | none |
-| HU9 | Dictation on this computer (speech helper) | `applications/desktop/src/speech.ts` | box-recording; test `composer/speech::stopping_reads_the_final_result_and_reaps_the_process` | differs | Accepted (C61 of `c-conversation.md`): selection kept on an empty result, dictated text saved in the draft, a helper that does not stop is ended after 6 s. The helper itself was not run here. | none |
+| HU9 | Dictation on this computer (speech helper) | `applications/desktop/src/speech.ts` | box-recording; test `composer/speech::stopping_reads_the_final_result_and_reaps_the_process` | differs | Accepted by the lead only (C61 of `c-conversation.md`): selection kept on an empty result, dictated text saved in the draft, a helper that does not stop is ended after 6 s. The helper itself was not run here. | none |
 | HU10 | Mac microphone question | `applications/desktop/src/main.ts` | try it in both apps | not tried | Try on a test Mac with the microphone question not yet answered: press Record in both. | none |
 
 ## Work

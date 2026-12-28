@@ -932,7 +932,7 @@ fn tone_energy(pcm_b64: &str, hz: f64) -> f64 {
 
 fn verify_speech_samples() {
     // 1. Two-way call: A (440 Hz) and B (880 Hz). A's speech samples must contain local 440 Hz
-    //    and NOT remote 880 Hz; muting A stops samples while A still hears B; unmute resumes;
+    //    and NOT remote 880 Hz; muting A silences the samples while A still hears B; unmute brings the tone back;
     //    transcribe(false) stops samples while two-way audio continues.
     let a = Call::synthetic(440).unwrap();
     let b = Call::synthetic(880).unwrap();
@@ -967,11 +967,11 @@ fn verify_speech_samples() {
 
     a.transcribe(true);
     let mut got_local_only = false;
-    let until = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(6);
     while !got_local_only {
         pump(0.2);
         assert!(
-            Instant::now() < until,
+            Instant::now() < deadline,
             "did not receive 440Hz-only 16kHz local speech samples"
         );
         for e in a.drain() {
@@ -1013,10 +1013,7 @@ fn verify_speech_samples() {
             for e in call.drain() {
                 assert_ne!(e["type"], "speech_failed");
                 if expect_no_samples {
-                    assert_ne!(
-                        e["type"], "samples",
-                        "unexpected samples while speech off/muted"
-                    );
+                    assert_ne!(e["type"], "samples", "unexpected samples while speech off");
                 }
                 if e["type"] == "tone" && (e["hz"].as_f64().unwrap() - target).abs() < 18. {
                     return;
@@ -1025,22 +1022,36 @@ fn verify_speech_samples() {
         }
     };
 
+    // huddle-call.ts: a muted track sends silence on, so a sentence cut off by Mute still ends.
     a.mute(true);
     let _ = drain_samples(&a);
-    assert_eq!(
-        drain_samples(&a),
-        0,
-        "muted call must stop emitting speech samples"
+    pump(0.45);
+    let muted: Vec<f64> = a
+        .drain()
+        .iter()
+        .filter(|e| e["type"] == "samples")
+        .map(|e| tone_energy(e["pcm"].as_str().unwrap(), 440.0))
+        .collect();
+    assert!(
+        !muted.is_empty() && muted.iter().all(|energy| *energy < 0.001),
+        "a muted call must send silence to the speech helper: {muted:?}"
     );
-    wait_tone(&a, 880., true);
+    wait_tone(&a, 880., false);
 
     a.mute(false);
-    let until = Instant::now() + Duration::from_secs(5);
-    while drain_samples(&a) == 0 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        pump(0.1);
         assert!(
-            Instant::now() < until,
-            "unmuting must resume speech samples"
+            Instant::now() < deadline,
+            "unmuting must bring the sound back"
         );
+        let heard = |e: &Value| {
+            e["type"] == "samples" && tone_energy(e["pcm"].as_str().unwrap(), 440.0) > 0.1
+        };
+        if a.drain().iter().any(heard) {
+            break;
+        }
     }
 
     a.transcribe(false);
@@ -1052,7 +1063,24 @@ fn verify_speech_samples() {
     );
     wait_tone(&a, 880., true);
     wait_tone(&b, 440., true);
+
+    // Restart speech while muted, then unmute before the new worklet is ready.
+    a.mute(true);
+    a.transcribe(true);
+    a.mute(false);
+    until("sound after restarting speech", &[&a], |_, e| {
+        assert_ne!(e["type"], "speech_failed");
+        e["type"] == "samples" && tone_energy(e["pcm"].as_str().unwrap(), 440.) > 0.1
+    });
+    a.mute(true);
     a.end();
+    until("left while muted", &[&a], |_, e| {
+        if e["type"] == "ended" {
+            assert_eq!(e["clean"], true);
+            return true;
+        }
+        false
+    });
     b.end();
 
     // 2. Speech worklet error must emit speech_failed and leave two-way call audio usable.
