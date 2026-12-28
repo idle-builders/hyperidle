@@ -116,7 +116,6 @@ fn shared_https_restart() {
             let mut server = Service(
                 command()
                     .env("PORT", backend.to_string())
-                    .env("HYPERIDLE_VERSION", "1.0.0")
                     .env("HYPERIDLE_API_KEY", "demo-only")
                     .env("HYPERIDLE_SIGN_IN_ISSUER", &idp.issuer)
                     .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop")
@@ -136,7 +135,7 @@ fn shared_https_restart() {
                     {
                         let health = r.json::<Value>().await.unwrap();
                         assert_eq!(health["status"], "ok");
-                        assert_eq!(health["version"], "1.0.0");
+                        assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;

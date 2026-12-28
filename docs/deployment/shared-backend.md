@@ -85,7 +85,7 @@ Changing an email at the provider keeps the same account; a new subject or issue
 
 To renew an expired sign-in, open **Workspaces**, stop the affected workspace if running, then join again with the same server and account. HyperIdle reuses the matching workspace and keeps your drafts.
 
-For the first pre-release or an explicit command-line profile, choose a new profile directory. Substitute the actual server address below.
+For an explicit command-line profile, choose a new profile directory. Substitute the actual server address below.
 
 ```sh
 launcher="/Applications/HyperIdle Native.app/Contents/MacOS/hyperidle"
@@ -94,4 +94,4 @@ profile="$HOME/Library/Application Support/HyperIdle Studio"
 "$launcher" open "$profile"
 ```
 
-Complete sign-in in your browser. The first person may need to supply a company name in the terminal. The Mac stores the account key in Keychain. Use the same open command to return to this profile. In the first pre-release, Finder opens the private workspace by default.
+Complete sign-in in your browser. The first person may need to supply a company name in the terminal. The Mac stores the account key in Keychain. Use the same open command to return to this profile.

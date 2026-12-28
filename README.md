@@ -2,7 +2,7 @@
 
 People and AI agents share conversations, tasks and documents in a native Mac workspace. This is a pre-alpha for fresh installs on Apple silicon running macOS 14 or later.
 
-[Install the native pre-alpha](docs/guides/user/getting-started.md) or [build the Mac app](tools/app-mac/README.md). The app bundles PostgreSQL, a local service, the agent runner and the native window. To run agents, install Claude Code or Codex separately and sign in.
+[Build the Mac app](tools/app-mac/README.md), then [set up a workspace](docs/guides/user/getting-started.md). The app bundles PostgreSQL, a local service, the agent runner and the native window. To run agents, install Claude Code or Codex separately and sign in.
 
 ## Develop
 

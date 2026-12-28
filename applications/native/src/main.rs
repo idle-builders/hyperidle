@@ -62,15 +62,9 @@ use std::{
     time::Instant,
 };
 
-/// The app's version, read from `tools/app-mac/Info.plist` (`CFBundleShortVersionString`).
+/// The app's version: the workspace's, in Cargo.toml.
 pub(crate) fn version() -> &'static str {
-    const PLIST: &str = include_str!("../../../tools/app-mac/Info.plist");
-    PLIST
-        .split_once("<key>CFBundleShortVersionString</key>")
-        .and_then(|(_, rest)| rest.split_once("<string>"))
-        .and_then(|(_, rest)| rest.split_once("</string>"))
-        .map(|(v, _)| v.trim())
-        .expect("CFBundleShortVersionString in tools/app-mac/Info.plist")
+    env!("CARGO_PKG_VERSION")
 }
 
 /// The workspace's state, what to say of it, whether a setup finished, and the conversation a

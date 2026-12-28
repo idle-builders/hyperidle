@@ -168,9 +168,9 @@ fn published_site() {
             read("docs/guides/developer/commands").contains("<div class=\"table-wrap\"><table>")
         );
         // Rendered code blocks keep keyboard focusability and syntax colouring.
-        let releases = read("docs/deployment/releases");
-        assert!(releases.contains(
-            "<pre class=\"code\" tabindex=\"0\"><code><span class=\"tk-e\">shasum</span> <span class=\"tk-c\">-a</span>"
+        let setup = read("docs/guides/developer/getting-started");
+        assert!(setup.contains(
+            "<pre class=\"code\" tabindex=\"0\"><code><span class=\"tk-e\">git</span> <span class=\"tk-s\">clone</span> <span class=\"tk-c\">--branch</span>"
         ));
         let self_hosting = read("docs/deployment/self-hosting");
         assert!(self_hosting.contains(

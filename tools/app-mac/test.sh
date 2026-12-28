@@ -4,6 +4,8 @@ set -euo pipefail
 app=${1:?Pass the development app path}
 # macOS bash 3.2 does not stop on a failed [[ ]], so every check calls this.
 fail(){ echo "$1" >&2; exit 1; }
+version=$(cd "$(dirname "$0")/../.." && . tools/app-mac/common.sh && app_version)
+[[ -n $version ]] || fail "No version in Cargo.toml"
 root=$(mktemp -d /tmp/hi-app.XXXXXXXX)
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 moved="$root/Moved HyperIdle.app"
@@ -60,7 +62,18 @@ menu="$moved/Contents/Helpers/HyperIdle Menu.app"
 for permission in NSMicrophoneUsageDescription NSSpeechRecognitionUsageDescription; do
     reason=$(plutil -extract "$permission" raw "$moved/Contents/Info.plist") && [[ -n $reason ]] || fail "Missing $permission"
 done
-for exe in "$moved"/Contents/MacOS/* "$menu"/Contents/MacOS/* "$moved"/Contents/Resources/postgres/{bin/*,lib/*.dylib}; do
+for plist in "$moved/Contents/Info.plist" "$menu/Contents/Info.plist"; do
+    for key in CFBundleShortVersionString CFBundleVersion; do
+        [[ $(plutil -extract $key raw "$plist") == "$version" ]] || fail "$plist does not say $version"
+    done
+done
+# Every program and library the bundle carries, wherever it lies.
+find "$moved/Contents" -type f -exec file {} + | sed -n 's/: *Mach-O .*//p' | sed 's/ (for architecture [^)]*)$//' > "$root/machos"
+[[ -s $root/machos ]] || fail "Found no programs"
+while read -r exe; do
+    [[ $(lipo -archs "$exe") == arm64 ]] || fail "Not only for Apple silicon: $exe"
+    minos=$(otool -l "$exe" | awk '/LC_BUILD_VERSION/{b=1} b && $1=="minos"{print $2; exit}')
+    [[ $minos == 14.0 || (-n $minos && ${minos%%.*} -lt 14) ]] || fail "Needs a newer macOS than 14.0 ($minos): $exe"
     id=$(otool -D "$exe" | sed 1d)
     otool -L "$exe" | sed 1d | while read -r library _; do
         case $library in
@@ -69,18 +82,34 @@ for exe in "$moved"/Contents/MacOS/* "$menu"/Contents/MacOS/* "$moved"/Contents/
             *) fail "Unexpected library $library in $exe" ;;
         esac
     done
-done
+done < "$root/machos"
+# Waits for what a command says, not for time.
+await(){
+    local i
+    for ((i=0;i<600;i++)); do
+        ! "$@" >/dev/null 2>&1 || return 0
+        sleep 0.1
+    done
+    fail "Timed out: $*"
+}
+count(){ running "$1" | grep -c . || :; }
+one(){ [[ $(count "$1") == 1 ]]; }
+none(){ [[ $(count "$1") == 0 ]]; }
 window_ready(){
     lsof -an -p "$pid" -U 2>/dev/null | grep -F "$profile/window.sock" >/dev/null
 }
-env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" &
+# A Mac without a workspace starts its first one and shows the first-start page, as the old app
+# does.
+env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 HYPERIDLE_MENU_TEST=1 "$bin" &
 pid=$!
-sleep 2
+await test -s "$profile/connection.json"
+await window_ready
 kill -0 "$pid"
 ps -ww -p "$pid" -o command= | grep -F "hyperidle-native --welcome $support" >/dev/null || fail "Missing welcome screen"
-[[ ! -e $support ]] || fail "Welcome started a workspace before selection"
-[[ -z $(running hyperidle-menu) ]] || fail "Menu bar icon without a running workspace"
+[[ -f $profile.unstarted ]] || fail "The first workspace is not marked as not set up"
 stop_window
+env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" stop "$profile"
+await none hyperidle-menu
 # The test hook lets the menu be read and pressed without a permission question.
 launch(){
     env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 HYPERIDLE_MENU_TEST=1 "$bin" "$@" &
@@ -95,7 +124,7 @@ launch(){
     port=$(plutil -extract port raw "$profile/connection.json")
     local health
     health=$(curl --noproxy '*' -fsS "http://127.0.0.1:$port/api/health")
-    [[ $(plutil -extract version raw - <<< "$health") == 1.0.0 ]] || fail "Unexpected server version"
+    [[ $(plutil -extract version raw - <<< "$health") == "$version" ]] || fail "Unexpected server version"
     sleep 1
     kill -0 "$pid"
 }
@@ -125,18 +154,6 @@ stop_window
 env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 "$bin" stop "$profile"
 [[ ! -e $profile/connection.json && ! -e $profile/host.sock && ! -e $profile/postgres/postmaster.pid ]] || fail "Stop left the host running"
 codesign --verify --deep --strict "$moved"
-# Waits for what a command says, not for time.
-await(){
-    local i
-    for ((i=0;i<600;i++)); do
-        ! "$@" >/dev/null 2>&1 || return 0
-        sleep 0.1
-    done
-    fail "Timed out: $*"
-}
-count(){ running "$1" | grep -c . || :; }
-one(){ [[ $(count "$1") == 1 ]]; }
-none(){ [[ $(count "$1") == 0 ]]; }
 say(){ printf %s "$1" | nc -U -w 3 "$support/menu-bar.sock"; }
 env_run(){ env -i HOME="$root" PATH="$PATH" HYPERIDLE_NO_DIALOG=1 HYPERIDLE_MENU_TEST=1 "$@"; }
 

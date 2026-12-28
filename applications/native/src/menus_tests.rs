@@ -116,7 +116,6 @@ fn help_opens_the_open_workspaces_folders_with_spaces_and_a_filled_in_issue() {
         "{body}"
     );
     assert!(body.contains("Help → Open Logs Folder"), "{body}");
-    assert_eq!(crate::version(), "1.0.0");
 }
 
 #[test]

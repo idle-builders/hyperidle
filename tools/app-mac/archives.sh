@@ -34,4 +34,3 @@ hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$scratch/$name.dmg"
 "$smoke" "$mount/$name.app"
 hdiutil detach "$mount"
 mv "$scratch/$name.zip" "$scratch/$name.dmg" "$out/"
-(cd "$out" && shasum -a 256 "$name.zip" "$name.dmg" > SHA256SUMS)

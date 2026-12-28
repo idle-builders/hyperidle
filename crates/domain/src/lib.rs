@@ -33,6 +33,12 @@ pub fn version_fits(client: &str, server: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn the_chart_names_the_version_of_the_app() {
+        const CHART: &str = include_str!("../../../deploy/chart/Chart.yaml");
+        let line = format!("\nappVersion: \"{}\"\n", env!("CARGO_PKG_VERSION"));
+        assert!(CHART.contains(&line), "raise both together: {line}");
+    }
+    #[test]
     fn version_compatibility_uses_only_known_major_strings() {
         for (a, b, fits) in [
             ("1.0.0-rc.7", "1.2", true),

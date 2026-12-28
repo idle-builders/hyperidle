@@ -19,7 +19,7 @@ mod database;
 use database::{database, unavailable};
 
 /// The release the Mac app is built from; it joins servers of the same major number.
-const VERSION: &str = "1.0.0";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SET_SCHEMA: &str = "SELECT set_config('search_path',quote_ident($1),false)";
 
 fn main() -> Result<(), &'static str> {

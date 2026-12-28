@@ -1,8 +1,9 @@
 #!/bin/bash
-# Host architecture only. Ad hoc signing is for local development.
+# Apple silicon only. Ad hoc signing is for local development.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
+. tools/app-mac/common.sh
 pg=${1:?Pass an absolute PostgreSQL runtime directory}
 [[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
 cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native -p hyperidle-menu
@@ -21,13 +22,18 @@ cp tools/app-mac/login.plist "$contents/Library/LaunchAgents/"
 for program in hyperidle hyperidle-{native,host,server,runner}; do
     install -m 755 "$out/release/$program" "$bin/"
 done
-swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" applications/native/speech/main.swift -o "$bin/speech-helper"
+swiftc -O -swift-version 5 -target arm64-apple-macos14.0 applications/native/speech/main.swift -o "$bin/speech-helper"
 cp tools/app-mac/icon.icns "$resources/"
 # The menu bar icon is an app of its own, or macOS would take it for HyperIdle itself.
 menu="$contents/Helpers/HyperIdle Menu.app"
 mkdir -p "$menu/Contents/MacOS" "$menu/Contents/Resources"
 cp tools/app-mac/menu/Info.plist "$menu/Contents/"
 cp tools/app-mac/menu/TrayIconTemplate*.png "$menu/Contents/Resources/"
+version=$(app_version)
+for plist in "$contents/Info.plist" "$menu/Contents/Info.plist"; do
+    plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+    plutil -replace CFBundleVersion -string "$version" "$plist"
+done
 install -m 755 "$out/release/hyperidle-menu" "$menu/Contents/MacOS/"
 cp -RH "$pg" "$resources/postgres"
 # Never sign through a link into the source runtime.

@@ -833,12 +833,12 @@ fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Resul
 const CONTROL_REPLY: usize = 128 * 1024;
 fn parse_version(raw: Option<&std::ffi::OsStr>) -> Result<String> {
     match raw {
-        None => Ok("1.0".into()),
+        None => Ok(env!("CARGO_PKG_VERSION").into()),
         Some(v) => {
             let s = v.to_str().ok_or("Invalid HYPERIDLE_VERSION")?;
             let trimmed = s.trim();
             if trimmed.is_empty() {
-                Ok("1.0".into())
+                Ok(env!("CARGO_PKG_VERSION").into())
             } else {
                 Ok(trimmed.to_owned())
             }
@@ -2004,9 +2004,15 @@ mod tests {
     fn version_defaults_on_blank_and_rejects_non_utf8() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
-        assert_eq!(parse_version(None).unwrap(), "1.0");
-        assert_eq!(parse_version(Some(OsStr::new(""))).unwrap(), "1.0");
-        assert_eq!(parse_version(Some(OsStr::new("   "))).unwrap(), "1.0");
+        assert_eq!(parse_version(None).unwrap(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            parse_version(Some(OsStr::new(""))).unwrap(),
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            parse_version(Some(OsStr::new("   "))).unwrap(),
+            env!("CARGO_PKG_VERSION")
+        );
         assert_eq!(parse_version(Some(OsStr::new(" 2.1.0 "))).unwrap(), "2.1.0");
         assert!(parse_version(Some(OsStr::from_bytes(b"\xff"))).is_err());
     }

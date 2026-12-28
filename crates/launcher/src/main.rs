@@ -63,7 +63,7 @@ fn host_command() -> Result<Command> {
     let mut host = Command::new(binary("hyperidle-host")?);
     if let Some(resources) = bundle_resources() {
         host.env("HYPERIDLE_RESOURCES", resources)
-            .env("HYPERIDLE_VERSION", "1.0.0")
+            .env("HYPERIDLE_VERSION", env!("CARGO_PKG_VERSION"))
             .env_remove("HYPERIDLE_PG_BIN")
             .env_remove("HYPERIDLE_BIN_DIR");
     }
@@ -332,11 +332,21 @@ fn stop(path: &Path) -> Result<()> {
     }
 }
 
+/// The released app's name, from the file the release script takes it from.
+fn release_name() -> &'static str {
+    const SHARED: &str = include_str!("../../../tools/app-mac/common.sh");
+    SHARED
+        .split_once("\nname='")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(name, _)| name)
+        .expect("name in tools/app-mac/common.sh")
+}
+
 /// Where this build keeps its workspaces.
 fn support_folder() -> Option<PathBuf> {
     Some(env::home_dir()?.join("Library/Application Support").join(
         if cfg!(feature = "distribution") {
-            "HyperIdle Native"
+            release_name()
         } else {
             "HyperIdle Development"
         },
