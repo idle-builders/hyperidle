@@ -1,9 +1,5 @@
 //! A team's page through the real screen, against a server a test changes.
-use crate::{
-    navigation::{Destination, refresh_tests::Live},
-    route::Route,
-    work::tests::until,
-};
+use crate::{navigation::refresh_tests::Live, route::Route, work::tests::until};
 use std::time::Instant;
 
 const MOMENT: &str = "2030-01-07T10:00:00Z";
@@ -32,6 +28,7 @@ fn app() -> Live {
     live.answer("search_tasks", TASKS);
     live.answer("search_sessions", "[]");
     live.answer("search_threads", "[]");
+    live.answer("search_workflows", "[]");
     live
 }
 
@@ -136,6 +133,7 @@ fn a_team_lists_its_people_with_their_agents_its_runner_and_its_plugins() {
             "Sam Ode and their agents",
             "You and their agents",
             "Works for the whole team",
+            "Workflows",
             "How Product is set up",
         ]
     );
@@ -347,20 +345,6 @@ fn another_teams_runner_is_only_named_and_none_is_not_mentioned() {
             .iter()
             .any(|w| w.starts_with("Runs its agents"))
     );
-}
-
-#[test]
-fn the_buttons_of_later_packages_reach_todays_screens() {
-    for (key, destination) in [("team-workflows", Destination::Workflows)] {
-        let mut live = app();
-        go(&mut live, "/teams/Product");
-        press(&mut live, key);
-        until(&mut live, |live| {
-            live.rt.state.navigation.destination == destination
-        });
-        back(&mut live);
-        says(&mut live, &["2 people and 3 agents."]);
-    }
 }
 
 #[test]
@@ -659,7 +643,8 @@ fn tab_visits_people_and_agents_before_actions_and_setup() {
             "who-bot",
             "who-grow",
             "who-fac",
-            "team-workflows",
+            "wf-add",
+            "wf-or",
             "team-add-someone",
             "team-conversation",
             "team-runner",

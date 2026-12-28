@@ -6,10 +6,10 @@ use crate::design::icons::Need;
 use crate::local::Endpoint;
 use crate::reader::{parse_iso_ms, string};
 use crate::route::{self, Page, Route};
-use crate::routines::words::{agent_trigger, event_words, filled, first_cased, list};
 use crate::sidebar_lists::{
     Clock, Names, Paused, age, compare_words, month_and_day, need_words, pause_words, short_name,
 };
+use crate::workflows::words::{agent_trigger, event_words, filled, first_cased, list};
 use hyperidle_domain::{PERSON_REASONS, needs};
 use rune_json::Value;
 use std::collections::{HashMap, HashSet};

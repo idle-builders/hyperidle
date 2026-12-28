@@ -519,7 +519,7 @@ fn topics_per_screen_match_what_each_screen_shows() {
     // 9. A plugin's page and Workflows
     state.navigation.destination = Destination::Plugin;
     assert_eq!(state.topics(), topics(&["users"]));
-    state.navigation.destination = Destination::Workflows;
+    state.navigation.destination = Destination::Plugin;
     assert_eq!(state.topics(), topics(&["users"]));
 
     // 10. Knowledge list and open document

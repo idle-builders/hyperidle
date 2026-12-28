@@ -1,9 +1,5 @@
 //! A person's and an agent's page through the real screen, against a server a test changes.
-use crate::{
-    navigation::{Destination, refresh_tests::Live},
-    route::Route,
-    work::tests::until,
-};
+use crate::{navigation::refresh_tests::Live, route::Route, work::tests::until};
 use rune::a11y::Toggled;
 use std::{
     collections::HashMap,
@@ -267,12 +263,6 @@ fn your_own_page_speaks_to_you_and_keeps_what_you_could_do() {
     );
     assert!(!has(&live, "person-talk"));
     assert!(live.sent().iter().any(|r| r == "open_user {}"));
-    for (key, destination) in [("you-workflows", Destination::Workflows)] {
-        press(&mut live, key);
-        assert_eq!(live.rt.state.navigation.destination, destination);
-        back(&mut live);
-        says(&mut live, &["Waiting for you"]);
-    }
 }
 
 #[test]

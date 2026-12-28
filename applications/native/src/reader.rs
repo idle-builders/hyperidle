@@ -17,7 +17,7 @@ use crate::{
     sidebar_lists::short_name,
     timeline::{self, Entry},
 };
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -841,11 +841,6 @@ fn first_name(people: &HashMap<&str, marks::Sender<'_>>, you: &str, id: &str) ->
             |p| short_name(p.name, p.run).to_owned(),
         )
     }
-}
-
-/// Plain words on the page. Without a colour Rune draws them white.
-pub fn note(words: impl Into<String>) -> El {
-    text(words.into()).color(crate::design::theme().ink).wrap()
 }
 
 /// Thread.tsx `ThreadPage`, filling `base`.

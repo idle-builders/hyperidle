@@ -279,6 +279,20 @@ async fn workflow_search() {
         vec!["w1", "w3"]
     );
 
+    // Renaming and pausing the first workflow keep its place on the team page.
+    db.read()
+        .await
+        .batch_execute(
+            "insert into workflows values ('w4','t1','Last',false,'2025-01-04');
+         update workflows set name='Renamed',paused=true,updated_at='2025-01-05' where id='w1';",
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&search(addr, "person", json!({"teamIds":["t1"]})).await.1),
+        vec!["w1", "w4"]
+    );
+
     // Corrupted NULL row and DB loss return 500 instead of panicking.
     db.read()
         .await

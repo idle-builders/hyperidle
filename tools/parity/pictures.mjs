@@ -349,7 +349,9 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 					: { ok: true, data: {} },
 			}),
 		);
-		if (screen.writes) await context.route("**/api/actions/edit_plugin", (route) => route.continue());
+		if (screen.writes) {
+			await context.route("**/api/actions/{edit_plugin,edit_workflow}", (route) => route.continue());
+		}
 		const page = await context.newPage();
 		await page.goto(address + (screen.start ?? screen.address), { waitUntil: "networkidle" });
 		for (const step of screen.old ?? []) await oldStep(page, step);

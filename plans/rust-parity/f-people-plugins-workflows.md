@@ -2,9 +2,9 @@
 
 ## Summary
 
-- Your page, Looks, "This app" and "Report a problem" are as the old app's. The Team page lacks only its Workflows part (10.8).
+- Your page, Looks, "This app", "Report a problem" and the Team page are as the old app's.
 - HTML apps made in conversations or attached to tasks cannot be opened from those threads or tasks ("Metadata only"); those that do open run beside the page, on macOS only.
-- Workflow editing blocks any workflow with a `filter.objectId` step as read-only, drops the 3 starter examples, cannot add multiple steps before saving or remove step 1, exposes raw cron/event/UUID strings, and drops loop badges and chain summaries.
+- A team's workflows, the examples and the workflow's page are as the old app's. A step cannot be opened or added yet: the step editor is 10.9.
 - Loop display no longer strips UUIDs from `doneWhen.how`.
 
 ---
@@ -21,7 +21,7 @@
 | F4 | Hide retired users, `role === "system"`, and `run === true` rows from team/people list | `layers/core-ui/src/people-page.ts:69-70` | `applications/native/src/people/team.rs`, `crates/server/src/directory.rs` | same | `people/words.rs` `crew_of` hides retired people and runs the same way (T-b4nwnn). | low |
 | F5 | “Runs its agents” names the default runner when known. Members choose from team humans using the system picker. Saves with `edit_user { id, defaultRunnerFor }`. | `layers/core-ui/src/People.tsx:314-354`, `layers/core-ui/src/people-page.ts:509-516` | `applications/native/src/people/team.rs` | same | — | low |
 | F6 | `"Add someone to <team>"` button creates an agent in that team | `layers/core-ui/src/People.tsx:218-235` | `applications/native/src/people/team.rs`, `applications/native/src/people/dialogs.rs` | same | The button opens the Add someone dialog set to this team; the new agent's page opens. | low |
-| F7 | Team screen embeds that team's Workflows list (including `"or start from an example"`) and team Plugins box (`"Plugins · N installed"`) | `layers/core-ui/src/People.tsx:294-312`, `layers/core-ui/src/Workflows.tsx:129-145` | `applications/native/src/people/team.rs` | differs | Plugins box, `Add a plugin` and the `Undo` line are the same. Workflows is one link to today's screen (10.8). | medium |
+| F7 | Team screen embeds that team's Workflows list (including `"or start from an example"`) and team Plugins box (`"Plugins · N installed"`) | `layers/core-ui/src/People.tsx:294-312`, `layers/core-ui/src/Workflows.tsx:129-145` | `applications/native/src/people/team.rs`, `applications/native/src/workflows.rs` | same | The team's own Workflows list, with `Add a workflow` and the examples (10.8). | medium |
 | F8 | Start a hosted team conversation from a team entry | `layers/core-ui/src/People.tsx:223-233` | `applications/native/src/people/team.rs` | same | — | low |
 
 ### Your page, appearance and this app
@@ -106,15 +106,15 @@
 
 | # | Result | Old | Native | Verdict | What differs | Weight |
 |---|---|---|---|---|---|---|
-| F52 | Workflows list showing humanized name, trigger summary (`cronWords` / humanized event), `"Claude → Codex → Finn"` chain summary, `"↺ Back to 1 when stopped"` loop badge, Run now, Switch off/on, and Remove | `layers/core-ui/src/Workflows.tsx:1-269`, `layers/core-ui/src/workflow-page.ts:1-121` | `applications/native/src/routines.rs:390-570` | differs | Native displays raw cron strings, raw event names, and raw user/agent UUIDs in trigger/step lines; has no `"A → B → C"` chain summary and no `"↺ Back to 1 when stopped"` loop badge. Ready (T-b4nwnn), no screen yet: `routines/words.rs` `workflow_row`, `steps_line`, `loop_words`, `starts_words`, `workflow_examples`. Old lists already say schedules and events in words. | medium |
+| F52 | Workflows list showing humanized name, trigger summary (`cronWords` / humanized event), `"Claude → Codex → Finn"` chain summary, `"↺ Back to 1 when stopped"` loop badge, Run now, Switch off/on, and Remove | `layers/core-ui/src/Workflows.tsx:1-269`, `layers/core-ui/src/workflow-page.ts:1-121` | `applications/native/src/workflows.rs`, `applications/native/src/workflows/words.rs` | same | List and page as the old ones (10.8). Pause and Remove are on the page. Run it now belongs to the step editor (10.9). | medium |
 | F53 | Editing workflows whose steps use `filter.objectId` (e.g., task-specific or object-filtered steps) | `layers/core-ui/src/Workflows.tsx:450-454,539-550`, `layers/core-ui/__e2e__/workflow.spec.ts:17-53` | `applications/native/src/authoring.rs:73-93`, `applications/native/src/routines.rs:479-484` | differs | Native `parse_editable` rejects any step filter containing `objectId`, marking the whole workflow `"Complex workflow (read-only here)"` and blocking all edits. | high |
-| F54 | Three starter workflow examples (`"Ship a change"`, `"Upgrade dependencies every Monday"`, `"Codex checks Claude"`) on `"or start from an example"` | `layers/core-ui/src/Workflows.tsx:129-145,270-325` | none | missing | Native has no workflow examples or template picker. | high |
+| F54 | Three starter workflow examples (`"Ship a change"`, `"Upgrade dependencies every Monday"`, `"Codex checks Claude"`) on `"or start from an example"` | `layers/core-ui/src/Workflows.tsx:129-145,270-325` | `applications/native/src/workflows.rs` | same | The three examples open and close under `or start from an example` (10.8). | high |
 | F55 | Create a multi-step workflow before saving, and remove any unreferenced step (including step 1 when more than 1 step exists) | `layers/core-ui/src/Workflows.tsx:380-560` | `applications/native/src/authoring.rs:503-506,820` | differs | Native `"New one-step workflow"` cannot add a second step until after saving, and `chain-remove` only iterates `e.tail`, making step 1 impossible to remove. | high |
 | F56 | Humanized schedule editor (Every day / Every week on <weekday> / Every month on day <N> + UTC time picker) and human-readable `cronWords` display | `layers/core-ui/src/Workflows.tsx:565-670`, `layers/core-ui/src/people-page.ts:86-210` | `applications/native/src/authoring.rs:640-715` | differs | Native requires typing a raw 5-field cron expression (`"Schedule (cron)"`) and displays raw cron text everywhere. Ready (T-b4nwnn), no screen yet: `routines/words.rs` `cron_of`, `cron_words`. The editor still asks for raw cron. | high |
 | F57 | Step actor picker scoped to the workflow's team (agents + humans + programs `claude`/`codex`) | `layers/core-ui/src/Workflows.tsx:470-510` | `applications/native/src/authoring.rs:251` | differs | Native lists all workspace users/agents in the actor picker instead of scoping to the workflow's team, allowing cross-team choices that the server later rejects. | medium |
 | F58 | Loop authoring (`when` step state `stopped`/`done` looping back to an earlier step) and protection against removing a step referenced by another step | `layers/core-ui/src/Workflows.tsx:420-465`, `layers/core-ui/src/workflow-page.ts:85-121` | `applications/native/src/authoring.rs:420-480,820-850` | differs | Native preserves existing loops (such as `Ship a change`) and blocks removing referenced steps, but has no UI control to add/edit a back-edge loop on a workflow step and no loop indicator badge. | medium |
 | F59 | Task detail shows workflow origin link (`"Step N of M of <workflow name>"`) and opens the workflow | `layers/core-ui/src/Shift.tsx:960-985`, `layers/core-ui/__e2e__/workflow.spec.ts:55-76` | `applications/native/src/work.rs`, `applications/native/src/work/task_page.rs`, `applications/native/src/design/page.rs` | same |  | low |
-| F60 | Workflow server evaluation: cron clock (dedup across clocks/restarts, mid-tick pause, failing step doesn't starve later steps), event rules, step rules, `run_workflow`, `edit_workflow` | `layers/core-api/user/src/workflow-clock.ts`, `layers/core-api/workflow/` | `crates/server/src/clock.rs`, `crates/server/src/event_rules.rs`, `crates/server/src/step_rules.rs`, `crates/server/src/workflows.rs`, `crates/server/src/workflow_edit.rs` | same | | low |
+| F60 | Workflow server evaluation: cron clock (dedup across clocks/restarts, mid-tick pause, failing step doesn't starve later steps), event rules, step rules, `run_workflow`, `edit_workflow` | `layers/core-api/user/src/workflow-clock.ts`, `layers/core-api/workflow/` | `crates/server/src/clock.rs`, `crates/server/src/event_rules.rs`, `crates/server/src/step_rules.rs`, `crates/server/src/workflows.rs`, `crates/server/src/workflow_edit.rs` | same | No screen presses `run_workflow`, as in the old app (the interim Run now went in 10.8). | low |
 
 ### The Loop (decisions, assumptions, done when) and run history
 
@@ -131,8 +131,8 @@
 | F64 | Inline team creation and team membership add/remove controls on person/agent detail | none | none | same | Team creation and membership controls are removed. | low |
 | F65 | `Role` text field in profile and agent editor, and `Rule` document links on agent detail | none | none | same | The `Role` field and `Rule` links went with the old forms. | low |
 | F66 | Inline `"Add criterion, reason or note"` form on task detail (adding check criterion, review criterion, decision, assumption, or note directly) | `layers/core-ui/src/Shift.tsx:1021-1042` (only `"Ask for a review"` button) | `applications/native/src/work.rs` | same | Forms removed | low |
-| F67 | Extra workflow triggers (`thread.changed`, `user.changed`, state filter on `task.created`), two-step workflow remove confirmation, and direct step prompt document links in the workflow list | none | `applications/native/src/authoring.rs:8-20`, `applications/native/src/routines.rs:487-546` | extra | Old workflow editor has fewer event types, deletes without a two-step inline confirm, and shows prompt links inside the step editor rather than on the list row. | low |
-| F68 | Extra follow events (`thread.changed`, `user.changed`) | none | `applications/native/src/authoring.rs`, `applications/native/src/routines/words.rs` | extra | Not present in the old app UI. The People and Plugins search boxes are gone. | low |
+| F67 | Extra workflow triggers (`thread.changed`, `user.changed`, state filter on `task.created`), two-step workflow remove confirmation, and direct step prompt document links in the workflow list | none | none | same | Gone with the interim screens (10.8). What the step editor offers is 10.9. | low |
+| F68 | Extra follow events (`thread.changed`, `user.changed`) | none | `applications/native/src/workflows/words.rs` | same | Gone with the interim screens (10.8). The words for these two events are the old page's (`people-page.ts`). The People and Plugins search boxes are gone. | low |
 
 ---
 
@@ -183,7 +183,9 @@ Every old unit, component, and E2E test scenario in Area F, matched to the Rust 
 
 | Old test scenario | Rust test covering same scenario | Notes |
 |---|---|---|
-| `workflow-page.test.ts`: builds `"Claude → Codex → Finn"` chain summary, detects back-edge loop (`"↺ Back to 1 when stopped"`), identifies referenced steps | `applications/native/src/page_words_tests.rs` `a_loop_a_trigger_and_the_steps_in_one_line` | Rules covered; no screen yet. |
+| `workflow-page.test.ts`: a loop shows on the later step a trigger points back from; forward chains show nothing | `applications/native/src/page_words_tests.rs` `a_loop_a_trigger_and_the_steps_in_one_line`; `applications/native/src/workflows/page_tests.rs` `an_example_just_made_shows_its_loop_and_when_each_step_starts` | On the page. |
+| `workflow-page.test.ts`: a step's trigger reads as when it starts | `applications/native/src/page_words_tests.rs` `a_loop_a_trigger_and_the_steps_in_one_line`, `a_step_says_when_it_starts`; `applications/native/src/workflows/page_tests.rs` `a_page_shows_its_team_state_and_steps` | On the page. |
+| `workflow-page.test.ts`: a list shows who does each step in one line | `applications/native/src/page_words_tests.rs` `a_loop_a_trigger_and_the_steps_in_one_line`; `applications/native/src/workflows/page_tests.rs` `a_teams_list_says_each_workflows_steps_and_what_starts_it` | On the list. |
 | `loop.test.ts`: `toClose` strips full UUIDs and truncated UUID prefixes from `doneWhen.how`, preserves plain prose | `applications/native/src/design/content_tests.rs` (`done_when_evidence_is_shown_without_ids`, `ids_are_stripped_as_the_old_pattern_stripped_them`) | Covered |
 
 ### `layers/core-ui/src/app-frame.test.ts` & `app-ref.test.ts`
@@ -221,20 +223,38 @@ Every old unit, component, and E2E test scenario in Area F, matched to the Rust 
 
 | Old E2E scenario | Rust test covering same scenario | Notes |
 |---|---|---|
-| Edit a workflow whose steps include `filter: { objectId, state }`, preserving filter on save | `applications/native/src/authoring.rs:1417` `refuses_complex_and_requires_exact_saved_result`; `applications/native/src/routines.rs:922` | Inverted: native tests explicitly assert `filter.objectId` workflows are refused as read-only (`"Complex workflow (read-only here)"`). |
-| Start a workflow run, open resulting task, and follow `"Step N of M of <workflow>"` link back to workflow | `crates/server/tests/workflows.rs:52`; `crates/server/tests/workflow_edit.rs:6,121`; `applications/native/src/routines.rs:654`; `applications/native/src/work/page_tests.rs` (`a_whole_task_says_where_it_stands`, `the_workflow_line_names_a_removed_step_and_opens_the_workflow`) | Server workflow run + UI `run_workflow` + task-page `"Step N of M of <workflow>"` / `"A removed step of <workflow>"` link tested; no single E2E test chaining run → task → workflow. |
+| Editing prompts keeps manual, filtered event and unfiltered chain triggers | none | Step editor (10.9). |
+| A workflow from an example can have a step's trigger changed, and its row says so | `applications/native/src/workflows/page_tests.rs` `the_examples_open_and_close_and_each_adds_what_it_says`, `an_example_just_made_shows_its_loop_and_when_each_step_starts` | The example, its page and its loop are covered. Changing the trigger is the step editor (10.9). |
 
-### `layers/core-ui/__e2e__/app.spec.ts`
+The link from a task (`Step N of M of <workflow>`) is covered by `applications/native/src/work/page_tests.rs` `the_workflow_line_names_a_removed_step_and_opens_the_workflow`.
 
-| Old E2E scenario | Rust test covering same scenario | Notes |
+## 10.9: scenarios to prove
+
+The interim screens (`routines.rs`, `authoring.rs`) went in 10.8. What their tests proved of the old app, and where it is proven now:
+
+| Removed test | Old behaviour it proved | Proven now |
 |---|---|---|
-| HTML app document made in a thread shows `MadeCard` and opens in `AppPane` beside the thread | none | Native rejects HTML documents in threads (`task.rs:653-656`). |
-| HTML app document attached to a task opens in `AppPane` beside the task | `work/task_box_tests.rs` (`what_is_attached_opens_where_the_old_app_opens_it`) | Opens beside the task from the box |
-| Interactive controls inside the app work without leaking network, storage, or parent access | `crates/viewer/src/webkit.rs:2` `verify` | Covered on macOS when `HYPERIDLE_TEST_WEBKIT=1` is set. |
-| HTML message app opens from a conversation message | `applications/native/src/pane_tests.rs` `a_task_and_a_message_run_their_page`, `applications/native/src/reader.rs` `an_app_message_opens_the_pane_only_for_the_person_it_was_drawn_for` | Covered (beside the conversation; no card). |
-| HTML document opens from Knowledge | `applications/native/src/knowledge.rs:1341,1581,1922,1989` | Covered (opens in separate macOS `NSWindow`). |
-| HTML brief opens from a task description | `applications/native/src/pane_tests.rs` `a_task_brief_opens_beside_the_task_which_stays_scrolled` | Covered (opens beside the task from `Preview task brief`; no card). |
-| Search in Find for an app opens the thread/task with the app open beside it | `applications/native/src/find.rs` `rune_find_back_focus_and_denial_across_categories` | Covered. |
+| `run_and_remove_use_exact_wire_contract` | Remove sends `{"remove":[id]}` and Run it now sends `{"run":[step.id]}` | `applications/native/src/workflows/page_tests.rs` `removing_leads_to_the_team_even_after_the_page_was_left`. Run it now and Started: step editor |
+| `parses_real_action_shape_triggers_and_rejects_malformed` | Paused, name, triggers and steps in words | `applications/native/src/workflows/page_tests.rs` `a_teams_list_says_each_workflows_steps_and_what_starts_it`, `a_page_shows_its_team_state_and_steps`. Refusing a malformed answer was the interim screen's own. |
+| `toggle_sends_single_write_blocks_repeats_and_restores_keyboard_focus` | Pause and resume send one write; nothing more is taken while it is saved | `applications/native/src/workflows/page_tests.rs` `pausing_sends_the_change_turns_everything_off_and_shows_the_answer`. Its Refresh button and focus moves were the interim screen's own. |
+| `identity_change_blocks_write_and_clears_screen_state` | A change does not reach another workspace or person | `applications/native/src/navigation.rs` `a_write_keeps_its_own_answer_when_the_workspace_drops` and `applications/native/src/workflows/page_tests.rs` `a_different_person_cannot_submit_the_open_workflow`. |
+| `author_selects_team_person_creates_edits_triggers_and_preserves_complex` | Adding for a team; who can do a step; saving steps and triggers; a step prompt | Adding: `applications/native/src/workflows/page_tests.rs` `no_workflows_draw_no_list_and_adding_one_opens_it`. The rest: step editor. |
+| `clicked_programs_and_events_save_and_survive_reopening` | A step's program and event are saved and shown again | Step editor |
+| `later_step_shows_and_changes_its_own_task_state` | A later step's task state | Step editor |
+| `ship_a_change_preserves_loop_and_protects_referenced_step` | The loop survives a save; a step another points at cannot be removed | Step editor |
+| `dropping_a_step_dependency_keeps_the_task_state` | Removing what a step waits for keeps its task state | Step editor |
+| `later_schedules_stay_with_their_steps_through_edits_and_removal` | A later step's schedule stays with it | Step editor |
+| `later_schedule_is_shown_and_added_step_works_without_people` | A later schedule is shown; a step can be added with no people | Shown: `applications/native/src/workflows/page_tests.rs` `a_page_shows_its_team_state_and_steps`. Adding: step editor |
+| `refuses_a_step_filter_on_task_created` | Which filters an event takes | Step editor |
+| `programs_and_independent_events_roundtrip` | Programs and separate events are saved as chosen | Step editor |
+| `appended_step_confirmation_accepts_server_id_but_checks_actor` | An added step shows as the server saved it | Step editor |
+| `chain_rename_filter_key_order_and_task_states` | Renaming keeps filters and task states | Name: `applications/native/src/workflows/page_tests.rs` `the_name_is_changed_cancelled_and_refused`. Filters and states: step editor |
+| `chain_save_keeps_ids_and_filters_and_rejects_changed_tail` | A save keeps step ids and filters | Step editor |
+| `refuses_complex_and_requires_exact_saved_result` | Nothing old: the old editor opens every workflow and takes the saved answer | Step editor: `filter.objectId` is kept, not refused |
+
+Also for the step editor (old `workflow.spec.ts`): prompts saved on a manual, a filtered event and a chained step keep their triggers; a trigger changed to a time shows `Every day at 14:30 UTC`, drops the loop mark and survives a reload. Who does a step is picked from the workflow's team and the two programs.
+
+Removed elsewhere, interim only: the read-again counter's test in `navigation.rs`, and the tests that the sidebar, a person's page and the team page led to the interim screens.
 
 ---
 

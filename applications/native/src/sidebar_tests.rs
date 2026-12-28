@@ -578,21 +578,6 @@ fn cmd_k_and_ctrl_k_find_from_any_screen() {
 }
 
 #[test]
-fn your_page_leads_to_the_screens_the_sidebar_does_not_hold() {
-    let mut live = app();
-    for (key, screen) in [("you-workflows", Destination::Workflows)] {
-        live.click("open-you");
-        crate::work::tests::until(&mut live, |live| live.rt.find(key).is_some());
-        live.click(key);
-        assert_eq!(live.rt.state.navigation.destination, screen, "{key}");
-        live.rt.update(|s, tx| {
-            s.back(tx);
-        });
-        live.poll();
-    }
-}
-
-#[test]
 fn section_memory_handles_teams_workflows_query_addresses_deleted_pages_and_active_spine() {
     let mut live = app();
     // Pressing the active section while already on its page does not add history.

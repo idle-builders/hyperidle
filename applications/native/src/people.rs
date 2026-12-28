@@ -362,10 +362,12 @@ pub(crate) mod tests {
 
         // Open a screen, then go back: reader thread, in-memory draft, and on-disk draft stay intact.
         rt.update(|state, tx| {
-            state.open_destination(Destination::Workflows, None, tx);
+            state.open_destination(Destination::Plugin, None, tx);
         });
         rt.frame(1. / 60.);
-        rt.update(|state, tx| state.close_screen(tx));
+        rt.update(|state, tx| {
+            state.back(tx);
+        });
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.reader.is_thread("thread"));
@@ -380,7 +382,7 @@ pub(crate) mod tests {
 
         // Identity change resets the screen via poll_screen even without direct suspend_screens call.
         rt.update(|state, tx| {
-            state.open_destination(Destination::Workflows, None, tx);
+            state.open_destination(Destination::Plugin, None, tx);
         });
         assert!(jobs.try_recv().is_err());
         rt.state.status = Ok(s2.clone());
@@ -392,7 +394,7 @@ pub(crate) mod tests {
         rt.state.status = Ok(s1);
         rt.state.updates = Some(upd_rx);
         rt.update(|state, tx| {
-            state.open_destination(Destination::Workflows, None, tx);
+            state.open_destination(Destination::Plugin, None, tx);
         });
         upd_tx
             .send((Err(IDENTITY_CHANGED), None, false, None))

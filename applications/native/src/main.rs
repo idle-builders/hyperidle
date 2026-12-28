@@ -30,7 +30,6 @@ mod plugins;
 mod reader;
 mod review;
 mod route;
-mod routines;
 mod send;
 mod shown;
 mod sidebar;
@@ -41,6 +40,7 @@ mod timeline;
 mod transport;
 mod window_state;
 mod work;
+mod workflows;
 mod workspaces;
 
 use crate::design::controls::{Css, accent, button, input};
@@ -286,6 +286,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_person_writes(tx);
     changed |= state.poll_dialog_writes(tx);
     changed |= state.poll_plugin_writes(tx);
+    changed |= state.poll_workflow_writes(tx);
     changed |= state.poll_speech(tx);
     state.reconcile_composer();
     changed |= state.poll_sidebar(tx);
@@ -362,12 +363,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         Err(message) => make_base(false).child(text(*message).color(muted).wrap()),
         Ok(session) if !session.user.is_empty() && !state.navigation.is_home() => {
             // A task's page and a document's are their own from edge to edge, as a conversation's is.
-            use navigation::Destination::{Knowledge, Person, Plugin, Team, Work};
+            use navigation::Destination::{Knowledge, Person, Plugin, Team, Work, Workflow};
             let edge = matches!(
                 state.navigation.destination,
-                Work | Knowledge | Person | Team | Plugin
+                Work | Knowledge | Person | Team | Plugin | Workflow
             );
-            navigation::view(state, make_base(edge))
+            navigation::view(state, cx, make_base(edge))
         }
         Ok(session) if !session.user.is_empty() => {
             // A conversation's page, sent or not, is its own from edge to edge, and so is a

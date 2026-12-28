@@ -5,8 +5,8 @@
 use crate::design::content::js_space;
 use crate::people::words::{Pair, join_words, since_words};
 use crate::reader::{parse_iso_ms, string};
-use crate::routines::words::{filled, first_cased, list};
 use crate::sidebar_lists::{Clock, Team, compare_words, names_of};
+use crate::workflows::words::{filled, first_cased, list};
 use rune_json::Value;
 use std::collections::HashMap;
 

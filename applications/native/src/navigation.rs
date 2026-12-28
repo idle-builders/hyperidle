@@ -3,7 +3,7 @@ use crate::{
     app::{Command, Session, Status},
     route::{History, Page, Route},
 };
-use rune::{El, Tx};
+use rune::{Cx, El, Tx};
 use rune_http::Client;
 use std::sync::{
     Arc,
@@ -147,7 +147,7 @@ pub enum Destination {
     Team,
     Plugin,
     Work,
-    Workflows,
+    Workflow,
     Knowledge,
 }
 
@@ -161,6 +161,7 @@ pub(crate) struct Places {
     pub(crate) person_writes: Vec<crate::people::page::Writing>,
     pub(crate) dialog_writes: Vec<crate::people::dialogs::Writing>,
     pub(crate) plugin_writes: Vec<crate::plugins::Writing>,
+    pub(crate) workflow_writes: Vec<crate::workflows::Writing>,
     new_visits: u64,
 }
 
@@ -178,7 +179,7 @@ fn screen_of(page: &Page) -> Destination {
         Page::Knowledge | Page::Document { .. } => Destination::Knowledge,
         Page::Person { .. } => Destination::Person,
         Page::Team { .. } => Destination::Team,
-        Page::Workflow { .. } => Destination::Workflows,
+        Page::Workflow { .. } => Destination::Workflow,
         Page::Plugin { .. } => Destination::Plugin,
         _ => Destination::Home,
     }
@@ -195,7 +196,7 @@ pub struct Navigation {
     pub destination: Destination,
     owner: Option<(String, String)>,
     pub(crate) places: Places,
-    pub(crate) routines: crate::routines::Panel,
+    pub(crate) workflow: crate::workflows::Panel,
     /// The dialog over the page; leaving the page drops it.
     pub(crate) dialog: Option<Box<crate::people::dialogs::Open>>,
     pub(crate) person: crate::people::page::Panel,
@@ -429,21 +430,6 @@ impl State {
             || (screen == Destination::Home && self.conversation.open)
     }
 
-    /// A screen's Back button and Escape.
-    pub fn close_screen(&mut self, tx: &mut Tx) {
-        if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            tx.clear_text_selection();
-            return;
-        }
-        if !self.adopt_history() {
-            return;
-        }
-        if !self.back(tx) && !self.overlaid() {
-            self.go_new(Page::Conversations.into(), tx);
-        }
-    }
-
     /// Lifts the screen lying over the current address.
     pub(crate) fn uncover(&mut self, tx: &mut Tx) {
         if self.find.active {
@@ -585,14 +571,8 @@ impl State {
                     self.open_knowledge_document(id, tx);
                 }
             }
-            Page::Workflow { id } => self.open_workflow_source(id, tx),
+            Page::Workflow { id } => self.open_workflow(id, tx),
             Page::Plugin { id, team } => self.open_plugin(id, team, tx),
-        }
-    }
-
-    pub fn open_routines(&mut self, tx: &mut Tx) {
-        if self.open_destination(Destination::Workflows, "workflows-refresh", tx) {
-            self.load_routines(tx);
         }
     }
 
@@ -617,66 +597,21 @@ impl State {
                 Destination::Team => self.poll_team(tx),
                 Destination::Plugin => self.poll_plugin(tx),
                 Destination::Work => self.poll_work(tx),
-                Destination::Workflows => self.poll_routines(tx),
+                Destination::Workflow => self.poll_workflow(),
                 Destination::Knowledge => self.poll_knowledge(tx),
             }
     }
 }
 
-pub fn view(state: &State, base: El) -> El {
+pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     match state.navigation.destination {
         Destination::Home => base,
         Destination::Person => crate::people::page::view(state, base),
         Destination::Team => crate::people::team::view(state, base),
         Destination::Plugin => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
-        Destination::Workflows => crate::routines::view(state, base),
+        Destination::Workflow => crate::workflows::view(state, cx, base),
         Destination::Knowledge => crate::knowledge::view(state, base),
-    }
-}
-
-/// The one way a screen reads again: at most one read under way, and one more for whatever
-/// changed meanwhile.
-pub(crate) struct Again<T> {
-    stale: bool,
-    pending: Option<Pending<T>>,
-}
-
-impl<T> Default for Again<T> {
-    fn default() -> Self {
-        Self {
-            stale: false,
-            pending: None,
-        }
-    }
-}
-
-impl<T: Send + 'static> Again<T> {
-    pub(crate) fn ask(&mut self) {
-        self.stale = true;
-    }
-
-    /// Drops the read under way, to make it later.
-    pub(crate) fn put_off(&mut self) {
-        self.stale |= self.pending.take().is_some();
-    }
-
-    pub(crate) fn poll<R: Request<Output = T>>(
-        &mut self,
-        commands: &Sender<Command>,
-        session: &Session,
-        request: impl FnOnce() -> R,
-    ) -> Option<Result<T>> {
-        if self.pending.is_none() {
-            if !std::mem::take(&mut self.stale) {
-                return None;
-            }
-            self.pending = dispatch(commands, session, request());
-            if self.pending.is_none() {
-                return Some(Err("Workspace unavailable."));
-            }
-        }
-        Pending::poll(&mut self.pending, "Workspace unavailable.")
     }
 }
 
@@ -938,53 +873,6 @@ pub(crate) mod refresh_tests {
         );
         assert_eq!(answer(true, &[false]), UNSENT);
     }
-
-    struct RequestNumber(u32);
-    impl Request for RequestNumber {
-        type Output = u32;
-        fn run(self, _: &Client, _: &Session) -> Result<u32> {
-            Ok(self.0)
-        }
-    }
-    #[test]
-    fn changes_during_a_read_lead_to_exactly_one_more() {
-        let (state, jobs) = crate::work::tests::state();
-        let session = state.status.unwrap();
-        let commands = state.commands.unwrap();
-        let mut read = Again::default();
-        let poll = |read: &mut Again<u32>| read.poll(&commands, &session, || RequestNumber(7));
-        let answer = || {
-            let mut asked = 0;
-            for command in jobs.try_iter() {
-                let Command::Screen(s, job) = command else {
-                    panic!()
-                };
-                job(&Client::new(), &s, &|| true);
-                asked += 1;
-            }
-            asked
-        };
-        assert_eq!(poll(&mut read), None);
-        assert_eq!(answer(), 0, "nothing changed, nothing asked");
-        read.ask();
-        assert_eq!(poll(&mut read), None);
-        read.ask();
-        read.ask();
-        assert_eq!(poll(&mut read), None);
-        assert_eq!(answer(), 1);
-        assert_eq!(poll(&mut read), Some(Ok(7)));
-        assert_eq!(poll(&mut read), None);
-        assert_eq!(answer(), 1);
-        assert_eq!(poll(&mut read), Some(Ok(7)));
-        assert_eq!(poll(&mut read), None);
-        assert_eq!(answer(), 0);
-        // One put off is made again.
-        read.ask();
-        poll(&mut read);
-        read.put_off();
-        assert_eq!(poll(&mut read), None);
-        assert_eq!(answer(), 2, "the dropped one and the one that replaces it");
-    }
 }
 
 #[cfg(test)]
@@ -1023,7 +911,7 @@ mod walk_tests {
 
         // Back first lifts a screen that has no address of its own.
         live.rt.update(|s, tx| {
-            s.open_routines(tx);
+            s.open_destination(Destination::Plugin, None, tx);
             assert!(s.back(tx));
         });
         assert_eq!(at(&live), ("/work/t1".into(), Work));
@@ -1048,14 +936,14 @@ mod walk_tests {
 
     #[test]
     fn links_open_the_screen_their_address_names() {
-        use Destination::{Home, Knowledge, Person, Plugin, Team, Work, Workflows};
+        use Destination::{Home, Knowledge, Person, Plugin, Team, Work, Workflow};
         let mut live = Live::new();
         for (href, address, screen) in [
             ("/work/t1?part=t2", "/work/t1?part=t2", Work),
             ("/knowledge/d1", "/knowledge/d1", Knowledge),
             ("/people/mira", "/people/mira", Person),
             ("/teams/Olsen%20Labs", "/teams/Olsen%20Labs", Team),
-            ("/workflows/w1", "/workflows/w1", Workflows),
+            ("/workflows/w1", "/workflows/w1", Workflow),
             ("/plugins/notes?team=t1", "/plugins/notes?team=t1", Plugin),
             ("/people/me?open=start", "/people/me?open=start", Person),
             (
@@ -1085,7 +973,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_destination(Destination::Workflows, None, tx);
+            s.open_destination(Destination::Workflow, None, tx);
             assert!(s.back(tx));
         });
         assert_eq!(

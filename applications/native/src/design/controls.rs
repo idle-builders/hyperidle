@@ -20,8 +20,6 @@ pub fn defaults<S>(cx: &mut Cx<S>, t: Theme) {
 pub trait Css {
     /// Unusable and dimmed, app.css `.btn:disabled`.
     fn off(self, off: bool) -> El;
-    /// Dimmed, but still reachable by keyboard.
-    fn aria_off(self, off: bool) -> El;
     /// A field's highlight, app.css `::selection`.
     fn highlight(self) -> El;
     /// Text a person can select, highlighted the same way.
@@ -40,10 +38,6 @@ impl Css for El {
 
     fn off(self, off: bool) -> El {
         dim(self.disabled(off), off)
-    }
-
-    fn aria_off(self, off: bool) -> El {
-        dim(self.aria_disabled(off), off)
     }
 }
 
@@ -272,20 +266,47 @@ pub fn chips() -> El {
 
 pub fn chip(key: impl Into<String>, label: &str, on: bool) -> El {
     let t = theme();
+    let chip = chip_as(key, label, on).checked(on);
+    if on { chip.fill(t.sunk) } else { chip }
+}
+
+/// A chip that does something once, instead of being on or off.
+pub fn chip_button(key: impl Into<String>, label: &str) -> El {
+    chip_as(key, label, false)
+}
+
+fn chip_as(key: impl Into<String>, label: &str, on: bool) -> El {
+    let t = theme();
     let (edge, ink) = if on {
         (t.ink_2, t.ink)
     } else {
         (t.line, t.ink_2)
     };
-    let chip = pressable(key, label)
-        .checked(on)
+    pressable(key, label)
         .min_h(28.) // app.css .chips button
         .px(t.sp_2)
         .radius(t.r_sm)
         .border(t.line_w, edge)
         .border_layout()
-        .child(words(label, t.t_label, ink));
-    if on { chip.fill(t.sunk) } else { chip }
+        .child(words(label, t.t_label, ink))
+}
+
+/// app.css `.wf-or`: a button that is only words, which take `hover` under the pointer.
+pub fn words_button(
+    key: impl Into<String>,
+    label: &str,
+    ink: rune::Color,
+    hover: rune::Color,
+) -> El {
+    let t = theme();
+    pressable(key, label)
+        .radius(t.r_sm)
+        .hover_group_pointer()
+        .child(
+            words(label, t.t_label, ink)
+                .group_color(hover)
+                .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
+        )
 }
 
 /// app.css `.fact-switch`. With no words, give it a `.label`.
@@ -623,6 +644,18 @@ pub fn link(key: impl Into<String>, label: &str) -> El {
 /// A [`link`] that takes `hover` under the pointer.
 pub(super) fn underlined(key: impl Into<String>, label: &str, hover: rune::Color) -> El {
     let t = theme();
+    underlined_as(key, label, t.t_meta, t.ink_3, hover)
+}
+
+/// An [`underlined`] written in `font` and `ink`.
+pub(super) fn underlined_as(
+    key: impl Into<String>,
+    label: &str,
+    font: TextStyle,
+    ink: rune::Color,
+    hover: rune::Color,
+) -> El {
+    let t = theme();
     let underline = TextDecoration::underline(0..label.len()).offset(3.); // app.css .tbox-more
     pressable(key, label)
         .self_start()
@@ -632,8 +665,8 @@ pub(super) fn underlined(key: impl Into<String>, label: &str, hover: rune::Color
         .hover_group_pointer()
         .child(
             text(label.to_owned())
-                .font(t.t_meta)
-                .color(t.ink_3)
+                .font(font)
+                .color(ink)
                 .wrap()
                 .min_w(0.)
                 .shrink()

@@ -7,15 +7,15 @@ use crate::design::{Look, controls, controls::Kind, controls::Size, marks, page,
 use crate::load::{Answer, Call, Load, NO_REASON};
 use crate::local::Endpoint;
 use crate::route::{Page, Route};
-use crate::routines::words::first_cased;
 use crate::sidebar_lists::Clock;
+use crate::workflows::words::first_cased;
 use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending},
     reader::{object, string},
 };
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, col, el, text};
 use rune_json::Value;
 use std::{path::Path, rc::Rc, time::Duration};
 
@@ -1198,21 +1198,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
         parts.push(this_app(words::lives(here.endpoint)));
         parts.push(looks(here.look));
     }
-    parts.extend(bridges(m));
     page::tbox(&format!("How {} is set up", m.name), parts)
-}
-
-/// Buttons the old page does not have, to screens whose package is still to come.
-fn bridges(m: &Model) -> Option<El> {
-    let t = theme();
-    let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    // 10.8 takes Workflows.
-    let buttons =
-        m.me.then(|| [button("you-workflows", "Workflows").on_press(State::open_routines)])?;
-    Some(page::tbox_sec([row()
-        .flex_wrap()
-        .gap(t.sp_2)
-        .children(buttons)]))
 }
 
 impl State {

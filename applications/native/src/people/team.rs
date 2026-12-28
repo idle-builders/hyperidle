@@ -11,6 +11,7 @@ use crate::plugins::{
 };
 use crate::route::{Page, Removed, Route};
 use crate::sidebar_lists::{Clock, latest};
+use crate::workflows::{List, team_list};
 use crate::{
     State,
     app::Session,
@@ -47,6 +48,8 @@ struct Open {
     reopen: Option<bool>,
     problem: Option<String>,
     saves: Vec<Pending<Answer>>,
+    /// The workflows, while the team is known.
+    list: Option<List>,
 }
 
 impl Open {
@@ -80,6 +83,10 @@ impl Panel {
         let open = self.open.as_ref()?;
         let (_, model) = open.model.as_ref()?;
         Some((&model.name, model.yours, rows(Some(&open.users))))
+    }
+
+    pub(crate) fn list_mut(&mut self) -> Option<&mut List> {
+        self.open.as_mut()?.list.as_mut()
     }
 
     pub(crate) fn changed(&mut self, topic: &str) {
@@ -272,6 +279,7 @@ impl State {
             reopen: None,
             problem: None,
             saves: Vec::new(),
+            list: None,
         });
     }
 
@@ -327,6 +335,20 @@ impl State {
             }
             false
         });
+        // The list is there as long as the team is.
+        let team = open.users.problem().is_none().then(|| {
+            let users = rows(Some(&open.users));
+            team_named(users, &open.name).and_then(|t| string(t, "id"))
+        });
+        match team.flatten().map(str::to_owned) {
+            Some(team) => {
+                let list = open
+                    .list
+                    .get_or_insert_with(|| List::new(&self.wake, session, &team));
+                changed |= list.poll(&team, session);
+            }
+            None => open.list = None,
+        }
         if changed {
             open.rev = crate::work::next_rev();
         }
@@ -423,7 +445,7 @@ fn agents(members: &[Member]) -> El {
         .children(members.iter().map(|m| who(m, false)))
 }
 
-fn main_column(m: &Rc<Model>) -> El {
+fn main_column(m: &Rc<Model>, workflows: Option<El>) -> El {
     let t = theme();
     let said = "A team can be a product team, a function such as sales, or a group across \
                 functions. Its conversations and knowledge are open to everyone; its work is what \
@@ -463,8 +485,7 @@ fn main_column(m: &Rc<Model>) -> El {
             let none = "No agents yet — type @claude in any conversation";
             main.push(text(none).font(t.t_meta).color(t.ink_3).wrap().mt(t.sp_3));
         }
-        // 10.8 puts the team's workflows here.
-        main.push(controls::link("team-workflows", "Workflows").on_press(State::open_routines));
+        main.extend(workflows);
     }
     let button = |key: &str, label: String| controls::btn(Kind::Plain, Size::Normal, key, &label);
     let add = button("team-add-someone", format!("Add someone to {}", m.name))
@@ -481,6 +502,7 @@ fn main_column(m: &Rc<Model>) -> El {
         row()
             .gap(t.sp_2)
             .mt(t.sp_5)
+            .max_w(page::MEASURE)
             .child(add.shrink())
             .children(talk.map(|b| b.shrink())),
     );
@@ -590,10 +612,16 @@ pub fn view(state: &State, base: El) -> El {
         stamp,
         &open.problem,
         removed.map(|r| (&r.id, &r.name)),
+        open.list.as_ref().map(|list| list.rev),
     );
     let body = rune::memo("tk-page", version, || {
+        let workflows = open.list.as_ref().map(|list| {
+            let you = open.me.data().and_then(|d| d.get("user"));
+            let you = you.and_then(|u| string(u, "id")).unwrap_or_default();
+            team_list(list, rows(Some(&open.users)), you)
+        });
         page::page(
-            main_column(model),
+            main_column(model, workflows),
             info_box(model, open.problem.as_deref(), removed),
         )
     });

@@ -2,7 +2,7 @@
 //! with its fixed header, the titles and breadcrumbs, the two columns with the info box, and the
 //! rows. A button here is returned without its `.on_press`, but for [`att`]'s two.
 
-use super::controls::pressable;
+use super::controls::{pressable, underlined_as};
 use super::{Theme, icons, theme};
 use rune::{
     Align, Current, Cursor, Cx, DragAutoScroll, El, ScrollSpec, Span, SpanStyle, TextDecoration,
@@ -20,11 +20,13 @@ const STACK_AT: f32 = 760.;
 pub const NARROW_AT: f32 = 480.;
 /// app.css `.tk-main > *`.
 pub const MEASURE: f32 = 720.;
+/// app.css `.wf-page`.
+const WF_WIDTH: f32 = 760.;
 
 /// Whether the part of the page that scrolls is `limit` wide or narrower inside its padding,
 /// as a container query: the window's width does not matter, an app open beside the page narrows
 /// the pane. [`page`] needs no measuring; the workflow rows ask with [`NARROW_AT`].
-pub fn pane_at_most<S>(cx: &mut Cx<S>, limit: f32) -> bool {
+pub fn pane_at_most<S>(cx: &Cx<S>, limit: f32) -> bool {
     let pad = 2. * theme().sp_6; // app.css .detail-scroll
     cx.layout_size(SCROLL)
         .is_some_and(|[width, _]| width - pad <= limit)
@@ -213,6 +215,17 @@ pub fn wf_link(key: impl Into<String>, name: &str) -> El {
     let t = theme();
     let mut font = t.t_lead;
     font.weight = 550.; // app.css .wf-link
+    hover_underline(key, name, font, t.ink)
+}
+
+/// A name that is underlined under the pointer.
+fn hover_underline(
+    key: impl Into<String>,
+    name: &str,
+    font: rune::TextStyle,
+    ink: rune::Color,
+) -> El {
+    let t = theme();
     let instant = rune::Anim::INSTANT;
     let underline = TextDecoration::underline(0..name.len()).offset(3.); // app.css .wf-link:hover
     pressable(key, name)
@@ -222,12 +235,12 @@ pub fn wf_link(key: impl Into<String>, name: &str) -> El {
         .radius(t.r_sm)
         .hover_group_pointer()
         .child(
-            words(name, font, t.ink)
+            words(name, font, ink)
                 .group_opacity(1., 0.)
                 .group_motion(instant, instant),
         )
         .child(
-            words(name, font, t.ink)
+            words(name, font, ink)
                 .text_decoration(underline)
                 .a11y_hidden()
                 .absolute(0., 0.)
@@ -235,6 +248,252 @@ pub fn wf_link(key: impl Into<String>, name: &str) -> El {
                 .group_opacity(0., 1.)
                 .group_motion(instant, instant),
         )
+}
+
+/// app.css `.wf-page`: a workflow's column.
+pub fn wf_page(parts: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .key("wf-page")
+        .role("article")
+        .w_full()
+        .max_w(WF_WIDTH)
+        .self_center()
+        .pt(t.sp_5)
+        .pb(t.sp_9)
+        .gap(t.sp_3)
+        .children(parts)
+}
+
+/// The team's name in `.wf-crumb`, which leads there.
+pub fn wf_crumb(key: impl Into<String>, name: &str) -> El {
+    let t = theme();
+    hover_underline(key, name, t.t_meta, t.ink_3)
+}
+
+/// app.css `.wf-crumb`: a [`wf_crumb`] and what follows it.
+pub fn wf_crumb_line(crumb: El, after: &str) -> El {
+    let t = theme();
+    let space = rune::text::measure(" ", &[], t.t_meta, None).0;
+    row()
+        .flex_wrap()
+        .items_baseline()
+        .gaps(0., space)
+        .child(crumb)
+        .child(words(after, t.t_meta, t.ink_3))
+}
+
+/// app.css `.wf-h` and `.wf-list h3`: the small capitals over the rows.
+pub fn wf_h(said: &str) -> El {
+    let t = theme();
+    let mut font = t.t_label;
+    font.tracking = font.size * 0.04; // app.css .wf-h
+    text(said.to_uppercase())
+        .font(font)
+        .color(t.ink_3)
+        .role("heading")
+        .level(3)
+        .label(said.to_owned())
+        .mt(t.sp_5)
+}
+
+/// app.css `.wf-steps` and `.wf-rows`: the line over the first row.
+pub fn wf_rows(rows: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    col()
+        .w_full()
+        .border_sides([t.line_w, 0., 0., 0.], t.line)
+        .border_layout()
+        .children(rows)
+}
+
+/// The frame of `.wf-step` and `.wf-row`: a pressable row with the line under it.
+fn wf_line(key: impl Into<String>, said: &str, parts: El) -> El {
+    let t = theme();
+    pressable(key, said)
+        .w_full()
+        .px(t.sp_1)
+        .py(t.sp_4)
+        .border_sides([0., 0., t.line_w, 0.], t.line)
+        .border_layout()
+        .hover_fill(t.sunk)
+        .child(parts.grow(1.).shrink().min_w(0.))
+}
+
+/// app.css `.wf-end`: the quiet words at the end of a row.
+fn wf_end(said: El, narrow: bool) -> El {
+    if narrow {
+        said.w_full()
+    } else {
+        said.align(Align::End).max_w_frac(0.38) // app.css .wf-step
+    }
+}
+
+/// app.css `.wf-row`: a workflow on its team's page.
+pub fn wf_row(key: impl Into<String>, name: &str, steps: &str, end: &str) -> El {
+    let t = theme();
+    let said = [name, steps, end].join(" ");
+    let parts = row()
+        .items_baseline()
+        .gap(t.sp_3)
+        .child(
+            text(name.to_owned())
+                .font(t.t_strong)
+                .color(t.ink)
+                .wrap_anywhere()
+                .w(190.) // app.css .wf-row
+                .max_w_frac(0.38), // app.css .wf-row
+        )
+        .child(
+            text(steps.to_owned())
+                .font(t.t_body)
+                .color(t.ink_2)
+                .truncate()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .flex_basis(0.),
+        )
+        .child(wf_end(words(end, t.t_meta, t.ink_3).wrap_anywhere(), false));
+    wf_line(key, &said, parts)
+}
+
+/// What a step's row says.
+pub struct WfStep<'a> {
+    pub on: &'a str,
+    pub n: &'a str,
+    pub who: &'a str,
+    pub what: &'a str,
+    /// Where it loops back to; often nothing.
+    pub end: &'a str,
+}
+
+/// app.css `.wf-step`: when a step starts, over its number, who, prompt and loop words. `narrow`
+/// puts the prompt and the loop words under who.
+pub fn wf_step(key: impl Into<String>, step: WfStep<'_>, narrow: bool) -> El {
+    let t = theme();
+    let end = if step.end.is_empty() {
+        String::new()
+    } else {
+        format!("↺{}", step.end)
+    };
+    let said = [step.on, step.n, step.who, step.what, &end]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let number = if narrow { 24. } else { 28. }; // app.css .wf-step
+    let n = words(step.n, t.t_data, t.ink_3).w(number);
+    let who = words(step.who, t.t_strong, t.ink).wrap_anywhere();
+    let what = words(step.what, t.t_body, t.ink).wrap_anywhere();
+    let back = (!end.is_empty()).then(|| {
+        let mark = "↺".len();
+        let gap = SpanStyle::new(0, mark).letter_spacing(6.); // app.css .wf-loop
+        wf_end(
+            rich(end.clone(), vec![])
+                .span_style(gap)
+                .font(t.t_meta)
+                .color(t.ink_3)
+                .wrap_anywhere(),
+            narrow,
+        )
+    });
+    let body = if narrow {
+        let under = col()
+            .grow(1.)
+            .shrink()
+            .min_w(0.)
+            .gap(t.sp_3)
+            .child(who)
+            .child(what)
+            .children(back);
+        row().items_baseline().gap(t.sp_3).child(n).child(under)
+    } else {
+        let end = back.unwrap_or_else(el);
+        row()
+            .items_baseline()
+            .gap(t.sp_3)
+            .child(n)
+            .child(who.w(112.).max_w_frac(0.23)) // app.css .wf-step
+            .child(what.grow(1.).shrink().min_w(0.).flex_basis(0.))
+            .child(end)
+    };
+    let parts = col()
+        .gap(t.sp_3)
+        .child(
+            words(step.on, t.t_meta, t.ink_3)
+                .wrap_anywhere()
+                .ml(number + t.sp_3),
+        )
+        .child(body);
+    wf_line(key, &said, parts)
+}
+
+/// app.css `.wf-name` in the page's title: the name, which opens its field.
+pub fn wf_name<S: 'static>(
+    key: impl Into<String>,
+    name: &str,
+    off: bool,
+    press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let t = theme();
+    let button = pressable(key, name)
+        .justify_start()
+        .max_w_full()
+        .min_w(0.)
+        .radius(t.r_sm)
+        .disabled(off)
+        .on_press(press)
+        .child(
+            text(name.to_owned())
+                .font(title_style())
+                .color(t.ink)
+                .wrap_anywhere()
+                .min_w(0.)
+                .shrink(),
+        );
+    row()
+        .role("heading")
+        .level(1)
+        .label(name.to_owned())
+        .mb(t.sp_3)
+        .child(button)
+}
+
+/// app.css `.wf-form--name`: the field and its buttons on a card.
+pub fn wf_name_form(input: El, buttons: impl IntoIterator<Item = El>) -> El {
+    let t = theme();
+    let card = col()
+        .key("wf-name-form")
+        .w_full()
+        .gap(t.sp_3)
+        .padding(t.sp_4)
+        .radius(t.r)
+        .fill(t.surface)
+        .child(input)
+        .child(
+            row()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(t.sp_3)
+                .children(buttons),
+        );
+    t.sh_1
+        .iter()
+        .fold(card, |card, &shadow| card.box_shadow(shadow))
+}
+
+/// app.css `.wf-add`: an underlined action under the rows.
+pub fn wf_add(key: impl Into<String>, label: &str) -> El {
+    let t = theme();
+    underlined_as(key, label, t.t_label, t.ink_2, t.diff_out_ink)
+}
+
+/// app.css `.wf-problem`.
+pub fn wf_problem(said: &str) -> El {
+    let t = theme();
+    words(said, t.t_meta, t.diff_out_ink)
 }
 
 /// app.css `.tk-main h3`: a section's name and a few words about it.

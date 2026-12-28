@@ -7,7 +7,7 @@ use super::words::{self, Pair};
 use crate::design::{content::js_space, controls, page, surfaces, theme};
 use crate::load::{Answer, Call, Load};
 use crate::route::{Page, Route};
-use crate::routines::words::{Choice, Often, cron_of, cron_words, offered};
+use crate::workflows::words::{Choice, Often, cron_of, cron_words, offered};
 use crate::{
     State,
     navigation::{self, Pending},

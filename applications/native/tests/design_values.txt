@@ -1,7 +1,5 @@
-src/authoring.rs 3
 src/conversation.rs 2
 src/design/gallery.rs 2
 src/find.rs 3
 src/main.rs 5
 src/onboarding.rs 7
-src/routines.rs 4

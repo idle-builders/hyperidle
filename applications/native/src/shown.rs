@@ -12,7 +12,7 @@ enum Part {
     Team,
     Person,
     Plugin,
-    Workflows,
+    Workflow,
     Document,
     Review,
 }
@@ -42,7 +42,7 @@ impl State {
                 vec![(Part::Person, self.navigation.person.topics(&session.user))]
             }
             Destination::Plugin => vec![(Part::Plugin, named(&["users"]))],
-            Destination::Workflows => vec![(Part::Workflows, named(&["users"]))],
+            Destination::Workflow => vec![(Part::Workflow, named(&["users"]))],
             Destination::Knowledge => vec![(Part::Document, self.navigation.knowledge.topics())],
         }
     }
@@ -68,7 +68,7 @@ impl State {
             Part::Team => self.navigation.team.reread(),
             Part::Person => self.navigation.person.reread(),
             Part::Plugin => self.navigation.plugins.reread(),
-            Part::Workflows => self.navigation.routines.reread(),
+            Part::Workflow => self.navigation.workflow.reread(),
             Part::Document => self.navigation.knowledge.reread(),
             Part::Review => {
                 if let Some(review) = &mut self.navigation.review {
@@ -100,6 +100,7 @@ impl State {
                     Part::Work => self.navigation.work.changed(topic),
                     Part::Person => self.navigation.person.changed(topic),
                     Part::Plugin => self.navigation.plugins.changed(topic),
+                    Part::Workflow => self.workflow_changed(topic),
                     Part::Team => self.navigation.team.changed(topic),
                     Part::Document => self.navigation.knowledge.changed(topic),
                     Part::Review => {
@@ -107,7 +108,6 @@ impl State {
                             review.changed(topic);
                         }
                     }
-                    _ => self.reread_part(part),
                 }
             }
         }

@@ -252,7 +252,7 @@ fn the_workflow_line_names_a_removed_step_and_opens_the_workflow() {
     live.click("task-workflow");
     live.poll();
     assert_eq!(address(&live), "/workflows/wf");
-    assert_eq!(live.rt.state.navigation.destination, Destination::Workflows);
+    assert_eq!(live.rt.state.navigation.destination, Destination::Workflow);
 }
 
 #[test]

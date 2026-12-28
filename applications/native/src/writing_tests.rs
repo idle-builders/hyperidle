@@ -270,7 +270,7 @@ fn every_way_off_the_page_saves_what_was_typed() {
     let mut live = editing();
     type_in(&mut live, "document-text", "Kept. ");
     live.rt.update(|s, tx| {
-        s.open_destination(crate::navigation::Destination::Workflows, None, tx);
+        s.open_destination(crate::navigation::Destination::Plugin, None, tx);
     });
     assert_eq!(saves(&mut live).len(), 1);
 }
