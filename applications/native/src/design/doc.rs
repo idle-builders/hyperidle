@@ -6,7 +6,7 @@ use super::controls::Css;
 use super::tokens::{self, checkbox as browser};
 use super::{Theme, theme};
 use hyperidle_editor::{
-    Align as Column, Editor, Frame, Kind, ListKind, Pos, Selection, copy_between,
+    Align as Column, Editor, Frame, Hold, Kind, ListKind, Pos, Selection, copy_between,
 };
 use rune::{
     Align, Color, Cursor, El, GrowthSpec, Link, LinkPaint, Span, SpanBox, TextDecoration,
@@ -27,6 +27,16 @@ pub fn parse(body: &str) -> Vec<Block> {
     let blocks = Editor::load(body).blocks().to_vec();
     blocks.into_iter().map(Rc::unwrap_or_clone).collect()
 }
+
+/// What a press on or just outside a rule or table is on: the block it starts at, and for the
+/// outside whether it is below.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Spot {
+    Rule(usize),
+    Near(usize),
+}
+/// How far outside a rule or table a press is still beside it.
+pub(crate) const REACH: f32 = 4.;
 
 /// What a pressed link does.
 pub type Press<S> = fn(&mut S, &str, &mut Tx);
@@ -95,6 +105,8 @@ fn in_blocks(comments: &[Comment], from: usize, to: usize) -> &[Comment] {
 
 /// The key of the highlight that stands where the caret is.
 pub(crate) const CARET: &str = "caret";
+/// The key of the line that stands for the caret between two pieces.
+pub(crate) const CARET_GAP: &str = "caret-gap";
 /// The key of the highlight that stands where the menu belongs.
 pub(crate) const MENU_AT: &str = "menu-at";
 
@@ -156,7 +168,11 @@ pub(crate) fn block_offset(block: &Block, shown: usize) -> usize {
 fn selected(write: &Writing, block: &Block, i: usize, len: usize) -> Option<Range<usize>> {
     let sel = write.selection;
     let (from, to) = (sel.start(), sel.end());
-    if sel.is_empty() || !write.focused || i < from.block || i > to.block {
+    // A picked piece shows nothing, as in the old window.
+    if sel.is_empty() || sel.hold != Hold::Text || !write.focused {
+        return None;
+    }
+    if i < from.block || i > to.block {
         return None;
     }
     let start = if i == from.block {
@@ -541,7 +557,13 @@ fn leaf<S: 'static, B: Borrow<Block>>(blocks: &[B], i: usize, at: At, look: Look
                 col().px(t.sp_4).py(t.sp_3).fill(t.sunk).child(words)
             }
         }
-        Kind::Rule => rule(t), // app.css hr, as Chrome draws it
+        Kind::Rule => beside(
+            rule(t, block.path.is_empty()),
+            i,
+            true,
+            reach(blocks, i, i + 1),
+            look,
+        ),
     }
 }
 
@@ -582,7 +604,10 @@ fn pieces<S: 'static, B: Borrow<Block>>(
     look: Look<'_, S>,
 ) -> Vec<El> {
     groups(blocks, from, to, depth)
-        .map(|(from, to)| piece(blocks, from, to, depth, at, look))
+        .map(|(from, to)| {
+            let inside = piece(blocks, from, to, depth, at, look);
+            gapped(inside, from, to, depth, look)
+        })
         .collect()
 }
 
@@ -748,11 +773,13 @@ fn table<S: 'static, B: Borrow<Block>>(
                     };
                     (from..to).map(move |i| {
                         let block: &Block = blocks[i].borrow();
-                        if block.path.len() == depth + 3 && block.kind == Kind::Paragraph {
-                            line(block, i, look).align(align)
-                        } else {
-                            piece(blocks, i, i + 1, depth + 3, At::In(0), look)
-                        }
+                        let inside =
+                            if block.path.len() == depth + 3 && block.kind == Kind::Paragraph {
+                                line(block, i, look).align(align)
+                            } else {
+                                piece(blocks, i, i + 1, depth + 3, At::In(0), look)
+                            };
+                        gapped(inside, i, i + 1, depth + 3, look)
                     })
                 });
                 let cell = col()
@@ -762,7 +789,7 @@ fn table<S: 'static, B: Borrow<Block>>(
                     .min_w(0.)
                     .flex_basis(0.)
                     .justify_center()
-                    .min_h(38. + t.line_w) // app.css .doc-text td
+                    .min_h(38.) // app.css .doc-text td
                     .px(t.sp_3)
                     .border_sides([0., t.line_w, t.line_w, 0.], t.line_strong)
                     .border_layout()
@@ -770,26 +797,103 @@ fn table<S: 'static, B: Borrow<Block>>(
                 if head { cell.fill(t.sunk) } else { cell }
             }))
     });
-    col()
+    let table = col()
         .role("table")
         .border_sides([t.line_w, 0., 0., t.line_w], t.line_strong)
         .border_layout()
-        .children(lines)
+        .children(lines);
+    beside(table, from, false, reach(blocks, from, to), look)
 }
 
-/// Chrome's `hr`, a sunken box of no height, with the padding and corners of a top block.
-fn rule(t: Theme) -> El {
+/// Chrome's `hr`, a sunken box of no height; at the top of the document with the padding and
+/// corners of a top block.
+fn rule(t: Theme, top: bool) -> El {
     let [dark, light] = tokens::rule();
-    el().mx(-t.sp_2)
-        .h(6.) // app.css .doc-text .tiptap > *, its padding and the two borders
-        .radius(t.r_sm)
+    let under = if top { 5. } else { 1. };
+    let line = el()
+        .absolute(if top { t.sp_1 } else { 0. }, under) // app.css hr, the lower border
+        .right_frac(0.)
+        .h(t.line_w)
+        .fill(light);
+    let rule = el()
         .border_sides([t.line_w, 0., 0., t.line_w], dark)
-        .child(
-            el().absolute(t.sp_1, 5.) // app.css hr, the lower border
-                .right_frac(0.)
-                .h(t.line_w)
-                .fill(light),
-        )
+        .child(line);
+    if top {
+        rule.mx(-t.sp_2)
+            .h(6.) // app.css .doc-text .tiptap > *, its padding and the two borders
+            .radius(t.r_sm)
+    } else {
+        rule.h(2.) // app.css hr, its two borders
+    }
+}
+
+/// What makes a written rule (`rule`) or table one to press on and beside: it takes half the
+/// room to a neighbour (`reach` above and below), without moving anything.
+fn beside<S>(piece: El, from: usize, rule: bool, reach: [bool; 2], look: Look<'_, S>) -> El {
+    let Mode::Write(write, _) = look.mode else {
+        return piece;
+    };
+    let name = if rule { 'r' } else { 'g' };
+    let piece = piece.key(format!("{}{name}{from}", write.prefix));
+    let piece = if rule {
+        piece.data(Spot::Rule(from))
+    } else {
+        piece
+    };
+    let [up, down] = reach.map(|reach| if reach { REACH } else { 0. });
+    let mut room = col().mt(-up).pt(up).mb(-down).pb(down);
+    if rule {
+        let t = theme();
+        room = room.ml(-t.sp_2).pl(t.sp_2);
+    }
+    room.data(Spot::Near(from)).child(piece)
+}
+
+/// Two rules of one quote touch: neither reaches into the other.
+fn reach<B: Borrow<Block>>(blocks: &[B], from: usize, to: usize) -> [bool; 2] {
+    let block = |i: usize| blocks.get(i).map(|b| b.borrow());
+    let path = |i: usize| block(i).map(|b: &Block| &b.path);
+    let rule = |i: usize| block(i).is_some_and(|b: &Block| b.kind == Kind::Rule);
+    let touching =
+        |i: usize| rule(i) && path(from).is_some_and(|p| !p.is_empty() && path(i) == Some(p));
+    [from == 0 || !touching(from - 1), !touching(to)]
+}
+
+/// Where the caret stands when it is before or after the node `from..to` at `depth`, not in a
+/// line (ProseMirror's gap cursor): true for after.
+fn gap<S>(from: usize, to: usize, depth: usize, look: Look<'_, S>) -> Option<(bool, El)> {
+    let Mode::Write(write, _) = look.mode else {
+        return None;
+    };
+    let sel = write.selection;
+    let Hold::Gap { depth: at, after } = sel.hold else {
+        return None;
+    };
+    if !write.focused || at != depth || !(from..to).contains(&sel.head.block) {
+        return None;
+    }
+    let ink = if write.caret {
+        tokens::gap_caret()
+    } else {
+        Color::TRANSPARENT
+    };
+    let line = el().size(20., 1.).fill(ink).key(CARET_GAP);
+    Some((after, line))
+}
+
+/// [`piece`] with the gap cursor beside it, which takes no room inside another piece.
+fn gapped<S: 'static>(inside: El, from: usize, to: usize, depth: usize, look: Look<'_, S>) -> El {
+    let Some((after, line)) = gap(from, to, depth, look) else {
+        return inside;
+    };
+    let (top, bottom) = if after {
+        (None, Some(1.))
+    } else {
+        (Some(-2.), None)
+    };
+    col()
+        .child(inside)
+        .child(line.pin(top, None, bottom, Some(0.)))
 }
 
 /// app.css `.doc-text .tiptap > *`, and in edit mode its handle.
@@ -802,15 +906,10 @@ fn top<S: 'static, B: Borrow<Block>>(
     let t = theme();
     let first: &Block = blocks[from].borrow();
     if first.path.is_empty() && first.kind == Kind::Rule {
-        return rule(t);
+        // The comment button follows the rule itself, outside the extra hit area.
+        return col().child(beside(rule(t, true), from, true, [true; 2], look));
     }
-    let mut holder = col()
-        .mx(-t.sp_2)
-        .px(t.sp_2)
-        .py(2.) // app.css .doc-text .tiptap > *
-        .radius(t.r_sm)
-        .hover_fill(t.sunk)
-        .hover_motion(super::controls::tap(t), super::controls::tap(t));
+    let mut holder = holder(t);
     holder = match (first.path.first(), &first.kind) {
         (None, Kind::Code(_)) => holder.fill(t.sunk),
         (Some(Frame::Quote(_)), _) => holder
@@ -822,6 +921,21 @@ fn top<S: 'static, B: Borrow<Block>>(
     let Mode::Write(..) = look.mode else {
         return holder;
     };
+    handled(holder, t)
+}
+
+fn holder(t: Theme) -> El {
+    col()
+        .mx(-t.sp_2)
+        .px(t.sp_2)
+        .py(2.) // app.css .doc-text .tiptap > *
+        .radius(t.r_sm)
+        .hover_fill(t.sunk)
+        .hover_motion(super::controls::tap(t), super::controls::tap(t))
+}
+
+/// In edit mode, the piece's handle.
+fn handled(holder: El, t: Theme) -> El {
     holder.hover_group().child(
         text("⠿")
             .font(t.t_body) // app.css .doc-body--edit .tiptap > *::before, 15px/1.6
@@ -1002,14 +1116,26 @@ pub(crate) fn written<S: 'static>(
                 (start.block, start.offset, end.block, end.offset).hash(&mut hasher);
             }
             if (from..to).contains(&sel.head.block) {
-                (sel.head.block, sel.head.offset, sel.is_empty()).hash(&mut hasher);
+                (sel.head.block, sel.head.offset, sel.is_empty(), sel.hold).hash(&mut hasher);
                 (write.focused, write.caret, &write.preedit, write.preedit_at).hash(&mut hasher);
                 write.menu.map(|at| at.offset).hash(&mut hasher);
             }
             let version = (hasher.finish(), look.ink.r.to_bits(), write.hidden);
             let id = row_key("written", n);
             rune::memo(id, version, || {
-                (write.over)(top(&blocks, from, to, look), n)
+                let piece = (write.over)(top(&blocks, from, to, look), n);
+                let Some((after, line)) = gap(from, to, 0, look) else {
+                    return piece;
+                };
+                // At the top it is a piece of its own, with a piece's room.
+                let t = theme();
+                let line = handled(holder(t).child(line.absolute(t.sp_2, -2.)), t);
+                let pair = col().gap(t.sp_2);
+                if after {
+                    pair.child(piece).child(line)
+                } else {
+                    pair.child(line).child(piece)
+                }
             })
         },
     )

@@ -8,7 +8,7 @@ use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
 use crate::spelling::Spelling;
-use hyperidle_editor::{Active, Clip, Editor, Format, Kind, Pos};
+use hyperidle_editor::{Active, Clip, Editor, Format, Frame, Hold, Kind, Pos};
 use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
 use rune::{
@@ -28,6 +28,8 @@ pub(crate) const KEY: &str = "document-text";
 const PREFIX: &str = "document-text-";
 /// The blink of the caret, as Chrome's on the Mac.
 const BLINK: Duration = Duration::from_millis(500);
+/// The blink of the caret between two pieces (prosemirror-gapcursor's).
+const GAP_BLINK: Duration = Duration::from_millis(550);
 const ROWS: &str = "document-body-written";
 /// How often and how far a drag held past the page scrolls it.
 const DRAG_TICK: Duration = Duration::from_millis(16);
@@ -56,7 +58,7 @@ pub(crate) struct Field {
     /// Where the pointer of a held drag is.
     drag: Option<[f32; 2]>,
     /// What the press that began a drag took: a place, a word or a paragraph.
-    from: (Pos, Pos),
+    from: Option<(Pos, Pos)>,
     /// The last press: when, where, and how many in a row.
     pressed: (f64, [f32; 2], u32),
     focused: bool,
@@ -80,7 +82,7 @@ impl Default for Field {
             caret: [0.; 4],
             goal: None,
             drag: None,
-            from: Default::default(),
+            from: None,
             pressed: (-1., [0.; 2], 0),
             focused: false,
             assisted: false,
@@ -96,7 +98,7 @@ impl Field {
     /// Takes `markdown` as the text, with the caret at its start.
     pub(crate) fn set_text(&mut self, markdown: &str) {
         self.pastes.clear();
-        self.editor = Editor::load(markdown);
+        self.editor.open(markdown);
         self.spelling.borrow_mut().reset();
         self.preedit.clear();
         self.goal = None;
@@ -172,6 +174,56 @@ impl Field {
         true
     }
 
+    fn blink_time(&self) -> Duration {
+        match self.editor.selection().hold {
+            Hold::Gap { .. } => GAP_BLINK,
+            _ => BLINK,
+        }
+    }
+
+    /// Whether the selection is on a piece or beside one, not in words.
+    fn held(&self) -> bool {
+        self.editor.selection().hold != Hold::Text
+    }
+
+    /// A press just outside the rule or table that starts at block `i`. False when the words
+    /// there are to have it.
+    fn press_beside(&mut self, i: usize, below: bool) -> bool {
+        let block = &self.editor.blocks()[i];
+        let rule = block.kind == Kind::Rule;
+        // A rule or table of the document itself, not one inside a quote or a list.
+        let top = block
+            .path
+            .first()
+            .is_none_or(|f| matches!(f, Frame::Table(_)));
+        // Above the first piece is outside the document.
+        if i == 0 && !below {
+            return true;
+        }
+        if self.editor.press_beside(i, below) {
+            return true;
+        }
+        // Where no caret can stand, what is past a rule has the press, and so does the first
+        // cell of a table pressed from above.
+        if rule && (below || top) {
+            let blocks = self.editor.blocks();
+            // Out of a quote or list the gap before a rule that follows has it.
+            if !top && blocks.get(i + 1).is_some_and(|b| b.kind == Kind::Rule) {
+                return self.editor.press_beside(i + 1, false);
+            }
+            if let Some(next) = (i + 1..blocks.len()).find(|&n| blocks[n].kind != Kind::Rule) {
+                let at = Pos::new(next, 0);
+                self.editor.select(at, at);
+                return true;
+            }
+        }
+        if !rule && top && !below {
+            let at = Pos::new(i, 0);
+            self.editor.select(at, at);
+        }
+        top || !rule
+    }
+
     fn first_place(&self) -> Pos {
         let blocks = self.editor.blocks();
         Pos::new(
@@ -232,7 +284,7 @@ impl Field {
             }
             at -= block.len() + 1;
         }
-        Pos::new(usize::MAX, usize::MAX)
+        self.last_place()
     }
 }
 
@@ -280,7 +332,9 @@ fn report<S: Writes>(state: &mut S, target: Target<S>, tx: &mut Tx) {
         return;
     };
     let sel = f.editor.selection();
-    let places = (!sel.is_empty() && f.preedit.is_empty()).then(|| (sel.start(), sel.end()));
+    // A picked piece has no words a comment could be about.
+    let words = !sel.is_empty() && sel.hold == Hold::Text;
+    let places = (words && f.preedit.is_empty()).then(|| (sel.start(), sel.end()));
     state.released(places, tx);
 }
 
@@ -363,7 +417,7 @@ pub(crate) fn view<S: Writes>(
         prefix: PREFIX,
         selection: of.editor.selection(),
         focused: of.focused,
-        caret: (((now() - of.blink) / BLINK.as_secs_f64()) as u64).is_multiple_of(2),
+        caret: (((now() - of.blink) / of.blink_time().as_secs_f64()) as u64).is_multiple_of(2),
         preedit: of.preedit.clone(),
         preedit_at: of.preedit_at,
         hidden: of.assisted,
@@ -468,9 +522,10 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     field.assisted = assisted;
     field.blink = now();
     field.preedit.clear();
+    let blink = field.blink_time();
     *state.writing() = on.then_some(target);
     if on {
-        tx.wake_after(BLINK);
+        tx.wake_after(blink);
         // The candidate window stands where the caret is drawn.
         follow(tx, target, false);
     }
@@ -490,7 +545,7 @@ pub(crate) fn tick<S: Writes>(state: &mut S, tx: &mut Tx) -> bool {
         drag_on(tx, target, at);
         tx.wake_after(DRAG_TICK);
     }
-    tx.wake_after(BLINK);
+    tx.wake_after(field.blink_time());
     true
 }
 
@@ -508,7 +563,9 @@ pub(crate) fn ime<S: Writes>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
         match event {
             Ime::Preedit(composing, cursor, _) => {
                 // Composing over a selection takes its place.
-                if !composing.is_empty() && !f.editor.selection().is_empty() {
+                if !composing.is_empty() && f.held() {
+                    f.editor.line_to_compose();
+                } else if !composing.is_empty() && !f.editor.selection().is_empty() {
                     f.editor.delete();
                 }
                 f.preedit = composing.clone();
@@ -738,9 +795,18 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
             Some('n') => vertical(f, target, true, shift, tx),
             Some('p') => vertical(f, target, false, shift, tx),
             Some('v') => page_move(f, target, true, shift, tx),
-            Some('d') => remove(f, target, true, alt, false, tx),
-            Some('h') => remove(f, target, false, alt, false, tx),
+            Some('d') => remove(f, target, true, alt, false, false, tx),
+            Some('h') => remove(f, target, false, alt, false, false, tx),
+            Some('t') => {
+                f.editor.transpose();
+                Act::Done
+            }
+            Some('y') => {
+                f.editor.yank();
+                Act::Done
+            }
             _ => match &event.key {
+                Key::Backspace if alt => remove(f, target, false, true, false, true, tx),
                 Key::Left => line_edge(f, target, false, shift, tx),
                 Key::Right => line_edge(f, target, true, shift, tx),
                 Key::Up | Key::Down => scroll_page(event.key == Key::Down, tx),
@@ -761,10 +827,10 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
             f.editor.enter();
             Act::Done
         }
-        Key::Backspace => remove(f, target, false, alt, cmd, tx),
+        Key::Backspace => remove(f, target, false, alt, cmd, true, tx),
         // ⌘ with forward delete does nothing in the old window.
         Key::Delete if cmd => Act::Later,
-        Key::Delete => remove(f, target, true, alt, false, tx),
+        Key::Delete => remove(f, target, true, alt, false, true, tx),
         Key::Tab if !cmd && !alt => {
             if f.editor.tab(shift) {
                 Act::Done
@@ -774,6 +840,10 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
         }
         Key::Left | Key::Right => {
             let forward = event.key == Key::Right;
+            // A picked piece and the gap know no extending.
+            if !cmd && !alt && (!shift || f.held()) && f.editor.arrow(forward) {
+                return Act::Done;
+            }
             if cmd {
                 line_edge(f, target, forward, shift, tx)
             } else {
@@ -801,6 +871,9 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
                     Pos::new(head.block, f.len(head.block))
                 };
                 go(f, to, false)
+            } else if f.held() {
+                f.editor.leave(down, true);
+                Act::Done
             } else {
                 vertical(f, target, down, shift, tx)
             }
@@ -1027,6 +1100,8 @@ fn remove<S: Writes>(
     forward: bool,
     word: bool,
     line: bool,
+    // The Mac keeps what a word or a line takes, for Control+Y.
+    kills: bool,
     tx: &mut Tx,
 ) -> Act {
     let sel = f.editor.selection();
@@ -1040,11 +1115,10 @@ fn remove<S: Writes>(
                     let Some(at) = offset.map(|o| f.place(head.block, o)) else {
                         return;
                     };
-                    if at.offset < head.offset {
-                        f.editor.select(at, head);
-                        f.editor.backspace();
-                        follow(tx, target, true);
-                    }
+                    // At a line's start only the break before it goes.
+                    let at = Pos::new(head.block, at.offset.min(head.offset - 1));
+                    f.editor.kill(at);
+                    follow(tx, target, true);
                 });
             });
         });
@@ -1053,12 +1127,16 @@ fn remove<S: Writes>(
     if word && sel.is_empty() {
         let to = f.editor.step(head, forward, true);
         // At the end of a block a word is the join, as one character is.
-        if to.block == head.block {
+        if to.block == head.block && to.offset != head.offset {
+            if kills {
+                f.editor.kill(to);
+                return Act::Done;
+            }
             f.editor.select(head, to);
         }
     }
     if forward {
-        f.editor.delete()
+        f.editor.delete_forward(word)
     } else {
         f.editor.backspace()
     }
@@ -1143,6 +1221,10 @@ fn probe<S: Writes>(
             };
             good.then_some((found, inside.then(|| hit.offset())))
         });
+        let leaves = found.is_none_or(|f| f.0 != block);
+        if leaves && (found.is_some() || lines >= 3) && !extend && left(s, target, down, tx) {
+            return;
+        }
         if let Some((found, Some(offset))) = found {
             arrive(s, target, found, offset, extend, tx);
         } else if let Some((found, None)) = found {
@@ -1158,6 +1240,19 @@ fn probe<S: Writes>(
             beyond(s, target, block, down, extend, x, tx);
         }
     });
+}
+
+/// From the first or last line, ↑ and ↓ go to the rule or the gap that stands there.
+fn left<S: Writes>(s: &mut S, target: Target<S>, down: bool, tx: &mut Tx) -> bool {
+    let Some(f) = (target.field)(s) else {
+        return false;
+    };
+    if !f.editor.leave(down, true) {
+        return false;
+    }
+    f.blink = now();
+    follow(tx, target, true);
+    true
 }
 
 /// Nothing on screen that way: the next block, or the far end of this one.
@@ -1354,42 +1449,93 @@ fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mu
     select_to(tx, target, x, y, down.then_some(shift));
 }
 
-/// Takes the selection to a point: the start of a drag says whether Shift was held.
+/// A first press picks a rule or a gap. Further presses and drags extend the text selection.
 fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
-    point(tx, x, y, move |s: &mut S, hit, tx| {
-        let Some((f, (block, offset))) = (target.field)(s).zip(hit) else {
-            return;
-        };
-        let clicks = f.pressed.2;
-        f.editor.set_time(now());
-        let at = f.place(block, offset);
-        f.goal = None;
-        f.blink = now();
-        let (from, to) = match clicks {
-            1 => (at, at),
-            2 => {
-                let word = word_at(&f.text(block), at.offset);
-                (Pos::new(block, word.start), Pos::new(block, word.end))
+    let cmd = tx.mods().cmd;
+    tx.element_at_in(KEY, x, y, move |s: &mut S, picked, tx| {
+        // Where the press is, and for the room beside a piece on which side of it.
+        let spot = picked.and_then(|p| match *p.data::<doc::Spot>()? {
+            doc::Spot::Rule(i) => Some((i, None)),
+            doc::Spot::Near(i) => {
+                let [_, top, _, height] = p.rect();
+                let out = y < top + doc::REACH || y >= top + height - doc::REACH;
+                out.then_some((i, Some(y >= top + height / 2.)))
             }
-            _ => (Pos::new(block, 0), Pos::new(block, f.len(block))),
-        };
-        if let Some(shift) = down {
-            f.from = if shift {
-                let anchor = f.editor.selection().anchor;
-                (anchor, anchor)
-            } else {
-                (from, to)
-            };
+        });
+        let Some(f) = (target.field)(s) else { return };
+        // A drag over a rule ends at the start of the words after it.
+        if let (None, Some((i, None))) = (down, spot)
+            && i + 1 < f.editor.blocks().len()
+        {
+            return extend(s, target, i + 1, 0, down, tx);
         }
-        // A drag goes on by what the press took: letters, words or paragraphs.
-        let (anchor, head) = if from < f.from.0 {
-            (f.from.1, from)
-        } else {
-            (f.from.0, to.max(f.from.1))
-        };
-        f.editor.select(anchor, head);
-        follow(tx, target, false);
+        let first = down == Some(false) && f.pressed.2 == 1;
+        if first && let Some((i, side)) = spot {
+            let taken = match side {
+                None => {
+                    f.editor.pick(i);
+                    true
+                }
+                Some(below) => f.press_beside(i, below),
+            };
+            if taken {
+                f.from = None;
+                f.goal = None;
+                f.blink = now();
+                return follow(tx, target, false);
+            }
+        }
+        point(tx, x, y, move |s: &mut S, hit, tx| {
+            let Some((block, offset)) = hit else { return };
+            if first && cmd {
+                let Some(f) = (target.field)(s) else { return };
+                f.editor.pick(block);
+                f.from = None;
+                f.blink = now();
+                follow(tx, target, false);
+            } else {
+                extend(s, target, block, offset, down, tx);
+            }
+        });
     });
+}
+
+/// The selection of a press or a drag that is at byte `offset` of the text drawn for `block`.
+fn extend<S: Writes>(
+    s: &mut S,
+    target: Target<S>,
+    block: usize,
+    offset: usize,
+    down: Option<bool>,
+    tx: &mut Tx,
+) {
+    let Some(f) = (target.field)(s) else { return };
+    let clicks = f.pressed.2;
+    f.editor.set_time(now());
+    let at = f.place(block, offset);
+    f.goal = None;
+    f.blink = now();
+    let (from, to) = match clicks {
+        1 => (at, at),
+        2 => {
+            let word = word_at(&f.text(block), at.offset);
+            (Pos::new(block, word.start), Pos::new(block, word.end))
+        }
+        _ => (Pos::new(block, 0), Pos::new(block, f.len(block))),
+    };
+    if let Some(shift) = down {
+        let anchor = f.editor.selection().anchor;
+        f.from = Some(if shift { (anchor, anchor) } else { (from, to) });
+    }
+    // A drag from a picked piece starts at the first text it reaches.
+    let (start, end) = *f.from.get_or_insert((from, to));
+    let (anchor, head) = if from < start {
+        (end, from)
+    } else {
+        (start, to.max(end))
+    };
+    f.editor.select(anchor, head);
+    follow(tx, target, false);
 }
 
 /// A drag held past the page's top or foot scrolls it on: Rune only does inside the window.

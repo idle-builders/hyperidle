@@ -2,7 +2,7 @@
 //! A block counts when the whole selection lies in such blocks, a mark when all the selected text
 //! has it.
 
-use crate::{Block, Editor, Frame, Kind, ListKind, Marks};
+use crate::{Block, Editor, Frame, Hold, Kind, ListKind, Marks};
 
 /// The pieces the format bar can show pressed, the first that applies winning.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,6 +153,9 @@ impl Editor {
 
     /// The button shown pressed for the selection, or for what would be typed at the caret.
     pub fn active(&self) -> Option<Active> {
+        if self.sel.hold != Hold::Text {
+            return self.held_active();
+        }
         let (layout, from, to) = self.measure();
         let block = BLOCKS
             .into_iter()
@@ -163,6 +166,25 @@ impl Editor {
         [Active::Bold, Active::Italic, Active::Link]
             .into_iter()
             .find(|&mark| self.mark_active(mark))
+    }
+
+    /// For a picked piece or the gap: what it is in, and what it is.
+    fn held_active(&self) -> Option<Active> {
+        let block = &self.blocks[self.sel.head.block];
+        let (depth, node) = match self.sel.hold {
+            Hold::Node(depth) => (depth + 1, depth == block.path.len()),
+            Hold::Gap { depth, .. } => (depth, false),
+            Hold::Text => (0, false),
+        };
+        let kind = match block.kind {
+            Kind::Code(_) => Some(Active::Code),
+            Kind::Heading(_) => Some(Active::Heading),
+            _ => None,
+        };
+        let inside = &block.path[..depth.min(block.path.len())];
+        BLOCKS.into_iter().find(|&want| {
+            inside.iter().any(|f| kind_of(f) == Some(want)) || node && kind == Some(want)
+        })
     }
 
     /// Whether the whole selection lies in blocks `is` accepts.

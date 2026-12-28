@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::dom::{self, Dom, Element};
 use crate::transform::{Resolved, Slice, Tr};
 use crate::tree::{Node, Ty, add, append, cut, from_blocks, size, to_blocks};
-use crate::{Block, Editor, Marks, Pos, Selection, html, links};
+use crate::{Block, Editor, Hold, Kind, Marks, Pos, Selection, html, links};
 
 /// What the clipboard holds. `plain` is Paste and Match Style.
 #[derive(Default, Clone, Copy)]
@@ -1151,6 +1151,10 @@ impl Editor {
             caret = b;
         } else {
             let Some(own) = own else { return };
+            // A paste with no supported content leaves the gap where it was.
+            if slice.content.is_empty() && matches!(self.sel.hold, Hold::Gap { .. }) {
+                return;
+            }
             rules = !own;
             caret = match single(&slice) {
                 Some(node) => {
@@ -1239,6 +1243,7 @@ impl Editor {
         self.sel = Selection {
             anchor: to_pos(&after, select.0),
             head: to_pos(&after, select.1),
+            hold: Hold::Text,
         };
         self.all_selected = false;
         self.pending = None;
@@ -1248,6 +1253,14 @@ impl Editor {
 
     /// The selection as the old editor puts it on the clipboard: plain text and HTML.
     pub fn copy(&self) -> Option<(String, String)> {
+        if self.sel.hold != Hold::Text {
+            // The picked node alone, with nothing of what it is in.
+            let (doc, _, from, to) = self.selected();
+            let mut alone = Node::new(Ty::Doc);
+            alone.kids = cut_node(&doc, from, to)?;
+            let end = size(&alone.kids);
+            return Some(serialize(&alone, 0, end));
+        }
         if self.all_selected {
             let doc = from_blocks(&self.blocks);
             return Some(serialize(&doc, 0, size(&doc.kids)));
@@ -1298,11 +1311,104 @@ impl Editor {
         let tree = |p: Pos| spots[p.block].0 + p.offset;
         let (from, to) = if self.all_selected {
             (0, size(&doc.kids))
+        } else if self.sel.hold != Hold::Text {
+            self.held_range(&doc, &spots)
         } else {
             in_cell(&doc, tree(self.sel.start()), tree(self.sel.end()))
         };
         (doc, spots, from, to)
     }
+}
+
+impl Editor {
+    /// Where the picked piece starts and ends in the tree, or twice the place of the gap.
+    fn held_range(&self, doc: &Node, spots: &[(usize, usize)]) -> (usize, usize) {
+        let i = self.sel.head.block;
+        let at = Resolved::new(doc, spots[i].0);
+        // A rule's place is before it, a text's inside it.
+        let rule = self.blocks[i].kind == Kind::Rule;
+        let range = |depth: usize| {
+            if rule && depth == at.depth() {
+                (spots[i].0, spots[i].0 + 1)
+            } else {
+                (at.before(depth + 1), at.after(depth + 1))
+            }
+        };
+        match self.sel.hold {
+            Hold::Text => (spots[i].0, spots[i].0),
+            Hold::Node(depth) => range(depth),
+            Hold::Gap { depth, after } => {
+                let (from, to) = range(depth);
+                let at = if after { to } else { from };
+                (at, at)
+            }
+        }
+    }
+
+    /// Takes the picked piece away (ProseMirror's `deleteSelection`); the next one, or the line
+    /// after it, is selected.
+    pub(crate) fn delete_held(&mut self) {
+        let (doc, spots, from, to) = self.selected();
+        let mut tr = Tr::new(doc);
+        tr.replace_range(from, to, &Slice::default());
+        let at = tr.map(from, false);
+        let after = places(&tr.doc, true);
+        // A rule that follows is picked in turn.
+        let rule = after.iter().position(|p| p.0 >= at);
+        let caret = near(&tr.doc, at, false);
+        self.take_tree(tr, &spots, false, (caret, caret));
+        if let Some(i) = rule.filter(|&i| self.blocks[i].kind == Kind::Rule) {
+            self.pick(i);
+        }
+    }
+
+    /// Text typed at a picked piece or at the gap takes its place (ProseMirror's
+    /// `replaceSelectionWith`).
+    pub(crate) fn type_held(&mut self, text: &str, marks: Marks) {
+        let (doc, spots, from, to) = self.selected();
+        let mut tr = Tr::new(doc);
+        let node = Node::text(text, marks);
+        let caret = replace_with(&mut tr, from, to, node);
+        self.take_tree(tr, &spots, false, (caret, caret));
+        self.shortcut(text);
+        self.finish();
+    }
+
+    /// ⇧↵ there: a line that holds a break.
+    pub(crate) fn break_held(&mut self) {
+        let (doc, spots, from, to) = self.selected();
+        let mut tr = Tr::new(doc);
+        let caret = replace_with(&mut tr, from, to, Node::new(Ty::Break));
+        self.take_tree(tr, &spots, false, (caret, caret));
+    }
+
+    /// Enter there: an empty line after the piece, or before it when it comes first
+    /// (ProseMirror's `createParagraphNear`).
+    pub(crate) fn open_line(&mut self) {
+        let (doc, spots, from, to) = self.selected();
+        let (start, end) = (Resolved::new(&doc, from), Resolved::new(&doc, to));
+        let first =
+            start.parent_offset() == 0 && end.index_after(end.depth()) < end.parent().kids.len();
+        let side = if first { from } else { to };
+        let parent = Resolved::new(&doc, side).parent().ty;
+        // A list takes only items.
+        if !parent.takes(1, Ty::Paragraph) {
+            return;
+        }
+        let mut tr = Tr::new(doc);
+        tr.replace(
+            side,
+            side,
+            &Slice::new(vec![Node::new(Ty::Paragraph)], 0, 0),
+        );
+        self.take_tree(tr, &spots, false, (side + 1, side + 1));
+    }
+}
+
+/// The node that stands at `from..to`.
+fn cut_node(doc: &Node, from: usize, to: usize) -> Option<Vec<Node>> {
+    let at = Resolved::new(doc, from);
+    (from < to).then(|| at.node_after().into_iter().collect())
 }
 
 /// The plain text and HTML of `from..to` in a document that is only read.

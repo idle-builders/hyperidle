@@ -3,8 +3,10 @@
 
 use super::*;
 use crate::design::{self, Look};
+use hyperidle_editor::Frame;
 use rune::clipboard::{ClipboardContent, MemoryClipboard};
 use rune::{App, AppSpec, Cx, Env, Runtime};
+use serde_json::{Value, json};
 
 struct Page {
     field: Field,
@@ -44,6 +46,10 @@ fn page_view(page: &Page, cx: &mut Cx<Page>) -> El {
 fn app(markdown: &str) -> App<Page> {
     let mut field = Field::default();
     field.set_text(markdown);
+    app_of(field)
+}
+
+fn app_of(field: Field) -> App<Page> {
     App::new(AppSpec {
         fonts: design::FONTS,
         families: (design::FONT_UI, design::FONT_MONO),
@@ -65,7 +71,11 @@ struct Window {
 
 impl Window {
     fn open(markdown: &str) -> Window {
-        let mut rt = app(markdown).headless_runtime((900., 600.), Env::new(false, 1.));
+        Window::of(app(markdown))
+    }
+
+    fn of(app: App<Page>) -> Window {
+        let mut rt = app.headless_runtime((900., 600.), Env::new(false, 1.));
         let board = rune::clipboard::memory();
         rt.use_clipboard(&board);
         let mut window = Window {
@@ -1072,4 +1082,319 @@ fn a_space_on_the_next_line_releases_both_words() {
     assert!(!checked().contains(&"hello sentnce".to_owned()));
     w.write(" ");
     assert!(checked().contains(&"hello sentnce".to_owned()));
+}
+
+/// Where a press of the recording lands: on the `n`th rule, table or line, or just outside it.
+fn spot(w: &Window, step: &[Value]) -> Option<(f32, f32)> {
+    let (kind, n) = (step[0].as_str()?, step[1].as_u64()? as usize);
+    let blocks = w.editor().blocks();
+    let table = |i: usize| blocks[i].path.iter().find(|f| matches!(f, Frame::Table(_)));
+    let (mark, i) = match kind {
+        "rule" => (
+            'r',
+            (0..blocks.len())
+                .filter(|&i| blocks[i].kind == Kind::Rule)
+                .nth(n)?,
+        ),
+        "table" => {
+            let firsts = (0..blocks.len())
+                .filter(|&i| table(i).is_some() && (i == 0 || table(i - 1) != table(i)));
+            ('g', { firsts }.nth(n)?)
+        }
+        "p" => (
+            't',
+            (0..blocks.len())
+                .filter(|&i| blocks[i].kind != Kind::Rule)
+                .nth(n)?,
+        ),
+        _ => return None,
+    };
+    let key = format!("{PREFIX}{mark}{i}");
+    let found = w.rt.elements().into_iter().find(|e| {
+        let name = e.key.as_deref().and_then(|k| k.rsplit('/').next());
+        name == Some(&key)
+    })?;
+    let [mut x, mut y, mut width, mut height] = found.rect;
+    // The old line's box holds the room a top piece has around its text.
+    if kind == "p" && blocks[i].path.is_empty() {
+        (x, y, width, height) = (x - 8., y - 2., width + 16., height + 4.);
+    }
+    let side = step[2].as_str()?;
+    // Left of a piece of the document itself is its margin, which is not this test's.
+    if side == "before" && blocks[i].path.is_empty() {
+        return None;
+    }
+    let y = match side {
+        "above" => y - 3.,
+        "below" => y + height + 3.,
+        _ => y + (height / 2.).min(15.),
+    };
+    let x = if side == "before" {
+        x - 4.
+    } else {
+        x + (width / 2.).min(100.)
+    };
+    Some((x, y))
+}
+
+/// The selection as the recording writes it.
+fn picked(editor: &Editor) -> Value {
+    let sel = editor.selection();
+    let i = sel.head.block;
+    let block = &editor.blocks()[i];
+    match sel.hold {
+        Hold::Gap { depth, after } => json!(["gap", i + usize::from(after), depth]),
+        Hold::Node(depth) => {
+            let name = match (block.path.get(depth), &block.kind) {
+                (Some(Frame::Quote(_)), _) => "blockquote",
+                (Some(_), _) => "listItem",
+                (None, Kind::Rule) => "horizontalRule",
+                (None, Kind::Heading(_)) => "heading",
+                (None, Kind::Code(_)) => "codeBlock",
+                (None, Kind::Paragraph) => "paragraph",
+            };
+            json!(["node", name, i])
+        }
+        Hold::Text => {
+            let at = |p: Pos| {
+                let text = editor.blocks()[p.block].text();
+                json!([p.block, text[..p.offset].chars().count()])
+            };
+            json!(["text", at(sel.anchor), at(sel.head)])
+        }
+    }
+}
+
+/// One recorded key, such as `Meta+Shift+b`.
+fn recorded_key(w: &mut Window, name: &str) {
+    let mut parts: Vec<&str> = name.split('+').collect();
+    let last = parts.pop().unwrap();
+    let mods = Mods {
+        cmd: parts.contains(&"Meta"),
+        shift: parts.contains(&"Shift"),
+        alt: parts.contains(&"Alt"),
+        ctrl: parts.contains(&"Control"),
+        ..Mods::default()
+    };
+    let key = match last {
+        "ArrowLeft" => Key::Left,
+        "ArrowRight" => Key::Right,
+        "ArrowUp" => Key::Up,
+        "ArrowDown" => Key::Down,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        "Enter" => Key::Enter,
+        "Escape" => Key::Escape,
+        "Tab" => Key::Tab,
+        letter if mods.cmd => Key::Command(letter.chars().next().unwrap()),
+        letter => Key::Text(letter.into()),
+    };
+    w.key_with(key, mods);
+}
+
+fn hold_command(w: &mut Window, held: bool) {
+    let mods = if held { cmd() } else { Mods::default() };
+    w.rt.physical_key_input_with_modifier(rune::PhysicalInput::Modifiers(mods), None, None, None);
+}
+
+/// The cases that still differ. A drag that starts or ends between two pieces lands where the old
+/// browser's own drag does, which follows no rule; the rest are two rules touching in one quote,
+/// a press in the margin of a quote or list, and ⇧← from the first cell of a table.
+const DIFFER: [&str; 57] = [
+    "ruletable 0 Shift+Left",
+    "quotetwo 1 Delete",
+    "quotetwo 1 typed two",
+    "quotetwo 1 a rule typed",
+    "quotetwo 1 Enter",
+    "quotetwo 1 Meta+Enter",
+    "quotetwo 1 Meta+Shift+8",
+    "quote press before rule 0",
+    "quotetwo press before rule 0",
+    "list press before rule 0",
+    "rule drag p 0 on to p 0 below",
+    "rule drag p 0 on to rule 0 on",
+    "rule drag p 0 on to rule 0 above",
+    "rule drag p 0 on to rule 0 below",
+    "rule drag p 0 below to p 0 below",
+    "rule drag p 0 below to rule 0 on",
+    "rule drag p 0 below to rule 0 above",
+    "rule drag p 0 below to rule 0 below",
+    "rule drag p 0 below to p 1 on",
+    "rule drag rule 0 on to rule 0 above",
+    "rule drag rule 0 on to rule 0 below",
+    "rule drag rule 0 above to rule 0 above",
+    "rule drag rule 0 above to rule 0 below",
+    "rule drag rule 0 below to rule 0 above",
+    "rule drag rule 0 below to rule 0 below",
+    "rule drag p 1 on to rule 0 above",
+    "rule drag p 1 on to rule 0 below",
+    "ends drag p 0 on to rule 0 above",
+    "ends drag p 0 on to rule 0 below",
+    "ends drag p 0 below to rule 0 above",
+    "ends drag p 0 below to rule 0 below",
+    "ends drag p 0 below to p 1 on",
+    "ends drag rule 0 on to p 0 on",
+    "ends drag rule 0 on to p 0 below",
+    "ends drag rule 0 on to rule 0 on",
+    "ends drag rule 0 on to p 1 on",
+    "ends drag rule 0 above to p 0 below",
+    "ends drag rule 0 above to p 1 on",
+    "ends drag rule 0 below to p 0 below",
+    "ends drag rule 0 below to rule 0 on",
+    "ends drag rule 0 below to p 1 on",
+    "ends drag p 1 on to rule 0 above",
+    "ends drag p 1 on to rule 0 below",
+    "table drag p 0 on to p 0 below",
+    "table drag p 0 on to table 0 below",
+    "table drag p 0 below to p 0 below",
+    "table drag p 0 below to table 0 below",
+    "table drag table 0 above to table 0 above",
+    "table drag table 0 above to table 0 below",
+    "table drag table 0 above to p 5 on",
+    "table drag table 0 below to p 0 below",
+    "table drag table 0 below to table 0 above",
+    "table drag table 0 below to table 0 below",
+    "table drag table 0 below to p 5 on",
+    "table drag p 5 on to p 0 on",
+    "table drag p 5 on to table 0 above",
+    "table drag p 5 on to table 0 below",
+];
+
+/// Every recorded case that presses with the mouse, in the window: the same selection and the
+/// same text as the old editor's.
+#[test]
+fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
+    // STEP_CASES=<file> runs another recording.
+    let file = std::env::var("STEP_CASES").ok();
+    let recorded = match &file {
+        Some(file) => std::fs::read_to_string(file).unwrap(),
+        None => include_str!("../../../crates/editor/tests/data/steps.json").to_owned(),
+    };
+    let cases: Vec<Value> = serde_json::from_str(&recorded).unwrap();
+    let (mut run, mut wrong) = (0, Vec::new());
+    'cases: for case in &cases {
+        let steps = case["steps"].as_array().unwrap();
+        // Another recording runs whole, and starts each case with a known word killed.
+        if file.is_none() && !steps.iter().any(|s| s[0] == "press" || s[0] == "drag") {
+            continue;
+        }
+        let mut field = Field::default();
+        if file.is_some() {
+            field.set_text("zz");
+            field.editor.select(Pos::new(0, 2), Pos::new(0, 2));
+            field.editor.kill(Pos::new(0, 0));
+        }
+        field.set_text(case["in"].as_str().unwrap());
+        let mut w = Window::of(app_of(field));
+        for step in steps {
+            match step[0].as_str().unwrap() {
+                "at" => {
+                    let n = step[1].as_u64().unwrap() as usize;
+                    let blocks = w.editor().blocks();
+                    let mut lines = (0..blocks.len()).filter(|&i| blocks[i].kind != Kind::Rule);
+                    let Some(i) = lines.nth(n) else {
+                        continue 'cases;
+                    };
+                    let at = w.rect(i);
+                    w.click((at[0] + 1., at[1] + 4.));
+                    let text = w.editor().blocks()[i].text();
+                    let chars = step[2].as_u64().unwrap() as usize;
+                    let offset = text.char_indices().nth(chars).map_or(text.len(), |c| c.0);
+                    let at = Pos::new(i, offset);
+                    w.rt.state.field.editor.select(at, at);
+                    w.settle();
+                }
+                "press" => {
+                    let Some(at) = spot(&w, &step.as_array().unwrap()[1..]) else {
+                        continue 'cases;
+                    };
+                    let meta = step.get(4).is_some();
+                    if meta {
+                        hold_command(&mut w, true);
+                    }
+                    w.click(at);
+                    if meta {
+                        hold_command(&mut w, false);
+                    }
+                }
+                "drag" => {
+                    let ends = [&step[1], &step[2]].map(|end| spot(&w, end.as_array().unwrap()));
+                    let [Some(from), Some(to)] = ends else {
+                        continue 'cases;
+                    };
+                    w.drag(from, (to.0 + 30., to.1));
+                }
+                "key" => recorded_key(&mut w, step[1].as_str().unwrap()),
+                "type" => w.write(step[1].as_str().unwrap()),
+                _ => continue 'cases,
+            }
+        }
+        let name = case["name"].as_str().unwrap();
+        run += 1;
+        let here = picked(w.editor());
+        // A place outside the text is nowhere a caret can be.
+        // Cells picked together are the table's own selection, compared by what it does.
+        let outside = case["sel"][1][0].as_i64() == Some(-1)
+            || matches!(case["sel"][0].as_str(), Some("cells" | "all"));
+        let why = if !outside && case["sel"].is_array() && here != case["sel"] {
+            Some(format!("selection old {} here {here}", case["sel"]))
+        } else {
+            let saved = w.saved();
+            (saved != case["out"].as_str().unwrap())
+                .then(|| format!("old {:?} here {saved:?}", case["out"]))
+        };
+        let known = file.is_none()
+            && DIFFER
+                .iter()
+                .any(|d| name.strip_prefix("beside: ") == Some(d));
+        match why {
+            Some(why) if !known => wrong.push(format!("{name}: {why}")),
+            None if known => wrong.push(format!("{name}: no longer differs")),
+            _ => {}
+        }
+    }
+    assert!(run > 100, "{run}");
+    assert!(
+        wrong.is_empty(),
+        "{} of {run}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn an_arrow_to_another_row_starts_at_the_first_letter_in_the_same_column() {
+    let mut w = Window::open("| ab | cd |\n|---|---|\n| ef | gh |");
+    w.start_of("cd");
+    w.key(Key::Right);
+    w.key(Key::Down);
+    assert_eq!(w.head(), ("gh".into(), 0));
+    w.key(Key::Right);
+    w.key(Key::Up);
+    assert_eq!(w.head(), ("cd".into(), 0));
+}
+
+#[test]
+fn composing_beside_a_rule_and_over_it() {
+    for gap in [false, true] {
+        let mut w = Window::open("---\n\nafter");
+        let rule = spot(&w, &[json!("rule"), json!(0), json!("on")]).unwrap();
+        w.click(rule);
+        if gap {
+            w.key(Key::Left);
+        }
+        w.rt.ime(Ime::Preedit("´".into(), Some((2, 2)), Vec::new()));
+        w.settle();
+        w.rt.ime(Ime::Preedit(String::new(), None, Vec::new()));
+        w.rt.ime(Ime::Commit("é".into()));
+        w.settle();
+        assert_eq!(
+            w.saved(),
+            if gap {
+                "é\n\n---\n\nafter"
+            } else {
+                "é\n\nafter"
+            }
+        );
+    }
 }

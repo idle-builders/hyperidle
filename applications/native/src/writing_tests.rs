@@ -1322,3 +1322,36 @@ fn real_page_speed_in_long_document_and_large_table() {
         );
     }
 }
+
+#[test]
+fn a_live_update_keeps_the_picked_rule_until_done_saves_its_replacement() {
+    let mut live = written(
+        "/knowledge/d1?edit",
+        &with(&[("body", "Before\n\n---\n\nAfter")]),
+    );
+    type_in(&mut live, "document-text", "Mine. ");
+    until(&mut live, |live| has(live, "document-text-r1"));
+    live.click("document-text-r1");
+    live.answer(
+        "open_document",
+        &with(&[("body", "Theirs.")]).replace(r#""version":1"#, r#""version":5"#),
+    );
+    live.rt.update(|s, _| s.changed("document:d1"));
+    until(&mut live, |live| {
+        live.rt
+            .state
+            .navigation
+            .knowledge
+            .opened
+            .as_ref()
+            .is_some_and(|doc| doc.version == 5)
+    });
+    type_on(&mut live, "Here");
+    assert_eq!(text(&live), "Mine. Before\n\nHere\n\nAfter");
+    live.click("document-done");
+    let all = saves(&mut live);
+    assert_eq!(
+        word(all.last().unwrap(), "body"),
+        Some("Mine. Before\n\nHere\n\nAfter")
+    );
+}

@@ -14,7 +14,7 @@ save/leave — never per keypress or frame), `focus(&mut Tx)`, `view(&field, fin
 ```
 cargo test -p hyperidle-native -- field::
 cargo test -p hyperidle-native -- writing_tests::tools
-node tools/parity/record-editor.mjs <old checkout>   # re-records the "bar:" cases of steps.json
+node tools/parity/record-editor.mjs <old checkout>   # re-records the "bar:", "menu:" and "beside:" cases of steps.json
 node tools/parity/record-paste.mjs <old checkout>    # re-records paste.json (paste, copy, cut)
 cargo test -p hyperidle-editor --test paste           # PASTE_CASES=<file> runs another recording
 cargo test -p hyperidle-native -- a_key_press_in --ignored --nocapture
@@ -98,9 +98,9 @@ Tested against the real old editor in Chromium:
   random torture docs: 93.8% exact on first save, 97.5% on second; rare leftovers are `~~~~`
   strikethrough/flanking edge cases, 1-column table vs setext H2, autolink at end of paragraph,
   and 4 cases where the old JS `shiftDelim` splits surrogate pairs (`🇺🇸`).
-- **Editing:** 761 of 763 cases in `tests/data/steps.json` match (remaining 2: undo past your own
-  edits empties the doc in old TipTap, ours stops; Quote over two table cells, which the old editor
-  holds as a selection of cells). The cases named `bar: …` were recorded by pressing the bar, the
+- **Editing:** all cases in `tests/data/steps.json` match but the two named in `DIFFERENT`
+  (undo past your own edits empties the doc in old TipTap, ours stops; Quote over two table cells,
+  which the old editor holds as a selection of cells). The cases named `bar: …` were recorded by pressing the bar, the
   link box and the line in the running old app, with which button then showed pressed. Across 1,050 generated multi-step sessions
   (5,136 steps): 835/1,050 exact Markdown; leftovers are ProseMirror `CellSelection` / cross-cell Delete, 500 ms paste+Enter undo grouping, and nested
   blocks in table cells. Select-all + Delete/Backspace/Cut/Type now leaves a plain empty paragraph,
@@ -111,6 +111,24 @@ Tested against the real old editor in Chromium:
 Copied old quirks kept on purpose: images dropped on save, bare `|` in table cells, Enter in a
 table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks dropped, mixed
 `- [ ]` lists get an empty task item, `__init__` becomes bold.
+
+## Rules, tables, the caret between them, Control+T and Control+Y (T-zm2pmz)
+
+A selection is in words, on a whole piece (`Hold::Node`: a rule by click, any line by ⌘click) or
+in the room between two pieces (`Hold::Gap`, ProseMirror's gap cursor): `beside.rs`. As in the
+old window a picked piece looks as it did; the caret between pieces is a short black line.
+Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, ⌥⌦ and ⌘⌫ took
+(Blink's kill ring); Control+K, +W and +U kill nothing there.
+
+- `steps.json`: 1,235 `beside:` cases from the running old editor, run by the model
+  (`tests/edit.rs`; presses that depend on where things are drawn and drags are left to the
+  window) and, for every case with the mouse, by the window (`field_tests.rs`).
+- Random sessions (492 of 700 generated, the others named a missing piece): 426 match
+  after focusing the old editor with a click. Of the 66 that differ, 15 start to differ
+  at a press near a rule or table, 22 at an arrow, 20 at a delete or line boundary,
+  5 at Control+T or Control+Y and 4 at a format command.
+- Without rules or tables, 903 of 1,100 fresh sessions save the same Markdown, up from 743
+  before this package. 872 match the selection too, up from 715. No earlier match was lost.
 
 ## Gaps and spelling findings
 
@@ -127,11 +145,12 @@ table cell saves `[table]`, HTML saved as `&lt;…&gt;`, soft breaks after marks
 - **Differs in reading and writing:** the old text counts the space at a line's end as room taken
   (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
   earlier there. Rune's text layout has no such setting.
-- **Differs while writing (8.12 where it can be the same):** a press on a rule does not select it (old TipTap gives `NodeSelection`,
-  and Backspace deletes it); no cursor beside a rule or table (old TipTap gives `GapCursor` before
-  a rule or table); Control+T does nothing (old Chrome on Mac transposes the two characters around
-  the caret) and Control+Y does nothing (old Chrome on Mac yanks from the kill-ring, though
-  Control+K is intercepted by Find in HyperIdle; Control+O also does nothing in old Chrome/TipTap);
+- **Differs while writing (8.12 where it can be the same):** a rule or table pressed, picked and
+  stood beside as the old editor (T-zm2pmz), but for: drags that start or end between two pieces,
+  two rules touching in one quote, presses in the margin of a quote or list, ⇧← from a table's
+  first cell (the named cases in `field_tests.rs`, `DIFFER`); a picked rule cannot be dragged to
+  another place; some deletes at nested list and cell boundaries still differ; Control+Y does not put back what was
+  killed in another field (the message box);
   holding an arrow at the window's edge moves slower (a move that scrolls takes about 7 frames);
   a selection stops at each line's last glyph rather than extending a few px past the end of wrapped
   lines (Rune's `TextHighlight` has only symmetric horizontal padding). (Note: the `⠿` hover handle

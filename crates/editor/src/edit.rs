@@ -3,7 +3,9 @@
 use std::rc::Rc;
 
 use crate::parse::merge;
-use crate::{Active, Align, Block, Editor, Frame, Kind, ListKind, Marks, Pos, Run, Selection};
+use crate::{
+    Active, Align, Block, Editor, Frame, Hold, Kind, ListKind, Marks, Pos, Run, Selection,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -52,7 +54,7 @@ pub(crate) fn split_runs(runs: &mut Vec<Run>, from: usize, to: usize) -> &mut [R
     &mut runs[a..b]
 }
 
-fn run(text: &str, marks: Marks) -> Vec<Run> {
+pub(crate) fn run(text: &str, marks: Marks) -> Vec<Run> {
     vec![Run {
         text: text.to_owned(),
         marks,
@@ -64,7 +66,7 @@ fn joins_previous(c: char) -> bool {
     matches!(c, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{300}'..='\u{36f}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{20e3}')
 }
 
-fn previous(text: &str, at: usize) -> usize {
+pub(crate) fn previous(text: &str, at: usize) -> usize {
     let mut chars = text[..at].char_indices().rev().peekable();
     while let Some((i, c)) = chars.next() {
         if !joins_previous(c) && chars.peek().is_none_or(|&(_, p)| p != '\u{200d}') {
@@ -74,7 +76,7 @@ fn previous(text: &str, at: usize) -> usize {
     0
 }
 
-fn next(text: &str, at: usize) -> usize {
+pub(crate) fn next(text: &str, at: usize) -> usize {
     let mut joined = false;
     for (i, c) in text[at..].char_indices() {
         if i > 0 && !joins_previous(c) && !joined {
@@ -101,6 +103,7 @@ impl Editor {
         self.sel = Selection {
             anchor: f(self.sel.anchor, true),
             head: f(self.sel.head, true),
+            hold: self.sel.hold,
         };
         for (from, to) in &mut self.marked {
             *from = f(*from, true);
@@ -109,7 +112,7 @@ impl Editor {
     }
 
     /// Puts `new` in place of the bytes `from..to` of block `i`.
-    fn replace(&mut self, i: usize, from: usize, to: usize, new: Vec<Run>) {
+    pub(crate) fn replace(&mut self, i: usize, from: usize, to: usize, new: Vec<Run>) {
         let added: usize = new.iter().map(|r| r.text.len()).sum();
         let block = self.block(i);
         let mut runs = slice(&block.runs, 0, from);
@@ -132,7 +135,7 @@ impl Editor {
     }
 
     /// Cuts block `i` at `at`; what follows becomes block `i + 1`.
-    fn split(&mut self, i: usize, at: usize) {
+    pub(crate) fn split(&mut self, i: usize, at: usize) {
         let block = self.block(i);
         let tail = Block {
             path: block.path.clone(),
@@ -203,7 +206,7 @@ impl Editor {
         });
     }
 
-    fn caret(&mut self, at: Pos) {
+    pub(crate) fn caret(&mut self, at: Pos) {
         self.sel = Selection::caret(at);
         self.all_selected = false;
     }
@@ -215,9 +218,19 @@ impl Editor {
             self.blocks
                 .push(Rc::new(Block::new(Vec::new(), Kind::Paragraph)));
         }
+        // Lifting a list can remove the container the gap stood in.
+        if let Hold::Gap { depth, .. } | Hold::Node(depth) = self.sel.hold
+            && self
+                .blocks
+                .get(self.sel.head.block)
+                .is_some_and(|b| depth <= b.path.len())
+        {
+            return;
+        }
         self.sel = Selection {
             anchor: self.clamp(self.sel.anchor),
             head: self.clamp(self.sel.head),
+            hold: Hold::Text,
         };
     }
 
@@ -254,6 +267,10 @@ impl Editor {
     pub fn type_text(&mut self, text: &str) {
         if text.is_empty() {
             return;
+        }
+        self.killing = false;
+        if self.sel.hold != Hold::Text {
+            return self.type_held(text, Marks::default());
         }
         self.record();
         let table = (!self.all_selected)
@@ -355,7 +372,7 @@ impl Editor {
         self.open_undo = Some(self.snapshot());
     }
 
-    fn shortcut(&mut self, typed: &str) {
+    pub(crate) fn shortcut(&mut self, typed: &str) {
         let at = self.sel.head;
         let block = &self.blocks[at.block];
         if block.is_code() {
@@ -505,6 +522,10 @@ impl Editor {
         if self.all_selected {
             return;
         }
+        self.killing = false;
+        if self.sel.hold != Hold::Text {
+            return self.open_line();
+        }
         self.record();
         self.delete_selected();
         let Pos { block: i, offset } = self.sel.head;
@@ -590,6 +611,9 @@ impl Editor {
 
     /// Shift+Enter: exits a code block, or inserts a hard line break.
     pub fn line_break(&mut self) {
+        if self.sel.hold != Hold::Text {
+            return self.break_held();
+        }
         self.record();
         self.delete_selected();
         let at = self.sel.head;
@@ -616,6 +640,11 @@ impl Editor {
     pub fn backspace(&mut self) {
         if let Some(typed) = self.revert.take() {
             return self.restore(typed);
+        }
+        match self.sel.hold {
+            Hold::Text => {}
+            Hold::Node(_) => return self.delete_held(),
+            Hold::Gap { .. } => return self.pick_beside(false),
         }
         if self.select_table_before() {
             return;
@@ -649,7 +678,16 @@ impl Editor {
                 .path
                 .iter()
                 .position(|f| matches!(f, Frame::Quote(_)) && !block.path.contains(f));
-            if before.kind == Kind::Rule {
+            // Nothing leaves a cell backwards.
+            if block.cell().is_some() && before.cell() != block.cell() {
+                return;
+            }
+            if before.kind == Kind::Rule && outer.is_some() {
+                let path = before.path.clone();
+                self.block(i).path = path;
+            } else if before.kind == Kind::Rule && block.is_empty() && before.path == block.path {
+                self.drop_and_pick(i, i - 1);
+            } else if before.kind == Kind::Rule {
                 self.remove(i - 1);
             } else if let Some(q) = outer {
                 // Text after a quote goes into it, and joins the quote's own last paragraph
@@ -669,6 +707,19 @@ impl Editor {
 
     /// The Delete key.
     pub fn delete(&mut self) {
+        self.delete_forward(false);
+    }
+
+    /// At an item boundary Option+Delete skips the list keymap.
+    pub fn delete_forward(&mut self, word: bool) {
+        match self.sel.hold {
+            Hold::Text => {}
+            Hold::Node(_) => return self.delete_held(),
+            Hold::Gap { .. } => return self.pick_beside(true),
+        }
+        if self.select_table_after() || self.drop_empty() {
+            return;
+        }
         self.record();
         if !self.remove_whole_table() && !self.delete_selected() {
             let Pos { block: i, offset } = self.sel.head;
@@ -676,10 +727,19 @@ impl Editor {
             if offset < text.len() {
                 self.replace(i, offset, next(&text, offset), Vec::new());
             } else if let Some(after) = self.blocks.get(i + 1) {
-                if after.kind == Kind::Rule {
+                let block = &self.blocks[i];
+                if after.kind == Kind::Rule
+                    && block
+                        .path
+                        .iter()
+                        .any(|f| matches!(f, Frame::List { .. }) && !after.path.contains(f))
+                {
+                    // A list takes no rule in, so it is picked.
+                    self.pick(i + 1);
+                } else if after.kind == Kind::Rule {
                     self.remove(i + 1);
-                } else if after.cell() == self.blocks[i].cell() {
-                    self.join(i);
+                } else if after.cell() == block.cell() {
+                    self.delete_boundary(i, word);
                 }
             }
         }
@@ -712,6 +772,58 @@ impl Editor {
         true
     }
 
+    /// Delete first joins the containers or lifts the next line out of its container.
+    fn delete_boundary(&mut self, i: usize, word: bool) {
+        let next = i + 1;
+        let a = &self.blocks[i].path;
+        let b = &self.blocks[next].path;
+        let depth = self.shared(i, next);
+        match (a.get(depth).copied(), b.get(depth).copied()) {
+            (Some(q @ Frame::Quote(_)), Some(Frame::Quote(id))) => self.renumber(next, id, q),
+            (Some(q @ Frame::Quote(_)), _) => {
+                let end = b.get(depth).map_or(next + 1, |f| self.span(next, f.id()).1);
+                for j in next..end {
+                    self.block(j).path.insert(depth, q);
+                }
+            }
+            (_, Some(Frame::Quote(_))) => {
+                self.block(next).path.remove(depth);
+            }
+            (Some(list @ Frame::List { .. }), Some(Frame::List { id, .. })) if word => {
+                self.renumber(next, id, list);
+            }
+            (Some(Frame::List { kind: left, .. }), Some(Frame::List { kind: right, .. }))
+                if std::mem::discriminant(&left) == std::mem::discriminant(&right) =>
+            {
+                self.join(i)
+            }
+            (Some(Frame::List { .. }), Some(Frame::List { .. }))
+            | (Some(Frame::Item { .. }), Some(Frame::Item { .. }))
+                if word || matches!(a[depth], Frame::List { .. }) =>
+            {
+                let Some(from) = self.blocks[next].item() else {
+                    return;
+                };
+                let end = self.span(next, b[from].id()).1;
+                let path = a.clone();
+                for j in next..end {
+                    self.block(j).path.splice(..=from, path.iter().copied());
+                }
+            }
+            (_, Some(Frame::List { .. })) if self.blocks[i].is_empty() => self.join(i),
+            (_, Some(Frame::List { .. })) => self.lift_item(next),
+            (Some(Frame::List { .. }), None) if self.blocks[next].kind == Kind::Paragraph => {
+                let mut path = a[..=depth].to_vec();
+                path.push(Frame::Item {
+                    id: self.id(),
+                    checked: false,
+                });
+                self.block(next).path = path;
+            }
+            _ => self.join(i),
+        }
+    }
+
     /// Backspace at the start of the text after a table selects the table.
     fn select_table_before(&mut self) -> bool {
         let Pos { block: i, offset } = self.sel.head;
@@ -737,8 +849,67 @@ impl Editor {
         true
     }
 
+    /// Delete at the end of the text before a table selects the table.
+    fn select_table_after(&mut self) -> bool {
+        let Pos { block: i, offset } = self.sel.head;
+        let block = &self.blocks[i];
+        if !self.sel.is_empty() || offset < block.len() {
+            return false;
+        }
+        let Some(table) = self
+            .blocks
+            .get(i + 1)
+            .and_then(|after| after.table())
+            .filter(|t| block.table() != Some(*t))
+        else {
+            return false;
+        };
+        let (from, to) = self.span(i + 1, table);
+        let end = Pos::new(to - 1, self.blocks[to - 1].len());
+        self.select(Pos::new(from, 0), end);
+        true
+    }
+
+    /// Delete on an empty line takes the line where that is how a rule gets picked, and at the
+    /// end of the document.
+    fn drop_empty(&mut self) -> bool {
+        let i = self.sel.head.block;
+        let block = &self.blocks[i];
+        if !self.sel.is_empty() || !block.is_empty() || block.kind != Kind::Paragraph {
+            return false;
+        }
+        let beside = |j: usize| {
+            self.blocks
+                .get(j)
+                .is_some_and(|b| b.kind == Kind::Rule && b.path == block.path)
+        };
+        if beside(i + 1) {
+            self.drop_and_pick(i, i);
+            return true;
+        }
+        if i + 1 < self.blocks.len() || i == 0 || !block.path.is_empty() {
+            return false;
+        }
+        if beside(i - 1) {
+            self.drop_and_pick(i, i - 1);
+        } else {
+            self.record_step();
+            self.remove(i);
+            self.caret(Pos::new(i - 1, self.blocks[i - 1].len()));
+            self.finish();
+        }
+        true
+    }
+
+    fn drop_and_pick(&mut self, line: usize, rule: usize) {
+        self.record_step();
+        self.remove(line);
+        self.finish();
+        self.pick(rule);
+    }
+
     /// Removes the selected text, whatever blocks it covers. False when nothing is selected.
-    fn delete_selected(&mut self) -> bool {
+    pub(crate) fn delete_selected(&mut self) -> bool {
         if self.all_selected {
             self.blocks = vec![Rc::new(Block::new(Vec::new(), Kind::Paragraph))];
             self.marked.clear();
@@ -836,7 +1007,7 @@ impl Editor {
     }
 
     /// The blocks in the same container `id` as block `i`.
-    fn span(&self, i: usize, id: u32) -> (usize, usize) {
+    pub(crate) fn span(&self, i: usize, id: u32) -> (usize, usize) {
         let inside = |b: &Rc<Block>| b.path.iter().any(|f| f.id() == id);
         let from = self.blocks[..i]
             .iter()
@@ -1203,8 +1374,30 @@ impl Editor {
         ) {
             return self.toggle_mark(format);
         }
+        let held = self.sel.hold;
+        if let Hold::Gap { .. } = held {
+            match format {
+                Format::Table => self.open_line(),
+                // No line is there for these to change.
+                Format::Quote | Format::Paragraph | Format::Heading(_) | Format::Code => return,
+                _ => {}
+            }
+        }
         self.record_step();
+        let block = self.blocks[self.sel.head.block].clone();
         self.apply(format);
+        if let Hold::Node(depth) = held
+            && depth == block.path.len()
+        {
+            let i = self.sel.head.block;
+            if block.kind == Kind::Rule && self.blocks[i].kind == Kind::Rule {
+                // A rule stays picked inside what now holds it.
+                let depth = self.blocks[i].path.len();
+                self.sel.hold = Hold::Node(depth);
+            } else if self.blocks[i] != block {
+                self.sel = Selection::caret(Pos::new(i, 0));
+            }
+        }
     }
 
     /// A row of the `/` menu: what was typed goes from the start of the block to the caret,
@@ -1443,6 +1636,13 @@ impl Editor {
         if href.is_empty() || !(self.sel.is_empty() || crate::parse::allowed(href)) {
             return;
         }
+        if let Hold::Gap { .. } = self.sel.hold {
+            let marks = Marks {
+                link: Some((href.to_owned(), String::new())),
+                ..Marks::default()
+            };
+            return self.type_held(href, marks);
+        }
         self.record_step();
         if self.sel.is_empty() && !self.all_selected {
             let at = self.sel.head;
@@ -1642,6 +1842,9 @@ impl Editor {
 
     /// The format bar's Mention: an `@`, with a space before it when it would touch a word.
     pub fn mention(&mut self) {
+        if self.sel.hold != Hold::Text {
+            return self.type_held("@", Marks::default());
+        }
         let start = self.sel.start();
         let text = self.blocks[start.block].text();
         let at = if text[..start.offset]

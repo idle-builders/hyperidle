@@ -5,6 +5,7 @@
 //! list and item, table, row and cell); neighbours with the same container id are in the same one.
 
 mod active;
+mod beside;
 mod dom;
 mod edit;
 mod html;
@@ -166,10 +167,24 @@ impl Pos {
     }
 }
 
+/// What a selection holds besides text. Both ends are then the same place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum Hold {
+    #[default]
+    Text,
+    /// One whole piece of the head's block: the container this deep in its path, or with the
+    /// path's length the block itself (a rule, or a line picked with ⌘).
+    Node(usize),
+    /// The caret where no line of text is: before the head's block, or after it, inside this many
+    /// of its containers.
+    Gap { depth: usize, after: bool },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Selection {
     pub anchor: Pos,
     pub head: Pos,
+    pub hold: Hold,
 }
 
 impl Selection {
@@ -177,6 +192,7 @@ impl Selection {
         Selection {
             anchor: at,
             head: at,
+            hold: Hold::Text,
         }
     }
     pub fn start(&self) -> Pos {
@@ -185,8 +201,9 @@ impl Selection {
     pub fn end(&self) -> Pos {
         self.anchor.max(self.head)
     }
+    /// A caret in the text: nothing selected and nothing held.
     pub fn is_empty(&self) -> bool {
-        self.anchor == self.head
+        self.anchor == self.head && self.hold == Hold::Text
     }
 }
 
@@ -215,6 +232,10 @@ pub struct Editor {
     marked: Vec<(Pos, Pos)>,
     /// Marks the next typed text takes, when chosen with nothing selected.
     pending: Option<Marks>,
+    /// What ⌃Y puts back: the words last cut away by the word or line.
+    pub(crate) killed: String,
+    /// The next such cut adds to it.
+    pub(crate) killing: bool,
     undo: Vec<UndoDiff>,
     redo: Vec<UndoDiff>,
     /// Snapshot at the start of the active undo group, compressed into `undo` when the group ends.
@@ -237,6 +258,8 @@ impl Editor {
             all_selected: false,
             marked: Vec::new(),
             pending: None,
+            killed: String::new(),
+            killing: false,
             undo: Vec::new(),
             redo: Vec::new(),
             open_undo: None,
@@ -263,6 +286,7 @@ impl Editor {
         self.all_selected = false;
         self.pending = None;
         self.revert = None;
+        self.killing = false;
         let last = self.blocks.iter().rposition(|b| b.kind != Kind::Rule);
         let last = last.unwrap_or(0);
         self.sel = Selection::caret(self.clamp(Pos::new(last, self.blocks[last].len())));
@@ -284,19 +308,22 @@ impl Editor {
 
     /// The person put the caret somewhere. Ends the current undo step.
     pub fn select(&mut self, anchor: Pos, head: Pos) {
-        let sel = Selection {
+        self.set_selection(Selection {
             anchor: self.clamp(anchor),
             head: self.clamp(head),
-        };
+            hold: Hold::Text,
+        });
+    }
+
+    pub(crate) fn set_selection(&mut self, sel: Selection) {
         if sel != self.sel {
             self.flush_undo();
             self.sel = sel;
-            self.all_selected = false;
             self.pending = None;
             self.revert = None;
-        } else {
-            self.all_selected = false;
+            self.killing = false;
         }
+        self.all_selected = false;
     }
 
     pub fn marked(&self) -> &[(Pos, Pos)] {
@@ -342,6 +369,7 @@ impl Editor {
         self.grouping = false;
         self.pending = None;
         self.revert = None;
+        self.killing = false;
         UndoDiff {
             start: diff.start,
             old_blocks: replaced,

@@ -41,6 +41,11 @@ pub fn spelling() -> rune::Color {
     rune::Color::srgb(0xff3b30).alpha(0.75)
 }
 
+/// prosemirror-gapcursor's line: black in light and dark.
+pub fn gap_caret() -> rune::Color {
+    rune::Color::BLACK
+}
+
 /// The browser's own `<hr>`: the two greys of its sunken border.
 pub fn rule() -> [Color; 2] {
     [Color::srgb(0x9a9a9a), Color::srgb(0xeeeeee)]
