@@ -622,7 +622,6 @@ pub fn state_label(agent: bool, paused: bool, working: bool, me: bool) -> &'stat
 
 /// Whether the viewer may have the runner take this agent: theirs, or nobody's and in one of
 /// their teams. The same rule as the server's key guard.
-#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn viewer_may_take(agent: &Value, viewer: &str, viewer_teams: &[Value]) -> bool {
     if string(agent, "ownerUserId") == Some(viewer) {
         return true;
@@ -634,7 +633,6 @@ pub fn viewer_may_take(agent: &Value, viewer: &str, viewer_teams: &[Value]) -> b
             .any(|id| in_team(agent, id))
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunnerButton {
     MoveHere,
@@ -642,7 +640,6 @@ pub enum RunnerButton {
 }
 
 /// Which button an agent's page shows for where it runs.
-#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<RunnerButton> {
     match (has_runner && !held, moved_away) {
         (false, _) => None,
@@ -652,7 +649,6 @@ pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<R
 }
 
 /// What to say when "Move here" did not leave the agent held; `held` is none for no answer.
-#[cfg_attr(not(test), expect(dead_code, reason = "Move here (10.5) uses it"))]
 pub fn move_here_problem(held: Option<bool>, agent: &str) -> Option<String> {
     (held != Some(true)).then(|| format!("Could not move {agent} here. Try again."))
 }

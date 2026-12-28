@@ -126,8 +126,6 @@ pub enum Destination {
     Home,
     Person,
     Team,
-    /// Today's interim forms, over the page they were opened from.
-    Forms,
     Plugins,
     Work,
     Workflows,
@@ -186,7 +184,6 @@ pub struct Navigation {
     pub(crate) dialog: Option<Box<crate::people::dialogs::Open>>,
     pub(crate) person: crate::people::page::Panel,
     pub(crate) team: crate::people::team::Panel,
-    pub(crate) people: crate::people::Panel,
     pub(crate) plugins: crate::plugins::Panel,
     pub(crate) work: crate::work::Panel,
     pub(crate) knowledge: crate::knowledge::Panel,
@@ -634,7 +631,6 @@ impl State {
                 Destination::Home => false,
                 Destination::Person => self.poll_person(tx),
                 Destination::Team => self.poll_team(tx),
-                Destination::Forms => self.poll_forms(),
                 Destination::Plugins => self.poll_plugins(),
                 Destination::Work => self.poll_work(tx),
                 Destination::Workflows => self.poll_routines(tx),
@@ -658,7 +654,6 @@ pub fn view(state: &State, base: El) -> El {
         Destination::Home => base,
         Destination::Person => crate::people::page::view(state, base),
         Destination::Team => crate::people::team::view(state, base),
-        Destination::Forms => crate::people::view(state, base),
         Destination::Plugins => crate::plugins::view(state, base),
         Destination::Work => crate::work::view(state, base),
         Destination::Workflows => crate::routines::view(state, base),
@@ -1115,7 +1110,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_forms(None, tx);
+            s.open_destination(Destination::Plugins, None, tx);
             assert!(s.back(tx));
         });
         assert_eq!(

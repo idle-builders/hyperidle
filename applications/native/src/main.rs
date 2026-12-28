@@ -109,7 +109,14 @@ struct State {
 impl State {
     /// Seen again, the window makes sure it still shows the right person's workspace.
     fn visibility(&mut self, visible: bool) {
-        if visible && let Some(commands) = &self.commands {
+        if visible {
+            self.look_at_runner();
+            self.check_workspace();
+        }
+    }
+
+    fn check_workspace(&self) {
+        if let Some(commands) = &self.commands {
             let _ = commands.send(Command::Check);
         }
     }
@@ -474,7 +481,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     // The old window walks its history on the mouse's side buttons, and on nothing else.
     screen
         .on_window_focus(|s: &mut State, focused, tx| {
-            if !focused {
+            if focused {
+                s.look_at_runner();
+            } else {
                 knowledge::window_blur(s, tx);
             }
         })
@@ -717,7 +726,7 @@ fn power(s: &mut State, event: rune::PowerEvent, _: &mut Tx) {
                 live.order(live::Order::Reconnect);
             }
             // The window can still count as hidden at this moment.
-            s.visibility(true)
+            s.check_workspace()
         }
         _ => {}
     }

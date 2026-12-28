@@ -335,4 +335,19 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn picked_link_keeps_its_name_and_target_when_unlinked() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let space = temp.path().join("space");
+        let target = temp.path().join("original");
+        fs::create_dir(&target)?;
+        let picked = temp.path().join("Ä 漢字 🪴");
+        symlink(&target, &picked)?;
+        assert_eq!(add(&space, &picked, None)?, json!({"ok":true}));
+        assert_eq!(fs::read_link(space.join("Ä 漢字 🪴"))?, picked);
+        assert_eq!(remove(&space, "Ä 漢字 🪴")?, json!({"ok":true}));
+        assert!(picked.is_symlink() && target.is_dir());
+        Ok(())
+    }
 }

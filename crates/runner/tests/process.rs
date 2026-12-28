@@ -202,7 +202,11 @@ fn live_presence_wake_and_clean_stop() {
             r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash,owner_user_id,run) VALUES
                ('me','Me','founder','human','active','2025',encode(sha256('never-print-this'),'hex'),NULL,false),
                ('bot','Bot','agent','ai','active','2025',encode(sha256('bot-secret'),'hex'),NULL,false),
-               ('owned-run','OwnedRun','agent','ai','active','2025',NULL,'me',true);
+               ('owned-run','Codex for Me','agent','ai','active','2025',NULL,'me',true),
+               ('sam','Sam','member','human','active','2025',NULL,NULL,false),
+               ('sam-run','Codex for Sam','agent','ai','active','2025',NULL,'sam',true),
+               ('retired','Ā? 北','agent','ai','retired','2025',NULL,'sam',false),
+               ('other-run','Claude for Me','agent','ai','active','2025',NULL,'me',true);
                INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025');
                INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
                ('me','t',true),('bot','t',false);"#,
@@ -374,10 +378,34 @@ fn live_presence_wake_and_clean_stop() {
         0
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A program's run has folders too, in the folder both programs of one person share.
+    let run = |kind: &str, agent: &str| {
+        send_control(serde_json::json!(
+            {"type":kind,"reqId":"run","agentId":agent,"path":source.path(),"name":"Shared"}
+        ))["data"]
+            .clone()
+    };
+    assert_eq!(run("folder_list", "owned-run"), serde_json::json!([]));
+    assert_eq!(run("folder_add", "owned-run")["ok"], true);
     assert_eq!(
-        send_control(serde_json::json!({"type":"folder_list","reqId":"run","agentId":"owned-run"}))
-            ["type"],
-        "error"
+        std::fs::read_link(dir.path().join("Claude-for-Me/Shared")).unwrap(),
+        source.path()
+    );
+    assert_eq!(run("folder_list", "other-run")[0]["name"], "Shared");
+    assert_eq!(run("folder_remove", "other-run")["ok"], true);
+    assert_eq!(run("folder_list", "owned-run"), serde_json::json!([]));
+    assert!(run("folder_add", "me").is_null());
+    assert!(!dir.path().join("Me").exists());
+    for (id, space) in [("sam-run", "Claude-for-Sam"), ("retired", "Ā-北")] {
+        assert_eq!(run("folder_add", id)["ok"], true, "{id}");
+        assert!(dir.path().join(space).join("Shared").is_symlink());
+        assert_eq!(run("folder_remove", id)["ok"], true);
+    }
+    // Someone the server does not know has no folders.
+    assert_eq!(run("folder_list", "nobody"), serde_json::json!([]));
+    assert_eq!(
+        run("folder_add", "nobody"),
+        serde_json::json!({"ok":false,"code":"AGENT_NOT_FOUND"})
     );
 
     assert_eq!(folder("folder_add")["data"]["ok"], true);
@@ -424,11 +452,12 @@ fn live_presence_wake_and_clean_stop() {
             .get::<_, i32>(0),
         0
     );
-    // Folder request after key rotation revokes ownership, drops live presence, and leaves link intact.
-    assert_eq!(folder("folder_remove")["type"], "error");
+    // Linked folders are this computer's own files, so they still answer after another computer
+    // takes the agent. The next question about it drops the live presence.
+    assert_eq!(folder("folder_add")["data"]["code"], "CONFLICT");
+    assert_eq!(request("state", "lost"), (false, true));
     wait_until(Duration::from_secs(3), Box::new(|| !online("bot")));
     assert!(link.is_symlink());
-    assert_eq!(request("state", "lost"), (false, true));
     assert_eq!(request("take", "move"), (true, false));
     let key_hash = || -> String {
         Client::connect(&remote, NoTls)

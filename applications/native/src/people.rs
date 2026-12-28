@@ -1,84 +1,22 @@
-//! What is left of today's interim forms: Runner and folders of an agent, until the Folders box
-//! (10.5).
+//! People.tsx: the pages of people, agents and teams, and their dialogs.
 
-#[path = "device.rs"]
 mod device;
 pub(crate) mod dialogs;
 pub(crate) mod page;
 pub(crate) mod team;
 pub(crate) mod words;
 
-use crate::design::controls::button;
-use crate::{State, navigation::Destination};
-use rune::{El, Key, Mods, ScrollSpec, Tx, col};
-
-#[derive(Default)]
-pub struct Panel {
-    device: device::Panel,
-    /// The agent Runner and folders is about.
-    selected: Option<String>,
-}
-
-impl Panel {
-    #[cfg(test)]
-    pub(crate) fn select(&mut self, id: String, agent: bool) {
-        self.device.reset();
-        self.selected = agent.then_some(id);
-    }
-}
-
-impl State {
-    /// Opens the folders of `agent` over its page.
-    pub(crate) fn open_forms(&mut self, agent: Option<String>, tx: &mut Tx) {
-        if self.open_destination(Destination::Forms, "people-back", tx) {
-            self.navigation.people.selected = agent;
-        }
-    }
-
-    pub(crate) fn poll_forms(&mut self) -> bool {
-        if self.navigation.destination != Destination::Forms {
-            return false;
-        }
-        if !self.navigation.same_session(&self.status) {
-            self.suspend_screens();
-            return true;
-        }
-        let panel = &mut self.navigation.people;
-        panel.device.poll(panel.selected.as_deref())
-    }
-}
-
-pub fn view(state: &State, base: El) -> El {
-    let panel = &state.navigation.people;
-    let folders = panel.selected.as_ref().map(|_| device::view(&panel.device));
-    base.on_key_preview(|s: &mut State, event, tx| {
-        let out = matches!(event.key, Key::Escape) && event.mods == Mods::default();
-        if out {
-            s.close_screen(tx);
-        }
-        out
-    })
-    .child(button("people-back", "Back").on_press(State::close_screen))
-    .child(
-        col()
-            .grow(1.)
-            .w_full()
-            .scroll(ScrollSpec::default())
-            .children(folders),
-    )
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
     use crate::{
+        State,
         app::{Command, IDENTITY_CHANGED, Session, Status, run},
         draft::{Record, new_key},
         local::Connection,
-        navigation::{self, Request},
+        navigation::{self, Destination, Request},
         reader::{object, post},
     };
-    use rune::{Env, KeyEvent, Runtime};
+    use rune::{Env, Runtime};
     use rune_http::Client;
     use std::{
         fs,
@@ -423,13 +361,12 @@ pub(crate) mod tests {
         assert!(expected_draft.contains("Saved earlier"));
         assert!(expected_draft.contains("unsaved"));
 
-        // Open People, then Escape back: reader thread, in-memory draft, and on-disk draft stay intact.
-        rt.update(|state, tx| state.open_forms(None, tx));
-        rt.frame(1. / 60.);
-        rt.key(KeyEvent {
-            key: Key::Escape,
-            mods: Mods::default(),
+        // Open a screen, then go back: reader thread, in-memory draft, and on-disk draft stay intact.
+        rt.update(|state, tx| {
+            state.open_destination(Destination::Plugins, None, tx);
         });
+        rt.frame(1. / 60.);
+        rt.update(|state, tx| state.close_screen(tx));
         rt.frame(1. / 60.);
         assert_eq!(rt.state.navigation.destination, Destination::Home);
         assert!(rt.state.reader.is_thread("thread"));
@@ -442,8 +379,10 @@ pub(crate) mod tests {
             })
         );
 
-        // Identity change resets the forms via poll_screen even without direct suspend_screens call.
-        rt.update(|state, tx| state.open_forms(Some("ada".into()), tx));
+        // Identity change resets the screen via poll_screen even without direct suspend_screens call.
+        rt.update(|state, tx| {
+            state.open_destination(Destination::Plugins, None, tx);
+        });
         assert!(jobs.try_recv().is_err());
         rt.state.status = Ok(s2.clone());
         rt.update(|state, tx| assert!(state.poll_screen(tx)));
@@ -453,7 +392,9 @@ pub(crate) mod tests {
         let (upd_tx, upd_rx) = mpsc::channel();
         rt.state.status = Ok(s1);
         rt.state.updates = Some(upd_rx);
-        rt.update(|state, tx| state.open_forms(Some("ada".into()), tx));
+        rt.update(|state, tx| {
+            state.open_destination(Destination::Plugins, None, tx);
+        });
         upd_tx
             .send((Err(IDENTITY_CHANGED), None, false, None))
             .unwrap();
@@ -461,7 +402,6 @@ pub(crate) mod tests {
             assert!(crate::poll(state, 1. / 60., tx));
         });
         assert_eq!(rt.state.navigation.destination, Destination::Home);
-        assert!(rt.state.navigation.people.selected.is_none());
 
         let _ = fs::remove_dir_all(profile);
     }

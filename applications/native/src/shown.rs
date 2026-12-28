@@ -53,7 +53,6 @@ impl State {
             }
             Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
             Destination::Team => vec![(Part::Team, self.navigation.team.topics())],
-            Destination::Forms => Vec::new(),
             Destination::Person => {
                 vec![(Part::Person, self.navigation.person.topics(&session.user))]
             }

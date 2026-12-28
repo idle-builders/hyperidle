@@ -1171,38 +1171,41 @@ impl Worker {
         if !is_folder && !matches!(kind, "state" | "take") {
             return error;
         }
-        if self.owner.check().is_err() {
-            let _ = self.sync_live();
-            return error;
-        }
         if is_folder {
-            let _ = self.sync_live();
-            if self.owner.cancellation(id).is_none() {
-                return error;
-            }
-            let Ok(view) = ownership::post(
+            let folders = |data| json!({"type":"folders","reqId":req,"data":data});
+            let view = ownership::post(
                 &ownership::client(),
                 &self.addr,
                 &self.person,
                 "actions/open_user",
                 json!({"id":id}),
-            ) else {
-                return error;
+            );
+            // As the old app: nothing is listed, and a change says who was not found.
+            let Some(user) = view
+                .ok()
+                .map(|mut v| v["user"].take())
+                .filter(|u| u["id"] == id)
+            else {
+                return folders(match kind {
+                    "folder_list" => json!([]),
+                    _ => json!({"ok":false,"code":"AGENT_NOT_FOUND"}),
+                });
             };
-            if view["user"]["id"] != id {
-                return error;
-            }
-            let Ok(existing) = crate::spaces::existing_agent_root(&mut self.db, &view["user"])
+            let Ok(existing) = crate::spaces::existing_agent_root(&mut self.db, &self.root, &user)
             else {
                 return error;
             };
             return match crate::folders::execute_with(existing.as_deref(), &request, || {
-                crate::spaces::agent_root(&mut self.db, &self.root, &view["user"])
+                crate::spaces::agent_root(&mut self.db, &self.root, &user)
                     .map_err(|_| io::Error::other("space"))
             }) {
-                Ok(data) => json!({"type":"folders","reqId":req,"data":data}),
+                Ok(data) => folders(data),
                 Err(_) => error,
             };
+        }
+        if self.owner.check().is_err() {
+            let _ = self.sync_live();
+            return error;
         }
         let state = || json!({"type":"state","reqId":req});
         if kind == "take" && self.owner.cancellation(id).is_none() {

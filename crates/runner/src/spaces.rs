@@ -196,23 +196,28 @@ fn validate_agent<'a>(agent: &'a Value) -> Result<&'a str> {
             .ok_or_else(|| Error::Invalid("Missing agent id".into()))?,
         "agentId",
     )?;
-    if agent["kind"] != "ai" || agent["run"] == true {
-        return Err(Error::Invalid("Not a standalone AI agent".into()));
+    if agent["kind"] != "ai" {
+        return Err(Error::Invalid("Not an AI agent".into()));
     }
     Ok(id)
 }
 
-pub(crate) fn existing_agent_root(db: &mut Client, agent: &Value) -> Result<Option<PathBuf>> {
+pub(crate) fn existing_agent_root(
+    db: &mut Client,
+    root: &Path,
+    agent: &Value,
+) -> Result<Option<PathBuf>> {
     let id = validate_agent(agent)?;
-    let Some(row) = db.query_opt(
+    let row = db.query_opt(
         "SELECT space_path FROM agent_run_config WHERE agent_user_id=$1",
         &[&id],
-    )?
-    else {
-        return Ok(None);
-    };
-    let raw_space: Option<String> = row.try_get(0)?;
+    )?;
+    let raw_space: Option<String> = row.map(|r| r.try_get(0)).transpose()?.flatten();
     match raw_space.as_deref().filter(|p| !p.is_empty()) {
+        // One person's runs share a folder by name, which another of them may have made.
+        None if agent["run"] == true => Ok(Some(
+            root.join(slug(agent["name"].as_str().unwrap_or("agent"), true)),
+        )),
         None => Ok(None),
         Some(path) if path.contains('\0') => Err(Error::Invalid("Invalid agent space path".into())),
         Some(path) => Ok(Some(PathBuf::from(path))),

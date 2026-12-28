@@ -1,7 +1,8 @@
 //! People.tsx `UserScreen` and `UserPage`: the page of a person or an agent. What it lists is
 //! worked out when something is read or the minute turns, not for every frame.
 
-use super::words::{self, Doing, Job, Own, Pair, SelfRow};
+use super::device::{self, Ask, Device};
+use super::words::{self, Doing, Job, Own, Pair, RunnerButton, SelfRow};
 use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::{Answer, Call, Load, NO_REASON};
 use crate::route::{Page, Route};
@@ -15,7 +16,7 @@ use crate::{
 };
 use rune::{El, Tx, col, el, row, text};
 use rune_json::Value;
-use std::{rc::Rc, time::Duration};
+use std::{path::Path, rc::Rc, time::Duration};
 
 /// useNow: how often ages are worked out again.
 const TICK: i64 = 30_000;
@@ -42,6 +43,9 @@ struct Open {
     visit: u64,
     /// The address asks for what you are told about.
     asked: bool,
+    device: Device,
+    /// The folders and where it runs have been asked for.
+    looked: bool,
 }
 
 /// A successful write still navigates after leaving. Only this visit gets its refusal.
@@ -282,6 +286,8 @@ struct Model {
     state: &'static str,
     facts: Vec<String>,
     plugin: Option<(String, String)>,
+    /// You may have the runner take this agent.
+    takes: bool,
     /// The conversation between you and them.
     direct: Option<String>,
     talked: Option<String>,
@@ -380,6 +386,8 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         run: flag(user, "run"),
         paused: string(user, "status") == Some("inactive"),
         me,
+        takes: agent
+            && words::viewer_may_take(user, you, listed(you).map_or(&[], |u| list(u, "teams"))),
         mine: words::may_edit(user, you),
         what: string(user, "what").unwrap_or_default().into(),
         home: home.map(str::to_owned),
@@ -403,6 +411,14 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         no_file: file_doc.is_none(),
         file: file.map(|f| (f.to_owned(), empty)),
     })
+}
+
+fn runner(profile: &Path, session: &Session, wake: &Option<rune::Waker>) -> device::To {
+    device::To {
+        profile: profile.to_owned(),
+        boot: session.link.boot.clone(),
+        wake: wake.clone().unwrap_or_else(|| std::sync::Arc::new(|| {})),
+    }
 }
 
 pub(super) fn opening(to: Route) -> impl Fn(&mut State, &mut Tx) + 'static {
@@ -461,18 +477,32 @@ impl State {
             problem: None,
             visit: crate::work::next_rev(),
             asked: false,
+            device: Device::default(),
+            looked: false,
         });
     }
 
     /// Starts the lists once, then keeps the document query in step with the user and workflows.
-    fn read_person(open: &mut Open, session: &Session, wake: &Option<rune::Waker>) {
+    fn read_person(open: &mut Open, session: &Session, wake: &Option<rune::Waker>, profile: &Path) {
         let Some(view) = open.view.data() else {
             return;
         };
         let Some(user) = view.get("user") else {
             return;
         };
-        if flag(user, "run") {
+        let run = flag(user, "run");
+        let ai = run || string(user, "kind") == Some("ai");
+        if ai && !open.looked {
+            open.looked = true;
+            if let Some(id) = string(user, "id") {
+                let to = runner(profile, session, wake);
+                if !run {
+                    open.device.ask(to.clone(), id, Ask::State);
+                }
+                open.device.ask(to, id, Ask::List);
+            }
+        }
+        if run {
             return;
         }
         let Some(id) = string(user, "id") else {
@@ -551,7 +581,14 @@ impl State {
         }
         if changed {
             open.rev = crate::work::next_rev();
-            Self::read_person(open, session, &self.wake);
+            Self::read_person(open, session, &self.wake, &self.profile);
+        }
+        let (heard, moved) = open.device.poll();
+        if let Some(problem) = moved {
+            open.problem = problem;
+        }
+        if heard {
+            open.rev = crate::work::next_rev();
         }
         let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
         let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);
@@ -561,13 +598,15 @@ impl State {
             if open.model.is_none() {
                 open.reads = None;
                 open.asked = false;
+                open.device = Device::default();
+                open.looked = false;
                 self.navigation.dialog = None;
             }
         }
         if open.model.is_some() {
             tx.wake_after(Duration::from_millis(TICK as u64));
         }
-        let changed = changed || (stale && open.model.is_some());
+        let changed = changed || heard || (stale && open.model.is_some());
         // The bell's link: the dialog opens once, when your page is first there to ask.
         let asked = start && open.id == session.user;
         if open.model.is_some() && asked != open.asked {
@@ -712,6 +751,78 @@ impl State {
         }
     }
 
+    /// Asks the runner where the shown agent runs, again: the old page does on coming back.
+    pub(crate) fn look_at_runner(&mut self) {
+        let shown = self.agent_shown().filter(|(_, model)| !model.run);
+        if let Some((to, model)) = shown {
+            self.ask_runner(to, &model.id, Ask::State);
+        }
+    }
+
+    /// The agent or run on the page, with where to ask about it.
+    fn agent_shown(&self) -> Option<(device::To, Rc<Model>)> {
+        let session = self.status.as_ref().ok()?;
+        if self.navigation.destination != Destination::Person
+            || !self.navigation.same_session(&self.status)
+        {
+            return None;
+        }
+        let (_, model) = self.navigation.person.open.as_ref()?.model.as_ref()?;
+        model
+            .agent
+            .then(|| (runner(&self.profile, session, &self.wake), model.clone()))
+    }
+
+    fn ask_runner(&mut self, to: device::To, agent: &str, ask: Ask) {
+        if let Some(open) = &mut self.navigation.person.open {
+            open.device.ask(to, agent, ask);
+        }
+    }
+
+    fn move_here(&mut self) {
+        if let Some((to, model)) = self.agent_shown() {
+            self.ask_runner(to, &model.id, Ask::Take(model.name.clone()));
+        }
+    }
+
+    fn remove_folder(&mut self, name: String) {
+        if let Some((to, model)) = self.agent_shown() {
+            self.ask_runner(to, &model.id, Ask::Remove(name));
+        }
+    }
+
+    /// The Mac's folder question. What is picked is linked even when the page was left meanwhile.
+    fn add_folder(&mut self, tx: &mut Tx) {
+        let Some((_, model)) = self.agent_shown() else {
+            return;
+        };
+        let visit = self.navigation.person.visit();
+        let asked = self.status.clone();
+        let options = rune::FileDialogOptions {
+            title: "Add a folder to this agent's space".into(),
+            confirm_label: Some("Add Folder".into()),
+            ..Default::default()
+        };
+        tx.open_folder(options, move |s: &mut State, picked, _| {
+            let Ok(Some(path)) = picked else {
+                return;
+            };
+            let (Ok(then), Ok(now)) = (&asked, &s.status) else {
+                return;
+            };
+            if then.link.workspace != now.link.workspace || then.user != now.user {
+                return;
+            }
+            let to = runner(&s.profile, now, &s.wake);
+            let ask = Ask::Add(path.to_string_lossy().into_owned());
+            if s.navigation.person.visit() == visit {
+                s.ask_runner(to, &model.id, ask);
+            } else {
+                Device::default().ask(to, &model.id, ask);
+            }
+        });
+    }
+
     /// The Edit dialog's way to their instructions or About.
     pub(super) fn open_own_file(&mut self, tx: &mut Tx) {
         let open = self.navigation.person.open.as_ref();
@@ -852,7 +963,36 @@ fn main_column(m: &Rc<Model>, show_done: bool) -> El {
     page::column(main)
 }
 
-fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
+/// People.tsx `FolderSection`, on an agent's box and on a run's page.
+fn folders(title: El, device: &Device, mine: bool) -> El {
+    let none = device
+        .folders
+        .is_empty()
+        .then(|| page::none("No folders linked yet."));
+    let rows = device.folders.iter().map(|name| {
+        let remove = mine.then(|| {
+            let folder = name.clone();
+            controls::link(format!("folder-remove-{name}"), "Remove")
+                .on_press(move |s: &mut State| s.remove_folder(folder.clone()))
+        });
+        page::folder_row(name, remove)
+    });
+    let problem = device.problem.as_deref().map(page::none);
+    let add = mine.then(|| {
+        controls::link("folder-add", "Add a folder")
+            .on_press(|s: &mut State, tx: &mut Tx| s.add_folder(tx))
+    });
+    page::tbox_sec(
+        std::iter::once(title)
+            .chain(none)
+            .chain(rows)
+            .chain(problem)
+            .chain(add),
+    )
+    .key("folders")
+}
+
+fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device) -> El {
     let mut parts = vec![page::tbox_head(&m.name, m.state)];
     let mut acts = Vec::new();
     if !m.me {
@@ -888,8 +1028,22 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
             ),
         );
     }
+    let runner = device
+        .runner
+        .filter(|_| m.takes)
+        .and_then(|(held, moved)| words::runner_button(true, held, moved));
+    if runner.is_some() {
+        acts.push(
+            controls::btn(Kind::Plain, Size::Small, "person-move", "Move here")
+                .on_press(State::move_here),
+        );
+    }
     if !acts.is_empty() {
         parts.push(page::tbox_acts(acts));
+    }
+    if runner == Some(RunnerButton::MovedAway) {
+        let said = format!("{} now lives on another computer.", m.name);
+        parts.push(page::none(&said).key("person-moved"));
     }
     parts.extend(problem.map(|p| crate::design::compose::problem(p).key("person-problem")));
     let mut facts: Vec<El> = m.facts.iter().map(|f| page::fact(f)).collect();
@@ -944,6 +1098,9 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
         )
     });
     parts.push(box_section(title, "", about.collect(), none, add));
+    if m.agent {
+        parts.push(folders(page::tbox_title("Folders", ""), device, m.mine));
+    }
     parts.extend(bridges(m));
     page::tbox(&format!("How {} is set up", m.name), parts)
 }
@@ -952,26 +1109,20 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>) -> El {
 fn bridges(m: &Model) -> Option<El> {
     let t = theme();
     let button = |key: &str, label: &str| controls::btn(Kind::Plain, Size::Small, key, label);
-    let mut buttons = Vec::new();
-    if m.agent {
-        // 10.5
-        let id = m.id.clone();
-        buttons.push(
-            button("person-folders", "Runner and folders")
-                .on_press(move |s: &mut State, tx: &mut Tx| s.open_forms(Some(id.clone()), tx)),
-        );
-    } else if m.me {
-        // 10.6 takes the requests, 10.7 Plugins, 10.8 Workflows.
-        buttons.extend([
+    // 10.6 takes the requests, 10.7 Plugins, 10.8 Workflows.
+    let buttons = m.me.then(|| {
+        [
             button("you-requests", "Requests").on_press(|s: &mut State, tx: &mut Tx| {
                 s.go(Route::requests(), tx);
             }),
             button("you-plugins", "Plugins").on_press(State::open_plugins),
             button("you-workflows", "Workflows").on_press(State::open_routines),
-        ]);
-    }
-    let shown = !buttons.is_empty();
-    shown.then(|| page::tbox_sec([row().flex_wrap().gap(t.sp_2).children(buttons)]))
+        ]
+    })?;
+    Some(page::tbox_sec([row()
+        .flex_wrap()
+        .gap(t.sp_2)
+        .children(buttons)]))
 }
 
 impl State {
@@ -1011,12 +1162,21 @@ pub fn view(state: &State, base: El) -> El {
     };
     if model.run {
         let t = theme();
-        // 10.5 adds the run's folders.
         let said = text("Runs appear on tasks and in conversations.")
             .font(t.t_body)
             .color(t.ink)
             .wrap();
-        return base.child(page::detail(None, [said]));
+        // Outside the box the old heading is a plain one: the body's words, bold.
+        let mut bold = t.t_body;
+        bold.weight = 700.;
+        let title = text("Folders")
+            .font(bold)
+            .color(t.ink)
+            .role("heading")
+            .level(4)
+            .wrap();
+        let folders = folders(title, &open.device, model.mine);
+        return base.child(page::detail(None, [said, folders]));
     }
     let kind = if model.agent { "Agent" } else { "Person" };
     let what = (!model.what.is_empty()).then(|| page::doc_state(&model.what));
@@ -1031,7 +1191,7 @@ pub fn view(state: &State, base: El) -> El {
     let body = rune::memo("tk-page", version, || {
         page::page(
             main_column(model, open.show_done),
-            info_box(model, open.problem.as_deref()),
+            info_box(model, open.problem.as_deref(), &open.device),
         )
     });
     base.child(page::detail(Some(head), [body]))

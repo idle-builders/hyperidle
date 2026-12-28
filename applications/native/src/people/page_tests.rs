@@ -4,7 +4,15 @@ use crate::{
     route::Route,
     work::tests::until,
 };
-use std::time::Instant;
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixListener,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    thread,
+    time::Instant,
+};
 
 const MOMENT: &str = "2030-01-07T10:00:00Z";
 const USERS: &str = r#"[{"id":"u","name":"Maya Lin","kind":"human","status":"active","teams":[{"id":"t","name":"Product"}]},
@@ -329,17 +337,295 @@ fn a_run_only_says_where_runs_are_seen() {
     assert!(!live.sent().iter().any(|r| r.starts_with("search_tasks ")));
 }
 
+const BOOT: &str = "12345678-1234-1234-1234-123456789abc";
+
+/// This computer's runner behind the host's socket. What it says can be changed; a question it has
+/// nothing for gets no answer.
+struct Runner {
+    profile: PathBuf,
+    says: Arc<Mutex<HashMap<&'static str, String>>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Runner {
+    fn start(live: &mut Live, says: &[(&'static str, &str)]) -> Self {
+        let profile =
+            PathBuf::from("/tmp").join(format!("hi-{}", crate::draft::new_key().unwrap()));
+        let profile = PathBuf::from(&profile.to_str().unwrap()[..24]);
+        std::fs::create_dir(&profile).unwrap();
+        let listener = UnixListener::bind(profile.join("host.sock")).unwrap();
+        live.rt.update(|s, _| {
+            s.profile = profile.clone();
+            s.status.as_mut().unwrap().link.boot = BOOT.into();
+        });
+        let runner = Self {
+            profile,
+            says: Default::default(),
+            asked: Default::default(),
+        };
+        for (kind, said) in says {
+            runner.says(kind, said);
+        }
+        let (says, asked) = (runner.says.clone(), runner.asked.clone());
+        thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let mut line = String::new();
+                if BufReader::new(&socket).read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let Some(request) = line.strip_prefix(&format!("call{BOOT}")) else {
+                    continue;
+                };
+                let request = crate::local::json(request).unwrap();
+                let said = |field| request.get(field).and_then(rune_json::Value::as_str);
+                let kind = said("type").unwrap();
+                let mut words = vec![kind, said("agentId").unwrap()];
+                words.extend(said("path").or(said("name")));
+                asked.lock().unwrap().push(words.join(" "));
+                if let Some(reply) = says.lock().unwrap().get(kind) {
+                    let id = said("reqId").unwrap();
+                    let reply = reply.replacen('{', &format!(r#"{{"reqId":"{id}","#), 1);
+                    socket.write_all(reply.as_bytes()).unwrap();
+                }
+            }
+        });
+        runner
+    }
+
+    fn says(&self, kind: &'static str, said: &str) {
+        self.says.lock().unwrap().insert(kind, said.into());
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn times(&self, kind: &str) -> usize {
+        let start = format!("{kind} ");
+        self.asked()
+            .iter()
+            .filter(|a| a.starts_with(&start))
+            .count()
+    }
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        let _ = std::os::unix::net::UnixStream::connect(self.profile.join("host.sock"));
+        let _ = std::fs::remove_dir_all(&self.profile);
+    }
+}
+
+const HERE: &str = r#"{"type":"state","held":true,"movedAway":false}"#;
+const ELSEWHERE: &str = r#"{"type":"state","held":false,"movedAway":false}"#;
+const MOVED: &str = r#"{"type":"state","held":false,"movedAway":true}"#;
+const NONE: &str = r#"{"type":"folders","data":[]}"#;
+const TWO: &str = r#"{"type":"folders","data":[{"name":"app","path":"/a","isGit":true,"isMissing":false},{"name":"gone","path":"/g","isGit":false,"isMissing":true}]}"#;
+const DONE: &str = r#"{"type":"folders","data":{"ok":true}}"#;
+
+/// Opens `address` with a runner that says this.
+fn open(user: &str, address: &str, says: &[(&'static str, &str)]) -> (Live, Runner) {
+    let mut live = app(user);
+    let runner = Runner::start(&mut live, says);
+    go(&mut live, address);
+    (live, runner)
+}
+
 #[test]
-fn the_buttons_of_later_packages_reach_todays_screens() {
-    let mut live = app(AGENT);
-    go(&mut live, "/people/bot");
-    says(&mut live, &["On now"]);
-    press(&mut live, "person-folders");
-    until(&mut live, |live| {
-        live.rt.state.navigation.destination == Destination::Forms
-    });
-    back(&mut live);
-    says(&mut live, &["On now"]);
+fn an_agent_held_elsewhere_can_be_moved_here() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[("state", ELSEWHERE), ("folder_list", NONE)],
+    );
+    until(&mut live, |l| has(l, "person-move"));
+    assert!(live.shows("Move here"));
+    assert!(!live.shows("builder now lives on another computer."));
+
+    // A move that does not leave it held says so and keeps the button.
+    runner.says("take", ELSEWHERE);
+    press(&mut live, "person-move");
+    says(&mut live, &["Could not move builder here. Try again."]);
+    assert!(has(&live, "person-move"));
+
+    runner.says("take", HERE);
+    press(&mut live, "person-move");
+    until(&mut live, |l| !has(l, "person-move"));
+    assert!(!live.shows("Could not move builder here. Try again."));
+    assert_eq!(runner.times("take"), 2);
+}
+
+#[test]
+fn where_it_runs_is_asked_again_when_the_window_is_come_back_to() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[("state", HERE), ("folder_list", NONE)],
+    );
+    says(&mut live, &["No folders linked yet."]);
+    until(&mut live, |_| runner.times("state") == 1);
+    assert!(!has(&live, "person-move"));
+
+    runner.says("state", MOVED);
+    live.rt.window_focus(false);
+    live.rt.window_focus(true);
+    live.poll();
+    says(
+        &mut live,
+        &["Move here", "builder now lives on another computer."],
+    );
+    assert_eq!(runner.times("state"), 2);
+    assert_eq!(runner.times("folder_list"), 1);
+
+    runner.says("state", HERE);
+    live.rt.update(|s, _| s.visibility(true));
+    until(&mut live, |l| !has(l, "person-move"));
+    runner.says("state", MOVED);
+    live.rt.update(|s, _| s.visibility(true));
+    says(&mut live, &["Move here"]);
+
+    // A runner that stops answering takes the button away.
+    runner.says.lock().unwrap().remove("state");
+    live.rt.window_focus(false);
+    live.rt.window_focus(true);
+    live.poll();
+    until(&mut live, |l| !has(l, "person-move"));
+}
+
+#[test]
+fn another_persons_agent_shows_its_folders_and_nothing_to_press() {
+    let theirs = AGENT.replace(r#""ownerUserId":"u""#, r#""ownerUserId":"bo""#);
+    let (mut live, _runner) = open(
+        &theirs,
+        "/people/bot",
+        &[("state", ELSEWHERE), ("folder_list", TWO)],
+    );
+    says(&mut live, &["app", "gone"]);
+    assert!(!has(&live, "person-move"));
+    assert!(!live.shows("Remove"));
+    assert!(!live.shows("Add a folder"));
+    // As the old page, nothing says a folder is missing or a repository.
+    assert!(
+        !live
+            .shown()
+            .iter()
+            .any(|w| w.contains("git") || w.contains("issing"))
+    );
+}
+
+#[test]
+fn a_folder_is_linked_from_the_macs_question_and_unlinked() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[("state", HERE), ("folder_list", NONE)],
+    );
+    says(&mut live, &["No folders linked yet.", "Add a folder"]);
+    press(&mut live, "folder-add");
+    let (kind, options) = live.rt.file_dialog().expect("the folder question");
+    assert_eq!(kind, rune::FileDialogKind::Folder);
+    assert_eq!(options.title, "Add a folder to this agent's space");
+    assert_eq!(options.confirm_label.as_deref(), Some("Add Folder"));
+    live.rt.resolve_file_dialog(None).unwrap();
+    assert_eq!(runner.times("folder_add"), 0);
+
+    runner.says(
+        "folder_add",
+        r#"{"type":"folders","data":{"ok":false,"code":"CONFLICT"}}"#,
+    );
+    press(&mut live, "folder-add");
+    live.rt
+        .resolve_file_dialog(Some("/work/Ä 漢字 🪴".into()))
+        .unwrap();
+    says(&mut live, &["CONFLICT"]);
+    assert!(
+        runner
+            .asked()
+            .contains(&"folder_add bot /work/Ä 漢字 🪴".to_owned())
+    );
+
+    runner.says("folder_add", DONE);
+    runner.says("folder_list", TWO);
+    press(&mut live, "folder-add");
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    says(&mut live, &["app", "gone"]);
+    assert!(!live.shows("CONFLICT"));
+    assert!(!live.shows("No folders linked yet."));
+
+    runner.says("folder_remove", DONE);
+    runner.says("folder_list", NONE);
+    press(&mut live, "folder-remove-gone");
+    says(&mut live, &["No folders linked yet."]);
+    assert!(
+        runner
+            .asked()
+            .contains(&"folder_remove bot gone".to_owned())
+    );
+}
+
+#[test]
+fn a_link_nothing_answers_says_so() {
+    let (mut live, _runner) = open(AGENT, "/people/bot", &[("folder_list", NONE)]);
+    press(&mut live, "folder-add");
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    says(&mut live, &["Could not link folder."]);
+}
+
+#[test]
+fn a_folder_picked_after_leaving_is_still_linked_and_shows_nowhere_else() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[("folder_list", NONE), ("folder_add", DONE)],
+    );
+    press(&mut live, "folder-add");
+    live.answer("open_user", PERSON);
+    go(&mut live, "/people/bo");
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    until(&mut live, |_| runner.times("folder_add") == 1);
+    says(&mut live, &["Sam Ode"]);
+    assert!(!live.shows("Folders"));
+}
+
+#[test]
+fn a_runs_page_says_where_runs_are_seen_and_links_its_folders() {
+    let run =
+        r#"{"user":{"id":"r","name":"Claude for Maya","kind":"ai","run":true,"ownerUserId":"u"}}"#;
+    let (mut live, runner) = open(
+        run,
+        "/people/r",
+        &[("folder_list", TWO), ("folder_remove", DONE)],
+    );
+    says(
+        &mut live,
+        &[
+            "Runs appear on tasks and in conversations.",
+            "Folders",
+            "app",
+            "Add a folder",
+        ],
+    );
+    assert!(!live.sent().iter().any(|r| r.starts_with("search_tasks ")));
+    assert_eq!(runner.times("state"), 0);
+    runner.says("folder_list", NONE);
+    press(&mut live, "folder-remove-app");
+    says(&mut live, &["No folders linked yet."]);
+}
+
+#[test]
+fn someone_elses_run_has_nothing_to_press() {
+    let run =
+        r#"{"user":{"id":"r","name":"Claude for Sam","kind":"ai","run":true,"ownerUserId":"bo"}}"#;
+    let (mut live, _runner) = open(run, "/people/r", &[("folder_list", TWO)]);
+    says(&mut live, &["app", "gone"]);
+    assert!(!live.shows("Add a folder"));
+    assert!(!live.shows("Remove"));
 }
 
 fn settled(live: &mut Live) {
@@ -788,4 +1074,145 @@ fn the_same_address_keeps_scroll_and_another_person_starts_at_the_top() {
     go(&mut live, "/people/bot2");
     settled(&mut live);
     assert_eq!(y(&live), top);
+}
+
+#[test]
+fn a_burst_of_focus_and_remove_keeps_one_refresh_and_one_removal() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[
+            ("state", ELSEWHERE),
+            ("folder_list", TWO),
+            ("folder_remove", DONE),
+        ],
+    );
+    says(&mut live, &["Move here", "gone"]);
+    runner.says("state", HERE);
+    runner.says("folder_list", NONE);
+    live.rt.update(|s, _| {
+        for _ in 0..10 {
+            s.look_at_runner();
+            s.remove_folder("gone".into());
+        }
+    });
+    until(&mut live, |l| {
+        runner.times("state") >= 3 && !has(l, "person-move") && l.shows("No folders linked yet.")
+    });
+    assert_eq!(runner.times("folder_remove"), 1);
+    assert_eq!(runner.times("state"), 3);
+}
+
+#[test]
+fn a_run_follows_ownership_changes_and_back_opens_its_own_folders() {
+    let run =
+        r#"{"user":{"id":"r","name":"Claude for Maya","kind":"ai","run":true,"ownerUserId":"u"}}"#;
+    let (mut live, runner) = open(run, "/people/r", &[("folder_list", TWO)]);
+    says(&mut live, &["app", "Remove"]);
+    live.answer("open_user", &run.replace(r#""u""#, r#""bo""#));
+    live.rt.update(|s, _| s.changed("users"));
+    until(&mut live, |l| l.shows("app") && !l.shows("Remove"));
+    live.answer("open_user", AGENT);
+    runner.says("folder_list", NONE);
+    go(&mut live, "/people/bot");
+    says(&mut live, &["Writes the code", "No folders linked yet."]);
+    live.answer("open_user", run);
+    runner.says("folder_list", TWO);
+    back(&mut live);
+    says(
+        &mut live,
+        &[
+            "Runs appear on tasks and in conversations.",
+            "gone",
+            "Remove",
+        ],
+    );
+}
+
+#[test]
+fn the_folder_question_does_not_follow_a_change_of_account_or_workspace() {
+    for account in [false, true] {
+        let (mut live, runner) = open(AGENT, "/people/bot", &[("folder_list", TWO)]);
+        press(&mut live, "folder-add");
+        live.rt.update(move |s, _| {
+            let session = s.status.as_mut().unwrap();
+            if account {
+                session.user = "bo".into();
+            } else {
+                session.link.workspace = "elsewhere".into();
+            }
+        });
+        live.rt
+            .resolve_file_dialog(Some("/work/app".into()))
+            .unwrap();
+        live.poll();
+        assert_eq!(runner.times("folder_add"), 0);
+    }
+}
+
+#[test]
+fn team_agent_has_a_remove_for_each_name_even_on_a_long_list() {
+    let agent = AGENT.replace(r#""ownerUserId":"u""#, r#""ownerUserId":null"#);
+    let mut names = vec!["App".to_owned(), "app".to_owned(), "長".repeat(70)];
+    names.extend((3..50).map(|i| format!("folder-{i}")));
+    let rows = names
+        .iter()
+        .map(|n| format!(r#"{{"name":"{n}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let folders = format!(r#"{{"type":"folders","data":[{rows}]}}"#);
+    let (mut live, _runner) = open(
+        &agent,
+        "/people/bot",
+        &[("state", ELSEWHERE), ("folder_list", &folders)],
+    );
+    says(&mut live, &["Move here", "Add a folder", "folder-49"]);
+    for name in names {
+        assert!(has(&live, &format!("folder-remove-{name}")));
+    }
+}
+
+#[test]
+fn returning_to_the_agent_does_not_reuse_a_previous_visits_folders() {
+    let (mut live, runner) = open(
+        AGENT,
+        "/people/bot",
+        &[("state", HERE), ("folder_list", TWO)],
+    );
+    says(&mut live, &["gone"]);
+    press(&mut live, "folder-add");
+    live.answer(
+        "open_user",
+        &AGENT.replace("bot", "bot2").replace("builder", "Other"),
+    );
+    runner.says("folder_list", NONE);
+    go(&mut live, "/people/bot2");
+    says(&mut live, &["Other", "No folders linked yet."]);
+    runner.says(
+        "folder_add",
+        r#"{"type":"folders","data":{"ok":false,"code":"AGENT_NOT_FOUND"}}"#,
+    );
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    until(&mut live, |_| {
+        runner
+            .asked()
+            .contains(&"folder_add bot /work/app".to_owned())
+    });
+    live.answer("open_user", AGENT);
+    back(&mut live);
+    says(&mut live, &["builder", "No folders linked yet."]);
+    until(&mut live, |_| runner.times("folder_list") == 3);
+    assert!(!live.shows("AGENT_NOT_FOUND"));
+    live.rt
+        .update(|s, tx| crate::power(s, rune::PowerEvent::WillSleep, tx));
+    live.rt
+        .update(|s, tx| crate::power(s, rune::PowerEvent::DidWake { user: true }, tx));
+    runner.says("state", MOVED);
+    live.rt.update(|s, _| s.visibility(true));
+    says(&mut live, &["builder now lives on another computer."]);
+    press(&mut live, "folder-add");
+    drop(live);
+    assert_eq!(runner.times("folder_add"), 1);
 }

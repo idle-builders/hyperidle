@@ -815,6 +815,18 @@ pub fn pair(what: &str, why: Option<&str>, there: bool) -> El {
         .children(why.map(|why| words(why, t.t_meta, t.ink_3)))
 }
 
+/// app.css `.folder-row`: a linked folder's name, and beside it what may be done with it.
+pub fn folder_row(name: &str, action: Option<El>) -> El {
+    let t = theme();
+    row()
+        .justify_between()
+        .items_baseline()
+        .gap(t.sp_2)
+        .w_full()
+        .child(pair_what(name, t.ink).min_w(0.).shrink())
+        .children(action)
+}
+
 /// app.css `.pair--go`: a fact that opens a page of its own.
 pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
     let t = theme();

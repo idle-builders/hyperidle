@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
+import * as net from "node:net";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
@@ -110,6 +111,53 @@ function clean() {
 		fs.rmSync(TEMP, { recursive: true, force: true });
 	})();
 	return cleaning;
+}
+
+/**
+ * What the desktop app answers about this computer: a screen's `device` over an agent held here
+ * with no linked folders. Both apps are told the same, so no real folder is linked.
+ */
+const device = (screen) => {
+	const state = { held: true, movedAway: false, ...screen.device?.state };
+	const rows = (names) => names.map((name) => ({ name, path: `/work/${name}` }));
+	return {
+		state,
+		take: screen.device?.take ?? state,
+		folders: rows(screen.device?.folders ?? []),
+		add: screen.device?.add ?? { ok: true },
+	};
+};
+
+/** The host's socket, with its answers about this computer replaced by `said.now`. */
+async function runnerStandIn(dir, said) {
+	const socket = path.join(dir, "host.sock");
+	const real = path.join(dir, "host.real");
+	fs.renameSync(socket, real);
+	const answer = ({ type, reqId }) => {
+		const { state, take, folders, add } = said.now;
+		if (type === "state" || type === "take") {
+			return { type: "state", reqId, ...(type === "take" ? take : state) };
+		}
+		return { type: "folders", reqId, data: type === "folder_list" ? folders : add };
+	};
+	const server = net.createServer((client) => {
+		let read = Buffer.alloc(0);
+		const hear = (data) => {
+			read = Buffer.concat([read, data]);
+			if (read.length < 4) return;
+			const call = read.subarray(0, 4).toString() === "call";
+			if (call && !read.includes(10)) return;
+			client.off("data", hear);
+			if (call) return client.end(JSON.stringify(answer(JSON.parse(read.subarray(40)))));
+			const host = net.connect(real, () => host.write(read));
+			client.pipe(host).pipe(client);
+			host.on("error", () => client.destroy());
+		};
+		client.on("data", hear);
+		client.on("error", () => {});
+	});
+	await new Promise((done) => server.listen(socket, done));
+	closers.push(() => new Promise((done) => server.close(done)));
 }
 
 // Its own process group, so Ctrl-C reaches only this script, which then stops them in order.
@@ -222,6 +270,8 @@ async function webApp(vite, dist, port) {
 
 async function oldStep(page, step) {
 	const [[verb, value]] = Object.entries(step);
+	// The old page's folder question is answered by its stand-in.
+	if (verb === "folder") return;
 	if (verb === "click") await page.locator(value).first().click();
 	else if (verb === "hover") await page.locator(value).first().hover();
 	else if (verb === "type") await page.keyboard.type(value);
@@ -232,6 +282,8 @@ async function oldStep(page, step) {
 		const [x, y, dy] = value;
 		await page.mouse.move(x, y);
 		await page.mouse.wheel(0, -dy);
+		// The wheel is taken on a later frame.
+		await page.waitForTimeout(200);
 	} else if (verb === "pick") {
 		await page.locator(value).first().click({ clickCount: 3 });
 	} else if (verb === "pull") {
@@ -266,9 +318,21 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 			(route) => route.abort(),
 		);
 		// main.tsx sets data-shell="desktop" when this bridge exists, giving the desktop top inset.
-		await context.addInitScript((apiKey) => {
-			window.__HYPERIDLE__ = { apiKey };
-		}, FINN_KEY);
+		await context.addInitScript(
+			([apiKey, { state, take, folders, add }]) => {
+				window.__HYPERIDLE__ = {
+					apiKey,
+					runner: { state: async () => state, moveHere: async () => take },
+					folders: {
+						pick: async () => "/work/picked",
+						list: async () => folders,
+						add: async () => add,
+						remove: async () => ({ ok: true }),
+					},
+				};
+			},
+			[FINN_KEY, device(screen)],
+		);
 		// Opening a thing marks it read, which would change what the next screen shows.
 		await context.route("**/api/actions/edit_*", (route) =>
 			route.fulfill({
@@ -316,9 +380,16 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 		}
 		if (landed.pathname.split("/").filter(Boolean).length >= 2) {
 			const pane = page.locator("section.detail, section.thread, section.rev, .wide").first();
+			await pane.filter({ hasText: /\S/ }).waitFor({ timeout: 5000 });
 			if (!(await pane.innerText().catch(() => "")).trim()) {
 				throw new Error(`Detail pane empty on ${landed.pathname}`);
 			}
+		}
+		if (screen.device && screen.old?.some((step) => step.scroll)) {
+			// Once the documents and sessions arrive the box may be taller than at the wheel event.
+			await page.locator(".detail-scroll").evaluate((el) => { el.scrollTop = el.scrollHeight; });
+			const hover = screen.old.at(-1)?.hover;
+			if (hover) await page.locator(hover).first().hover();
 		}
 		await page.screenshot({
 			path: picture(screen, "old", look),
@@ -490,6 +561,8 @@ function script(steps, dt = 0.1) {
 			];
 		}
 		// All at once: a step after it must not land among its letters.
+		// What is picked in the Mac's folder question.
+		if (verb === "folder") return [{ t: at, type: "file-dialog", path: value }];
 		if (verb === "type") return [{ t: at, type: "type", text: value, every: 0 }];
 		if (verb === "paste") return [{ t: at, type: "paste", text: value }];
 		if (verb === "press") {
@@ -590,12 +663,15 @@ async function nativeSide() {
 				? await profile(`native-setup-${setupN++}`, false, group.inbox, group.rows)
 				: path.join(TEMP, "full");
 		await host(dir);
+		const said = {};
+		await runnerStandIn(dir, said);
 		if (group.setup) {
 			const conn = JSON.parse(fs.readFileSync(path.join(dir, "connection.json"), "utf-8"));
 			await applySetup(conn.port, group.setup);
 		}
 		for (const look of group.looks) {
 			for (const screen of group.screens) {
+				said.now = device(screen);
 				await nativePicture(dir, screen, look).catch((error) =>
 					fail(`native ${screen.name} ${look.look}`, error),
 				);

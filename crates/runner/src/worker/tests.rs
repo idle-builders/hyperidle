@@ -454,7 +454,11 @@ fn no_launch_after_ownership_lost() {
     assert_eq!(r4.get::<_, Option<String>>(2), None);
 
     assert_eq!(control(&mut worker, "state")["held"], false);
-    assert_eq!(control(&mut worker, "folder_remove")["type"], "error");
+    // Linked folders are this computer's own files, whoever runs the agent now.
+    assert_eq!(
+        control(&mut worker, "folder_list")["data"][0]["name"],
+        "repo"
+    );
     assert_eq!(
         std::fs::read_to_string(source.join("keep")).unwrap(),
         "original"
