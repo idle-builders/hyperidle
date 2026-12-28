@@ -795,11 +795,17 @@ fn a_new_person_resets_the_page_a_rename_keeps_it() {
     go(&mut live, "/people/bot");
     assert!(live.shows("Fix the footer"));
     live.answer("open_user", PERSON);
-    go(&mut live, "/people/bo");
+    live.before_answers(|live| {
+        go(live, "/people/bo");
+        assert!(!live.shows("Writer") && !has(live, "person-talk"));
+    });
     says(&mut live, &["Sam Ode"]);
     assert!(!live.shows("Busy"));
     live.answer("open_user", AGENT);
-    back(&mut live);
+    live.before_answers(|live| {
+        back(live);
+        assert!(!live.shows("Sam Ode") && !has(live, "person-talk"));
+    });
     says(&mut live, &["1 more, done today"]);
     assert!(!live.shows("Fix the footer"));
     assert!(!live.shows("Busy"));
@@ -833,6 +839,65 @@ fn an_empty_document_opens_for_writing_without_making_another() {
             .iter()
             .any(|r| r == r#"edit_user {"id":"u","identity":""}"#)
     );
+}
+
+#[test]
+fn your_page_opened_by_your_name_and_as_you_are_two_pages() {
+    let mine = PERSON.replace(r#""id":"bo""#, r#""id":"u""#);
+    let mut live = app(&mine);
+    go(&mut live, "/people/u");
+    says(&mut live, &["Sam Ode"]);
+    // The old page starts over for the other address, and so reads again.
+    live.answer("open_user", &mine.replace("Sam Ode", "Sam Oder"));
+    live.before_answers(|live| {
+        go(live, "/people/me");
+        assert!(!live.shows("Sam Ode"));
+    });
+    says(&mut live, &["Sam Oder"]);
+    live.before_answers(|live| {
+        back(live);
+        assert!(!live.shows("Sam Oder"));
+    });
+    says(&mut live, &["Sam Oder"]);
+}
+
+#[test]
+fn a_document_refused_without_words_says_it_did_not_work() {
+    let mut live = app(&PERSON
+        .replace(r#""id":"bo""#, r#""id":"u""#)
+        .replace(r#"[{"id":"doc-about","slot":"agent_file"}]"#, "[]"));
+    live.answer("edit_user", r#"={"ok":false,"problems":[]}"#);
+    go(&mut live, "/people/me");
+    press(&mut live, "person-write");
+    says(&mut live, &["That did not work."]);
+}
+
+#[test]
+fn the_edit_dialog_leads_to_the_instructions_and_back_leads_to_the_page() {
+    let written = DOCS.to_owned();
+    let empty = DOCS.replace("Build things", " ");
+    for (docs, to) in [
+        (&written, "/knowledge/doc-af"),
+        (&empty, "/knowledge/doc-af?edit"),
+    ] {
+        let mut live = app(AGENT);
+        live.answer("search_documents", docs);
+        go(&mut live, "/people/bot");
+        says(&mut live, &["Instructions, skills and memory"]);
+        press(&mut live, "person-edit");
+        press(&mut live, "dlg-file");
+        there(&mut live, to);
+        assert!(live.rt.state.navigation.dialog.is_none());
+        back(&mut live);
+        there(&mut live, "/people/bot");
+        assert!(live.rt.state.navigation.dialog.is_none());
+    }
+
+    // Someone else's agent has no Edit.
+    let mut live = app(&AGENT.replace(r#""ownerUserId":"u""#, r#""ownerUserId":"bo""#));
+    go(&mut live, "/people/bot");
+    says(&mut live, &["Open conversation"]);
+    assert!(!has(&live, "person-edit"));
 }
 
 #[test]
@@ -969,7 +1034,7 @@ fn a_new_conversation_is_the_one_on_return_even_with_other_hosts() {
 }
 
 #[test]
-fn the_same_person_survives_find_and_aliases_but_not_a_workspace_change() {
+fn your_page_survives_find_but_not_a_workspace_change() {
     let me = PERSON.replace(r#""id":"bo""#, r#""id":"u""#);
     let mut live = app(&me);
     go(&mut live, "/people/me");
@@ -979,7 +1044,7 @@ fn the_same_person_survives_find_and_aliases_but_not_a_workspace_change() {
         s.show_find(tx);
         s.close_find(tx);
     });
-    go(&mut live, "/people/u");
+    go(&mut live, "/people/me");
     assert!(live.shows("About you"));
     assert!(!live.asked().contains(&"open_user".to_owned()));
     live.rt
@@ -1063,7 +1128,7 @@ fn the_same_address_keeps_scroll_and_another_person_starts_at_the_top() {
 }
 
 #[test]
-fn a_burst_of_focus_and_remove_keeps_one_refresh_and_one_removal() {
+fn each_focus_and_remove_reaches_the_runner_even_before_a_reply() {
     let (mut live, runner) = open(
         AGENT,
         "/people/bot",
@@ -1083,10 +1148,13 @@ fn a_burst_of_focus_and_remove_keeps_one_refresh_and_one_removal() {
         }
     });
     until(&mut live, |l| {
-        runner.times("state") >= 3 && !has(l, "person-move") && l.shows("No folders linked yet.")
+        runner.times("state") >= 11
+            && runner.times("folder_list") >= 11
+            && !has(l, "person-move")
+            && l.shows("No folders linked yet.")
     });
-    assert_eq!(runner.times("folder_remove"), 1);
-    assert_eq!(runner.times("state"), 3);
+    assert_eq!(runner.times("folder_remove"), 10);
+    assert_eq!(runner.times("state"), 11);
 }
 
 #[test]

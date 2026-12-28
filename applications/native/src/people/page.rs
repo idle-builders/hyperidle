@@ -32,6 +32,8 @@ pub struct Panel {
 struct Open {
     /// The user the address names, with `me` as you.
     id: String,
+    /// The address says `me`, not your id: the old app's two pages.
+    me: bool,
     view: Load,
     /// The other reads, once it is known whether this is an agent.
     reads: Option<Reads>,
@@ -461,14 +463,15 @@ impl State {
         let Ok(session) = self.status.clone() else {
             return;
         };
-        let id = if id == "me" { session.user.clone() } else { id };
+        let me = id == "me";
+        let id = if me { session.user.clone() } else { id };
         if self.navigation.destination == Destination::Person
             && self
                 .navigation
                 .person
                 .open
                 .as_ref()
-                .is_some_and(|o| o.id == id)
+                .is_some_and(|o| o.id == id && o.me == me)
         {
             return;
         }
@@ -481,10 +484,11 @@ impl State {
         } else {
             object([("id", id.as_str().into())])
         };
-        let me = format!("user:{}", session.user);
-        let view = start(&self.wake, &session, "open_user", input, &["users", &me]);
+        let mine = format!("user:{}", session.user);
+        let view = start(&self.wake, &session, "open_user", input, &["users", &mine]);
         self.navigation.person.open = Some(Open {
             id,
+            me,
             view,
             reads: None,
             model: None,
@@ -663,10 +667,7 @@ impl State {
                 Err(unsent) => unsent.to_owned(),
                 // The server did not answer: the old page stays as it is.
                 Ok(None) => continue,
-                Ok(Some(Err(why))) => why.unwrap_or_else(|| match write {
-                    Write::File => NOT_MADE.into(),
-                    _ => FAILED.into(),
-                }),
+                Ok(Some(Err(why))) => why.unwrap_or_else(|| FAILED.into()),
                 Ok(Some(Ok(_))) if matches!(write, Write::Status) => {
                     if let Some(open) = &mut self.navigation.person.open
                         && open.visit == visit

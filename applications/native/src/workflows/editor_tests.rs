@@ -235,7 +235,7 @@ fn a_time_replaces_a_loop_and_its_mark() {
     says(&mut live, &["on", "at", "UTC"]);
     pick(&mut live, "wf-often", "day");
     assert!(!has(&live, "wf-day"));
-    retype(&mut live, "wf-time", "14:30");
+    enter_time(&mut live, "1430");
     let new = program("a", r#","schedule":"30 14 * * *""#);
     let saved = workflow("w", "t", "Plan", false, &[new, after("b", "a", "done")]);
     live.answer("edit_workflow", &listed(&[&saved]));
@@ -262,11 +262,10 @@ fn a_week_and_a_month_send_their_schedules_and_an_empty_time_is_not_sent() {
         if !day.is_empty() {
             pick(&mut live, "wf-day", day);
         }
-        for bad in ["", "9", "14", "14:3", "2360", "25:00", "noon"] {
-            retype(&mut live, "wf-time", bad);
-            assert!(disabled(&mut live, "Save"), "{bad}");
-        }
-        retype(&mut live, "wf-time", time);
+        tap(&mut live, "wf-time");
+        hit(&mut live, Key::Backspace);
+        assert!(disabled(&mut live, "Save"));
+        enter_time(&mut live, time);
         hit(&mut live, Key::Enter);
         settled(&mut live);
         let sent = edits(&live);
@@ -592,23 +591,84 @@ fn a_screen_reader_hears_the_selects_and_the_fields_by_name() {
     tap(&mut live, "wf-starts-step");
     assert!(named(&mut live, "Which step") && named(&mut live, "Becomes"));
     tap(&mut live, "wf-starts-time");
-    for name in ["How often", "Day", "Time (UTC)", "Prompt"] {
+    for name in [
+        "How often",
+        "Day",
+        "Time (UTC)",
+        "Hours",
+        "Minutes",
+        "Prompt",
+    ] {
         assert!(named(&mut live, name), "{name}");
     }
     tap(&mut live, "wf-starts-event");
     assert!(named(&mut live, "What happens"));
 }
 
+fn enter_time(live: &mut Live, digits: &str) {
+    tap(live, "wf-time");
+    for digit in digits.chars() {
+        hit(live, Key::Text(digit.to_string()));
+    }
+}
+
 #[test]
-fn clock_entry_overwrites_the_initial_time_on_click() {
+fn clock_parts_clamp_digits_wrap_separately_and_clear_independently() {
     let mut live = open(&[program("a", "")]);
     tap(&mut live, "wf-step-0");
     tap(&mut live, "wf-starts-time");
-    tap(&mut live, "wf-time");
-    live.write("1430");
-    live.poll();
-    assert!(!disabled(&mut live, "Save"));
-    assert!(save(&mut live).contains(r#""schedule":"30 14 * * 1""#));
+    enter_time(&mut live, "2560");
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "23:59");
+    hit(&mut live, Key::Left);
+    hit(&mut live, Key::Up);
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "00:59");
+    hit(&mut live, Key::Tab);
+    hit(&mut live, Key::Up);
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "00:00");
+    hit(&mut live, Key::Backspace);
+    assert!(disabled(&mut live, "Save"));
+    hit(&mut live, Key::Down);
+    assert!(save(&mut live).contains(r#""schedule":"59 0 * * 1""#));
+}
+
+#[test]
+fn the_clock_button_opens_both_lists_and_the_choices_reach_save() {
+    let mut live = open(&[program("a", "")]);
+    tap(&mut live, "wf-step-0");
+    tap(&mut live, "wf-starts-time");
+    tap(&mut live, "wf-time-clock");
+    assert!(has(&live, "wf-time-picker"));
+    for key in [
+        Key::Text("4".into()),
+        Key::Tab,
+        Key::Down,
+        Key::Tab,
+        Key::Down,
+    ] {
+        hit(&mut live, key);
+    }
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "10:01");
+    hit(&mut live, Key::Escape);
+    tap(&mut live, "wf-time-clock");
+    for key in [Key::Down, Key::Right, Key::Up] {
+        hit(&mut live, key);
+    }
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "10:59");
+    hit(&mut live, Key::Escape);
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "09:00");
+    tap(&mut live, "wf-time-clock");
+    tap(&mut live, "wf-time-0-10");
+    tap(&mut live, "wf-time-1-3");
+    hit(&mut live, Key::Enter);
+    assert!(!has(&live, "wf-time-picker"));
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "10:03");
+    tap(&mut live, "wf-time-clock");
+    tap(&mut live, "wf-time-1-4");
+    tap(&mut live, "wf-starts-hand");
+    assert!(!has(&live, "wf-time-picker"));
+    assert!(pressed(&mut live, "By hand"));
+    tap(&mut live, "wf-starts-time");
+    assert!(save(&mut live).contains(r#""schedule":"4 10 * * 1""#));
 }
 
 #[test]
@@ -649,4 +709,43 @@ fn pasting_a_prompt_sends_the_text_areas_line_endings() {
     live.rt.paste("one\r\ntwo\rthree");
     live.poll();
     assert!(save(&mut live).contains(r#""prompt":"one\ntwo\nthree""#));
+}
+
+#[test]
+fn the_clock_button_does_not_edit_or_send_the_time() {
+    for key in [Key::Enter, Key::Text(" ".into()), Key::Tab] {
+        let mut live = open(&[program("a", "")]);
+        tap(&mut live, "wf-step-0");
+        tap(&mut live, "wf-starts-time");
+        tap(&mut live, "wf-time");
+        hit(&mut live, Key::Tab);
+        hit(&mut live, Key::Tab);
+        assert_eq!(live.focused().as_deref(), Some("wf-time-clock"));
+        hit(&mut live, Key::Text("1".into()));
+        assert_eq!(says_in(&mut live, "Time (UTC)"), "09:00");
+        hit(&mut live, key.clone());
+        if key == Key::Tab {
+            assert_eq!(live.focused().as_deref(), Some("wf-who-0"));
+        } else {
+            assert!(has(&live, "wf-time-picker"), "{key:?}");
+        }
+        assert!(edits(&live).is_empty());
+    }
+}
+
+#[test]
+fn saving_with_the_picker_open_keeps_the_time_editable_after_refusal() {
+    let mut live = open(&[program("a", "")]);
+    tap(&mut live, "wf-step-0");
+    tap(&mut live, "wf-starts-time");
+    tap(&mut live, "wf-time-clock");
+    tap(&mut live, "wf-time-1-4");
+    live.answer("edit_workflow", "!Try again.");
+    tap(&mut live, "wf-step-save");
+    assert!(!has(&live, "wf-time-picker"));
+    settled(&mut live);
+    says(&mut live, &["Try again."]);
+    assert_eq!(says_in(&mut live, "Time (UTC)"), "09:04");
+    enter_time(&mut live, "1234");
+    assert!(save(&mut live).contains(r#""schedule":"34 12 * * 1""#));
 }

@@ -120,6 +120,10 @@ impl State {
         }
         if changed {
             open.rev = crate::work::next_rev();
+            // The old failure line is made anew, so a later one has not been tried.
+            if open.plugins.problem().is_none() && listing(open).is_some() {
+                open.tried = false;
+            }
         }
         let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
         let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);

@@ -120,12 +120,7 @@ struct Time {
 
 impl Time {
     fn cron(&self) -> String {
-        let time = controls::clock(&self.time.text);
-        cron_of(
-            self.often,
-            self.day,
-            time.as_deref().unwrap_or(&self.time.text),
-        )
+        cron_of(self.often, self.day, &self.time.text)
     }
 }
 
@@ -1122,14 +1117,12 @@ fn time_row(i: usize, time: &Time) -> El {
     }
     parts.push(said("at"));
     let key = format!("dlg-time-{i}");
-    let clock = controls::unhinted(controls::input(&time.time, &key, "Time"))
-        .bind_field(move |s: &mut State| {
-            s.start_form()
-                .and_then(|f| f.times.get_mut(i))
-                .map(|t| &mut t.time)
-        })
-        .on_submit(State::submit_dialog);
-    parts.push(controls::time::<State>(&time.time, &key, clock));
+    let field = line(&time.time, &key, "Time", move |s| {
+        s.start_form()
+            .and_then(|f| f.times.get_mut(i))
+            .map(|t| &mut t.time)
+    });
+    parts.push(controls::in_time(field));
     parts.push(
         controls::in_x(format!("dlg-remove-{i}"), "Remove this time").on_press(
             move |s: &mut State| {

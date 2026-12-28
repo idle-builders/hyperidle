@@ -436,6 +436,20 @@ fn a_page_is_blank_while_read_and_says_why_it_did_not_load() {
         &["Tried again just now. There is no plugin nope here."],
     );
 
+    // Once it loads, the next failure has not been tried yet.
+    let mut live = app();
+    live.refuse("search_plugins", "Not for you.");
+    go(&mut live, PAGE);
+    press(&mut live, "failed-retry");
+    says(&mut live, &["Tried again just now. Not for you."]);
+    live.answer("search_plugins", &listed(&[&habits("enabled", true)]));
+    press(&mut live, "failed-retry");
+    says(&mut live, &["Switch off"]);
+    live.refuse("search_plugins", "Gone quiet.");
+    press(&mut live, "plugin-switch");
+    says(&mut live, &["This plugin did not load.", "Gone quiet."]);
+    assert!(!live.shows("Tried again just now. Gone quiet."));
+
     let mut live = app();
     live.answer("search_plugins", r#"={"ok":false,"problems":[]}"#);
     go(&mut live, PAGE);

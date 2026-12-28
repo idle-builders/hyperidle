@@ -367,9 +367,11 @@ fn a_review_that_is_not_there_or_does_not_load_says_so() {
 #[test]
 fn it_is_blank_until_the_thread_is_read() {
     let mut page = app(&[review("r1", "")]);
-    go(&mut page.live, "/conversations/t?review=r1");
-    assert!(has(&page.live, "review"));
-    assert!(!page.live.shows("Thread"));
+    page.live.before_answers(|live| {
+        go(live, "/conversations/t?review=r1");
+        assert!(has(live, "review"));
+        assert!(!live.shows("Thread"));
+    });
     ready(&mut page.live);
 }
 

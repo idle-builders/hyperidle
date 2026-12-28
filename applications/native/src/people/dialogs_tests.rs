@@ -764,18 +764,53 @@ fn find_opens_behind_a_dialog_and_a_workspace_change_discards_the_draft() {
 }
 
 #[test]
-fn clock_entry_and_return_on_a_closed_select() {
+fn the_time_is_a_plain_field_read_as_typed_and_return_sends_from_a_closed_select() {
     let mut live = app(AGENT);
     go(&mut live, "/people/bot");
     press(&mut live, "person-add-start");
     press(&mut live, "dlg-add-time");
+    // A press puts the caret in the old text; it does not take all of it.
     press(&mut live, "dlg-time-0");
-    live.write("930");
-    says(&mut live, &["Every Monday at 09:30"]);
+    live.write("1");
+    live.poll();
+    let typed = |live: &mut Live| {
+        let mut said = String::new();
+        start(live, |s| said = s.times[0].time.text.clone());
+        said
+    };
+    assert_eq!(typed(&mut live).len(), "08:00".len() + 1);
+    // The old row reads what is typed, a clock or not.
+    start(&mut live, |s| s.times[0].time = rune::TextEdit::new("0900"));
+    says(&mut live, &["Every Monday at 900:00"]);
     tab_to(&mut live, "dlg-day-0");
     hit(&mut live, Key::Enter);
     says(
         &mut live,
         &["Name what these reasons make it do; that is the document it reads."],
     );
+}
+
+#[test]
+fn a_start_sends_the_schedule_it_shows_even_when_the_clock_would_refuse_it() {
+    for (typed, words, cron) in [
+        ("", "Every Monday at 00:00", "0 0"),
+        ("0900", "Every Monday at 900:00", "0 900"),
+        ("9:5", "Every Monday at 09:05", "5 9"),
+        ("24:00", "Every Monday at 24:00", "0 24"),
+        ("abc", "0 NaN * * 1", "0 NaN"),
+    ] {
+        let mut live = app(AGENT);
+        live.answer("edit_workflow", r#"={"ok":false,"problems":[]}"#);
+        go(&mut live, "/people/bot");
+        press(&mut live, "person-add-start");
+        press(&mut live, "dlg-add-time");
+        start(&mut live, |s| {
+            s.name = rune::TextEdit::new("Demo");
+            s.times[0].time = rune::TextEdit::new(typed);
+        });
+        says(&mut live, &[words]);
+        press(&mut live, "dialog-done");
+        says(&mut live, &["That did not work.", words]);
+        assert!(changes(&live)[0].contains(&format!(r#""schedule":"{cron} * * 1""#)));
+    }
 }

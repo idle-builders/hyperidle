@@ -738,6 +738,10 @@ fn an_agents_box_says_who_it_works_for_and_who_runs_a_teams_agents() {
     let say = |owner, home| assignment(owner, home);
     let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
     assert_eq!(
+        say(Some(""), Some("Product")),
+        pair("Agent · works for ", "Team Product")
+    );
+    assert_eq!(
         say(Some("Finn"), Some("Product")),
         pair("Agent · works for Finn", "Team Product")
     );

@@ -25,6 +25,7 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
 | 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
 | 30 | Drag from a block’s ⠿ handle (DO82) | Old selects text, new does nothing | low | 14.11 |
+| 31 | Time of a workflow step (WF19, `workflow-edit-new-time`) | Both have separate hour and minute parts and a clock button. The native picker has two scrolling lists and always uses 24 hours. | low | owner |
 
 Previously recorded exceptions (see the named rows for scope):
 
@@ -66,12 +67,12 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Knowledge | 1 | 1 | 0 | 0 |
 | Documents and editor | 82 | 69 | 13 | 0 |
 | Apps in documents | 6 | 6 | 0 | 0 |
-| People and agents | 61 | 59 | 0 | 2 |
+| People and agents | 61 | 61 | 0 | 0 |
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
-| Workflows | 35 | 35 | 0 | 0 |
+| Workflows | 35 | 34 | 1 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 610 | 572 | 31 | 7 |
+| **All** | 610 | 573 | 32 | 5 |
 
 ## Shell and navigation
 
@@ -581,7 +582,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | # | What it is | Old | Picture (name, test or how to try) | Today | What differs | Row in a–k |
 |---|---|---|---|---|---|---|
 | PE1 | Header: Person/Agent chip and "what" | `People.tsx:901` | person-maya | same |  | F30 |
-| PE2 | Loading: empty pane | `People.tsx:488` | try it in both apps | not tried | After the sidebar loads, pause open_user for another person and open that person from a message. Compare the pane until the response arrives. | F23 |
+| PE2 | Loading: empty pane | `People.tsx:488` | person-maya; both apps with open_user held; test `people/page_tests::your_page_opened_by_your_name_and_as_you_are_two_pages` | same | Both blank from the list, from a message, between people and on Back. As old, `/people/me` and your own name are two pages: going from one to the other starts over. | F23 |
 | PE3 | Failed: "This page did not load." | `People.tsx:477` | failed-person; test `people/page_tests::a_page_that_does_not_load_says_so_and_a_failed_reread_keeps_what_is_shown` | same |  | F23 |
 | PE4 | A run's address: "Runs appear on tasks and in conversations." with Folders | `People.tsx:496` | person-run, person-run-folders, person-run-hover; test `people/page_tests::a_run_only_says_where_runs_are_seen` | same |  | F23 |
 | PE5 | Crumbs team › owner › name | `People.tsx:908` | person-maya | same |  | F30 |
@@ -607,7 +608,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | PE25 | Move here | `People.tsx:1028` | person-move, person-move-hover; test `people/page_tests::an_agent_held_elsewhere_can_be_moved_here` | same |  | F12 |
 | PE26 | "now lives on another computer" | `People.tsx:1049` | person-moved-away | same |  | F14 |
 | PE27 | Move failed words | `people-page.ts` | person-move-failed; test `page_words_tests::the_move_here_button_and_its_refusal` | same |  | none |
-| PE28 | Facts: works for, team(s), Here since, Discipline, plugin link, You last talked | `People.tsx:817` | person-builder, person-maya; test `page_words_tests::a_pages_box_says_who_they_are_and_when_you_last_talked` | same |  | F26 |
+| PE28 | Facts: works for, team(s), Here since, Discipline, plugin link, You last talked | `People.tsx:817` | person-builder, person-maya; test `page_words_tests::a_pages_box_says_who_they_are_and_when_you_last_talked` | same | With a team and an empty owner name, the owner stays blank. Only a missing owner falls back to the team. See `an_agents_box_says_who_it_works_for_and_who_runs_a_teams_agents`. | F26 |
 | PE29 | Unassigned agent words | `people-page.ts agentAssignmentLine` | test `page_words_tests` (“Not assigned to anyone. …”) | same |  | none |
 | PE30 | "Starts working when" list, always rows, Add a time or an event | `People.tsx:1081` | person-designer, person-growth; test `page_words_tests::an_agent_starts_on_two_fixed_reasons_then_its_steps` | same |  | F9 |
 | PE31 | Own Notifications switches, order | `People.tsx:1090` | person-me-box; test `people/page_tests::your_box_holds_its_parts_in_the_old_order` | same |  | F13 |
@@ -617,9 +618,9 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | PE35 | "You follow n documents…" words | `People.tsx:1117` | person-me-box; test `page_words_tests::notifications_and_follows_read_in_order` | same |  | F35 |
 | PE36 | Instructions, skills, memory rows; editors words | `People.tsx:862` | person-builder; test `page_words_tests::an_agents_instructions_skills_and_memory` | same |  | F30 |
 | PE37 | Person About row / "Write what agents should know about you" | `People.tsx:881` | person-me-bare | same |  | F30 |
-| PE38 | Press a row opens the document (writes if unwritten) | `People.tsx:797` | test `people/page_tests::an_empty_document_opens_for_writing_without_making_another` | same |  | F14 |
+| PE38 | Press a row opens the document (writes if unwritten) | `People.tsx:797` | test `people/page_tests::an_empty_document_opens_for_writing_without_making_another`; `people/page_tests::a_document_refused_without_words_says_it_did_not_work` | same | A refusal without words says “That did not work.”, as old. | F14 |
 | PE39 | Folders: none linked, Add a folder | `People.tsx:573` | person-folders-none, person-folders-add-hover; test `people/page_tests::a_folder_is_linked_from_the_macs_question_and_unlinked` | same |  | B40 |
-| PE40 | Folder rows with Remove | `People.tsx:576` | person-folders, person-folders-hover; test `people/page_tests::a_folder_is_linked_from_the_macs_question_and_unlinked` | same |  | B40 |
+| PE40 | Folder rows with Remove | `People.tsx:576` | person-folders, person-folders-hover; test `people/page_tests::a_folder_is_linked_from_the_macs_question_and_unlinked` | same | Each press sends Remove, including a second press before the list refreshes. See `each_focus_and_remove_reaches_the_runner_even_before_a_reply`. | B40 |
 | PE41 | Folder refused words | `People.tsx:619` | person-folders-problem; test `people/page_tests::a_link_nothing_answers_says_so` | same |  | B40 |
 | PE42 | Folder button focus | `app.css` | person-folders-focus | same |  | none |
 | PE43 | Folder add asks the Mac and links | `People.tsx:614` | test `people/page_tests::a_folder_is_linked_from_the_macs_question_and_unlinked` | same |  | B40 |
@@ -634,13 +635,13 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | PE52 | Dialog Esc / scrim / Cancel closes | `Setup.tsx:60` | test `people/dialogs_tests::escape_cancel_and_a_press_outside_close_it_and_composing_does_not` | same |  | none |
 | PE53 | Edit yourself → About you opens a new document for editing | `Setup.tsx:483` | test `people/dialogs_tests::a_person_is_asked_about_themselves_in_their_own_words` | same | Checks edit_user, /knowledge/doc-new?edit and dialog closing. | none |
 | PE54 | Start dialog: list with always/switches | `Setup.tsx:235` | person-agent-start | same |  | none |
-| PE55 | Start dialog: add times Every day/week/month at | `Setup.tsx:265` | person-start-times; test `people/dialogs_tests::a_time_can_be_taken_away_and_nothing_changed_sends_nothing` | same |  | none |
+| PE55 | Start dialog: add times Every day/week/month at | `Setup.tsx:265` | person-start-times; tests `people/dialogs_tests::a_time_can_be_taken_away_and_nothing_changed_sends_nothing`, `people/dialogs_tests::the_time_is_a_plain_field_read_as_typed_and_return_sends_from_a_closed_select` | same | The time is a plain field, read as typed, as old. | none |
 | PE56 | Start dialog: event chips, Name, What to do | `Setup.tsx:343` | person-start-below; test `people/dialogs_tests::an_agents_reasons_are_listed_added_and_their_document_opens` | same |  | F29 |
 | PE57 | Start dialog: name needed words | `Setup.tsx:205` | test `people/dialogs_tests` (“Name what these reasons make it do…”) | same |  | none |
 | PE58 | Start dialog save makes workflow and opens its document | `People.tsx:1210` | test `people/dialogs_tests::an_agents_reasons_are_listed_added_and_their_document_opens` | same |  | F29 |
 | PE59 | "What you are told about" dialog | `Setup.tsx:222` | person-notifications; test `people/dialogs_tests::your_address_asks_for_what_you_are_told_about` | same |  | none |
 | PE60 | Live updates of jobs | `People.tsx:661` | test `people/page_tests::live_work_and_the_clock_change_the_lists_without_leaving_the_page` | same |  | F28 |
-| PE61 | Edit agent → Instructions opens its document | `Setup.tsx:483` | person-edit-agent | not tried | On your agent with written instructions, choose Edit then Instructions. Compare which document opens and whether editing starts. | none |
+| PE61 | Edit agent → Instructions opens its document | `Setup.tsx:483` | person-edit-agent; test `people/page_tests::the_edit_dialog_leads_to_the_instructions_and_back_leads_to_the_page` | same | Written instructions open for reading, unwritten ones for writing; Back leads to the agent with the dialog closed. No Edit on someone else’s agent. | none |
 
 ## Teams
 
@@ -675,7 +676,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 |---|---|---|---|---|---|---|
 | PL1 | Header Plugin chip and about line | `Plugins.tsx:121` | plugin-team-habits | same |  | F41 |
 | PL2 | Loading: empty pane | `Plugins.tsx:96` | test `plugins/page_tests::a_page_is_blank_while_read_and_says_why_it_did_not_load` | same |  | F43 |
-| PL3 | Failed / "There is no plugin x here." | `Plugins.tsx:82` | failed-plugin; test `plugins/page_tests::a_page_is_blank_while_read_and_says_why_it_did_not_load` | same |  | F43 |
+| PL3 | Failed / "There is no plugin x here." | `Plugins.tsx:82` | failed-plugin; test `plugins/page_tests::a_page_is_blank_while_read_and_says_why_it_did_not_load` | same | As old, the failure line starts over once a read succeeds: a later failure offers Try again anew. | F43 |
 | PL4 | Crumbs team › plugin; title | `Plugins.tsx:128` | plugin-team-habits | same |  | F41 |
 | PL5 | Stand: On. It added… / Off… / Not installed… | `plugin-page.ts:185` | plugin-team-habits, plugin-off, plugin-available; test `page_words_tests::a_switched_off_plugin_pauses_its_agents` | same |  | F42 |
 | PL6 | Explainer words | `Plugins.tsx:140` | plugin-team-habits | same |  | F41 |
@@ -717,7 +718,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | WF16 | "Back to n when …" loop words | `workflow-page.ts loopWords` | workflow-example | same |  | none |
 | WF17 | Long names and prompts | `app.css` | workflow-long | same |  | none |
 | WF18 | Edit step: Starts chips | `Workflows.tsx:566` | workflow-edit-step; test `workflows/editor_tests::a_step_opens_in_place_one_at_a_time_and_drops_what_was_typed` | same |  | F56 |
-| WF19 | Starts At a time: often, day, time UTC | `Workflows.tsx:620` | workflow-edit-time, workflow-edit-new-time; test `workflows/editor_tests::a_week_and_a_month_send_their_schedules_and_an_empty_time_is_not_sent` | same |  | F56 |
+| WF19 | Starts At a time: often, day, time UTC | `Workflows.tsx:620` | workflow-edit-time, workflow-edit-new-time; test `workflows/editor_tests::a_week_and_a_month_send_their_schedules_and_an_empty_time_is_not_sent` | differs | Both clip the time beside the clock. Digits, arrows, Tab and Backspace edit the parts separately. Hours and Minutes have separate labels. On the clock, Return and Space open the picker, digits do nothing and Tab moves on. Inside the picker Tab switches columns and digits do nothing. Clicking Save with the picker open sends the choice. A refusal keeps it editable. See `the_clock_button_does_not_edit_or_send_the_time` and `saving_with_the_picker_open_keeps_the_time_editable_after_refusal`. Clearing a part disables Save. Native uses two scrolling lists in place of Chromium’s picker and only supports the 24-hour format tested on this Mac. | F56 |
 | WF20 | Starts After a step: which, becomes | `Workflows.tsx:590` | workflow-edit-after; test `workflows/editor_tests::a_later_step_shows_and_changes_the_state_it_waits_for` | same |  | F56 |
 | WF21 | Starts event: what happens list | `Workflows.tsx:664` | workflow-edit-event, workflow-edit-event-chosen; test `workflows/editor_tests::each_event_sends_its_own_and_only_a_done_task_a_state` | same |  | F56 |
 | WF22 | Starts By hand | `Workflows.tsx:570` | workflow-edit-hand | same |  | F56 |

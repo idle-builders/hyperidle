@@ -24,7 +24,6 @@ pub struct To {
     pub wake: Waker,
 }
 
-#[derive(Clone, PartialEq)]
 pub enum Ask {
     State,
     /// Move here, with the agent's name for what is said when it does not.
@@ -57,7 +56,6 @@ pub struct Device {
 struct Requests {
     send: Sender<(To, Ask)>,
     replies: Receiver<Said>,
-    pending: std::collections::VecDeque<Ask>,
 }
 
 impl Requests {
@@ -71,11 +69,7 @@ impl Requests {
                 }
             }
         });
-        Self {
-            send,
-            replies,
-            pending: Default::default(),
-        }
+        Self { send, replies }
     }
 }
 
@@ -86,16 +80,7 @@ impl Device {
             _ => &mut self.links,
         };
         let requests = lane.get_or_insert_with(|| Requests::new(agent.to_owned()));
-        // Keep one fresh read after an outstanding read. Double presses on Remove need only one.
-        let pending = &mut requests.pending;
-        if (ask == Ask::State && pending.len() > 1 && pending.back() == Some(&ask))
-            || (matches!(ask, Ask::Remove(_)) && pending.contains(&ask))
-        {
-            return;
-        }
-        if requests.send.send((to, ask.clone())).is_ok() {
-            pending.push_back(ask);
-        }
+        let _ = requests.send.send((to, ask));
     }
 
     /// Takes in what has come. The second answer is what "Move here" leaves in the page's problem
@@ -105,7 +90,6 @@ impl Device {
         let mut moved = None;
         for requests in [&mut self.moves, &mut self.links].into_iter().flatten() {
             while let Ok(one) = requests.replies.try_recv() {
-                requests.pending.pop_front();
                 heard = true;
                 match one {
                     Said::State(state) => self.runner = state,

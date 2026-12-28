@@ -50,7 +50,7 @@ pub(crate) struct Editor {
     /// `None` keeps the schedule the step has.
     often: Option<Often>,
     day: &'static str,
-    time: TextEdit,
+    time: crate::design::time::Time,
     event: String,
     after: String,
     /// Empty waits for any change.
@@ -229,7 +229,7 @@ impl Editor {
             starts,
             often: (!has("schedule")).then_some(Often::Week),
             day: "Monday",
-            time: TextEdit::new("09:00"),
+            time: crate::design::time::Time::new(9),
             event,
             after: after.to_owned(),
             becomes: becomes.to_owned(),
@@ -253,7 +253,7 @@ impl Editor {
             Starts::Time => {
                 let schedule = match self.often {
                     None => step.and_then(|s| filled(s, "schedule"))?.to_owned(),
-                    Some(often) => cron_of(often, self.day, &controls::clock(&self.time.text)?),
+                    Some(often) => cron_of(often, self.day, &self.time.value()?),
                 };
                 Some(vec![field("schedule", schedule.into())])
             }
@@ -491,12 +491,14 @@ fn starts_line(open: &Editor, wf: &Value, saving: bool) -> Option<El> {
                 ));
             }
             if open.often.is_some() {
-                let time =
-                    controls::unhinted(controls::unspelled(&open.time, "wf-time", "Time (UTC)"))
-                        .bind_field(|s: &mut State| editor(s).map(|e| &mut e.time))
-                        .on_submit(State::save_step)
-                        .disabled(saving);
-                let time = controls::time::<State>(&open.time, "wf-time", time).disabled(saving);
+                let time = crate::design::time::field(
+                    &open.time,
+                    "wf-time",
+                    "Time (UTC)",
+                    |s| editor(s).map(|e| &mut e.time),
+                    State::save_step,
+                )
+                .disabled(saving);
                 line = line.child(said("at")).child(time).child(said("UTC"));
             }
             line

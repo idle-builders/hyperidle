@@ -388,7 +388,7 @@ pub fn fact_switch(key: impl Into<String>, label: &str, on: bool) -> El {
     }
 }
 
-fn field_colors(focused: bool, t: Theme) -> (rune::Color, rune::Color) {
+pub(super) fn field_colors(focused: bool, t: Theme) -> (rune::Color, rune::Color) {
     if focused {
         (t.ink_3, t.surface)
     } else {
@@ -437,8 +437,7 @@ pub fn input(edit: &TextEdit, key: &str, label: &str) -> El {
     marked(unspelled(edit, key, label), edit, theme().t_body, true)
 }
 
-/// An [`input`] whose words the browser does not check, as `type="time"`.
-pub fn unspelled(edit: &TextEdit, key: &str, label: &str) -> El {
+fn unspelled(edit: &TextEdit, key: &str, label: &str) -> El {
     let t = theme();
     let (edge, fill) = field_colors(edit.focused, t);
     field_text(edit, key, label, t)
@@ -462,46 +461,10 @@ pub fn unhinted(field: El) -> El {
     field.placeholder("", super::tokens::placeholder())
 }
 
-/// A complete 24-hour time, with or without the colon.
-pub fn clock(typed: &str) -> Option<String> {
-    let (hour, minute) = match typed.split_once(':') {
-        Some(parts) => parts,
-        None if typed.is_ascii() && matches!(typed.len(), 3 | 4) => typed.split_at(typed.len() - 2),
-        None => return None,
-    };
-    if !(1..=2).contains(&hour.len())
-        || minute.len() != 2
-        || !hour
-            .bytes()
-            .chain(minute.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let h = hour.parse::<u8>().ok()?;
-    let m = minute.parse::<u8>().ok()?;
-    (h < 24 && m < 60).then(|| format!("{h:02}:{m:02}"))
-}
-
 /// app.css `.in--time`.
-pub fn time<S: 'static>(edit: &TextEdit, key: &str, field: El) -> El {
+pub fn in_time(field: El) -> El {
     let width = theme().t_body.size * 4.75; // app.css .in--time
-    // Rune selects on keyboard focus. Give the first click the same behaviour.
-    let first = (!edit.focused).then(|| {
-        let key = key.to_owned();
-        el().absolute(0., 0.)
-            .w_full()
-            .h_full()
-            .cursor(Cursor::Text)
-            .a11y_hidden()
-            .tab_index(-1)
-            .on_press(move |_: &mut S, tx: &mut rune::Tx| tx.focus(key.clone(), false))
-    });
-    col()
-        .w(width)
-        .min_w(width)
-        .child(field.select_all_on_focus(true))
-        .children(first)
+    col().w(width).min_w(width).child(field)
 }
 
 /// Chromium scrolls a textarea until the font's box of the caret shows, which ends this far above

@@ -642,11 +642,8 @@ pub fn move_here_problem(held: Option<bool>, agent: &str) -> Option<String> {
 
 /// Who an agent works for and where, for its box. With neither it cannot run.
 pub fn assignment(owner: Option<&str>, home: Option<&str>) -> (String, String) {
-    let (owner, home) = (
-        owner.filter(|o| !o.is_empty()),
-        home.filter(|h| !h.is_empty()),
-    );
-    if owner.is_none() && home.is_none() {
+    let home = home.filter(|h| !h.is_empty());
+    if owner.is_none_or(str::is_empty) && home.is_none() {
         return (
             "Agent".into(),
             "Not assigned to anyone. Assign it to a person or a team so it can run.".into(),

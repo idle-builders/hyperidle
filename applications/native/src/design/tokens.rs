@@ -36,6 +36,11 @@ pub mod checkbox {
     }
 }
 
+/// Chromium's time indicator stays black in either appearance.
+pub fn time_indicator() -> Color {
+    Color::BLACK
+}
+
 /// Chromium's marker under a misspelled word, the same in light and dark.
 pub fn spelling() -> rune::Color {
     rune::Color::srgb(0xff3b30).alpha(0.75)

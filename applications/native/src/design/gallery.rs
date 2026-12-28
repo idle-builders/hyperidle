@@ -27,7 +27,7 @@ pub(super) struct Gallery {
 pub(super) struct Fields {
     empty: TextEdit,
     filled: TextEdit,
-    time: TextEdit,
+    time: crate::design::time::Time,
     one: TextEdit,
     grown: TextEdit,
     row: TextEdit,
@@ -44,7 +44,7 @@ impl Default for Fields {
         Fields {
             empty: TextEdit::default(),
             filled: TextEdit::new("Ada Lovelace"),
-            time: TextEdit::new("08:00"),
+            time: crate::design::time::Time::new(8),
             one: TextEdit::default(),
             grown: TextEdit::new("A first line.\nA second line.\nA third line, and the box grows."),
             row: TextEdit::default(),
@@ -500,11 +500,12 @@ fn control_states(t: Theme, fields: &Fields) -> El {
             controls::input(&fields.filled, "c-in-filled", "Name")
                 .on_edit(|s: &mut Gallery| &mut s.fields.filled),
         )
-        .child(controls::time::<Gallery>(
+        .child(super::time::field(
             &fields.time,
             "c-time",
-            controls::input(&fields.time, "c-time", "Time")
-                .on_edit(|s: &mut Gallery| &mut s.fields.time),
+            "Time",
+            |s: &mut Gallery| Some(&mut s.fields.time),
+            |_, _| {},
         ))
         .child(controls::select(
             "c-select",

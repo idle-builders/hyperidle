@@ -37,6 +37,7 @@ pub mod surfaces;
 mod surfaces_tests;
 #[cfg(test)]
 mod tests;
+pub mod time;
 mod tokens;
 
 pub use tokens::{FONT_MONO, FONT_UI, Theme};
