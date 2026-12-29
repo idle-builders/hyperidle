@@ -15,7 +15,7 @@ serde_json="1"
 libc="0.2"
 
 [dev-dependencies]
-ureq={version="3.6",default-features=false}
+hyperidle-http={path="../http"}
 
 [target.'cfg(target_os="macos")'.dev-dependencies]
 security-framework="3"
