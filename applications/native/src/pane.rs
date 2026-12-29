@@ -352,6 +352,51 @@ fn pane_app(_: &Pane) -> El {
     content::app_pane_none("App previews require macOS.")
 }
 
+/// Rune blurs its canvas. The web view underneath needs the same glass in page coordinates.
+#[cfg(target_os = "macos")]
+fn glass<S: 'static>(rt: &rune::Runtime<S>, view: &rune::NativeViewDraw) -> Vec<[f32; 5]> {
+    let scale = rt.input_scale();
+    view.occluders
+        .iter()
+        .filter(|o| {
+            // Paint snaps edges to pixels, while the occluder keeps fractional coordinates.
+            rt.backdrop_filters().iter().any(|b| {
+                rt.instances()[b.instance as usize]
+                    .rect
+                    .into_iter()
+                    .zip(o.rect)
+                    .all(|(a, b)| (a - b).abs() <= 1.)
+            })
+        })
+        .map(|o| {
+            let [x, y, w, h] = o.rect;
+            [x - view.rect[0], y - view.rect[1], w, h, o.radii[0]].map(|n| n / scale)
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn frost(rt: &rune::Runtime<State>) {
+    let s = &rt.state;
+    for view in rt.native_views() {
+        let areas = glass(rt, view);
+        let blur = crate::design::theme().glass_blur.unwrap_or_default();
+        let pane = s.pane.as_ref().and_then(|p| p.frame.as_ref());
+        let doc = s.navigation.knowledge.app_frame();
+        if let Some(frame) = [pane, doc]
+            .into_iter()
+            .flatten()
+            .find(|f| f.slot.id() == view.view_id)
+        {
+            if let Some(page) = &frame.running {
+                page.glass(areas, blur);
+            }
+        } else if let Some(review) = &s.navigation.review {
+            review.glass(view, areas, blur);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "pane_tests.rs"]
 mod tests;

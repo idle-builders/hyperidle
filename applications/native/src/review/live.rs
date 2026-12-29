@@ -51,6 +51,25 @@ fn is_page(url: &str) -> bool {
     starts("data:") || starts("http:") || starts("https:")
 }
 
+impl super::Open {
+    pub(crate) fn glass(
+        &self,
+        view: &rune::NativeViewDraw,
+        areas: Vec<[f32; 5]>,
+        blur: (f32, f32),
+    ) {
+        if let Some(page) = self
+            .shown
+            .pages
+            .values()
+            .find(|p| p.slot.id() == view.view_id)
+            .and_then(|p| p.view.as_ref())
+        {
+            page.glass(areas, blur);
+        }
+    }
+}
+
 impl Running {
     fn new(part: &str, url: &str, ours: &str, wake: &rune::Waker) -> Self {
         let slot = rune::NativeView::new();
