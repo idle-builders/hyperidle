@@ -140,6 +140,8 @@ Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, Postgr
 
 Popular, convenient or "saves some lines" is no reason. Judge the whole tree, not the one package: everything it pulls in is ours too (`cargo tree -e normal -p <package>`). Look first at what Rust, the system and our present packages already do, and never take two for one job. A commit that adds a package names its reason and how many packages come with it.
 
+Real security work (encryption, signature checks, the Keychain) is never our own code: use the system's library or one small package that is verified to work correctly. A random id or a hash that only names something is not security work. The decision on every present package: `plans/agent-development/libraries.md`.
+
 ---
 
 ## Monorepo
