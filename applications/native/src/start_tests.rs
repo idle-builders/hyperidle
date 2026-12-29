@@ -1,4 +1,5 @@
 //! Start.tsx and __e2e__/start.spec.ts: every state of the first-start and joining pages.
+use crate::work::tests::serve;
 use crate::{
     State,
     api::{BAD_START, STARTED},
@@ -109,7 +110,7 @@ fn says(rt: &mut Runtime<State>, sentence: &str) {
 
 #[test]
 fn the_first_start_page_has_the_old_words_and_nothing_focused() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (mut rt, _sent) = first_start(&home.path().join("Local"));
     assert!(rt.accessibility_tree().nodes.iter().any(|(_, n)| {
         n.role() == rune::a11y::Role::Heading
@@ -147,7 +148,7 @@ fn the_first_start_page_has_the_old_words_and_nothing_focused() {
 
 #[test]
 fn return_in_a_field_starts_nothing_and_missing_names_are_refused() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (mut rt, sent) = first_start(&home.path().join("Local"));
     type_in(&mut rt, "name", "Ada Lovelace");
     rt.key(KeyEvent {
@@ -170,7 +171,7 @@ fn return_in_a_field_starts_nothing_and_missing_names_are_refused() {
 
 #[test]
 fn start_talking_sends_the_trimmed_names_once_and_shows_what_was_refused() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (mut rt, sent) = first_start(&home.path().join("Local"));
     type_in(&mut rt, "name", " \u{feff} Ada Lovelace ");
     type_in(&mut rt, "company", " Product ");
@@ -202,7 +203,7 @@ fn start_talking_sends_the_trimmed_names_once_and_shows_what_was_refused() {
 
 #[test]
 fn the_join_page_goes_and_comes_back_keeping_the_names() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (mut rt, sent) = first_start(&home.path().join("Local"));
     type_in(&mut rt, "name", "Ada");
     click(&mut rt, "join");
@@ -261,7 +262,7 @@ fn the_address_is_completed_as_the_old_app_did() {
 
 #[test]
 fn join_says_what_is_missing_and_refuses_what_is_no_address() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (mut rt, _sent) = first_start(&home.path().join("Local"));
     click(&mut rt, "join");
     click(&mut rt, "sign-in");
@@ -285,18 +286,16 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
 fn server(status: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for mut stream in crate::work::tests::requests(listener) {
-            crate::people::tests::read_http_request(&mut stream);
-            respond(&mut stream, status, "{}");
-        }
+    serve(listener, move |mut stream| {
+        crate::people::tests::read_http_request(&mut stream);
+        respond(&mut stream, status, "{}");
     });
     address
 }
 
 #[test]
 fn what_a_server_answers_is_said_on_the_join_page() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let dead = {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         format!("http://{}", l.local_addr().unwrap())
@@ -326,7 +325,7 @@ fn what_a_server_answers_is_said_on_the_join_page() {
 
 #[test]
 fn signing_in_shows_on_the_button_and_can_be_cancelled() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let (mut rt, _sent) = first_start(&home.path().join("Local"));
@@ -352,34 +351,32 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let base = address.clone();
-    thread::spawn(move || {
-        let mut joins = joins.into_iter();
-        for mut stream in crate::work::tests::requests(listener) {
-            let request = crate::people::tests::read_http_request(&mut stream);
-            if request.starts_with("GET /api/join") {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    &format!(
-                        r#"{{"clientId":"c","authorizationEndpoint":"{base}/auth","tokenEndpoint":"{base}/token"}}"#
-                    ),
-                );
-            } else if request.starts_with("GET /api/health/auth") {
-                respond(&mut stream, "200 OK", r#"{"status":"ok","userId":"ada"}"#);
-            } else if request.starts_with("POST /api/actions/open_user") {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"id":"global","isGlobal":true}]}}}"#,
-                );
-            } else if request.starts_with("GET /api/health") {
-                respond(&mut stream, "200 OK", r#"{"status":"ok"}"#);
-            } else if request.starts_with("POST /token") {
-                respond(&mut stream, "200 OK", r#"{"id_token":"signed"}"#);
-            } else if request.starts_with("POST /api/join") {
-                let (status, body) = joins.next().unwrap();
-                respond(&mut stream, status, body);
-            }
+    let mut joins = joins.into_iter();
+    serve(listener, move |mut stream| {
+        let request = crate::people::tests::read_http_request(&mut stream);
+        if request.starts_with("GET /api/join") {
+            respond(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    r#"{{"clientId":"c","authorizationEndpoint":"{base}/auth","tokenEndpoint":"{base}/token"}}"#
+                ),
+            );
+        } else if request.starts_with("GET /api/health/auth") {
+            respond(&mut stream, "200 OK", r#"{"status":"ok","userId":"ada"}"#);
+        } else if request.starts_with("POST /api/actions/open_user") {
+            respond(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"id":"global","isGlobal":true}]}}}"#,
+            );
+        } else if request.starts_with("GET /api/health") {
+            respond(&mut stream, "200 OK", r#"{"status":"ok"}"#);
+        } else if request.starts_with("POST /token") {
+            respond(&mut stream, "200 OK", r#"{"id_token":"signed"}"#);
+        } else if request.starts_with("POST /api/join") {
+            let (status, body) = joins.next().unwrap();
+            respond(&mut stream, status, body);
         }
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -412,7 +409,7 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
 
 #[test]
 fn a_successful_sign_in_keeps_the_key_for_the_matching_person_and_team() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (address, login) = signed_in(vec![("200 OK", r#"{"key":"test-key"}"#)]);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -436,7 +433,7 @@ fn a_successful_sign_in_keeps_the_key_for_the_matching_person_and_team() {
 
 #[test]
 fn a_new_server_asks_for_the_company_on_the_same_sign_in() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let (address, login) = signed_in(vec![
         (
             "409 Conflict",
@@ -468,7 +465,10 @@ fn a_new_server_asks_for_the_company_on_the_same_sign_in() {
 #[test]
 fn a_mac_without_a_workspace_goes_to_the_first_start_page() {
     // A home for each launch: the first goes on in the background after its window is gone.
-    let (home, used) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (home, used) = (
+        hyperidle_domain::temp::TempDir::new().unwrap(),
+        hyperidle_domain::temp::TempDir::new().unwrap(),
+    );
     let launch = |root: &Path| {
         let mut state = crate::initial(root.to_path_buf());
         state.navigation.welcome = Some(Welcome::new(root));
@@ -495,7 +495,7 @@ fn a_mac_without_a_workspace_goes_to_the_first_start_page() {
 
 #[test]
 fn the_list_holds_only_workspaces_somebody_is_in() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path().join("support");
     for (name, id) in [("Local", "0"), ("Local2", "1")] {
         let dir = root.join(name);
@@ -536,7 +536,7 @@ fn the_list_holds_only_workspaces_somebody_is_in() {
 
 #[test]
 fn joining_from_the_first_page_leaves_it_and_opens_the_shared_workspace() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path().join("support");
     let shared = root.join("Shared");
     fs::create_dir_all(&shared).unwrap();
@@ -566,7 +566,7 @@ fn joining_from_the_first_page_leaves_it_and_opens_the_shared_workspace() {
 
 #[test]
 fn nothing_starts_at_login_for_a_workspace_nobody_is_in() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let local = home.path().join("Local");
     fs::create_dir_all(&local).unwrap();
     fs::write(
@@ -582,7 +582,7 @@ fn nothing_starts_at_login_for_a_workspace_nobody_is_in() {
 
 #[test]
 fn a_low_window_can_scroll_from_the_first_workspace_to_join() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     for i in 0..20 {
         let dir = root.join(format!("Local{i:02}"));

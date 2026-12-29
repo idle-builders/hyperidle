@@ -1,7 +1,8 @@
 use crate::document_rows::{PROJECTION, VISIBLE, rows};
+use hyperidle_domain::dates::{parse_rfc3339, unix_nanos};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use std::time::SystemTime;
 use tokio_postgres::{Error, GenericClient};
 
 // A single walk for the batch. A hidden parent cuts the path in both views.
@@ -108,10 +109,9 @@ fn score(doc: &Value, tokens: &[&str], now: i128) -> i32 {
     let relevance = hits as f64 / tokens.len().max(1) as f64;
     let recency = doc["updatedAt"]
         .as_str()
-        .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
-        .map_or(0., |t| {
-            (1. - (now - t.unix_timestamp_nanos() / 1_000_000) as f64 / 2_592_000_000.)
-                .clamp(0., 1.)
+        .and_then(parse_rfc3339)
+        .map_or(0., |(at, _)| {
+            (1. - (now - unix_nanos(at) / 1_000_000) as f64 / 2_592_000_000.).clamp(0., 1.)
         });
     let confidence = doc["confidence"]
         .as_str()
@@ -156,7 +156,7 @@ pub async fn session(
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|t| t.len() >= 3)
         .collect();
-    let now = OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000;
+    let now = unix_nanos(SystemTime::now()) / 1_000_000;
     let n = result.partition_point(|v| v["slot"] == "ordinary");
     result[..n].sort_by_cached_key(|v| -score(v, &tokens, now));
     let ids: Vec<_> = result.iter().map(|v| v["id"].as_str().unwrap()).collect();

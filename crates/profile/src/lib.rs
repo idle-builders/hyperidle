@@ -1,4 +1,5 @@
 //! A joined profile has one permanent workspace and person, independent of key rotation.
+use hyperidle_domain::temp::TempFile;
 use hyperidle_domain::uuid;
 use serde_json::{Value, json};
 use std::{
@@ -206,11 +207,10 @@ fn identity(data: &Value) -> io::Result<Identity> {
     })
 }
 fn write_new(path: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut f = tempfile::NamedTempFile::new_in(path)?;
-    f.write_all(bytes)?;
-    f.as_file().sync_all()?;
-    f.persist_noclobber(path.join(name))?;
-    Ok(())
+    let mut f = TempFile::new_in(path)?;
+    f.file.write_all(bytes)?;
+    f.file.sync_all()?;
+    f.persist_new(path.join(name))
 }
 fn bind(
     path: &Path,

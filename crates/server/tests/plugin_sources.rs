@@ -141,7 +141,7 @@ fn shared_server_allows_bundled_only_before_io() {
 
 async fn run_shared_server_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let base = tmp.path().join("uncreated-storage");
     let bundled_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
 
@@ -255,7 +255,7 @@ fn unknown_team_refuses_before_io_and_protects_outside_paths() {
 
 async fn run_unknown_team_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let base = tmp.path().join("installed-plugins");
     let precious = tmp.path().join("precious");
     fs::create_dir(&precious).unwrap();
@@ -315,7 +315,7 @@ fn folder_zip_and_git_sources_stage_and_handle_edge_cases() {
 
 async fn run_sources_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let base = tmp.path().join("base");
     let (addr, server) = start_server(
         db.clone(),
@@ -541,7 +541,7 @@ fn reinstall_replaces_the_folder_and_keeps_it_when_the_source_is_refused() {
 
 async fn run_reinstall_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let base = tmp.path().join("base");
     let (addr, server) = start_server(
         db.clone(),

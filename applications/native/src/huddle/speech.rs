@@ -139,7 +139,7 @@ echo '{"kind":"error","message":"Unavailable"}'"#,
 
     #[test]
     fn a_helper_slow_to_read_loses_sound_and_keeps_going() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let go = dir.path().join("go");
         let speech = helper(&format!(
             r#"while [ ! -e '{}' ]; do sleep 0.01; done

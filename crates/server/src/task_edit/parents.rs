@@ -3,7 +3,7 @@
 use super::{Graph, SYSTEM, follows};
 use crate::changes::Error;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
+use std::time::SystemTime;
 
 impl Graph<'_> {
     pub(super) async fn finish_parents(&mut self, id: &str) -> Result<(), Error> {
@@ -56,7 +56,7 @@ impl Graph<'_> {
                 .any(|line| line["by"] == "review" && line["state"] != "met");
             // A person's review line holds the parent open; only the card moves it.
             if !reviewed {
-                let now = crate::timestamp(OffsetDateTime::now_utc());
+                let now = crate::timestamp(SystemTime::now());
                 let input = json!({"id":parent,"state":"done"});
                 if !self.follow(SYSTEM, input, &now).await? {
                     break;
@@ -82,7 +82,7 @@ impl Graph<'_> {
     }
 
     async fn ask(&mut self, message: &Value) -> Result<(), Error> {
-        let now = crate::timestamp(OffsetDateTime::now_utc());
+        let now = crate::timestamp(SystemTime::now());
         let send = Box::pin(crate::send::write(
             self.tx,
             SYSTEM,

@@ -467,7 +467,7 @@ mod tests {
     #[test]
     fn the_hook_files_replace_what_was_there() {
         use std::os::unix::fs::PermissionsExt;
-        let space = tempfile::tempdir().unwrap();
+        let space = hyperidle_domain::temp::TempDir::new().unwrap();
         std::fs::create_dir(space.path().join(".claude")).unwrap();
         std::fs::write(
             space.path().join(".claude/settings.json"),

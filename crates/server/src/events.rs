@@ -86,7 +86,7 @@ async fn deliver(tx: &Transaction<'_>, sequence: i64) -> Result<Option<Effects>,
         tx,
         row.try_get(0)?,
         Trigger::Event(&why),
-        &crate::timestamp(time::OffsetDateTime::now_utc()),
+        &crate::timestamp(std::time::SystemTime::now()),
     )
     .await?;
     Ok(Some(effects))

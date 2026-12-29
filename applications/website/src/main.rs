@@ -2,6 +2,7 @@ mod highlight;
 mod links;
 mod nav;
 
+use hyperidle_domain::dates;
 use nav::NAV;
 use pulldown_cmark::{
     CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd, html,
@@ -10,6 +11,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -21,7 +23,7 @@ fn escape(s: &str) -> String {
 }
 
 fn page(base: &str, title: &str, description: Option<&str>, body: &str) -> String {
-    let year = time::OffsetDateTime::now_utc().year().to_string();
+    let year = dates::utc(SystemTime::now()).year.to_string();
     let title = escape(title);
     let desc = description
         .map(|s| format!(r#"<meta name="description" content="{}">"#, escape(s)))

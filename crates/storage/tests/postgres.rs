@@ -21,7 +21,7 @@ fn migrate_real_stores() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework");
     let workspace_path = root.join("db/drizzle");
     let runner_path = root.join("runner-db/drizzle");
-    let wrong_dialect = tempfile::tempdir().unwrap();
+    let wrong_dialect = hyperidle_domain::temp::TempDir::new().unwrap();
     let meta = wrong_dialect.path().join("meta");
     std::fs::create_dir(&meta).unwrap();
     std::fs::write(

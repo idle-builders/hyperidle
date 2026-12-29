@@ -1,10 +1,10 @@
-use time::OffsetDateTime;
+use std::time::SystemTime;
 use tokio_postgres::{Client, Error, Transaction};
 
 async fn run_step<T, E: From<Error>>(
     db: &mut Client,
     row: tokio_postgres::Row,
-    now: OffsetDateTime,
+    now: SystemTime,
     stamp: &str,
     fire: &mut impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
 ) -> Result<Option<T>, E> {
@@ -37,7 +37,7 @@ async fn run_step<T, E: From<Error>>(
 /// External delivery must happen after commit.
 pub async fn tick(
     db: &mut Client,
-    now: OffsetDateTime,
+    now: SystemTime,
     fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), Error>,
 ) -> Result<usize, Error> {
     tick_inner(db, now, fire, |()| {}).await
@@ -45,7 +45,7 @@ pub async fn tick(
 
 async fn tick_inner<T, E: From<Error>>(
     db: &mut Client,
-    now: OffsetDateTime,
+    now: SystemTime,
     mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
     mut publish: impl FnMut(T),
 ) -> Result<usize, E> {
@@ -88,10 +88,7 @@ pub async fn run_until(
     mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), Error>,
 ) {
     cadence(TICK, stop, async || {
-        if tick(db, OffsetDateTime::now_utc(), &mut fire)
-            .await
-            .is_err()
-        {
+        if tick(db, SystemTime::now(), &mut fire).await.is_err() {
             hyperidle_domain::log::error(
                 "user.workflow-clock",
                 "workflow clock tick failed",
@@ -107,7 +104,7 @@ pub async fn run_until(
 pub struct TickFailed;
 
 impl crate::Inbox {
-    pub async fn tick_workflows(&self, now: OffsetDateTime) -> Result<usize, TickFailed> {
+    pub async fn tick_workflows(&self, now: SystemTime) -> Result<usize, TickFailed> {
         let stamp = crate::timestamp(now);
         let mut committed = Vec::new();
         let result = {
@@ -137,11 +134,7 @@ impl crate::Inbox {
 
     pub async fn run_workflows_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
         cadence(TICK, stop, async || {
-            if self
-                .tick_workflows(OffsetDateTime::now_utc())
-                .await
-                .is_err()
-            {
+            if self.tick_workflows(SystemTime::now()).await.is_err() {
                 hyperidle_domain::log::error(
                     "user.workflow-clock",
                     "workflow clock tick failed",

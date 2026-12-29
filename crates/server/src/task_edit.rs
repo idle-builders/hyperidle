@@ -1,7 +1,7 @@
 use crate::changes::{Error, Saved, alone, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
+use std::time::SystemTime;
 use tokio_postgres::Transaction;
 
 mod parents;
@@ -288,7 +288,7 @@ impl Graph<'_> {
         let now = if killed {
             self.now.to_owned()
         } else {
-            crate::timestamp(OffsetDateTime::now_utc())
+            crate::timestamp(SystemTime::now())
         };
         for r in rows {
             let task: &str = r.try_get(0)?;

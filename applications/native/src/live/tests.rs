@@ -1,5 +1,6 @@
 use super::*;
 use crate::local::Endpoint;
+use crate::work::tests::serve;
 use std::{
     net::TcpListener,
     sync::{
@@ -34,42 +35,40 @@ fn server() -> Server {
     let refuse_ws = Arc::new(AtomicUsize::new(0));
     let asked = Arc::new(AtomicUsize::new(0));
     let (answers, refuse, count) = (tokens.clone(), refuse_ws.clone(), asked.clone());
-    thread::spawn(move || {
-        for stream in crate::work::tests::requests(listener) {
-            let mut start = [0; 4];
-            if stream.peek(&mut start).is_err() {
-                continue;
-            }
-            if &start == b"POST" {
+    serve(listener, move |stream| {
+        let mut start = [0; 4];
+        if stream.peek(&mut start).is_err() {
+            return;
+        }
+        if &start == b"POST" {
+            let mut stream = stream;
+            crate::people::tests::read_http_request(&mut stream);
+            count.fetch_add(1, Ordering::SeqCst);
+            let (status, body) = {
+                let mut answers = answers.lock().unwrap();
+                if answers.is_empty() {
+                    (200, GOOD)
+                } else {
+                    answers.remove(0)
+                }
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        } else {
+            if refuse
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
                 let mut stream = stream;
-                crate::people::tests::read_http_request(&mut stream);
-                count.fetch_add(1, Ordering::SeqCst);
-                let (status, body) = {
-                    let mut answers = answers.lock().unwrap();
-                    if answers.is_empty() {
-                        (200, GOOD)
-                    } else {
-                        answers.remove(0)
-                    }
-                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
-            } else {
-                if refuse
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-                {
-                    let mut stream = stream;
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                } else if let Ok(ws) = tungstenite::accept(stream) {
-                    let _ = out.send(ws);
-                }
+            } else if let Ok(ws) = tungstenite::accept(stream) {
+                let _ = out.send(ws);
             }
         }
     });
@@ -361,7 +360,7 @@ fn half_open_connection_drops_after_ping_without_pong() {
 
 #[test]
 fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
-    let (der, tls_cfg) = crate::transport::tls_server();
+    let (ca, tls_cfg) = crate::transport::tls_server();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let link = Connection {
@@ -378,13 +377,13 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
         let accept_tls = || {
             let (tcp, _) = listener.accept().unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            rustls::StreamOwned::new(rustls::ServerConnection::new(tls_cfg.clone()).unwrap(), tcp)
+            tls_cfg.accept(tcp)
         };
         // 1. Untrusted client fails TLS handshake on ws-token POST.
-        assert!(accept_tls().read(&mut [0]).is_err());
+        assert!(accept_tls().is_err());
 
         // 2. Trusted client requests POST /company/api/auth/ws-token.
-        let mut http = accept_tls();
+        let mut http = accept_tls().unwrap();
         let req = crate::transport::read_post(&mut http);
         assert!(req.starts_with("POST /company/api/auth/ws-token "));
         write!(
@@ -397,7 +396,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
         drop(http);
 
         // 3. Trusted client upgrades GET /company/api/ws?token=ticket over wss://.
-        let ws_stream = accept_tls();
+        let ws_stream = accept_tls().unwrap();
         let mut path = String::new();
         let mut ws = tungstenite::accept_hdr(
             ws_stream,
@@ -434,11 +433,11 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
 
     // Socket trusting the proxy's self-signed root connects over wss:// and receives updates.
     let tls = native_tls::TlsConnector::builder()
-        .add_root_certificate(native_tls::Certificate::from_der(&der).unwrap())
+        .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
         .build()
         .unwrap();
     let mut trusted = Socket {
-        client: crate::transport::client_with_root(&der),
+        client: crate::transport::client_with_root(ca),
         tls: Some(tls),
         ..Socket::default()
     };

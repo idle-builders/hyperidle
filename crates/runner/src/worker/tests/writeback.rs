@@ -28,7 +28,7 @@ fn refused(code: &str) -> (StatusCode, Value) {
 
 /// A working folder against a server that only writes down what it is sent.
 struct Rig {
-    dir: tempfile::TempDir,
+    dir: hyperidle_domain::temp::TempDir,
     db: Arc<tokio_postgres::Client>,
     actions: Actions,
     server: Arc<Mutex<Server>>,
@@ -81,7 +81,7 @@ impl Rig {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let db = Arc::new(db);
         let actions = Actions::new(db.clone(), addr, "bot", "s", Some("t1"), None).unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         for folder in ["knowledge/rules", "knowledge/people", "work", ".fabric"] {
             fs::create_dir_all(dir.path().join(folder)).unwrap();
         }
@@ -504,7 +504,7 @@ async fn nothing_is_read_through_a_link() {
         ],
         None,
     );
-    let outside = tempfile::tempdir().unwrap();
+    let outside = hyperidle_domain::temp::TempDir::new().unwrap();
     fs::write(outside.path().join("secret"), "secret").unwrap();
     fs::write(outside.path().join("child.md"), "outside child").unwrap();
     for name in ["knowledge/linked.md", "knowledge/hard.md"] {

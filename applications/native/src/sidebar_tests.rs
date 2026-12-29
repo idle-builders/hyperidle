@@ -1,4 +1,5 @@
 use super::*;
+use crate::work::tests::serve;
 use crate::{
     app::Session, local::Endpoint, navigation::refresh_tests::Live, reader::parse_iso_ms,
     work::tests::read_http,
@@ -277,7 +278,7 @@ fn an_address_says_which_section_it_is_in() {
 
 #[test]
 fn the_view_switch_is_remembered_and_a_broken_file_means_the_defaults() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     assert_eq!(Views::load(dir.path()), Views::default());
     let views = Views {
         conversations: true,
@@ -720,7 +721,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     assert_eq!(address(&live), "/conversations/new");
 
     // 3. A conversation keeps its open thread and unsent composer draft across Find.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     live.rt.update(|s, _| {
         let session = s.status.as_ref().unwrap().clone();
         s.profile = dir.path().to_owned();
@@ -949,21 +950,19 @@ fn record(live: &mut Live) -> Arc<Mutex<Vec<String>>> {
     };
     let sent = Arc::new(Mutex::new(Vec::new()));
     let log = sent.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let log = log.clone();
-            thread::spawn(move || {
-                let mut stream = stream.unwrap();
-                let request = read_http(&mut stream);
-                let (head, body) = request.split_once("\r\n\r\n").unwrap();
-                let path = head.split(' ').nth(1).unwrap();
-                let name = path.rsplit('/').next().unwrap();
-                log.lock().unwrap().push(format!("{name} {body}"));
-                let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
-                on.write_all(request.as_bytes()).unwrap();
-                std::io::copy(&mut on, &mut stream).unwrap();
-            });
-        }
+    serve(listener, move |stream| {
+        let log = log.clone();
+        thread::spawn(move || {
+            let mut stream = stream;
+            let request = read_http(&mut stream);
+            let (head, body) = request.split_once("\r\n\r\n").unwrap();
+            let path = head.split(' ').nth(1).unwrap();
+            let name = path.rsplit('/').next().unwrap();
+            log.lock().unwrap().push(format!("{name} {body}"));
+            let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
+            on.write_all(request.as_bytes()).unwrap();
+            std::io::copy(&mut on, &mut stream).unwrap();
+        });
     });
     sent
 }

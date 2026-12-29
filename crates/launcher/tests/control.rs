@@ -83,7 +83,7 @@ impl Drop for Cleanup<'_> {
 
 #[test]
 fn rejects_invalid_paths_and_symlinks_and_allows_missing_stop() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let missing = temp.path().join("does-not-exist");
     let out = cmd(&missing, "stop").output().unwrap();
     assert!(out.status.success(), "{:?}", out);
@@ -143,7 +143,7 @@ fn rejects_invalid_paths_and_symlinks_and_allows_missing_stop() {
 #[test]
 #[ignore = "requires native services and packaged PostgreSQL"]
 fn concurrent_open_reopen_and_stop() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let p = temp.path().join("new");
     let p_slash = PathBuf::from(format!("{}/", p.display()));
     let marker = temp.path().join("window-args");
@@ -231,7 +231,7 @@ fn concurrent_open_reopen_and_stop() {
 #[test]
 #[ignore = "requires native services and packaged PostgreSQL"]
 fn verifies_boot_and_key_and_isolates_profiles_on_stop() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let a_dir = temp.path().join("profile-a");
     let b_dir = temp.path().join("profile-b");
     let _cleanup_a = Cleanup(&a_dir);
@@ -309,7 +309,7 @@ fn verifies_boot_and_key_and_isolates_profiles_on_stop() {
 
 #[test]
 fn join_rejects_private_profile_before_launching_browser() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     std::fs::write(dir.path().join("key"), "local").unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_hyperidle"))
         .arg("join")
@@ -324,7 +324,7 @@ fn join_rejects_private_profile_before_launching_browser() {
 
 #[test]
 fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
 
     // 1. Failing join on a brand-new profile must not leave the directory behind.
     let fresh = temp.path().join("nested/fresh-profile");
@@ -509,7 +509,7 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
 
 #[test]
 fn start_hands_on_why_the_host_could_not_start() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let bin = temp.path().join("stub-bin");
     fs::create_dir(&bin).unwrap();
     let host_stub = bin.join("hyperidle-host");

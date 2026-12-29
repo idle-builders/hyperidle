@@ -1,6 +1,6 @@
 use crate::changes::{Error, alone, problem};
 use serde_json::{Value, json};
-use time::OffsetDateTime;
+use std::time::SystemTime;
 use tokio_postgres::Transaction;
 const SYSTEM: &str = "system:propagation";
 fn fail(code: &str, message: impl AsRef<str>, path: &str) -> Error {
@@ -36,7 +36,7 @@ impl Effects {
 struct Edit<'a> {
     tx: &'a Transaction<'a>,
     actor: &'a str,
-    at: OffsetDateTime,
+    at: SystemTime,
     now: String,
     effects: Effects,
 }
@@ -301,7 +301,7 @@ pub async fn write(
     tx: &Transaction<'_>,
     actor: &str,
     input: &Value,
-    at: OffsetDateTime,
+    at: SystemTime,
 ) -> Result<(Result<Vec<Value>, Error>, Effects), Error> {
     use crate::workflows::{Search, search};
     tx.query_one(

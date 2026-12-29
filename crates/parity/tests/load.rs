@@ -1,8 +1,8 @@
+use hyperidle_domain::dates::{DAY, parse_rfc3339, unix_nanos};
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use std::{collections::BTreeSet, path::Path, time::SystemTime};
 
 /// A fresh migrated database, its connection settings and a connection.
 fn fresh(
@@ -37,8 +37,8 @@ fn ids(rows: &Value) -> BTreeSet<String> {
 #[ignore = "requires disposable PostgreSQL"]
 fn the_real_server_reads_what_the_old_database_holds() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let now = OffsetDateTime::now_utc() + time::Duration::days(40);
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
+    let now = SystemTime::now() + DAY * 40;
     let world = world(now, root.path()).unwrap();
     let (_, mut runner) = fresh(
         &url,
@@ -96,8 +96,9 @@ fn the_real_server_reads_what_the_old_database_holds() {
         .query_one("SELECT created_at FROM teams WHERE is_global", &[])
         .unwrap()
         .get(0);
-    let made = OffsetDateTime::parse(&made, &Rfc3339).unwrap();
-    assert!((now - time::Duration::days(100) - made).abs() < time::Duration::SECOND);
+    let (made, _) = parse_rfc3339(&made).unwrap();
+    let off = unix_nanos(now - DAY * 100) - unix_nanos(made);
+    assert!(off.abs() < 1_000_000_000);
     assert!(
         root.path()
             .join("spaces/Builder/northwind/README.md")
@@ -191,5 +192,5 @@ async fn read(url: &str, name: &str, world: &Value) {
     for key in [MAYA_KEY, BUILDER_KEY] {
         call("search_users", key, json!({})).await;
     }
-    OffsetDateTime::parse(users[0]["createdAt"].as_str().unwrap(), &Rfc3339).unwrap();
+    parse_rfc3339(users[0]["createdAt"].as_str().unwrap()).unwrap();
 }

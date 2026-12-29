@@ -8,6 +8,7 @@ pub(crate) mod words;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::work::tests::serve;
     use crate::{
         State,
         app::{Command, IDENTITY_CHANGED, Session, Status, run},
@@ -240,22 +241,19 @@ pub(crate) mod tests {
         let user = Arc::new(Mutex::new("u-ada".to_owned()));
         let search_hits = Arc::new(AtomicUsize::new(0));
         let (u_srv, hits_srv) = (user.clone(), search_hits.clone());
-        thread::spawn(move || {
-            for mut stream in crate::work::tests::requests(listener) {
-                let req = read_http_request(&mut stream);
-                if req.starts_with("GET /api/health/auth") {
-                    let body =
-                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
-                    write_http(&mut stream, "200 OK", &body);
-                } else if req.starts_with("POST /api/actions/search_users") {
-                    assert!(req.to_lowercase().contains("x-api-key: worker-key"));
-                    hits_srv.fetch_add(1, Ordering::SeqCst);
-                    write_http(
-                        &mut stream,
-                        "200 OK",
-                        r#"{"ok":true,"data":[{"id":"u-ada","name":"Ada","kind":"human","teams":[{"id":"t","name":"Product"}]}]}"#,
-                    );
-                }
+        serve(listener, move |mut stream| {
+            let req = read_http_request(&mut stream);
+            if req.starts_with("GET /api/health/auth") {
+                let body = format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                write_http(&mut stream, "200 OK", &body);
+            } else if req.starts_with("POST /api/actions/search_users") {
+                assert!(req.to_lowercase().contains("x-api-key: worker-key"));
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                write_http(
+                    &mut stream,
+                    "200 OK",
+                    r#"{"ok":true,"data":[{"id":"u-ada","name":"Ada","kind":"human","teams":[{"id":"t","name":"Product"}]}]}"#,
+                );
             }
         });
 

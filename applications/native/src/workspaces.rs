@@ -127,7 +127,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     #[test]
     fn discovers_only_workspace_profiles_without_starting_services() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let root = dir.path().join("HyperIdle Native");
         assert!(discover(&root).is_empty());
         assert!(!root.exists());
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_roots_empty_keys_and_control_workspace_names() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let root = dir.path().join("support");
         let empty_key = root.join("EmptyKey");
         let named = root.join("Local");

@@ -132,7 +132,7 @@ async fn stop_escalates_to_sigkill_when_leader_ignores_sigterm() {
 
 #[tokio::test]
 async fn rejects_invalid_resume_ids_before_spawning() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let marker = dir.path().join("spawned");
     let script = write_script(
         dir.path(),
@@ -183,7 +183,7 @@ async fn rejects_invalid_resume_ids_before_spawning() {
 
 #[tokio::test]
 async fn precancelled_turn_does_not_spawn_or_touch_space() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let marker = dir.path().join("spawned");
     let script = write_script(
         dir.path(),
@@ -222,7 +222,7 @@ async fn precancelled_turn_does_not_spawn_or_touch_space() {
 
 #[tokio::test]
 async fn dropping_turn_future_kills_leader_and_sigterm_ignoring_helper() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let pgid_file = dir.path().join("pgid");
     let script = write_script(
         dir.path(),
@@ -274,7 +274,7 @@ sleep 30
 
 #[tokio::test]
 async fn cancelling_turn_stops_leader_and_sigterm_ignoring_helper() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let pgid_file = dir.path().join("pgid");
     let script = write_script(
         dir.path(),
@@ -331,7 +331,7 @@ sleep 30
 
 #[tokio::test]
 async fn claude_fresh_resumed_blank_lines_and_env_isolation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let args_log = dir.path().join("args.log");
     let env_log = dir.path().join("env.log");
     let script = write_script(
@@ -399,7 +399,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
 
 #[tokio::test]
 async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
     })
@@ -444,7 +444,7 @@ async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
 
 #[tokio::test]
 async fn codex_handles_early_notifications_resume_server_requests_and_stale_auth_symlink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let space = dir.path().join("space with \"quote\"");
     std::fs::create_dir_all(&space).unwrap();
     // Pre-create a stale auth.json symlink pointing elsewhere to verify atomic replacement.
@@ -568,7 +568,7 @@ done
 
 #[tokio::test]
 async fn codex_surfaces_rpc_errors_mismatched_resume_and_error_notifications() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
     })
@@ -803,7 +803,7 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
 #[test]
 fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
     // Replaces regular file and stale symlink atomically, and survives concurrent calls.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let owner_dir = dir.path().join(".codex-owner");
     std::fs::create_dir_all(&owner_dir).unwrap();
     std::fs::write(owner_dir.join("auth.json"), "stale-file").unwrap();
@@ -844,7 +844,7 @@ fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
 async fn relative_space_resolves_to_absolute_codex_home_and_cwd() {
     // Create a tempdir inside current_dir so we can pass a genuinely relative Path to Run.
     let cwd = std::env::current_dir().unwrap();
-    let dir = tempfile::tempdir_in(&cwd).unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new_in(&cwd).unwrap();
     let rel_space = dir.path().strip_prefix(&cwd).unwrap();
     assert!(rel_space.is_relative());
 
@@ -914,7 +914,7 @@ done
 
 #[tokio::test]
 async fn tolerates_fast_exit_shutdown() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
     })
@@ -990,7 +990,7 @@ fn normalizes_program_usage() {
 
 #[tokio::test]
 async fn claude_usage_fresh_resumed_and_malformed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
     })
@@ -1061,7 +1061,7 @@ fi
 
 #[tokio::test]
 async fn codex_usage_handles_resumed_baseline_repeated_and_malformed_snapshots() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = Bridge::start(Counter {
         calls: Arc::new(AtomicUsize::new(0)),
     })

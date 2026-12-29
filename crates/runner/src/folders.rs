@@ -190,13 +190,13 @@ pub(crate) fn remove(space: &Path, name: &str) -> io::Result<Value> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use hyperidle_domain::temp::TempDir;
     use serde_json::json;
     use std::{fs, os::unix::fs::symlink};
-    use tempfile::tempdir;
 
     #[test]
     fn lists_links_in_name_order_and_reports_git_and_missing_targets() -> io::Result<()> {
-        let fixture = tempdir()?;
+        let fixture = TempDir::new()?;
         let space = fixture.path().join("space");
         assert_eq!(list(&space)?, json!([]));
         let repo = fixture.path().join("repo");
@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn rejects_reserved_and_invalid_names() -> io::Result<()> {
-        let fixture = tempdir()?;
+        let fixture = TempDir::new()?;
         let space = fixture.path().join("space");
         for name in ["", ".", "..", "a/b", "a\\b", "../outside", "bad\0name"] {
             assert_eq!(
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn protects_existing_entries_and_checks_source_type() -> io::Result<()> {
-        let fixture = tempdir()?;
+        let fixture = TempDir::new()?;
         let space = fixture.path().join("space");
         fs::create_dir(&space)?;
         let file = space.join("file");
@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn execute_accepts_null_name_and_rejects_bad_inputs() -> io::Result<()> {
-        let fixture = tempdir()?;
+        let fixture = TempDir::new()?;
         let space = fixture.path().join("space");
         let repo = fixture.path().join("repo");
         fs::create_dir(&repo)?;
@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn picked_link_keeps_its_name_and_target_when_unlinked() -> io::Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = hyperidle_domain::temp::TempDir::new()?;
         let space = temp.path().join("space");
         let target = temp.path().join("original");
         fs::create_dir(&target)?;

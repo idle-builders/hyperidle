@@ -130,7 +130,7 @@ mod tests {
 
     #[test]
     fn makes_its_private_folder_and_appends_to_server_log() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let dir = temp.path().join("nested/logs");
         let log = log(&dir, 100, 3);
         log.write(b"line 1\n").unwrap();
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn two_writers_of_one_folder_lose_nothing_while_rotating() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let writers: Vec<_> = ['a', 'b']
             .into_iter()
             .map(|who| {
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn rotates_before_a_write_that_would_pass_the_limit() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let log = log(temp.path(), 100, 3);
         log.write(&[b'a'; 60]).unwrap();
         log.write(&[b'b'; 40]).unwrap();
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn keeps_no_more_than_the_given_copies() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let log = log(temp.path(), 50, 2);
         for n in 0..5 {
             log.write(format!("{n}{}", "x".repeat(60)).as_bytes())
@@ -193,7 +193,7 @@ mod tests {
 
     #[test]
     fn never_writes_through_a_link_or_into_a_locked_folder() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let other = temp.path().join("other");
         fs::write(&other, "mine").unwrap();
         let dir = temp.path().join("logs");
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn keeps_whole_lines_together_and_splits_endless_ones() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let mut said = vec![b'x'; PIECE as usize * 2 + 5];
         said.extend_from_slice(b"\nlast without end");
         log(temp.path(), 1 << 20, 3).follow(&said[..]);
@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn preserves_non_utf8_bytes_rotates_mid_burst_and_recreates_removed_folder() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let dir = temp.path().join("logs");
         let lf = log(&dir, 40, 2);
         let raw = b"bad-\xff-\xfe\n";
@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn concurrent_writers_never_interleave_short_lines_on_shared_pipe() {
         use std::os::fd::FromRawFd;
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let reader = unsafe { File::from_raw_fd(fds[0]) };

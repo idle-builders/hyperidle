@@ -101,7 +101,7 @@ fn restart_after_host_loss() {
         thread::sleep(Duration::from_secs(60));
         return;
     }
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = profile.path();
     let (old_pid, old_socket) = spawn_and_kill_host(path);
     let mut cleanup = CleanupPid {
@@ -128,7 +128,7 @@ fn restart_after_host_loss() {
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn restart_after_host_and_postgres_loss() {
     let bin = pg_bin();
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = profile.path();
     let (old_pid, old_socket) = spawn_and_kill_host(path);
     let mut cleanup = CleanupPid {
@@ -163,11 +163,11 @@ fn restart_after_host_and_postgres_loss() {
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn refuses_to_signal_other_server_via_pid_file() {
     let bin = pg_bin();
-    let other_dir = tempfile::tempdir().unwrap();
+    let other_dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let other = Cluster::start(&bin, other_dir.path(), Mode::Joined).unwrap();
     let other_pid = read_pid(other_dir.path());
 
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = profile.path();
     let (own_pid, own_socket) = spawn_and_kill_host(path);
     let _cleanup = CleanupPid {
@@ -200,11 +200,11 @@ fn refuses_to_signal_other_server_via_pid_file() {
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn refuses_other_server_socket_and_non_private_socket() {
     let bin = pg_bin();
-    let other_dir = tempfile::tempdir().unwrap();
+    let other_dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let other = Cluster::start(&bin, other_dir.path(), Mode::Joined).unwrap();
     let other_socket = fs::read_to_string(other_dir.path().join("postgres.lock")).unwrap();
 
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = profile.path();
     let (own_pid, own_socket) = spawn_and_kill_host(path);
     let mut cleanup = CleanupPid {

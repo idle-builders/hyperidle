@@ -603,8 +603,8 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
 #[cfg(test)]
 pub(crate) mod refresh_tests {
     use super::*;
-    use crate::work::tests::{read_http, requests, write_http};
-    use std::{collections::HashMap, net::TcpListener, sync::Mutex, thread};
+    use crate::work::tests::{read_http, serve, write_http};
+    use std::{collections::HashMap, net::TcpListener, sync::Mutex};
 
     // One screen against a real HTTP server whose answers a test can change.
     // An action without an answer fails with a 500.
@@ -628,52 +628,49 @@ pub(crate) mod refresh_tests {
             let keys = Arc::new(Mutex::new(Vec::new()));
             let (replies, log, bodies) = (answers.clone(), asked.clone(), sent.clone());
             let written = keys.clone();
-            thread::spawn(move || {
-                for mut stream in requests(listener) {
-                    let request = read_http(&mut stream);
-                    let path = request.split(' ').nth(1).unwrap();
-                    let name = path.rsplit('/').next().unwrap().to_owned();
-                    let mut answer = replies.lock().unwrap().get(&name).cloned();
-                    let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-                    // What only the request knows: the message's key and text.
-                    if let Some(sent) = crate::local::json(body) {
-                        for (mark, field) in [("$key", "clientKey"), ("$text", "text")] {
-                            if let (Some(answer), Some(value)) = (&mut answer, sent.get(field)) {
-                                *answer =
-                                    answer.replace(&format!("\"{mark}\""), &value.to_string());
-                            }
+            serve(listener, move |mut stream| {
+                let request = read_http(&mut stream);
+                let path = request.split(' ').nth(1).unwrap();
+                let name = path.rsplit('/').next().unwrap().to_owned();
+                let mut answer = replies.lock().unwrap().get(&name).cloned();
+                let body = request.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+                // What only the request knows: the message's key and text.
+                if let Some(sent) = crate::local::json(body) {
+                    for (mark, field) in [("$key", "clientKey"), ("$text", "text")] {
+                        if let (Some(answer), Some(value)) = (&mut answer, sent.get(field)) {
+                            *answer = answer.replace(&format!("\"{mark}\""), &value.to_string());
                         }
                     }
-                    if let Some(key) = crate::transport::header(&request, "X-HyperIdle-Write") {
-                        written.lock().unwrap().push(key.to_owned());
+                }
+                if let Some(key) = crate::transport::header(&request, "X-HyperIdle-Write") {
+                    written.lock().unwrap().push(key.to_owned());
+                }
+                bodies.lock().unwrap().push(format!("{name} {body}"));
+                log.lock().unwrap().push(name);
+                match answer {
+                    // A raw status line and body, separated by one newline.
+                    Some(raw) if raw.starts_with('@') => {
+                        let (status, body) = raw[1..].split_once('\n').unwrap();
+                        write_http(&mut stream, status, body);
                     }
-                    bodies.lock().unwrap().push(format!("{name} {body}"));
-                    log.lock().unwrap().push(name);
-                    match answer {
-                        // A raw status line and body, separated by one newline.
-                        Some(raw) if raw.starts_with('@') => {
-                            let (status, body) = raw[1..].split_once('\n').unwrap();
-                            write_http(&mut stream, status, body);
-                        }
-                        // A refusal written out in full.
-                        Some(body) if body.starts_with('=') => {
-                            write_http(&mut stream, "422 Unprocessable Content", &body[1..])
-                        }
-                        Some(words) if words.starts_with('!') => write_http(
-                            &mut stream,
-                            "422 Unprocessable Content",
-                            &format!(
-                                r#"{{"ok":false,"problems":[{{"message":"{}"}}]}}"#,
-                                &words[1..]
-                            ),
+                    // A refusal written out in full.
+                    Some(body) if body.starts_with('=') => {
+                        write_http(&mut stream, "422 Unprocessable Content", &body[1..])
+                    }
+                    Some(words) if words.starts_with('!') => write_http(
+                        &mut stream,
+                        "422 Unprocessable Content",
+                        &format!(
+                            r#"{{"ok":false,"problems":[{{"message":"{}"}}]}}"#,
+                            &words[1..]
                         ),
-                        Some(data) => write_http(
-                            &mut stream,
-                            "200 OK",
-                            &format!(r#"{{"ok":true,"data":{data}}}"#),
-                        ),
-                        None => write_http(&mut stream, "500 Error", "{}"),
-                    }
+                    ),
+                    Some(data) => write_http(
+                        &mut stream,
+                        "200 OK",
+                        &format!(r#"{{"ok":true,"data":{data}}}"#),
+                    ),
+                    None => write_http(&mut stream, "500 Error", "{}"),
                 }
             });
             let mut rt =

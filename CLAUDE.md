@@ -62,7 +62,7 @@ What CI runs: `docs/guides/developer/testing.md` § Where each lane runs.
 | Pattern | Type |
 |---|---|
 | `#[cfg(test)] mod`, `*_tests.rs`, `tests.rs` | Unit and screen tests beside the code |
-| `<package>/tests/*.rs` | Integration — a real integration point, no stub of it. See `.claude/rules/testing.md` §Integration tests: two archetypes. |
+| `<package>/tests/` | Integration — a real integration point, no stub of it. See `.claude/rules/testing.md` §Integration tests: two archetypes. In server and runner a new file is a module of a `tests/<name>/main.rs`, so that each program links once. |
 
 ### Production and development code
 

@@ -35,7 +35,7 @@ fn documents() -> Value {
 
 #[test]
 fn links_and_locked_folders_left_behind_never_lead_a_write_outside() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = temp.path().join("space");
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -88,7 +88,7 @@ fn links_and_locked_folders_left_behind_never_lead_a_write_outside() {
 
 #[test]
 fn clean_write_remove_and_folder_never_touch_targets_through_links() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = temp.path().join("space");
     let outside = temp.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -172,7 +172,7 @@ fn clean_write_remove_and_folder_never_touch_targets_through_links() {
 
 #[test]
 fn task_notes_preservation_empty_handover_and_about_suffix_collisions() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = temp.path().join("space");
 
     // 1. Task run with null handoverNotes keeps existing work/task-notes.md (including mtime),
@@ -244,7 +244,7 @@ fn task_notes_preservation_empty_handover_and_about_suffix_collisions() {
 
 #[test]
 fn each_kind_of_document_lands_where_it_belongs_and_nowhere_else() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let turn = lease(json!({"contextBundle": {"kind": "thread", "documents": [
         {"id": "p", "title": "Persona", "body": "told in the prompt", "slot": "prompt"},
         {"id": "mine", "title": "About me", "body": "mine", "slot": "agent_file", "agentBindingId": "bot"},
@@ -300,7 +300,7 @@ fn each_kind_of_document_lands_where_it_belongs_and_nowhere_else() {
 /// A repository the agent works in never takes what the runner put there as its own work.
 #[test]
 fn everything_written_into_a_working_folder_is_kept_out_of_git() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = temp.path().join("space");
     let task = lease(json!({"contextBundle": {
         "kind": "task", "task": {"id": "t"}, "documents": documents()

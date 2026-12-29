@@ -148,29 +148,21 @@ impl IoStream for Stream {
 }
 
 #[cfg(test)]
-pub(crate) fn tls_server() -> (Vec<u8>, Arc<rustls::ServerConfig>) {
-    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
-    let der = cert.cert.der().to_vec();
-    let tls = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-        )
-        .unwrap(),
-    );
-    (der, tls)
+pub(crate) fn tls_server() -> (&'static [u8], Arc<native_tls::TlsAcceptor>) {
+    macro_rules! file {
+        ($name:literal) => {
+            include_bytes!(concat!("../../../crates/server/tests/certificates/", $name))
+        };
+    }
+    let identity = native_tls::Identity::from_pkcs8(file!("loopback.pem"), file!("key.pem"));
+    let tls = native_tls::TlsAcceptor::new(identity.unwrap()).unwrap();
+    (file!("ca.pem"), Arc::new(tls))
 }
 
 #[cfg(test)]
-pub(crate) fn client_with_root(der: &[u8]) -> Client {
+pub(crate) fn client_with_root(pem: &[u8]) -> Client {
     let tls = native_tls::TlsConnector::builder()
-        .add_root_certificate(native_tls::Certificate::from_der(der).unwrap())
+        .add_root_certificate(native_tls::Certificate::from_pem(pem).unwrap())
         .build()
         .unwrap();
     Client::with_config(ClientConfig::new().proxy(ProxyConfig::None))
@@ -181,7 +173,7 @@ pub(crate) fn client_with_root(der: &[u8]) -> Client {
 fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
     use crate::local::{Connection, Endpoint};
     use std::net::TcpListener;
-    let (der, tls) = tls_server();
+    let (ca, tls) = tls_server();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let link = Connection {
         workspace: "workspace".into(),
@@ -196,10 +188,10 @@ fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
         let accept = || {
             let (tcp, _) = listener.accept().unwrap();
             tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp)
+            tls.accept(tcp)
         };
-        assert!(accept().read(&mut [0]).is_err());
-        let mut stream = accept();
+        assert!(accept().is_err());
+        let mut stream = accept().unwrap();
         let mut data = Vec::new();
         while !data.ends_with(b"\r\n\r\n") {
             let mut b = [0];
@@ -219,7 +211,7 @@ fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
         stream.flush().unwrap();
     });
     assert!(crate::api::request(&client(), &link, None).is_err());
-    let trusted = client_with_root(&der);
+    let trusted = client_with_root(ca);
     assert_eq!(crate::api::request(&trusted, &link, None).unwrap(), "ada");
     task.join().unwrap();
 }

@@ -13,4 +13,4 @@ objc2-app-kit={version="0.3",default-features=false,features=["std","libc","objc
 objc2-foundation={version="0.3",default-features=false,features=["std","NSArray","NSDictionary","NSBundle","NSEnumerator","NSObject","NSString","NSThread","NSURL"]}
 
 [dev-dependencies]
-tempfile="3"
+hyperidle-domain = { path = "../domain" }

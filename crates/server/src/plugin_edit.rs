@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use time::OffsetDateTime;
+use std::time::SystemTime;
 use tokio_postgres::Transaction;
 
 struct Edit<'a, 'b> {
@@ -14,7 +14,7 @@ struct Edit<'a, 'b> {
     id: &'a str,
     team: &'a str,
     now: String,
-    at: OffsetDateTime,
+    at: SystemTime,
     events: Vec<Event>,
 }
 fn fail(code: &str, message: impl Into<String>) -> Error {
@@ -426,7 +426,7 @@ pub async fn write(
             &[&id],
         )
         .await?;
-    let at = OffsetDateTime::now_utc();
+    let at = SystemTime::now();
     let mut edit = Edit {
         tx,
         actor,

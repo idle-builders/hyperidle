@@ -1,13 +1,14 @@
 //! One private server per profile. Only the background host owns this handle.
 mod recovery;
 use crate::backup::Backups;
+use hyperidle_domain::temp::TempDir;
 use postgres::{Client, Config, NoTls, error::SqlState};
 use std::{
     error::Error,
     fs::{self, DirBuilder, File},
     io::ErrorKind,
     os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -15,7 +16,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tempfile::TempDir;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -73,7 +73,7 @@ fn check_pg_version(data: &Path) -> Result<()> {
 }
 
 fn init_data(bin: &Path, profile: &Path, data: &Path) -> Result<()> {
-    let staging = tempfile::tempdir_in(profile)?;
+    let staging = hyperidle_domain::temp::TempDir::new_in(profile)?;
     let result = Command::new(bin.join("initdb"))
         .arg("-D")
         .arg(staging.path())
@@ -150,10 +150,7 @@ impl Cluster {
             Ok(_) => check_pg_version(&data)?,
         }
         // macOS Unix socket paths have a short fixed length, even for long profile names.
-        let socket = tempfile::Builder::new()
-            .prefix("hi-pg-")
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in("/tmp")?;
+        let socket = TempDir::with_prefix("/tmp", "hi-pg-")?;
         let mut config = Config::new();
         config
             .host_path(socket.path())
@@ -319,6 +316,7 @@ impl Drop for Cluster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn process_is_gone(pid: libc::pid_t) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -337,7 +335,7 @@ mod tests {
 
     #[test]
     fn failed_startup_kills_sigint_ignoring_child_group_and_cleans_resources() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let bin = tmp.path().join("bin");
         let profile = tmp.path().join("profile");
         let data = profile.join("postgres");
@@ -387,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_dropped_lock_is_free_even_with_a_copy_open() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let file = File::create(tmp.path().join("postgres.lock")).unwrap();
         file.try_lock().unwrap();
         let _copy = file.try_clone().unwrap();
@@ -398,7 +396,7 @@ mod tests {
 
     #[test]
     fn stop_reports_an_abnormal_exit_and_frees_the_lock_even_with_a_copy_open() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let owner = File::options()
             .create(true)
             .truncate(false)
@@ -408,7 +406,7 @@ mod tests {
         owner.try_lock().unwrap();
         // A program another thread is starting has every open file until it runs.
         let _copy = owner.try_clone().unwrap();
-        let socket = tempfile::tempdir_in(tmp.path()).unwrap();
+        let socket = hyperidle_domain::temp::TempDir::new_in(tmp.path()).unwrap();
         let mut child = Command::new("/bin/sh")
             .args(["-c", "exit 7"])
             .process_group(0)

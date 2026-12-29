@@ -1,6 +1,7 @@
 use std::fmt;
 
-use time::{Duration, OffsetDateTime};
+use hyperidle_domain::dates;
+use std::time::{Duration, SystemTime};
 
 const SEARCH_MINUTES: u32 = 400 * 24 * 60;
 
@@ -121,23 +122,25 @@ pub(crate) fn parse(expression: &str) -> Result<[u64; 5], CronError> {
 }
 
 /// Find the first matching UTC minute strictly after `from`.
-pub fn next_run(expression: &str, from: OffsetDateTime) -> Result<OffsetDateTime, CronError> {
+pub fn next_run(expression: &str, from: SystemTime) -> Result<SystemTime, CronError> {
     let [minute, hour, day, month, weekday] = parse(expression)?;
-    let next_minute = (from.unix_timestamp().div_euclid(60) + 1) * 60;
-    let mut candidate =
-        OffsetDateTime::from_unix_timestamp(next_minute).map_err(|_| CronError::NoMatch)?;
+    let next_minute = (dates::unix_nanos(from).div_euclid(60_000_000_000) + 1) * 60_000_000_000;
+    let mut candidate = dates::from_unix_nanos(next_minute);
     for _ in 0..SEARCH_MINUTES {
-        if month & (1 << u8::from(candidate.month())) != 0
-            && day & (1 << candidate.day()) != 0
-            && weekday & (1 << candidate.weekday().number_days_from_sunday()) != 0
-            && hour & (1 << candidate.hour()) != 0
-            && minute & (1 << candidate.minute()) != 0
+        let at = dates::utc(candidate);
+        // No time of ours is written with a longer year.
+        if at.year > 9999 {
+            break;
+        }
+        if month & (1 << at.month) != 0
+            && day & (1 << at.day) != 0
+            && weekday & (1 << at.weekday) != 0
+            && hour & (1 << at.hour) != 0
+            && minute & (1 << at.minute) != 0
         {
             return Ok(candidate);
         }
-        candidate = candidate
-            .checked_add(Duration::minutes(1))
-            .ok_or(CronError::NoMatch)?;
+        candidate += Duration::from_secs(60);
     }
     Err(CronError::NoMatch)
 }
@@ -145,24 +148,21 @@ pub fn next_run(expression: &str, from: OffsetDateTime) -> Result<OffsetDateTime
 #[cfg(test)]
 mod tests {
     use super::*;
-    use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
 
-    fn utc(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> OffsetDateTime {
+    fn utc(year: i64, month: u8, day: u8, hour: u8, minute: u8, second: u8) -> SystemTime {
         utc_nano(year, month, day, hour, minute, second, 0)
     }
 
     fn utc_nano(
-        year: i32,
+        year: i64,
         month: u8,
         day: u8,
         hour: u8,
         minute: u8,
         second: u8,
         nanosecond: u32,
-    ) -> OffsetDateTime {
-        let date = Date::from_calendar_date(year, Month::try_from(month).unwrap(), day).unwrap();
-        let time = Time::from_hms_nano(hour, minute, second, nanosecond).unwrap();
-        PrimitiveDateTime::new(date, time).assume_utc()
+    ) -> SystemTime {
+        dates::from_utc(year, month, day, hour, minute, second, nanosecond).unwrap()
     }
 
     #[test]
@@ -311,24 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn utc_conversion_subseconds_and_pre_epoch_timestamps() {
-        // Non-UTC offsets evaluate against the UTC instant and return UTC.
-        let est = utc(2025, 1, 15, 13, 59, 0).to_offset(UtcOffset::from_hms(-5, 0, 0).unwrap());
-        let next = next_run("0 9 * * *", est).unwrap();
-        assert_eq!(next, utc(2025, 1, 16, 9, 0, 0));
-        assert_eq!(next.offset(), UtcOffset::UTC);
-
-        let ist = utc(2025, 1, 15, 10, 0, 45).to_offset(UtcOffset::from_hms(5, 30, 0).unwrap());
-        assert_eq!(next_run("*/5 * * * *", ist), Ok(utc(2025, 1, 15, 10, 5, 0)));
-
-        // Sub-minute offset: 10:00:30+00:00:30 == 10:00:00Z -> strictly after is 10:01:00Z.
-        let sub_min_offset =
-            utc(2025, 1, 15, 10, 0, 0).to_offset(UtcOffset::from_hms(0, 0, 30).unwrap());
-        assert_eq!(
-            next_run("* * * * *", sub_min_offset),
-            Ok(utc(2025, 1, 15, 10, 1, 0))
-        );
-
+    fn subseconds_and_pre_epoch_timestamps() {
         // Strictly after from, flooring seconds/nanoseconds first.
         assert_eq!(
             next_run("0 10 * * *", utc_nano(2025, 1, 15, 9, 59, 59, 999_999_999)),
@@ -415,7 +398,7 @@ mod tests {
             Err(CronError::NoMatch)
         );
 
-        // Upper boundary of representable OffsetDateTime never panics.
+        // Upper boundary of four digit years never panics.
         assert_eq!(
             next_run("59 23 31 12 *", utc(9999, 12, 31, 23, 58, 0)),
             Ok(utc(9999, 12, 31, 23, 59, 0))

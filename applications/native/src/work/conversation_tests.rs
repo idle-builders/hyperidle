@@ -52,8 +52,8 @@ fn thread(rows: &[String]) -> String {
 }
 
 /// The task `t` with one part `a`, its people and its thread.
-fn page(rows: &[String]) -> (Live, tempfile::TempDir) {
-    let profile = tempfile::tempdir().unwrap();
+fn page(rows: &[String]) -> (Live, hyperidle_domain::temp::TempDir) {
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut live = app();
     live.rt.state.profile = profile.path().to_path_buf();
     live.rt.set_viewport((1440., 2400.), 2.);

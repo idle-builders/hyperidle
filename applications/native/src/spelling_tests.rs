@@ -420,7 +420,7 @@ fn the_shared_fields_of_the_app_are_checked_but_not_an_apps_page() {
 #[test]
 fn a_late_answer_wakes_the_welcome_screen_once() {
     CHECK.set(later);
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut state = crate::initial(home.path().to_owned());
     state.navigation.welcome = Some(crate::onboarding::Welcome::new(home.path()));
     let mut rt = rune::Runtime::new(state, crate::view, (800., 600.), rune::Env::new(false, 2.));

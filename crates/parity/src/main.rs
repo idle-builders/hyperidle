@@ -2,6 +2,7 @@
 //! `hyperidle-parity <empty directory>`, see `tools/parity/demo.sh`. With a moment,
 //! `hyperidle-parity <empty directory> <RFC 3339>`, the company is as of then, its rows
 //! are also written to `world.json` there, and nothing opens: `tools/parity/pictures.mjs`.
+use hyperidle_domain::dates;
 use hyperidle_parity::{FINN_KEY, load, world, write_files};
 use hyperidle_storage::{
     Store,
@@ -17,21 +18,20 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn parse_args(args: &[OsString]) -> Result<(PathBuf, Option<OffsetDateTime>)> {
+fn parse_args(args: &[OsString]) -> Result<(PathBuf, Option<SystemTime>)> {
     match args {
         [profile] => Ok((PathBuf::from(profile), None)),
         [profile, moment] => {
             let parsed = moment
                 .to_str()
-                .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                .and_then(dates::parse_rfc3339)
                 .ok_or("Expected an RFC 3339 moment such as 2030-01-07T10:00:00Z")?;
-            Ok((PathBuf::from(profile), Some(parsed)))
+            Ok((PathBuf::from(profile), Some(parsed.0)))
         }
         _ => Err("Use: hyperidle-parity <empty directory> [RFC 3339 moment]".into()),
     }
@@ -60,7 +60,7 @@ fn main() -> Result {
             .open(profile.join(name))?
             .write_all(text.as_bytes())?;
     }
-    let mut world = world(moment.unwrap_or_else(OffsetDateTime::now_utc), &profile)?;
+    let mut world = world(moment.unwrap_or_else(SystemTime::now), &profile)?;
     // Pictures of the bell's list: nothing in it unread, or nothing in it.
     match env::var("HYPERIDLE_PARITY_INBOX").as_deref() {
         Ok("read") => {
@@ -162,7 +162,7 @@ mod tests {
 
         let (dir, moment) = parse_args(&[os("/tmp/p"), os("2030-01-07T10:00:00Z")]).unwrap();
         assert_eq!(dir, PathBuf::from("/tmp/p"));
-        assert_eq!(moment.unwrap().year(), 2030);
+        assert_eq!(dates::utc(moment.unwrap()).year, 2030);
 
         let err = parse_args(&[os("/tmp/p"), os("not-a-date")]).unwrap_err();
         assert!(err.to_string().contains("RFC 3339"));

@@ -18,7 +18,7 @@ impl Drop for Item {
 #[test]
 #[ignore = "temporary Mac Keychain entries"]
 fn colliding_ids_use_distinct_credentials() {
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new_in("/tmp").unwrap();
     let client = transport::client();
     let mut items = Vec::new();
     let mut ids = Vec::new();

@@ -206,6 +206,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::work::tests::serve;
     use std::{
         fs,
         io::Write,
@@ -303,34 +304,31 @@ mod tests {
         let observed = checked.clone();
         let folder = profile.clone();
         let (u_srv, m_srv, h_srv) = (user.clone(), start_mode.clone(), start_hits.clone());
-        thread::spawn(move || {
-            for mut stream in crate::work::tests::requests(listener) {
-                let req = crate::people::tests::read_http_request(&mut stream);
-                if req.starts_with("GET /api/health/auth") {
-                    let body =
-                        format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
-                    let _ = stream.write_all(&http("200 OK", &body));
-                } else if req.starts_with("POST /api/start") {
-                    h_srv.fetch_add(1, Ordering::SeqCst);
-                    match *m_srv.lock().unwrap() {
-                        "ok" => {
-                            let _ = stream.write_all(&http("200 OK", r#"{"threadId":"t-1"}"#));
-                        }
-                        "400" => {
-                            let _ = stream.write_all(&http("400 Bad Request", "{}"));
-                        }
-                        "500" => {
-                            let _ = stream.write_all(&http("500 Internal Server Error", "{}"));
-                        }
-                        "drop_after_bind" => {
-                            if !crate::workspaces::unstarted(&folder) {
-                                observed.store(1, Ordering::SeqCst);
-                            }
-                            *u_srv.lock().unwrap() = "u-ada".into();
-                            drop(stream);
-                        }
-                        _ => {}
+        serve(listener, move |mut stream| {
+            let req = crate::people::tests::read_http_request(&mut stream);
+            if req.starts_with("GET /api/health/auth") {
+                let body = format!(r#"{{"status":"ok","userId":"{}"}}"#, *u_srv.lock().unwrap());
+                let _ = stream.write_all(&http("200 OK", &body));
+            } else if req.starts_with("POST /api/start") {
+                h_srv.fetch_add(1, Ordering::SeqCst);
+                match *m_srv.lock().unwrap() {
+                    "ok" => {
+                        let _ = stream.write_all(&http("200 OK", r#"{"threadId":"t-1"}"#));
                     }
+                    "400" => {
+                        let _ = stream.write_all(&http("400 Bad Request", "{}"));
+                    }
+                    "500" => {
+                        let _ = stream.write_all(&http("500 Internal Server Error", "{}"));
+                    }
+                    "drop_after_bind" => {
+                        if !crate::workspaces::unstarted(&folder) {
+                            observed.store(1, Ordering::SeqCst);
+                        }
+                        *u_srv.lock().unwrap() = "u-ada".into();
+                        drop(stream);
+                    }
+                    _ => {}
                 }
             }
         });

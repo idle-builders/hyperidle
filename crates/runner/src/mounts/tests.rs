@@ -1,7 +1,7 @@
 //! Real repositories, made here. The person's own git configuration is neither read nor changed.
 use super::*;
+use hyperidle_domain::temp::TempDir;
 use std::{collections::BTreeSet, process::Command, sync::Once, time::Instant};
-use tempfile::TempDir;
 
 pub(crate) fn isolate() {
     static ONCE: Once = Once::new();
@@ -50,7 +50,7 @@ struct Fixture {
 
 fn fixture() -> Fixture {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     let space = root.join("Bot");
     let work = space.join("tasks/t1");

@@ -34,7 +34,7 @@ Local comparisons against the TypeScript functions matched 225 version pairs, 64
 
 ## Wave 3 local server proof
 
-The [Rust API](../../crates/server/src/main.rs) runs independently against an already migrated local PostgreSQL workspace. Its [process test](../../crates/server/tests/runtime.rs) boots a disposable workspace, binds a founder, runs a workflow through the event queue, and checks restart, shutdown and database loss. The native client also exercised first start, Work, Find, Inbox, Knowledge and plugin changes over loopback.
+The [Rust API](../../crates/server/src/main.rs) runs independently against an already migrated local PostgreSQL workspace. Its [process test](../../crates/server/tests/server/runtime.rs) boots a disposable workspace, binds a founder, runs a workflow through the event queue, and checks restart, shutdown and database loss. The native client also exercised first start, Work, Find, Inbox, Knowledge and plugin changes over loopback.
 
 For a disposable workspace, set `DATABASE_URL` to its Unix socket or loopback IP connection string, supply `HYPERIDLE_API_KEY` through the environment and run `cargo run --locked -p hyperidle-server`. Use `PORT=0` for an available port. The process prints the bound address. The host supplies `HYPERIDLE_VERSION`, `HYPERIDLE_BUNDLED_PLUGINS_DIR` and a separate writable `HYPERIDLE_INSTALLED_PLUGINS_DIR` per workspace. An install stages a new snapshot and commits its path with the contributions. An uncertain commit can leave an unused snapshot for later cleanup.
 

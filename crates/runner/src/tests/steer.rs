@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use tokio::sync::{mpsc, oneshot};
 
 struct Running {
-    dir: tempfile::TempDir,
+    dir: hyperidle_domain::temp::TempDir,
     input: mpsc::UnboundedSender<Input>,
     gate: Gate,
     cancel: CancellationToken,
@@ -17,7 +17,7 @@ struct Running {
 }
 
 async fn start(program: Program, gate: Gate, body: &str) -> Running {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let script = write_script(dir.path(), "program", body);
     let bridge = Bridge::open(
         Counter {

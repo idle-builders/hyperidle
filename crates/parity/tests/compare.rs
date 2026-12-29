@@ -6,6 +6,10 @@
 //! `long`, `run`, `settle`, `save`), or prepares files under `$ROOT/case`
 //! (`write` with `text`, `remove`, `shell` in `in`). `"empty": true` starts
 //! with no one there.
+use hyperidle_domain::{
+    dates::{DAY, from_unix_nanos, parse_rfc3339, unix_nanos, utc},
+    log::timestamp,
+};
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Map, Value, json};
@@ -16,8 +20,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, SystemTime},
 };
-use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The key that opens the server but belongs to no person.
 const TEAM_KEY: &str = "parity-team-key";
@@ -70,25 +74,20 @@ fn cases() -> Vec<Case> {
 
 /// The demo company loaded at one moment, with its files under a folder of its own.
 struct Demo {
-    folder: tempfile::TempDir,
+    folder: hyperidle_domain::temp::TempDir,
     root: PathBuf,
-    loaded: OffsetDateTime,
+    loaded: SystemTime,
     world: Value,
 }
 
 impl Demo {
     fn new() -> Self {
-        let folder = tempfile::Builder::new()
-            .prefix("hiw.")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let folder = hyperidle_domain::temp::TempDir::with_prefix("/tmp", "hiw.").unwrap();
         let root = folder.path().canonicalize().unwrap();
         // Keep demo timestamps well outside `<now>` (±1s around each case),
         // and aligned to whole milliseconds like the old server.
-        let now = OffsetDateTime::now_utc() - time::Duration::seconds(60);
-        let loaded = now
-            .replace_nanosecond(now.millisecond() as u32 * 1_000_000)
-            .unwrap();
+        let now = SystemTime::now() - Duration::from_secs(60);
+        let loaded = from_unix_nanos(unix_nanos(now) / 1_000_000 * 1_000_000);
         let world = world(loaded, &root).unwrap();
         write_files(&world, &root).unwrap();
         Demo {
@@ -98,6 +97,11 @@ impl Demo {
             world,
         }
     }
+}
+
+/// The moment an RFC 3339 text names.
+fn moment(text: &str) -> Option<SystemTime> {
+    parse_rfc3339(text).map(|(at, _)| at)
 }
 
 /// Sends the steps of a case in order, carrying named values from answer to answer.
@@ -248,8 +252,8 @@ fn prepare(root: &Path, step: &Value, fill: &impl Fn(&str) -> String) -> Option<
 struct Smooth<'a> {
     demo: &'a Demo,
     known: &'a HashSet<String>,
-    started: OffsetDateTime,
-    ended: OffsetDateTime,
+    started: SystemTime,
+    ended: SystemTime,
     made: Vec<String>,
 }
 
@@ -300,9 +304,7 @@ impl Smooth<'_> {
                 .map(|(key, v)| {
                     if key == "nextRunAt"
                         && let Some(schedule) = map.get("schedule").and_then(Value::as_str)
-                        && let Some(next) = v
-                            .as_str()
-                            .and_then(|s| OffsetDateTime::parse(s, &Rfc3339).ok())
+                        && let Some(next) = v.as_str().and_then(moment)
                         && let Some(label) = self.calendar_slot(schedule, next)
                     {
                         return (key.clone(), json!(label));
@@ -317,7 +319,7 @@ impl Smooth<'_> {
 
     // Independent expectations for the calendar-dependent fixtures. A later
     // legal slot still fails if the server skipped the first one.
-    fn calendar_slot(&self, schedule: &str, next: OffsetDateTime) -> Option<String> {
+    fn calendar_slot(&self, schedule: &str, next: SystemTime) -> Option<String> {
         let (days, hour, minutes, label): (&[u8], u8, &[u8], &str) = match schedule {
             "0 9 * * MON,thu" => (&[1, 4], 9, &[0], "one of MON,thu 09:00"),
             "0 12 * * 2-4" => (&[2, 3, 4], 12, &[0], "Tue-Thu 12:00"),
@@ -325,28 +327,34 @@ impl Smooth<'_> {
             "30 9 1 6 *" => (&[], 9, &[30], "06-01 09:30"),
             _ => return None,
         };
-        let mut date = self.started.date();
-        while date
-            <= self.ended.date() + time::Duration::days(if days.is_empty() { 366 } else { 7 })
-        {
+        let midnight = |at: SystemTime| {
+            let day = DAY.as_nanos() as i128;
+            from_unix_nanos(unix_nanos(at).div_euclid(day) * day)
+        };
+        let mut date = midnight(self.started);
+        let last = midnight(self.ended) + DAY * if days.is_empty() { 366 } else { 7 };
+        while date <= last {
+            let on = utc(date);
             let matches = if days.is_empty() {
-                date.month() == time::Month::June && date.day() == 1
+                on.month == 6 && on.day == 1
             } else {
-                days.contains(&date.weekday().number_from_monday())
+                // Monday is 1 and Sunday 7.
+                days.contains(&((on.weekday + 6) % 7 + 1))
             };
             if matches {
                 for &minute in minutes {
-                    let slot = date.with_hms(hour, minute, 0).ok()?.assume_utc();
+                    let of_day = u64::from(hour) * 3600 + u64::from(minute) * 60;
+                    let slot = date + Duration::from_secs(of_day);
                     if slot > self.started && (slot == next || slot > self.ended) {
                         return Some(if slot == next {
                             format!("<cron {label}>")
                         } else {
-                            next.to_string()
+                            timestamp(next)
                         });
                     }
                 }
             }
-            date = date.next_day()?;
+            date += DAY;
         }
         None
     }
@@ -394,7 +402,7 @@ impl Smooth<'_> {
                 json!(format!("<token of {}>", token.len()))
             }
             ("expiresAt", Value::Number(end)) => {
-                let now = self.started.unix_timestamp_nanos() / 1_000_000;
+                let now = unix_nanos(self.started) / 1_000_000;
                 let ahead = (end.as_f64().unwrap() - now as f64) / 10_000.0;
                 json!(format!("<now+{}s>", ahead.round() * 10.0))
             }
@@ -452,25 +460,32 @@ impl Smooth<'_> {
         if !shape.ends_with('Z') || shape.as_bytes()[19] != b'.' {
             return None;
         }
-        let time = OffsetDateTime::parse(shape, &Rfc3339).ok()?;
-        let second = time::Duration::SECOND;
+        let time = moment(shape)?;
+        let second = Duration::from_secs(1);
         if time >= self.started - second && time <= self.ended + second {
             return Some("<now>".to_owned());
         }
         // A schedule's next moment follows the calendar, not the loading.
         if shape.ends_with(":00.000Z") && time > self.ended {
-            let (hour, minute) = (time.hour(), time.minute());
-            return Some(if time - self.ended > time::Duration::days(8) {
-                format!(
-                    "<cron {:02}-{:02} {hour:02}:{minute:02}>",
-                    u8::from(time.month()),
-                    time.day()
-                )
+            let at = utc(time);
+            let (hour, minute) = (at.hour, at.minute);
+            return Some(if time > self.ended + DAY * 8 {
+                format!("<cron {:02}-{:02} {hour:02}:{minute:02}>", at.month, at.day)
             } else {
-                format!("<cron {} {hour:02}:{minute:02}>", time.weekday())
+                const DAYS: [&str; 7] = [
+                    "Sunday",
+                    "Monday",
+                    "Tuesday",
+                    "Wednesday",
+                    "Thursday",
+                    "Friday",
+                    "Saturday",
+                ];
+                let day = DAYS[usize::from(at.weekday)];
+                format!("<cron {day} {hour:02}:{minute:02}>")
             });
         }
-        let distance = (time - self.demo.loaded).whole_milliseconds();
+        let distance = (unix_nanos(time) - unix_nanos(self.demo.loaded)) / 1_000_000;
         let sign = if distance < 0 { '-' } else { '+' };
         let ms = distance.unsigned_abs();
         Some(format!(
@@ -495,14 +510,14 @@ fn is_uuid(text: &str) -> bool {
 fn smoothed(
     demo: &Demo,
     known: &HashSet<String>,
-    started: OffsetDateTime,
+    started: SystemTime,
     answers: Vec<Answer>,
 ) -> Vec<(u16, Value)> {
     let mut smooth = Smooth {
         demo,
         known,
         started,
-        ended: OffsetDateTime::now_utc(),
+        ended: SystemTime::now(),
         made: Vec::new(),
     };
     answers
@@ -516,7 +531,7 @@ fn smoothed(
 
 /// One change can put several rows in the bell at the same instant. Both servers
 /// order those by random row id, so order them by what they are about.
-fn order_ties(body: &mut Value, started: OffsetDateTime, made: &[String]) {
+fn order_ties(body: &mut Value, started: SystemTime, made: &[String]) {
     let Some(rows) = body
         .pointer_mut("/data/inbox")
         .and_then(Value::as_array_mut)
@@ -526,8 +541,8 @@ fn order_ties(body: &mut Value, started: OffsetDateTime, made: &[String]) {
     for tied in rows.chunk_by_mut(|a, b| a["createdAt"] == b["createdAt"]) {
         let made_now = tied[0]["createdAt"]
             .as_str()
-            .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
-            .is_some_and(|at| at >= started - time::Duration::SECOND);
+            .and_then(moment)
+            .is_some_and(|at| at >= started - Duration::from_secs(1));
         if made_now {
             tied.sort_by_key(|row| {
                 let obj = row["objectId"].as_str().unwrap_or("");
@@ -644,7 +659,7 @@ fn record_share(old: &Path, cases: &[&Case]) -> Vec<Vec<Value>> {
     let mut server = OldServer::start(old, &demo);
     let mut recorded = Vec::new();
     for case in cases {
-        let started = OffsetDateTime::now_utc();
+        let started = SystemTime::now();
         let port = server.turn(if case.empty { "empty" } else { "" });
         let address = format!("127.0.0.1:{port}");
         let answers = runtime.block_on(play(&client, &address, &demo.root, case));
@@ -1010,7 +1025,7 @@ fn compare_worker(
                 let pos = next.fetch_add(1, Ordering::Relaxed);
                 let Some(&idx) = queue.get(pos) else { break };
                 let case = &cases[idx];
-                let started = OffsetDateTime::now_utc();
+                let started = SystemTime::now();
                 let answers = play(&http, &address, &demo.root, case).await;
                 results.push((idx, smoothed(&demo, &known, started, answers)));
                 reload.reset_if_dirty(&mut *db.write().await).await;
@@ -1053,10 +1068,7 @@ fn compare_worker(
 #[ignore = "requires disposable PostgreSQL"]
 fn the_rust_server_answers_as_the_old_one_did() {
     let url = env::var("HYPERIDLE_TEST_PG").unwrap();
-    let home = tempfile::Builder::new()
-        .prefix("hihome.")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let home = hyperidle_domain::temp::TempDir::with_prefix("/tmp", "hihome.").unwrap();
     // Git run by the server must not read this computer's own settings.
     // SAFETY: before any worker thread is spawned.
     unsafe {

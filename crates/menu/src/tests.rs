@@ -35,7 +35,7 @@ fn say(root: &Path, words: &str) -> String {
 
 #[test]
 fn running_are_the_workspaces_whose_host_holds_its_lock() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path().join("support");
     assert!(running(&root).is_empty());
     let (a, lock_a) = host(&root, "Local");
@@ -54,7 +54,7 @@ fn running_are_the_workspaces_whose_host_holds_its_lock() {
 
 #[test]
 fn one_icon_however_many_run_and_it_goes_with_the_last() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path().to_path_buf();
     let (_, first) = host(&root, "Local");
     let icon = Icon::claim(&root).unwrap();
@@ -88,7 +88,7 @@ fn one_icon_however_many_run_and_it_goes_with_the_last() {
 
 #[test]
 fn a_killed_icon_leaves_a_socket_the_next_one_takes_over() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     drop(UnixListener::bind(socket(dir.path())).unwrap());
     let _icon = Icon::claim(dir.path()).unwrap();
     UnixStream::connect(socket(dir.path())).unwrap();
@@ -96,7 +96,7 @@ fn a_killed_icon_leaves_a_socket_the_next_one_takes_over() {
 
 #[test]
 fn stop_closes_windows_first_and_happens_once() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path();
     let (a, lock_a) = host(root, "Local");
     let (b, lock_b) = host(root, "Local2");
@@ -126,7 +126,7 @@ fn stop_closes_windows_first_and_happens_once() {
 
 #[test]
 fn a_window_that_stays_open_keeps_its_workspace_and_stop_works_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path();
     let (a, _lock) = host(root, "Local");
     let window = File::create(a.join("window.lock")).unwrap();
@@ -155,7 +155,7 @@ fn a_window_that_stays_open_keeps_its_workspace_and_stop_works_again() {
 
 #[test]
 fn looking_and_watching_never_block_starting() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path().to_path_buf();
     let profile = root.join("Local");
     fs::create_dir_all(&profile).unwrap();
@@ -208,7 +208,7 @@ fn looking_and_watching_never_block_starting() {
 
 #[test]
 fn a_workspace_starting_during_stop_keeps_open_and_stop_working() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path();
     let (a, lock_a) = host(root, "Local");
     let hosts = Mutex::new(vec![(a, lock_a)]);
@@ -256,7 +256,7 @@ fn a_workspace_starting_during_stop_keeps_open_and_stop_working() {
 
 #[test]
 fn menu_socket_is_private_and_refuses_symlink_lock() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = dir.path();
     let target = root.join("elsewhere");
     fs::write(&target, "").unwrap();
@@ -279,7 +279,7 @@ fn menu_socket_is_private_and_refuses_symlink_lock() {
 
 #[test]
 fn a_line_about_the_app_goes_to_the_log_written_last_a_running_workspace_first() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = temp.path();
     let [first, second] = ["First", "Second"].map(|name| {
         let profile = root.join(name);
@@ -304,7 +304,7 @@ fn a_line_about_the_app_goes_to_the_log_written_last_a_running_workspace_first()
 
 #[test]
 fn a_dropped_icon_can_be_claimed_again_even_with_a_copy_of_its_lock_open() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let icon = Icon::claim(dir.path()).unwrap();
     // A program another thread is starting has every open file until it runs.
     let _copy = icon.lock.0.try_clone().unwrap();

@@ -1,5 +1,9 @@
 //! Hourly copies of a local workspace's database, beside its folder. Each copy is a folder
 //! PostgreSQL starts from, made with its low-level base backup, so nobody waits for it.
+use hyperidle_domain::{
+    dates::{self, DAY},
+    temp::TempDir,
+};
 use postgres::{Config, NoTls};
 use std::{
     collections::HashMap,
@@ -7,7 +11,7 @@ use std::{
     ffi::OsStr,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -15,16 +19,16 @@ use std::{
         mpsc::{self, RecvTimeoutError},
     },
     thread::{self, JoinHandle},
+    time::{Duration, SystemTime},
 };
-use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const KEEP_NEWEST: usize = 3;
-const KEEP_DAYS: i64 = 7;
-const HOUR: Duration = Duration::HOUR;
+const KEEP_DAYS: u32 = 7;
+const HOUR: Duration = Duration::from_secs(3600);
 /// Wake periodically so returning from multi-hour sleep catches overdue backups promptly.
-const WAIT_SLICE: Duration = Duration::MINUTE;
+const WAIT_SLICE: Duration = Duration::from_secs(60);
 /// PostgreSQL empties or remakes what is in these when it starts.
 const LEFT_EMPTY: [&str; 8] = [
     "pg_wal",
@@ -73,13 +77,13 @@ impl Backups {
         let (wake, stopped) = mpsc::channel::<()>();
         let thread = thread::spawn(move || {
             every_hour(
-                OffsetDateTime::now_utc,
-                |wait| sleep_until(&stopped, wait, WAIT_SLICE, OffsetDateTime::now_utc),
+                SystemTime::now,
+                |wait| sleep_until(&stopped, wait, WAIT_SLICE, SystemTime::now),
                 || list(&data, "").last().and_then(|path| made_at(&data, path)),
                 || {
                     remove_unfinished(&data)?;
                     back_up(&config, &data, &stop, &mut |_| {})?;
-                    prune(&data, OffsetDateTime::now_utc())
+                    prune(&data, SystemTime::now())
                 },
                 |error| {
                     if go_on(&stop).is_ok() {
@@ -110,13 +114,13 @@ fn sleep_until(
     stopped: &mpsc::Receiver<()>,
     wait: Duration,
     max_slice: Duration,
-    now: impl Fn() -> OffsetDateTime,
+    now: impl Fn() -> SystemTime,
 ) -> bool {
-    let mut left = wait.max(Duration::ZERO);
+    let mut left = wait;
     let target = now() + left;
-    while left > Duration::ZERO {
+    while !left.is_zero() {
         let slice = left.min(max_slice);
-        match stopped.recv_timeout(slice.unsigned_abs()) {
+        match stopped.recv_timeout(slice) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return false,
         }
@@ -144,17 +148,20 @@ fn explain(error: &(dyn Error + 'static)) -> String {
 /// At start and then an hour after the newest copy, never waiting more than an hour at a time;
 /// an hour later after a failure. `wait` answers false to stop.
 fn every_hour(
-    now: impl Fn() -> OffsetDateTime,
+    now: impl Fn() -> SystemTime,
     mut wait: impl FnMut(Duration) -> bool,
-    newest: impl Fn() -> Option<OffsetDateTime>,
+    newest: impl Fn() -> Option<SystemTime>,
     mut back_up: impl FnMut() -> Result<()>,
     mut failed: impl FnMut(Box<dyn Error>),
 ) {
     let mut delay = Duration::ZERO;
     while wait(delay) {
         let at = now();
-        if let Some(due) = newest().map(|made| made + HOUR).filter(|due| *due > at) {
-            delay = (due - at).min(HOUR);
+        let due = newest().map(|made| made + HOUR);
+        if let Some(Ok(left)) = due.map(|due| due.duration_since(at))
+            && !left.is_zero()
+        {
+            delay = left.min(HOUR);
             continue;
         }
         if let Err(error) = back_up() {
@@ -164,20 +171,21 @@ fn every_hour(
     }
 }
 
-fn day(at: Date) -> String {
-    format!("{:04}{:02}{:02}", at.year(), u8::from(at.month()), at.day())
+fn day(at: SystemTime) -> String {
+    let at = dates::utc(at);
+    format!("{:04}{:02}{:02}", at.year, at.month, at.day)
 }
 
 /// `YYYYMMDDTHHMMSSmmm` in UTC.
-fn stamp(at: OffsetDateTime) -> String {
-    let at = at.to_offset(time::UtcOffset::UTC);
+fn stamp(at: SystemTime) -> String {
+    let time = dates::utc(at);
     format!(
         "{}T{:02}{:02}{:02}{:03}",
-        day(at.date()),
-        at.hour(),
-        at.minute(),
-        at.second(),
-        at.millisecond()
+        day(at),
+        time.hour,
+        time.minute,
+        time.second,
+        time.nanosecond / 1_000_000
     )
 }
 
@@ -230,30 +238,24 @@ fn stamp_of(data: &Path, backup: &Path) -> String {
     name[prefix(data).len()..][..18].to_owned()
 }
 
-fn made_at(data: &Path, backup: &Path) -> Option<OffsetDateTime> {
+fn made_at(data: &Path, backup: &Path) -> Option<SystemTime> {
     let stamp = stamp_of(data, backup);
     let number = |from: usize, to: usize| stamp[from..to].parse::<u16>().ok();
-    let date = Date::from_calendar_date(
+    dates::from_utc(
         number(0, 4)?.into(),
-        Month::try_from(number(4, 6)? as u8).ok()?,
+        number(4, 6)? as u8,
         number(6, 8)? as u8,
-    )
-    .ok()?;
-    let time = Time::from_hms_milli(
         number(9, 11)? as u8,
         number(11, 13)? as u8,
         number(13, 15)? as u8,
-        number(15, 18)?,
+        u32::from(number(15, 18)?) * 1_000_000,
     )
-    .ok()?;
-    Some(PrimitiveDateTime::new(date, time).assume_utc())
 }
 
 /// Keeps the three newest copies and the newest of each of the last seven UTC days.
-fn prune(data: &Path, now: OffsetDateTime) -> Result<()> {
+fn prune(data: &Path, now: SystemTime) -> Result<()> {
     let all = list(data, "");
-    let today = now.to_offset(time::UtcOffset::UTC).date();
-    let days = day(today - Duration::days(KEEP_DAYS - 1))..=day(today);
+    let days = day(now - DAY * (KEEP_DAYS - 1))..=day(now);
     // Oldest first, so a day's later copy takes the place of an earlier one.
     let newest_of_day: HashMap<_, _> = all
         .iter()
@@ -359,15 +361,8 @@ fn back_up(
 ) -> Result<PathBuf> {
     go_on(stop)?;
     let parent = data.parent().ok_or("No folder beside the database")?;
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(
-            ".{}{}-",
-            prefix(data),
-            stamp(OffsetDateTime::now_utc())
-        ))
-        .rand_bytes(6)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
+    let named = format!(".{}{}-", prefix(data), stamp(SystemTime::now()));
+    let staging = TempDir::with_prefix(parent, &named)?;
     let finished = parent.join(
         staging
             .path()
