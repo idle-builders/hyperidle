@@ -11,8 +11,8 @@ use tokio::{
 /// next request is not timed.
 const HEAD_TIME: Duration = Duration::from_secs(30);
 
-/// How long the other side may neither send nor take a byte before the connection is dropped.
-const IO_TIME: Duration = Duration::from_secs(30);
+/// How long the other side may neither send nor take a byte before the connection is dropped. Tests wait for real: a paused clock runs ahead of a socket.
+const IO_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// Extra time an in-flight response write gets once the server has been asked to stop.
 const STOP_WRITE_TIME: Duration = Duration::from_secs(1);
@@ -116,8 +116,8 @@ impl Request {
             if self.body.done() {
                 return Ok(body);
             }
-            // At least IO_TIME, plus 1s per 4 KiB received, and never more than IO_TIME idle.
-            let deadline = started + IO_TIME + Duration::from_millis((body.len() as u64) / 4);
+            // Never idle for IO_TIME, and after that long at least 1,000 bytes a second in all.
+            let deadline = started + IO_TIME + Duration::from_millis(body.len() as u64);
             let wait = deadline
                 .saturating_duration_since(tokio::time::Instant::now())
                 .min(IO_TIME);

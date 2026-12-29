@@ -325,49 +325,38 @@ async fn oversized_content_length_is_refused_before_100_continue() {
     assert_eq!(answers(&out), [(200, "/big TooLarge".to_owned())]);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn slow_and_trickle_bodies_time_out() {
     let server = start().await;
-    // Stalled after 1 byte of 60.
-    let mut stalled = server
-        .connect("POST /s HTTP/1.1\r\nHost: a\r\nContent-Length: 60\r\n\r\na")
-        .await;
-    let mut out = String::new();
-    tokio::time::timeout(Duration::from_secs(120), stalled.read_to_string(&mut out))
-        .await
-        .expect("stalled body never timed out")
-        .unwrap();
-    assert_eq!(answers(&out), [(200, "/s Broken".to_owned())]);
-
-    // Trickle 1 byte every 10s cannot keep the body open past ~IO_TIME.
-    let mut trickle = server
-        .connect("POST /t HTTP/1.1\r\nHost: a\r\nContent-Length: 60\r\n\r\n")
-        .await;
-    let started = tokio::time::Instant::now();
-    let (mut reader, mut writer) = trickle.split();
-    let feeder = async {
-        for _ in 0..10 {
-            if writer.write_all(b"a").await.is_err() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(10)).await;
+    let head = |path| format!("POST {path} HTTP/1.1\r\nHost: a\r\nContent-Length: 60\r\n\r\na");
+    let stalled = async {
+        let mut stream = server.connect(&head("/s")).await;
+        assert_eq!(
+            answers(&rest(&mut stream).await),
+            [(200, "/s Broken".to_owned())]
+        );
+    };
+    // Never quiet for long, but the whole body would take a minute.
+    let trickle = async {
+        let mut stream = server.connect(&head("/t")).await;
+        let (mut reader, mut writer) = stream.split();
+        let mut out = String::new();
+        tokio::select! {
+            read = reader.read_to_string(&mut out) => { read.unwrap(); }
+            () = async {
+                while writer.write_all(b"a").await.is_ok() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                std::future::pending().await
+            } => {}
         }
+        assert_eq!(answers(&out), [(200, "/t Broken".to_owned())]);
     };
-    let mut out = String::new();
-    let reader_fut =
-        tokio::time::timeout(Duration::from_secs(120), reader.read_to_string(&mut out));
-    tokio::pin!(feeder);
-    let read = tokio::select! {
-        res = reader_fut => res,
-        _ = &mut feeder => tokio::time::timeout(Duration::from_secs(120), reader.read_to_string(&mut out)).await,
-    };
-    read.expect("trickle body never timed out").unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(35),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(answers(&out), [(200, "/t Broken".to_owned())]);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(stalled, trickle)
+    })
+    .await
+    .expect("a slow body was waited for");
 }
 
 #[tokio::test]
@@ -433,7 +422,7 @@ async fn status_204_sends_neither_content_length_nor_body() {
     ended.await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_slow_client_gets_a_large_answer_whole() {
     const SIZE: usize = 32 * 1024 * 1024;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -446,12 +435,12 @@ async fn a_slow_client_gets_a_large_answer_whole() {
         .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
-    // A minute and more in all, but never half a minute without taking anything.
+    // Longer than IO_TIME in all, but never that long without taking anything.
     let mut piece = vec![0; 2 * 1024 * 1024];
     let mut got = 0;
-    for _ in 0..6 {
+    for _ in 0..5 {
         got += client.read_exact(&mut piece).await.unwrap();
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
     }
     let mut left = Vec::new();
     got += client.read_to_end(&mut left).await.unwrap();
