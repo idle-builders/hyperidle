@@ -756,8 +756,9 @@ fn modes(window: &NSWindow, host: &NSView) {
         got().contains("keydown")
     });
     SCROLLS.with(|s| s.borrow_mut().clear());
-    scroll(-200);
+    // Like the key above: on a slow Mac WebKit drops what arrives before the page can take it.
     wait("scroll in Use it", || {
+        scroll(-200);
         point(&view, Pointing::Hover, 5., 5.).rect.top < -50.
     });
     assert!(SCROLLS.with(|s| s.take()).is_empty());
