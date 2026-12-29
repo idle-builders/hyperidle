@@ -1,4 +1,5 @@
 use super::*;
+use crate::work::tests::serve;
 use crate::{
     local::Endpoint,
     sidebar_lists::{
@@ -8,7 +9,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
-    io::{Read, Write},
+    io::Write,
     net::TcpListener,
     path::{Path, PathBuf},
     process::{Child, Command},
@@ -73,34 +74,23 @@ fn format_tree(nodes: &[Doc], depth: usize, out: &mut Vec<String>) {
 pub(crate) fn answering(replies: HashMap<&'static str, String>) -> Connection {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for mut socket in crate::work::tests::requests(listener) {
-            socket.set_read_timeout(Some(LIMIT)).unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut b = [0];
-                socket.read_exact(&mut b).unwrap();
-                head.push(b[0]);
-            }
-            let head = String::from_utf8(head).unwrap();
-            let size: usize =
-                crate::transport::header(&head, "content-length").map_or(0, |n| n.parse().unwrap());
-            socket.read_exact(&mut vec![0; size]).unwrap();
-            let action = head
-                .split_whitespace()
-                .nth(1)
-                .and_then(|p| p.strip_prefix("/api/actions/"))
-                .unwrap_or("");
-            let body = replies
-                .get(action)
-                .map_or(r#"{"ok":true,"data":[]}"#, String::as_str);
-            write!(
-                socket,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .unwrap();
-        }
+    serve(listener, move |mut socket| {
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
+        let head = crate::work::tests::read_http(&mut socket);
+        let action = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|p| p.strip_prefix("/api/actions/"))
+            .unwrap_or("");
+        let body = replies
+            .get(action)
+            .map_or(r#"{"ok":true,"data":[]}"#, String::as_str);
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
     });
     Connection {
         workspace: "w".into(),

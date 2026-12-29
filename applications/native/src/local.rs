@@ -8,7 +8,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -149,6 +149,7 @@ pub struct WindowLock {
     socket: PathBuf,
     _listener: UnixListener,
     _lock: File,
+    closed: Arc<AtomicBool>,
 }
 
 /// A second opening of the workspace asked for this window.
@@ -193,8 +194,9 @@ impl WindowLock {
         let Ok(listener) = self._listener.try_clone() else {
             return;
         };
+        let closed = self.closed.clone();
         thread::spawn(move || {
-            while listener.accept().is_ok() {
+            while listener.accept().is_ok() && !closed.load(Ordering::SeqCst) {
                 then();
             }
         });
@@ -240,12 +242,16 @@ impl WindowLock {
             socket,
             _listener: listener,
             _lock: lock,
+            closed: Arc::default(),
         })
     }
 }
 
 impl Drop for WindowLock {
     fn drop(&mut self) {
+        // A connection of our own wakes the listening thread, so that it ends.
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = UnixStream::connect(&self.socket);
         let _ = fs::remove_file(&self.socket);
         let _ = self._lock.unlock();
     }
@@ -298,6 +304,11 @@ mod tests {
         told.recv_timeout(std::time::Duration::from_secs(20))
             .unwrap();
         drop(window);
+        // The listening thread ends with its window: only then is its sender gone.
+        assert_eq!(
+            told.recv_timeout(std::time::Duration::from_secs(20)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
         assert!(!raise(&profile));
         // A stale socket or a held window.lock without a socket (as during Stop) is not a window.
         drop(UnixListener::bind(profile.join("window.sock")).unwrap());

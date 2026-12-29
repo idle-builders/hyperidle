@@ -1,7 +1,8 @@
 use super::*;
 use crate::local::Endpoint;
+use crate::work::tests::{read_http, serve};
 use std::{
-    io::{Read, Write},
+    io::Write,
     net::{TcpListener, TcpStream},
     sync::Arc,
     time::{Duration, Instant},
@@ -16,21 +17,6 @@ struct Server {
     requests: Receiver<(String, String, TcpStream)>,
 }
 
-fn read_request(mut stream: &TcpStream) -> (String, String) {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut b = [0];
-        stream.read_exact(&mut b).unwrap();
-        head.push(b[0]);
-    }
-    let head = String::from_utf8(head).unwrap();
-    let size: usize =
-        crate::transport::header(&head, "content-length").map_or(0, |n| n.parse().unwrap());
-    let mut body = vec![0; size];
-    stream.read_exact(&mut body).unwrap();
-    (head, String::from_utf8(body).unwrap())
-}
-
 impl Server {
     fn new() -> Self {
         Self::with("b", "person-key")
@@ -40,14 +26,11 @@ impl Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (send, requests) = mpsc::channel();
-        thread::spawn(move || {
-            for socket in crate::work::tests::requests(listener) {
-                socket.set_read_timeout(Some(LIMIT)).unwrap();
-                let (head, body) = read_request(&socket);
-                if send.send((head, body, socket)).is_err() {
-                    break;
-                }
-            }
+        serve(listener, move |mut socket| {
+            socket.set_read_timeout(Some(LIMIT)).unwrap();
+            let request = read_http(&mut socket);
+            let (head, body) = request.split_once("\r\n\r\n").unwrap();
+            let _ = send.send((head.to_owned(), body.to_owned(), socket));
         });
         let link = Connection {
             workspace: "w".into(),

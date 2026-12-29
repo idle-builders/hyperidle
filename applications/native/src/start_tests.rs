@@ -1,4 +1,5 @@
 //! Start.tsx and __e2e__/start.spec.ts: every state of the first-start and joining pages.
+use crate::work::tests::serve;
 use crate::{
     State,
     api::{BAD_START, STARTED},
@@ -285,11 +286,9 @@ fn respond(stream: &mut TcpStream, status: &str, body: &str) {
 fn server(status: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
-    thread::spawn(move || {
-        for mut stream in crate::work::tests::requests(listener) {
-            crate::people::tests::read_http_request(&mut stream);
-            respond(&mut stream, status, "{}");
-        }
+    serve(listener, move |mut stream| {
+        crate::people::tests::read_http_request(&mut stream);
+        respond(&mut stream, status, "{}");
     });
     address
 }
@@ -352,34 +351,32 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let base = address.clone();
-    thread::spawn(move || {
-        let mut joins = joins.into_iter();
-        for mut stream in crate::work::tests::requests(listener) {
-            let request = crate::people::tests::read_http_request(&mut stream);
-            if request.starts_with("GET /api/join") {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    &format!(
-                        r#"{{"clientId":"c","authorizationEndpoint":"{base}/auth","tokenEndpoint":"{base}/token"}}"#
-                    ),
-                );
-            } else if request.starts_with("GET /api/health/auth") {
-                respond(&mut stream, "200 OK", r#"{"status":"ok","userId":"ada"}"#);
-            } else if request.starts_with("POST /api/actions/open_user") {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"id":"global","isGlobal":true}]}}}"#,
-                );
-            } else if request.starts_with("GET /api/health") {
-                respond(&mut stream, "200 OK", r#"{"status":"ok"}"#);
-            } else if request.starts_with("POST /token") {
-                respond(&mut stream, "200 OK", r#"{"id_token":"signed"}"#);
-            } else if request.starts_with("POST /api/join") {
-                let (status, body) = joins.next().unwrap();
-                respond(&mut stream, status, body);
-            }
+    let mut joins = joins.into_iter();
+    serve(listener, move |mut stream| {
+        let request = crate::people::tests::read_http_request(&mut stream);
+        if request.starts_with("GET /api/join") {
+            respond(
+                &mut stream,
+                "200 OK",
+                &format!(
+                    r#"{{"clientId":"c","authorizationEndpoint":"{base}/auth","tokenEndpoint":"{base}/token"}}"#
+                ),
+            );
+        } else if request.starts_with("GET /api/health/auth") {
+            respond(&mut stream, "200 OK", r#"{"status":"ok","userId":"ada"}"#);
+        } else if request.starts_with("POST /api/actions/open_user") {
+            respond(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"data":{"user":{"id":"ada","kind":"human","teams":[{"id":"global","isGlobal":true}]}}}"#,
+            );
+        } else if request.starts_with("GET /api/health") {
+            respond(&mut stream, "200 OK", r#"{"status":"ok"}"#);
+        } else if request.starts_with("POST /token") {
+            respond(&mut stream, "200 OK", r#"{"id_token":"signed"}"#);
+        } else if request.starts_with("POST /api/join") {
+            let (status, body) = joins.next().unwrap();
+            respond(&mut stream, status, body);
         }
     });
     let runtime = tokio::runtime::Builder::new_current_thread()

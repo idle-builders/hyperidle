@@ -3,6 +3,7 @@
 use super::page_tests::{address, app, go, says, task, view};
 use super::tests::until;
 use crate::navigation::refresh_tests::Live;
+use crate::work::tests::serve;
 
 const ME: &str = r#"{"user":{"id":"man","kind":"human"},"follows":[]}"#;
 
@@ -779,7 +780,7 @@ fn documents_preserve_equal_time_order_ignore_outside_parents_and_skip_blank_app
 #[test]
 fn before_people_runs_me_and_thread_arrive_no_wrong_button_or_name_flashes() {
     use std::{
-        io::{Read, Write},
+        io::Write,
         net::TcpListener,
         sync::{Arc, Mutex, mpsc},
         thread,
@@ -794,49 +795,33 @@ fn before_people_runs_me_and_thread_arrive_no_wrong_button_or_name_flashes() {
     let (tx_held, rx_held) = mpsc::channel();
     let sent = Arc::new(Mutex::new(Vec::<String>::new()));
     let sent_srv = sent.clone();
-    thread::spawn(move || {
-        for mut s in crate::work::tests::requests(listener) {
-            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                let mut b = [0];
-                if s.read_exact(&mut b).is_err() {
-                    break;
-                }
-                head.push(b[0]);
-            }
-            let head = String::from_utf8_lossy(&head).into_owned();
-            let size: usize = crate::transport::header(&head, "content-length")
-                .map_or(0, |n| n.parse().unwrap_or(0));
-            let mut body = vec![0; size];
-            let _ = s.read_exact(&mut body);
-            let name = head
-                .split(' ')
-                .nth(1)
-                .unwrap_or("")
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_owned();
-            sent_srv
-                .lock()
-                .unwrap()
-                .push(format!("{name} {}", String::from_utf8_lossy(&body)));
-            let send = |mut sock: std::net::TcpStream, data: &str| {
-                let json = format!(r#"{{"ok":true,"data":{data}}}"#);
-                let _ = write!(
-                    sock,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
-                    json.len()
-                );
-            };
-            if name == "open_task" {
-                send(s, &task_body);
-            } else if name == "edit_task" {
-                send(s, "{}");
-            } else {
-                let _ = tx_held.send((name, s));
-            }
+    serve(listener, move |mut s| {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let request = crate::work::tests::read_http(&mut s);
+        let (head, body) = request.split_once("\r\n\r\n").unwrap();
+        let name = head
+            .split(' ')
+            .nth(1)
+            .unwrap_or("")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        sent_srv.lock().unwrap().push(format!("{name} {body}"));
+        let send = |mut sock: std::net::TcpStream, data: &str| {
+            let json = format!(r#"{{"ok":true,"data":{data}}}"#);
+            let _ = write!(
+                sock,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            );
+        };
+        if name == "open_task" {
+            send(s, &task_body);
+        } else if name == "edit_task" {
+            send(s, "{}");
+        } else {
+            let _ = tx_held.send((name, s));
         }
     });
 

@@ -1,5 +1,6 @@
 use super::*;
 use crate::local::Endpoint;
+use crate::work::tests::serve;
 use std::{
     net::TcpListener,
     sync::{
@@ -34,42 +35,40 @@ fn server() -> Server {
     let refuse_ws = Arc::new(AtomicUsize::new(0));
     let asked = Arc::new(AtomicUsize::new(0));
     let (answers, refuse, count) = (tokens.clone(), refuse_ws.clone(), asked.clone());
-    thread::spawn(move || {
-        for stream in crate::work::tests::requests(listener) {
-            let mut start = [0; 4];
-            if stream.peek(&mut start).is_err() {
-                continue;
-            }
-            if &start == b"POST" {
+    serve(listener, move |stream| {
+        let mut start = [0; 4];
+        if stream.peek(&mut start).is_err() {
+            return;
+        }
+        if &start == b"POST" {
+            let mut stream = stream;
+            crate::people::tests::read_http_request(&mut stream);
+            count.fetch_add(1, Ordering::SeqCst);
+            let (status, body) = {
+                let mut answers = answers.lock().unwrap();
+                if answers.is_empty() {
+                    (200, GOOD)
+                } else {
+                    answers.remove(0)
+                }
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        } else {
+            if refuse
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+            {
                 let mut stream = stream;
-                crate::people::tests::read_http_request(&mut stream);
-                count.fetch_add(1, Ordering::SeqCst);
-                let (status, body) = {
-                    let mut answers = answers.lock().unwrap();
-                    if answers.is_empty() {
-                        (200, GOOD)
-                    } else {
-                        answers.remove(0)
-                    }
-                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
-            } else {
-                if refuse
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                    .is_ok()
-                {
-                    let mut stream = stream;
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    );
-                } else if let Ok(ws) = tungstenite::accept(stream) {
-                    let _ = out.send(ws);
-                }
+            } else if let Ok(ws) = tungstenite::accept(stream) {
+                let _ = out.send(ws);
             }
         }
     });

@@ -4,6 +4,7 @@ mod banners;
 mod cards;
 
 use super::*;
+use crate::work::tests::serve;
 use crate::{
     app::{Command, Session},
     local::{Connection, Endpoint},
@@ -1104,43 +1105,40 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
     let (seen_a_tx, seen_a_rx) = mpsc::channel::<()>();
     let users_calls = Arc::new(AtomicUsize::new(0));
     let users_seen = users_calls.clone();
-    let server = thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let release_rx = release_rx.clone();
-            let seen_a_tx = seen_a_tx.clone();
-            let users_calls = users_calls.clone();
-            thread::spawn(move || {
-                let mut stream = stream;
-                let req = crate::work::tests::read_http(&mut stream);
-                let path = req.split(' ').nth(1).unwrap_or("");
-                let body_in = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-                let body = if path.ends_with("/open_thread") && body_in.contains(r#""id":"slow-a""#)
-                {
-                    let _ = seen_a_tx.send(());
-                    let _ = release_rx
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(20));
-                    r#"{"ok":true,"data":{"thread":{"id":"slow-a","computedTitle":"Slow A"},"messages":[{"id":"ma","threadId":"slow-a","senderId":"maya","type":"plain","createdAt":"2026-10-20T08:00:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Stale from A"}}]}}"#.to_owned()
-                } else if path.ends_with("/open_thread") && body_in.contains(r#""id":"fast-b""#) {
-                    r#"{"ok":true,"data":{"thread":{"id":"fast-b","computedTitle":"Fast B"},"messages":[{"id":"mb","threadId":"fast-b","senderId":"r-new","type":"plain","createdAt":"2026-10-20T08:05:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Fresh in B"}}]}}"#.to_owned()
-                } else if path.ends_with("/search_users") {
-                    let n = users_calls.fetch_add(1, Ordering::SeqCst);
-                    if n == 0 {
-                        format!(r#"{{"ok":true,"data":{USERS}}}"#)
-                    } else {
-                        r#"{"ok":true,"data":[{"id":"u","name":"Finn Ash","kind":"human"},{"id":"r-new","name":"Claude for Finn","kind":"agent","run":true,"program":"claude"}]}"#.to_owned()
-                    }
+    serve(listener, move |stream| {
+        let release_rx = release_rx.clone();
+        let seen_a_tx = seen_a_tx.clone();
+        let users_calls = users_calls.clone();
+        thread::spawn(move || {
+            let mut stream = stream;
+            let req = crate::work::tests::read_http(&mut stream);
+            let path = req.split(' ').nth(1).unwrap_or("");
+            let body_in = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            let body = if path.ends_with("/open_thread") && body_in.contains(r#""id":"slow-a""#) {
+                let _ = seen_a_tx.send(());
+                let _ = release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(20));
+                r#"{"ok":true,"data":{"thread":{"id":"slow-a","computedTitle":"Slow A"},"messages":[{"id":"ma","threadId":"slow-a","senderId":"maya","type":"plain","createdAt":"2026-10-20T08:00:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Stale from A"}}]}}"#.to_owned()
+            } else if path.ends_with("/open_thread") && body_in.contains(r#""id":"fast-b""#) {
+                r#"{"ok":true,"data":{"thread":{"id":"fast-b","computedTitle":"Fast B"},"messages":[{"id":"mb","threadId":"fast-b","senderId":"r-new","type":"plain","createdAt":"2026-10-20T08:05:00.000Z","resolvedAt":null,"deletedAt":null,"redactedAt":null,"payload":{"text":"Fresh in B"}}]}}"#.to_owned()
+            } else if path.ends_with("/search_users") {
+                let n = users_calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    format!(r#"{{"ok":true,"data":{USERS}}}"#)
                 } else {
-                    r#"{"ok":true,"data":[]}"#.to_owned()
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-            });
-        }
+                    r#"{"ok":true,"data":[{"id":"u","name":"Finn Ash","kind":"human"},{"id":"r-new","name":"Claude for Finn","kind":"agent","run":true,"program":"claude"}]}"#.to_owned()
+                }
+            } else {
+                r#"{"ok":true,"data":[]}"#.to_owned()
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
     });
     let (mut state, _) = crate::work::tests::state();
     state.status.as_mut().unwrap().link.endpoint = Endpoint::Local(port);
@@ -1191,7 +1189,6 @@ fn switching_conversations_drops_a_slow_answer_and_reloads_people() {
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
     assert!(texts.iter().any(|t| t == "Fresh in B"));
     assert!(!texts.iter().any(|t| t == "Stale from A"));
-    drop(server);
 }
 
 #[test]
@@ -1201,27 +1198,25 @@ fn changing_person_clears_reader_and_changing_address_reconnects() {
     // Same person, new server address: keeps shown, reconnects, loads from new server.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for mut stream in crate::work::tests::requests(listener) {
-            let req = crate::work::tests::read_http(&mut stream);
-            let path = req.split(' ').nth(1).unwrap_or("");
-            let body = if path.ends_with("/open_thread") {
-                format!(
-                    r#"{{"ok":true,"data":{}}}"#,
-                    thread(&[row("m1", "maya", "08:12", "On second server")])
-                )
-            } else {
-                format!(r#"{{"ok":true,"data":{USERS}}}"#)
-            };
-            let _ = std::io::Write::write_all(
-                &mut stream,
-                format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                )
-                .as_bytes(),
-            );
-        }
+    serve(listener, move |mut stream| {
+        let req = crate::work::tests::read_http(&mut stream);
+        let path = req.split(' ').nth(1).unwrap_or("");
+        let body = if path.ends_with("/open_thread") {
+            format!(
+                r#"{{"ok":true,"data":{}}}"#,
+                thread(&[row("m1", "maya", "08:12", "On second server")])
+            )
+        } else {
+            format!(r#"{{"ok":true,"data":{USERS}}}"#)
+        };
+        let _ = std::io::Write::write_all(
+            &mut stream,
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        );
     });
     live.rt.update(|s, _| {
         s.status.as_mut().unwrap().link.endpoint = Endpoint::Local(new_port);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::work::tests::serve;
 use crate::{
     app::Session, local::Endpoint, navigation::refresh_tests::Live, reader::parse_iso_ms,
     work::tests::read_http,
@@ -949,21 +950,19 @@ fn record(live: &mut Live) -> Arc<Mutex<Vec<String>>> {
     };
     let sent = Arc::new(Mutex::new(Vec::new()));
     let log = sent.clone();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let log = log.clone();
-            thread::spawn(move || {
-                let mut stream = stream.unwrap();
-                let request = read_http(&mut stream);
-                let (head, body) = request.split_once("\r\n\r\n").unwrap();
-                let path = head.split(' ').nth(1).unwrap();
-                let name = path.rsplit('/').next().unwrap();
-                log.lock().unwrap().push(format!("{name} {body}"));
-                let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
-                on.write_all(request.as_bytes()).unwrap();
-                std::io::copy(&mut on, &mut stream).unwrap();
-            });
-        }
+    serve(listener, move |stream| {
+        let log = log.clone();
+        thread::spawn(move || {
+            let mut stream = stream;
+            let request = read_http(&mut stream);
+            let (head, body) = request.split_once("\r\n\r\n").unwrap();
+            let path = head.split(' ').nth(1).unwrap();
+            let name = path.rsplit('/').next().unwrap();
+            log.lock().unwrap().push(format!("{name} {body}"));
+            let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
+            on.write_all(request.as_bytes()).unwrap();
+            std::io::copy(&mut on, &mut stream).unwrap();
+        });
     });
     sent
 }

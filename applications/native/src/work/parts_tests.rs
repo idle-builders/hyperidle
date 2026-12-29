@@ -3,6 +3,7 @@
 use super::page_tests::{address, app, go, says, task, view};
 use super::tests::{until, until_held};
 use crate::navigation::refresh_tests::Live;
+use crate::work::tests::serve;
 use rune::{Key, KeyEvent, Mods};
 
 /// A part that is finished.
@@ -354,59 +355,56 @@ fn around_deduplicates_shared_threads_degrades_on_refusal_holds_previous_and_nev
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (flag_round, flag_in, flag_rel) = (round.clone(), in_flight.clone(), release.clone());
-    std::thread::spawn(move || {
-        use std::io::Write;
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { break };
-            let (flag_round, flag_in, flag_rel) =
-                (flag_round.clone(), flag_in.clone(), flag_rel.clone());
-            std::thread::spawn(move || {
-                let req = super::tests::read_http(&mut stream);
-                let action = req.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
-                let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
-                let r = flag_round.load(std::sync::atomic::Ordering::Acquire);
-                let reply = match action {
-                    "open_task" if body.contains("other") => format!(
-                        r#"{{"ok":true,"data":{}}}"#,
-                        view(&task("other", "", &[task("child", "", &[])]), "")
-                    ),
-                    "open_task" => format!(
-                        r#"{{"ok":true,"data":{}}}"#,
-                        view(
-                            &task("first", "", &[task("p1", r#","need":"review""#, &[])]),
-                            ""
-                        )
-                    ),
-                    "search_documents" if body.contains("first") && r == 0 => {
-                        r#"{"ok":true,"data":[{"id":"d1","parentId":"p1","title":"Doc","updatedAt":"2030-01-07T09:00:00Z"}]}"#.into()
-                    }
-                    "open_thread" if body.contains("th-p1") => {
-                        if r > 0 {
-                            flag_in.store(true, std::sync::atomic::Ordering::Release);
-                            let end =
-                                std::time::Instant::now() + std::time::Duration::from_secs(10);
-                            while !flag_rel.load(std::sync::atomic::Ordering::Acquire)
-                                && std::time::Instant::now() < end
-                            {
-                                std::thread::sleep(std::time::Duration::from_millis(5));
-                            }
+    use std::io::Write;
+    serve(listener, move |mut stream| {
+        let (flag_round, flag_in, flag_rel) =
+            (flag_round.clone(), flag_in.clone(), flag_rel.clone());
+        std::thread::spawn(move || {
+            let req = super::tests::read_http(&mut stream);
+            let action = req.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
+            let body = req.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+            let r = flag_round.load(std::sync::atomic::Ordering::Acquire);
+            let reply = match action {
+                "open_task" if body.contains("other") => format!(
+                    r#"{{"ok":true,"data":{}}}"#,
+                    view(&task("other", "", &[task("child", "", &[])]), "")
+                ),
+                "open_task" => format!(
+                    r#"{{"ok":true,"data":{}}}"#,
+                    view(
+                        &task("first", "", &[task("p1", r#","need":"review""#, &[])]),
+                        ""
+                    )
+                ),
+                "search_documents" if body.contains("first") && r == 0 => {
+                    r#"{"ok":true,"data":[{"id":"d1","parentId":"p1","title":"Doc","updatedAt":"2030-01-07T09:00:00Z"}]}"#.into()
+                }
+                "open_thread" if body.contains("th-p1") => {
+                    if r > 0 {
+                        flag_in.store(true, std::sync::atomic::Ordering::Release);
+                        let end =
+                            std::time::Instant::now() + std::time::Duration::from_secs(10);
+                        while !flag_rel.load(std::sync::atomic::Ordering::Acquire)
+                            && std::time::Instant::now() < end
+                        {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
                         }
-                        r#"{"ok":true,"data":{"messages":[{"id":"m1","type":"review","resolvedAt":null,"deletedAt":null,"payload":{}}]}}"#.into()
                     }
-                    "search_users" => {
-                        r#"{"ok":true,"data":[{"id":"man","name":"Maya Lin","kind":"human"}]}"#
-                            .into()
-                    }
-                    "open_user" => r#"{"ok":true,"data":{"user":{"id":"u"},"follows":[]}}"#.into(),
-                    _ => r#"{"ok":true,"data":[]}"#.into(),
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                    reply.len()
-                );
-            });
-        }
+                    r#"{"ok":true,"data":{"messages":[{"id":"m1","type":"review","resolvedAt":null,"deletedAt":null,"payload":{}}]}}"#.into()
+                }
+                "search_users" => {
+                    r#"{"ok":true,"data":[{"id":"man","name":"Maya Lin","kind":"human"}]}"#
+                        .into()
+                }
+                "open_user" => r#"{"ok":true,"data":{"user":{"id":"u"},"follows":[]}}"#.into(),
+                _ => r#"{"ok":true,"data":[]}"#.into(),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+        });
     });
     let mut gated = app();
     gated.rt.update(|s, _| {
