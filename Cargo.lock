@@ -1015,7 +1015,6 @@ dependencies = [
  "rune-notify",
  "security-framework",
  "serde_json",
- "socket2",
  "tempfile",
  "tokio",
  "ureq",

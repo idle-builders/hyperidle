@@ -825,6 +825,21 @@ fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Resul
 }
 
 const CONTROL_REPLY: usize = 128 * 1024;
+
+/// Sets `SO_SNDBUF` or `SO_RCVBUF`.
+fn set_buffer(socket: &UnixDatagram, option: libc::c_int, bytes: usize) -> io::Result<()> {
+    let value = bytes as libc::c_int;
+    let length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `value` outlives the call and `length` is its size.
+    let done = unsafe {
+        let value = (&raw const value).cast();
+        libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, value, length)
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 fn parse_version(raw: Option<&std::ffi::OsStr>) -> Result<String> {
     match raw {
         None => Ok(env!("CARGO_PKG_VERSION").into()),
@@ -1366,10 +1381,10 @@ fn serve(
         }
         let (host, runner) = UnixDatagram::pair()?;
         // macOS defaults to 2 KiB per datagram. A folder listing can carry many paths.
-        socket2::SockRef::from(&runner).set_send_buffer_size(CONTROL_REPLY)?;
-        socket2::SockRef::from(&host).set_recv_buffer_size(CONTROL_REPLY + 4096)?;
-        socket2::SockRef::from(&host).set_send_buffer_size(8192)?;
-        socket2::SockRef::from(&runner).set_recv_buffer_size(16384)?;
+        set_buffer(&runner, libc::SO_SNDBUF, CONTROL_REPLY)?;
+        set_buffer(&host, libc::SO_RCVBUF, CONTROL_REPLY + 4096)?;
+        set_buffer(&host, libc::SO_SNDBUF, 8192)?;
+        set_buffer(&runner, libc::SO_RCVBUF, 16384)?;
         host.set_write_timeout(Some(Duration::from_millis(250)))?;
         host.set_nonblocking(true)?;
         cmd.stdin(Stdio::from(OwnedFd::from(runner)))
@@ -1549,6 +1564,32 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_socket_buffer_gets_the_size_asked_for() {
+        let size = |socket: &UnixDatagram, option| {
+            let mut bytes: libc::c_int = 0;
+            let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: both pointers are to live values of the lengths given.
+            let done = unsafe {
+                let value = (&raw mut bytes).cast();
+                libc::getsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    value,
+                    &mut length,
+                )
+            };
+            assert_eq!(done, 0);
+            bytes as usize
+        };
+        let (socket, _other) = UnixDatagram::pair().unwrap();
+        set_buffer(&socket, libc::SO_SNDBUF, CONTROL_REPLY).unwrap();
+        set_buffer(&socket, libc::SO_RCVBUF, 16384).unwrap();
+        assert_eq!(size(&socket, libc::SO_SNDBUF), CONTROL_REPLY);
+        assert_eq!(size(&socket, libc::SO_RCVBUF), 16384);
+    }
 
     fn process_is_gone(pid: libc::pid_t) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
