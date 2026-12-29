@@ -541,10 +541,15 @@ impl Panel {
             .any(|load| load.pending())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn app_frame(&self) -> Option<&crate::pane::Frame> {
+        self.open.as_ref()?.frame.as_ref()
+    }
+
     /// The page an app document is running.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn app_page(&self) -> Option<&str> {
-        Some(&self.open.as_ref()?.frame.as_ref()?.html)
+        Some(&self.app_frame()?.html)
     }
 
     /// As if `text` had just been typed over the document's.
