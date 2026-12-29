@@ -186,7 +186,7 @@ fn a_pressed_element_is_commented_on_with_its_words_and_selector() {
     says(live, &["on the p"]);
     assert_eq!(
         comment(live, "Why?"),
-        r##"{"threadId":"t","text":"Why?","anchor":{"id":"ID","part":"seal","label":"the p","review":"r1","spot":{"kind":"element","selector":"#a"}}}"##
+        r##"{"anchor":{"id":"ID","label":"the p","part":"seal","review":"r1","spot":{"kind":"element","selector":"#a"}},"text":"Why?","threadId":"t"}"##
     );
 }
 
@@ -199,7 +199,7 @@ fn a_press_on_a_web_address_comments_on_the_whole_page() {
     says(live, &["on the page", "+"]);
     assert_eq!(
         comment(live, "Why?"),
-        r#"{"threadId":"t","text":"Why?","anchor":{"id":"ID","part":"web","label":"the page","review":"r1"}}"#
+        r#"{"anchor":{"id":"ID","label":"the page","part":"web","review":"r1"},"text":"Why?","threadId":"t"}"#
     );
 }
 

@@ -569,7 +569,10 @@ fn each_source_is_sent_as_typed_and_the_added_plugin_opens() {
             "Olsen%20Labs"
         };
         there(&mut live, &format!("/plugins/habits%40o?team={team}"));
-        assert_eq!(edits(&live), [format!(r#"{{"source":{source}}}"#)]);
+        assert_eq!(
+            edits(&live),
+            [crate::local::sorted(&format!(r#"{{"source":{source}}}"#))]
+        );
         assert!(!open(&live));
     }
 }

@@ -16,7 +16,7 @@ use rune::{
     Cursor, Drag, El, GrowthSpec, PointerEvent, SelectionChange, SurfaceFit, TextSelection, Tx,
     Waker, col, el, row, text,
 };
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},

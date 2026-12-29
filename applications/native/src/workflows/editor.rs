@@ -11,7 +11,7 @@ use crate::design::{surfaces, theme};
 use crate::reader::{object, string};
 use crate::sidebar_lists::{Names, program_name};
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_json::Value;
+use serde_json::Value;
 
 /// Every task state, in the order of the old `STATE_WORDS`.
 const STATES: [&str; 8] = [
@@ -173,18 +173,6 @@ pub(super) fn as_input(step: &Value) -> Value {
     Value::Object(kept)
 }
 
-/// Equal whatever order an object's fields are in.
-fn same(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(k, v)| b.iter().any(|(had, w)| had == k && same(v, w)))
-        }
-        _ => a == b,
-    }
-}
-
 impl Editor {
     pub(super) fn new(wf: &Value, index: usize) -> Self {
         let t = theme();
@@ -270,7 +258,7 @@ impl Editor {
                         if !self.becomes.is_empty() {
                             parts.push(field("state", self.becomes.as_str().into()));
                         }
-                        Value::Object(parts)
+                        Value::Object(parts.into_iter().collect())
                     }
                 };
                 Some(vec![
@@ -322,7 +310,7 @@ impl Editor {
         if prompt != had {
             fields.push(("prompt".to_owned(), prompt.into()));
         }
-        Some(Value::Object(fields))
+        Some(Value::Object(fields.into_iter().collect()))
     }
 }
 
@@ -585,7 +573,7 @@ pub(super) fn view(
     let draft = open.draft(wf, users, names);
     let changed = step
         .zip(draft.as_ref())
-        .is_some_and(|(step, draft)| !same(draft, &as_input(step)));
+        .is_some_and(|(step, draft)| *draft != as_input(step));
     let id = step.and_then(|s| string(s, "id"));
     let linked = id.is_some_and(|id| {
         steps

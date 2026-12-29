@@ -4,7 +4,7 @@
 use crate::knowledge::page_tests::{body, go, loaded, sent, with};
 use crate::navigation::refresh_tests::Live;
 use crate::work::tests::until;
-use rune_json::Value;
+use serde_json::Value;
 
 const FIRST: &str = "Trials run 14 days.";
 const SECOND: &str = "Most cancellations happen on day 13.";

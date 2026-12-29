@@ -15,7 +15,7 @@ use crate::{
     reader::{object, string},
 };
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
-use rune_json::Value;
+use serde_json::Value;
 
 const FAILED: &str = "That did not work.";
 const OFTEN: [(Often, &str); 3] = [
@@ -610,6 +610,7 @@ impl State {
                     }
                     let made = data
                         .as_array()
+                        .map(Vec::as_slice)
                         .unwrap_or_default()
                         .iter()
                         .find(|w| !before.iter().any(|id| string(w, "id") == Some(id)))
@@ -706,6 +707,7 @@ fn user_dialog(state: &State, user: &User, problem: Option<&str>) -> Option<El> 
         .documents
         .data()
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let disciplines = match team {
         Some((_, _, users)) => words::disciplines_of(users.iter().chain(documents)),

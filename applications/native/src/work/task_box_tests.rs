@@ -217,12 +217,12 @@ fn asking_for_a_review_adds_the_line_and_the_button_goes() {
     assert!(live.rt.find("task-review").is_none());
     let sent = live.sent();
     let body = changes(&sent, "edit_task")[0];
-    let id = body.split(r#"{"id":""#).nth(3).unwrap();
-    let id = &id[..id.find('"').unwrap()];
+    let id = crate::local::json(body).unwrap()["doneWhen"][1]["id"].clone();
+    let id = id.as_str().unwrap();
     assert_eq!(id.len(), 36);
     assert_eq!(
         body.replace(id, "r"),
-        format!(r#"{{"id":"t","doneWhen":[{line},{asked}]}}"#)
+        crate::local::sorted(&format!(r#"{{"id":"t","doneWhen":[{line},{asked}]}}"#))
     );
 }
 
@@ -245,8 +245,8 @@ fn a_finished_task_is_archived_and_back() {
     assert_eq!(
         changes(&live.sent(), "edit_task"),
         [
-            r#"{"id":"t","archived":true}"#,
-            r#"{"id":"t","archived":false}"#
+            r#"{"archived":true,"id":"t"}"#,
+            r#"{"archived":false,"id":"t"}"#
         ]
     );
 }
@@ -271,8 +271,8 @@ fn follow_adds_and_removes_the_follow_and_reads_who_you_are_again() {
     assert_eq!(
         changes(&live.sent(), "edit_user"),
         [
-            r#"{"id":"man","follows":{"add":[{"event":"task.changed","objectId":"t"}]}}"#,
-            r#"{"id":"man","follows":{"remove":["f"]}}"#,
+            r#"{"follows":{"add":[{"event":"task.changed","objectId":"t"}]},"id":"man"}"#,
+            r#"{"follows":{"remove":["f"]},"id":"man"}"#,
         ]
     );
 }

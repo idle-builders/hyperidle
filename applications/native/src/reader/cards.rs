@@ -10,7 +10,7 @@ use crate::{
     timeline,
 };
 use rune::{El, Tx, col};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// What a message's body starts with, which sets the room above it (app.css margins).
@@ -210,6 +210,7 @@ impl<'a> Cards<'a> {
         let options: Vec<&str> = payload
             .get("options")
             .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
             .filter_map(Value::as_str)
@@ -290,6 +291,7 @@ impl<'a> Cards<'a> {
             payload
                 .get(key)
                 .and_then(Value::as_array)
+                .map(Vec::as_slice)
                 .unwrap_or_default()
         };
         let first = strings("reasoning").first().and_then(Value::as_str);
@@ -302,11 +304,7 @@ impl<'a> Cards<'a> {
                 .filter(move |p| string(p, "kind") == Some(kind))
         };
         let files: usize = of_kind("code")
-            .map(|p| {
-                p.get("files")
-                    .and_then(Value::as_array)
-                    .map_or(0, <[_]>::len)
-            })
+            .map(|p| p.get("files").and_then(Value::as_array).map_or(0, Vec::len))
             .sum();
         if files > 0 {
             let noun = if files == 1 { "file" } else { "files" };

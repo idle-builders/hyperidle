@@ -14,7 +14,7 @@ use crate::{
 };
 use rune::{El, Tx, col};
 use rune_http::Client;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const EMPTY: &str = "No documents yet.";

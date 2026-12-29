@@ -10,7 +10,7 @@ use crate::{
 };
 use hyperidle_domain::app_page;
 use rune::{El, Tx, col, el};
-use rune_json::Value;
+use serde_json::Value;
 
 pub struct Pane {
     app: AppRef,

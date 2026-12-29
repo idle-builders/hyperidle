@@ -1,7 +1,7 @@
 //! thread-timeline.test.ts and thread-page.test.ts, scenario by scenario.
 
 use super::*;
-use rune_json::json;
+use serde_json::json;
 
 fn msg(id: &str, sender: &str, at: &str, kind: &str, payload: Value) -> Value {
     json!({"id":id,"threadId":"t","senderId":sender,"type":kind,"payload":payload,

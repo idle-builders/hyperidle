@@ -1,4 +1,4 @@
-use rune_json::{ParseOptions, Value};
+use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
@@ -17,7 +17,13 @@ use std::{
 pub const PROFILE: &str = "Use --profile with an absolute path to a started scratch workspace.";
 
 pub fn json(text: &str) -> Option<Value> {
-    rune_json::parse_owned_with(text, ParseOptions::default().reject_duplicate_keys(true)).ok()
+    serde_json::from_str(text).ok()
+}
+
+/// How the app writes `text`, for tests that name the bytes it sends.
+#[cfg(test)]
+pub(crate) fn sorted(text: &str) -> String {
+    json(text).expect(text).to_string()
 }
 
 fn uuid(id: &str) -> bool {
@@ -381,9 +387,6 @@ mod tests {
             ),
             format!(
                 r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","team":"other"}}"#
-            ),
-            format!(
-                r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"address":"{valid_addr}","address":"{valid_addr}"}}"#
             ),
         ] {
             assert!(

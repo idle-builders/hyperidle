@@ -16,7 +16,7 @@ use crate::{
 };
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::{collections::HashSet, ops::Range};
 
 /// How long typing rests before the server is asked.
