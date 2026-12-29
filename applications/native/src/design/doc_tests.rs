@@ -212,3 +212,36 @@ fn a_run_of_spaces_wraps() {
     let (one, line) = (height("x", 800.), crate::design::theme().t_lead.line_height);
     assert!(tall(blocks, 100.) >= one + 2. * line);
 }
+
+#[test]
+fn emoji_made_of_several_signs_are_drawn_as_one() {
+    use rune::{App, AppSpec, Env, row, text};
+    // A family, a flag, a skin tone and a key cap, each after one plain emoji.
+    const SIGNS: [&str; 5] = ["👨", "👨‍👩‍👧‍👦", "🇨🇭", "👍🏽", "1️⃣"];
+    fn view(_: &(), _: &mut rune::Cx<()>) -> El {
+        col()
+            .items_start()
+            .children(SIGNS.iter().enumerate().map(|(n, sign)| {
+                row()
+                    .key(format!("sign-{n}"))
+                    .child(text(*sign).font(crate::design::theme().t_lead))
+            }))
+    }
+    let app = App::new(AppSpec {
+        fonts: crate::design::FONTS,
+        families: (crate::design::FONT_UI, crate::design::FONT_MONO),
+        ..AppSpec::without_init("Signs", (600., 600.), view)
+    })
+    .with_state(());
+    let mut rt = app.headless_runtime((600., 600.), Env::new(false, 1.));
+    rt.frame(0.05);
+    let elements = rt.elements();
+    let width = |n: usize| {
+        let key = format!("sign-{n}");
+        let found = elements.iter().find(|e| e.path.ends_with(&key));
+        found.expect("the sign").rect[2]
+    };
+    for (n, sign) in SIGNS.iter().enumerate().skip(1) {
+        assert_eq!(width(n), width(0), "{sign} came apart");
+    }
+}
