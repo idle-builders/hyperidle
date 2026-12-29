@@ -11,12 +11,13 @@ impl Drop for Service {
     }
 }
 
-fn port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// Pick distinct ports below the automatic range (macOS from 49152, Linux from 32768).
+fn ports() -> (u16, u16) {
+    let start = (getrandom::u32().unwrap() % 12000) as u16;
+    let mut free = (0..12000)
+        .map(|offset| 20000 + (start + offset) % 12000)
+        .filter(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok());
+    (free.next().unwrap(), free.next().unwrap())
 }
 
 fn proxy(root: &Path, public: u16, backend: u16) -> (Service, Vec<u8>) {
@@ -77,8 +78,7 @@ fn shared_https_restart() {
         "host={} user=hyperidle dbname=workspace",
         pg.socket_dir().display()
     );
-    let backend = port();
-    let public = port();
+    let (backend, public) = ports();
     let command = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
         c.env_clear().env("DATABASE_URL", &db);

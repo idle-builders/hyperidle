@@ -368,7 +368,14 @@ impl Shown {
     pub(super) fn view(&self, round: &str, parts: &[Value], layer: &Layer) -> Vec<El> {
         slots(parts)
             .enumerate()
-            .map(|(index, (slot, part))| self.frame(round, index, &slot, part, layer))
+            .map(|(index, (slot, part))| {
+                let frame = self.frame(round, index, &slot, part, layer);
+                if layer.open.point.open.is_none() {
+                    return frame;
+                }
+                // The comments of an open pin hang over whatever comes after their part.
+                frame.paint_order(i16::try_from(parts.len() - index).unwrap_or(i16::MAX))
+            })
             .collect()
     }
 

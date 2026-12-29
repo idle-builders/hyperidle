@@ -241,7 +241,7 @@ pub fn add(key: &str, said: &str, label: Option<&str>) -> El {
 
 /// app.css `.anc-h`: one end of an open comment's highlight, a slim edge with a knob, `height`
 /// tall with its edge at the middle.
-pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
+pub fn grip(key: &str, end: bool, height: f32, wash: String, draggable: impl Fn(El) -> El) -> El {
     let t = theme();
     let said = if end {
         "Drag to change where the comment ends"
@@ -260,12 +260,9 @@ pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
     } else {
         dot.pin(Some(2.), Some(-5.), None, None)
     };
-    pressable(key, said)
+    draggable(pressable(key, said))
         .help("Drag to change what this comment covers")
         .size(GRIP, height)
-        .cursor(rune::Cursor::ResizeEw)
-        .keeps_text_selection()
-        .preserve_focus_on_press(true)
         .hover_group_shared(wash)
         // A group of its own, so that hovering the block does not light the grip.
         .child(
@@ -278,7 +275,7 @@ pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
                         .fill(t.mark_line)
                         .group_fill(t.ink_2),
                 )
-                .child(dot),
+                .child(draggable(dot)),
         )
 }
 
