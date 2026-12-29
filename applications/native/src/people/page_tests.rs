@@ -555,11 +555,22 @@ fn a_folder_question_that_fails_says_why() {
     press(&mut live, "folder-add");
     // Rune refuses a question it cannot show: the same answer as a Mac without the window.
     assert!(live.rt.refuse_offscreen_dialogs());
-    says(
-        &mut live,
-        &["offscreen input cannot open native file dialogs"],
-    );
+    let error = "offscreen input cannot open native file dialogs";
+    says(&mut live, &["Folders", error]);
+    press(&mut live, "folder-add");
+    live.rt.resolve_file_dialog(None).unwrap();
+    live.poll();
+    assert!(live.shows(error));
     assert_eq!(runner.times("folder_add"), 0);
+
+    runner.says("folder_add", DONE);
+    runner.says("folder_list", TWO);
+    press(&mut live, "folder-add");
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    says(&mut live, &["app", "gone"]);
+    assert!(!live.shows(error));
 }
 
 #[test]

@@ -17,6 +17,7 @@ tungstenite="0.29"
 # Every option of Rune, on or off and why: plans/rust-parity/rune-options.md. An option left out
 # does not fail the build: what needs it quietly does less.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "png", "jpeg", "gif", "webp", "bmp", "svg", "text-edit", "uber-shaders", "macos-standard-menus", "woff2", "layer-effects", "virtual-list", "native-file-dialog", "aat", "animated", "icc", "ico", "avif", "svg-raster", "svg-text"] }
+rune-codecs = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false }
 rune-http = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
 rune-json = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
 

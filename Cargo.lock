@@ -1067,6 +1067,7 @@ dependencies = [
  "percent-encoding",
  "rcgen",
  "rune",
+ "rune-codecs",
  "rune-http",
  "rune-json",
  "rustls",

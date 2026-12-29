@@ -11,7 +11,7 @@ use crate::design::{
 };
 use crate::reader::{self, string};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use rune::image::{Image, ImageCache, SvgRasterOptions};
+use rune::image::{AnimationControl, Image, ImageCache, Pixels, SvgRasterOptions};
 use rune::{
     Cursor, Drag, El, GrowthSpec, PointerEvent, SelectionChange, SurfaceFit, TextSelection, Tx,
     Waker, col, el, row, text,
@@ -78,13 +78,37 @@ fn row_heights() -> (f32, f32) {
 
 struct Picture {
     image: Option<Image>,
+    play_once: Option<Pixels>,
     /// The read of an image at a web address.
     fetch: Option<Receiver<Vec<u8>>>,
     drawn: bool,
 }
 
-/// SVG pictures write their words in the Mac's fonts, as in the old app's browser. Rune reads
-/// none by itself. One face stands for every unnamed family: charts mostly ask for sans-serif.
+impl Picture {
+    fn load(&mut self, cache: &ImageCache, bytes: Vec<u8>) {
+        // Rune recognises XML (with optional BOM) and compressed SVG before decoding.
+        let xml = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+        if xml.trim_ascii_start().starts_with(b"<") || bytes.starts_with(&[0x1f, 0x8b]) {
+            svg_fonts();
+        }
+        // Rune 307a983 loops a GIF with no repeat extension forever. Keep its normal
+        // playback for explicit counts, including zero (repeat forever).
+        let once = bytes.starts_with(b"GIF")
+            && rune_codecs::gif::read_info(&bytes, Default::default())
+                .is_ok_and(|info| info.repeat == rune_codecs::gif::Repeat::Finite(0));
+        let image = cache.load(bytes);
+        if once {
+            let control = AnimationControl::new();
+            control.set_looping(false);
+            let pixels = image.pixels().with_animation_control(&control);
+            self.play_once = Some(pixels);
+        }
+        self.image = Some(image);
+    }
+}
+
+/// Rune seeds SVG text with the app's fonts. Use the Mac's browser faces for reviews instead.
+/// One face stands for every unnamed family: charts mostly ask for sans-serif.
 fn svg_fonts() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -119,7 +143,6 @@ pub(super) struct Shown {
 
 impl Shown {
     pub(super) fn new(wake: Waker) -> Self {
-        svg_fonts();
         Self {
             images: ImageCache::new(wake.clone()),
             wake,
@@ -276,11 +299,14 @@ impl Shown {
 
     fn picture(&self, url: &str) -> Picture {
         let mut picture = Picture {
-            image: data_bytes(url).map(|bytes| self.images.load(bytes)),
+            image: None,
+            play_once: None,
             fetch: None,
             drawn: false,
         };
-        if is_http_url(url) {
+        if let Some(bytes) = data_bytes(url) {
+            picture.load(&self.images, bytes);
+        } else if is_http_url(url) {
             let (send, receive) = mpsc::channel();
             picture.fetch = Some(receive);
             let (url, wake) = (url.to_owned(), self.wake.clone());
@@ -307,8 +333,9 @@ impl Shown {
             if let Some(fetch) = &picture.fetch {
                 match fetch.try_recv() {
                     Ok(bytes) => {
-                        picture.image = (!bytes.is_empty()).then(|| self.images.load(bytes));
-                        if picture.image.is_none() {
+                        if !bytes.is_empty() {
+                            picture.load(&self.images, bytes);
+                        } else {
                             picture.drawn = true;
                             changed = true;
                         }
@@ -528,7 +555,10 @@ impl Shown {
                     .w_full()
                     .max_w(width)
                     .aspect_ratio(width / height)
-                    .pixels_fit(image.pixels(), SurfaceFit::Fit),
+                    .pixels_fit(
+                        picture.play_once.as_ref().unwrap_or(image.pixels()),
+                        SurfaceFit::Fit,
+                    ),
             ),
             _ => shot.child(
                 text(alt.to_owned())
@@ -973,10 +1003,10 @@ fn a_new_review_round_releases_the_previous_images() {
 mod picture_tests {
     use super::Shown;
 
-    const MOVING_GIF: &str = "data:image/gif;base64,R0lGODlhAgACAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAgACAAAIBgABCAQQEAAh+QQBCgABACwAAAAAAgACAIEAAP8AAAAAAAAAAAAIBgABCAQQEAA7";
-    const MOVING_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAACAAAAAgAAAAAAAAAAAGQD6AAAAVWPHQAAABBJREFUeJxj/M8AAkxgkgEADR0BA4LJcf8AAAAaZmNUTAAAAAEAAAACAAAAAgAAAAAAAAAAAGQD6AAAmiZlyQAAABZmZEFUAAAAAnicY2Rg+M/AwMDEAAYACx8BAyVgX34AAAAASUVORK5CYII=";
-    const MOVING_WEBP: &str = "data:image/webp;base64,UklGRsQAAABXRUJQVlA4WAoAAAACAAAAAQAAAQAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAEAAAEAAGQAAAJWUDggMgAAADABAJ0BKgIAAgABQCYloAADcAD+8ut///mwP/bz/wR6Af//0uD//pcH//S4P/SkAAAAQU5NRkYAAAAAAAAAAAABAAABAABkAAAAVlA4IC4AAAA0AQCdASoCAAIAAAAmJaAAA3AA/vtV4///S4P/+lwf/9Lg/9Lg//rV5Vesq6AA";
-    const ICO: &str = "data:image/x-icon;base64,AAABAAEAEBAAAAAAIABZAAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAAQAAAAEAgCAAAAkJFoNgAAACBJREFUeJxj/M9AGmAiUT3DqAZiABNRqpDAqAZiAMkaAEAuAR9Zta6gAAAAAElFTkSuQmCC";
+    const MOVING_GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAA/yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEAAoAAAAsAAAAAAEAAQAAAgJMAQA7";
+    const MOVING_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACGFjVEwAAAACAAAAAYSKo+YAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAGQD6AAAs35jzQAAAAxJREFUeJxj+M/AAAADAQEAyf6S7wAAABpmY1RMAAAAAQAAAAEAAAABAAAAAAAAAAAAZAPoAAAoDYkZAAAAEGZkQVQAAAACeJxjYGD4DwABAwEAaL/t9AAAAABJRU5ErkJggg==";
+    const MOVING_WEBP: &str = "data:image/webp;base64,UklGRoQAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAQBBTk1GKAAAAAAAAAAAAAAAAAAAAGQAAAJWUDhMDwAAAC8AAAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAAAAAAAAGQAAABWUDhMDwAAAC8AAAAABxDR//4HIqL/AQA=";
+    const ICO: &str = "data:image/x-icon;base64,AAABAAEAAQEAAAAAGAAwAAAAFgAAACgAAAABAAAAAgAAAAEAGAAAAAAABAAAAMQOAADEDgAAAAAAAAAAAAAAAP8AAAAAAA==";
     const AVIF: &str = "data:image/avif;base64,AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAADrbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAOcGl0bQAAAAAAAQAAAB5pbG9jAAAAAEQAAAEAAQAAAAEAAAETAAAAHwAAAChpaW5mAAAAAAABAAAAGmluZmUCAAAAAAEAAGF2MDFDb2xvcgAAAABqaXBycAAAAEtpcGNvAAAAFGlzcGUAAAAAAAAAEAAAABAAAAAQcGl4aQAAAAADCAgIAAAADGF2MUOBAAwAAAAAE2NvbHJuY2x4AAEADQAGgAAAABdpcG1hAAAAAAAAAAEAAQQBAoMEAAAAJ21kYXQSAAoGGAz/2BCAMhMUAAMMMMQAAHidbEnN198cOOaA";
     const P3: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAABamlDQ1BJQ0MgUHJvZmlsZQAAeJx1kL1Lw1AUxU+rUtA6iA4dHDKJQ9TSCnZxaCsURTBUBatTmn4JbXwkKVJxE1cp+B9YwVlwsIhUcHFwEEQHEd2cOim4aHjel1TaIt7H5f04nHO5XMAbUBkr9gIo6ZaRTMSktdS65HuDh55TqmayqKIsCv79u+vz0fXeT4hZTbt2ENlPXJfOLpd2ngJTf/1d1Z/Jmhr939RBjRkW4JGJlW2LCd4lHjFoKeKq4LzLx4LTLp87npVknPiWWNIKaoa4SSynO/R8B5eKZa21g9jen9VXl8Uc6lHMYRMmGIpQUYEEBeF//NOOP44tcldgUC6PAizKREkRE7LE89ChYRIycQhB6pC4c+t+D637yW1t7xWYbXDOL9raQgM4naGT1dvaeAQYGgBu6kw1VEfqofbmcsD7CTCYAobvKLNh5sIhd3t/DOh74fxjDPAdAnaV868jzu0ahZ+BK/0HFylqvLiAv9gAAAAMSURBVHicYziRkgIAA4gBkaH7qhsAAAAASUVORK5CYII=";
     const SVG_HOLDING_PNG: &str = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><image href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC' width='4' height='4'/></svg>";
@@ -993,6 +1023,15 @@ mod picture_tests {
         for url in [MOVING_GIF, MOVING_PNG, MOVING_WEBP] {
             assert!(load(url).is_animated(), "stands still: {url}");
         }
+        // Without a loop extension the browser plays a GIF once.
+        let gif = shown.picture(MOVING_GIF);
+        assert!(gif.play_once.is_some());
+        // The same GIF with an explicit repeat count keeps Rune's own timing.
+        let mut repeat = super::data_bytes(MOVING_GIF).unwrap();
+        repeat.splice(19..19, *b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x02\0\0");
+        let mut looping = shown.picture("");
+        looping.load(&shown.images, repeat);
+        assert!(looping.play_once.is_none());
         let pixel = |url: &str| {
             load(url)
                 .with_mip(0, |_, _, bytes| [bytes[0], bytes[1], bytes[2], bytes[3]])
