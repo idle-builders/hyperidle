@@ -25,7 +25,6 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_util::sync::CancellationToken;
 
 static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -33,6 +32,7 @@ pub struct Bridge {
     url: String,
     token: String,
     cancel: CancellationToken,
+    end_sessions: Box<dyn Fn() + Send + Sync>,
     server: JoinHandle<io::Result<()>>,
 }
 impl Bridge {
@@ -45,15 +45,17 @@ impl Bridge {
         gate: Option<returns::Gate>,
     ) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes)
+        hyperidle_domain::random::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
         let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        let config =
-            StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
+        // The sessions stop by a token of the MCP library's own kind.
+        let config = StreamableHttpServerConfig::default();
+        let sessions = config.cancellation_token.clone();
+        let end_sessions = Box::new(move || sessions.cancel());
         let svc = StreamableHttpService::<H, LocalSessionManager>::new(
             move || Ok(handler.clone()),
             Default::default(),
@@ -85,10 +87,12 @@ impl Bridge {
             url,
             token,
             cancel,
+            end_sessions,
             server,
         })
     }
     pub async fn stop(mut self) {
+        (self.end_sessions)();
         self.cancel.cancel();
         if tokio::time::timeout(Duration::from_secs(3), &mut self.server)
             .await
@@ -101,6 +105,7 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        (self.end_sessions)();
         self.cancel.cancel();
         self.server.abort();
     }
@@ -723,7 +728,7 @@ impl Run<'_> {
         let space = std::path::absolute(self.space)?;
         let session = match resume {
             Some(id) => id.to_owned(),
-            None => new_session_id()?,
+            None => hyperidle_domain::uuid::v4()?,
         };
         let mut command = self.command_with_binary(binary, &space, resume, &session)?;
         if steer.is_some() && self.program == Program::Claude {
@@ -802,22 +807,6 @@ impl Run<'_> {
             Err(err) => Err(err),
         }
     }
-}
-
-fn new_session_id() -> io::Result<String> {
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|_| io::Error::other("session randomness unavailable"))?;
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
 }
 
 /// What a program writes to stderr: read as it comes, so it never blocks, and only the end kept.
@@ -1337,6 +1326,8 @@ pub mod shell_path;
 mod tests;
 
 pub mod actions;
+mod cancel;
+pub use cancel::CancellationToken;
 #[cfg(target_os = "macos")]
 mod awake;
 pub mod delivery;

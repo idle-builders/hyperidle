@@ -1,3 +1,4 @@
+use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{Bridge, Program, Run};
 use rmcp::{tool, tool_router};
 use std::{
@@ -7,7 +8,6 @@ use std::{
     },
     time::Duration,
 };
-use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct Probe {

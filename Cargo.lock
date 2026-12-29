@@ -979,8 +979,6 @@ name = "hyperidle-connect"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
- "base64 0.23.1",
- "getrandom 0.4.4",
  "hyperidle-domain",
  "reqwest",
  "serde_json",
@@ -1009,7 +1007,6 @@ dependencies = [
 name = "hyperidle-host"
 version = "0.1.0-rc.1"
 dependencies = [
- "getrandom 0.4.4",
  "hyperidle-connect",
  "hyperidle-domain",
  "hyperidle-profile",
@@ -1018,11 +1015,9 @@ dependencies = [
  "rune-notify",
  "security-framework",
  "serde_json",
- "socket2",
  "tempfile",
  "tokio",
  "ureq",
- "uuid",
 ]
 
 [[package]]
@@ -1042,7 +1037,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "semver",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1052,7 +1046,6 @@ dependencies = [
 name = "hyperidle-native"
 version = "0.1.0-rc.1"
 dependencies = [
- "base64 0.22.1",
  "hyperidle-audio",
  "hyperidle-connect",
  "hyperidle-domain",
@@ -1064,7 +1057,6 @@ dependencies = [
  "hyperidle-viewer",
  "icu_collator",
  "native-tls",
- "percent-encoding",
  "rcgen",
  "rune",
  "rune-codecs",
@@ -1099,11 +1091,11 @@ dependencies = [
 name = "hyperidle-profile"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "security-framework",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -1112,7 +1104,6 @@ version = "0.1.0-rc.1"
 dependencies = [
  "axum",
  "futures-util",
- "getrandom 0.4.4",
  "hyperidle-domain",
  "hyperidle-server",
  "hyperidle-storage",
@@ -1122,16 +1113,13 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rune-notify",
- "rustix",
  "rustls",
  "serde_json",
- "sha1",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
- "tokio-util",
  "ureq",
 ]
 
@@ -1140,9 +1128,7 @@ name = "hyperidle-server"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
- "base64 0.23.1",
  "futures-util",
- "getrandom 0.4.4",
  "hyperidle-connect",
  "hyperidle-domain",
  "hyperidle-storage",
@@ -1155,7 +1141,6 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
- "subtle",
  "tempfile",
  "time",
  "tokio",
@@ -1178,7 +1163,6 @@ version = "0.1.0-rc.1"
 dependencies = [
  "libc",
  "postgres",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",

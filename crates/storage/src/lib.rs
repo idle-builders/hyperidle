@@ -3,7 +3,7 @@ pub mod backup;
 pub mod keys;
 pub mod reports;
 use postgres::{Client, IsolationLevel};
-use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
@@ -50,13 +50,11 @@ impl Store {
     }
 }
 
-#[derive(Deserialize)]
 struct Journal {
     dialect: String,
     entries: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
 struct Entry {
     when: i64,
     tag: String,
@@ -69,8 +67,30 @@ struct LoadedMigration {
     hash: String,
 }
 
+fn read_journal(text: &[u8]) -> Result<Journal, Box<dyn Error>> {
+    let journal: Value = serde_json::from_slice(text)?;
+    let string = |value: &Value| value.as_str().map(str::to_owned);
+    let entry = |value: &Value| {
+        Some(Entry {
+            when: value["when"].as_i64()?,
+            tag: string(&value["tag"])?,
+        })
+    };
+    let read = || {
+        Some(Journal {
+            dialect: string(&journal["dialect"])?,
+            entries: journal["entries"]
+                .as_array()?
+                .iter()
+                .map(entry)
+                .collect::<Option<_>>()?,
+        })
+    };
+    read().ok_or_else(|| "a field of the migration journal is missing or wrong".into())
+}
+
 fn load_migrations(store: Store, folder: &Path) -> Result<Vec<LoadedMigration>, Box<dyn Error>> {
-    let journal: Journal = serde_json::from_slice(&fs::read(folder.join("meta/_journal.json"))?)?;
+    let journal = read_journal(&fs::read(folder.join("meta/_journal.json"))?)?;
     if journal.dialect != "postgresql" {
         return Err(format!(
             "expected postgresql migration journal, got {}",
@@ -270,5 +290,65 @@ pub unsafe fn parent_pipe() -> Result<Option<std::fs::File>, &'static str> {
             return Err(error);
         }
         Ok(Some(std::fs::File::from_raw_fd(3)))
+    }
+}
+
+#[cfg(test)]
+mod journal_tests {
+    use super::read_journal;
+
+    fn read(text: &str) -> Option<(String, Vec<(i64, String)>)> {
+        let journal = read_journal(text.as_bytes()).ok()?;
+        let entries = journal.entries.into_iter().map(|e| (e.when, e.tag));
+        Some((journal.dialect, entries.collect()))
+    }
+
+    #[test]
+    fn a_journal_is_read_past_what_it_does_not_use() {
+        let text = r#"{"version":"7","dialect":"postgresql","x":1,"x":{"when":1,"when":2},
+            "entries":[{"idx":0,"when":-5,"tag":"0000_a","breakpoints":true},
+                       {"tag":"a\"}{:,[","wh\u0065n":9223372036854775807,"idx":{"tag":1,"tag":2}}],
+            "meta":[{"dialect":0,"dialect":1,"entries":[{"tag":1,"tag":2}]}]}"#;
+        let entries = vec![(-5, "0000_a".to_owned()), (i64::MAX, "a\"}{:,[".to_owned())];
+        assert_eq!(read(text), Some(("postgresql".to_owned(), entries)));
+        let empty = r#" { "entries" : [ ] , "dialect" : "" } "#;
+        assert_eq!(read(empty), Some((String::new(), vec![])));
+    }
+
+    #[test]
+    fn a_missing_or_wrong_field_is_refused() {
+        let journal = |dialect: &str, entry: &str| format!("{{{dialect},\"entries\":[{entry}]}}");
+        let good = (r#""dialect":"postgresql""#, r#"{"when":1,"tag":"a"}"#);
+        assert!(read(&journal(good.0, good.1)).is_some());
+        for dialect in [r#""x":1"#, r#""dialect":1"#, r#""dialect":null"#] {
+            assert_eq!(read(&journal(dialect, good.1)), None, "{dialect}");
+        }
+        for entry in [
+            "1",
+            "null",
+            "{}",
+            r#"{"when":1}"#,
+            r#"{"tag":"a"}"#,
+            r#"{"when":"1","tag":"a"}"#,
+            r#"{"when":1.0,"tag":"a"}"#,
+            r#"{"when":1e3,"tag":"a"}"#,
+            r#"{"when":9223372036854775808,"tag":"a"}"#,
+            r#"{"when":null,"tag":"a"}"#,
+            r#"{"when":1,"tag":2}"#,
+        ] {
+            assert_eq!(read(&journal(good.0, entry)), None, "{entry}");
+        }
+        for text in [
+            "",
+            "null",
+            "{}",
+            r#"{"dialect":"a"}"#,
+            r#"{"entries":[]}"#,
+            r#"{"dialect":"a","entries":{}}"#,
+            r#"{"dialect":"a","entries":null}"#,
+            r#"{"dialect":"a","entries":[]} x"#,
+        ] {
+            assert_eq!(read(text), None, "{text}");
+        }
     }
 }

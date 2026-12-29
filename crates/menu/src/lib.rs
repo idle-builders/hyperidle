@@ -21,6 +21,7 @@ use std::os::fd::AsRawFd;
 
 mod app_menu;
 pub mod update;
+mod version;
 pub use app_menu::tidy_menu_bar;
 
 /// Brings another HyperIdle process forward.

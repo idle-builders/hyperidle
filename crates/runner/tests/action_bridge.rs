@@ -16,7 +16,6 @@ use std::{
     },
 };
 use tokio_postgres::NoTls;
-use tokio_util::sync::CancellationToken;
 
 const EXPECTED_CATALOG: &[&str] = &[
     "search_documents",
@@ -716,9 +715,8 @@ async fn mcp_results_over_streamable_http() {
     let (api_addr, api_server) = spawn_router(api_router).await;
     let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
 
-    let cancel = CancellationToken::new();
-    let config =
-        StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
+    let config = StreamableHttpServerConfig::default();
+    let cancel = config.cancellation_token.clone();
     let svc = StreamableHttpService::<Actions, LocalSessionManager>::new(
         move || Ok(actions.clone()),
         Default::default(),

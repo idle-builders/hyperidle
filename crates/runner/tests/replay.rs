@@ -1,3 +1,4 @@
+use hyperidle_runner::CancellationToken;
 use hyperidle_runner::delivery::flush;
 use hyperidle_storage::{Store, keys::*, reports::*};
 use postgres::{Client, NoTls};
@@ -8,7 +9,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tokio_util::sync::CancellationToken;
 
 mod support;
 use support::Databases;

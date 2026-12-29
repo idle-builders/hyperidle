@@ -2,11 +2,16 @@
 
 pub mod access;
 pub mod app_page;
+pub mod base64;
 pub mod dependencies;
 pub mod log;
 pub mod needs;
+#[cfg(unix)]
+pub mod random;
 pub mod startup;
 pub mod transitions;
+#[cfg(unix)]
+pub mod uuid;
 
 /// What every person is told about from the start.
 pub const PERSON_REASONS: [&str; 4] = [

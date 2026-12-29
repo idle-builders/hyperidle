@@ -1,4 +1,5 @@
 //! A finished task's worktrees and empty branches go.
+use crate::CancellationToken;
 use crate::{Server, mounts, ownership};
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::json;
@@ -10,7 +11,6 @@ use std::{
 };
 use tokio::runtime::Handle;
 use tokio_postgres::Client;
-use tokio_util::sync::CancellationToken;
 
 /// Looks through every held agent's task folders. Runs on a blocking thread.
 pub(super) fn run(

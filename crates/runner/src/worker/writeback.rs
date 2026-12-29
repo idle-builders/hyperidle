@@ -1,17 +1,23 @@
 //! Saves what an agent writes under `knowledge/`, and its notes, while it runs and once after.
 //! What the run was given is kept in memory: a program can change the manifest on disk.
+use crate::CancellationToken;
 use crate::actions::Actions;
-use rustix::fs::{Mode, OFlags, open, openat};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::{CString, OsStr},
     fs::{self, File, Metadata},
     io::{self, Read},
-    os::unix::fs::MetadataExt,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+        },
+    },
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
-use tokio_util::sync::CancellationToken;
 
 /// How long nothing may change before what did is saved.
 const QUIET: Duration = Duration::from_millis(500);
@@ -50,16 +56,31 @@ pub(super) struct Files {
     parent: Option<Value>,
 }
 
+/// No link is followed, and a pipe does not block.
+const READ_FLAGS: libc::c_int = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+
+fn open_in(dir: &File, name: &OsStr) -> io::Result<File> {
+    let name = CString::new(name.as_bytes())?;
+    // SAFETY: `name` ends in zero and `dir` is open for the whole call.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY | READ_FLAGS) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` just opened `fd` and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) }.into())
+}
+
 fn read(root: &Path, path: &Path) -> io::Result<String> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let mut fd = open(root, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(READ_FLAGS | libc::O_DIRECTORY)
+        .open(root)?;
     for part in path.components() {
         let Component::Normal(name) = part else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        fd = openat(&fd, name, flags, Mode::empty())?;
+        file = open_in(&file, name)?;
     }
-    let mut file = File::from(fd);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.nlink() != 1 {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -462,5 +483,49 @@ impl Files {
             above = Some(create(actions, tracked, dir.into(), new).await?);
         }
         Ok(above)
+    }
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::read;
+    use std::{ffi::CString, fs, os::unix::fs::symlink, path::Path};
+
+    #[test]
+    fn only_a_plain_file_reached_without_a_link_is_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/file"), "text").unwrap();
+        fs::write(root.join("bytes"), [b'a', 0xff]).unwrap();
+        assert_eq!(read(&root, Path::new("a/b/file")).unwrap(), "text");
+        assert_eq!(read(&root, Path::new("bytes")).unwrap(), "a\u{fffd}");
+
+        symlink("a", root.join("linked")).unwrap();
+        symlink("b/file", root.join("a/leaf")).unwrap();
+        symlink(&root, temp.path().join("linked-root")).unwrap();
+        fs::write(root.join("twice"), "").unwrap();
+        fs::hard_link(root.join("twice"), root.join("again")).unwrap();
+        let pipe = CString::new(root.join("pipe").into_os_string().into_encoded_bytes()).unwrap();
+        // SAFETY: `pipe` is a string that ends in zero.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        for path in [
+            "linked/b/file",
+            "a/leaf",
+            "twice",
+            "pipe",
+            "a/b",
+            "missing",
+            "a/b/file/below",
+            "../root/bytes",
+            "/bytes",
+            "./bytes",
+            "nul\0",
+        ] {
+            assert!(read(&root, Path::new(path)).is_err(), "{path:?}");
+        }
+        for root in [temp.path().join("linked-root"), root.join("bytes")] {
+            assert!(read(&root, Path::new("a/b/file")).is_err(), "{root:?}");
+        }
     }
 }

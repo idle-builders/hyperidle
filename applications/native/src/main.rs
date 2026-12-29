@@ -27,6 +27,7 @@ mod onboarding;
 mod page_words_tests;
 mod pane;
 mod people;
+mod percent;
 mod plugins;
 mod reader;
 mod review;

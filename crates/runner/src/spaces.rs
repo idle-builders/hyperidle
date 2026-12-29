@@ -2,7 +2,6 @@
 use crate::queue::Lease;
 use postgres::Client;
 use serde_json::Value;
-use sha1::{Digest, Sha1};
 use std::{
     fmt, fs, io,
     path::{Component, Path, PathBuf},
@@ -139,14 +138,51 @@ fn slug(name: &str, run: bool) -> String {
     }
 }
 
+/// The first six hex digits of the SHA-1 (FIPS 180-4) of `id`. Folders on disk carry them.
+fn suffix(id: &str) -> String {
+    let mut message = id.as_bytes().to_vec();
+    message.push(0x80);
+    message.resize((message.len() + 8).next_multiple_of(64) - 8, 0);
+    message.extend((id.len() as u64 * 8).to_be_bytes());
+    let mut hash: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    for block in message.chunks_exact(64) {
+        let mut words = [0u32; 80];
+        for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
+            *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        }
+        for i in 16..80 {
+            words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = hash;
+        for (i, word) in words.into_iter().enumerate() {
+            let (f, k) = match i {
+                0..20 => ((b & c) | (!b & d), 0x5A827999),
+                20..40 => (b ^ c ^ d, 0x6ED9EBA1),
+                40..60 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
+                _ => (b ^ c ^ d, 0xCA62C1D6),
+            };
+            let next = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(word);
+            (a, b, c, d, e) = (next, a, b.rotate_left(30), c, d);
+        }
+        for (sum, part) in hash.iter_mut().zip([a, b, c, d, e]) {
+            *sum = sum.wrapping_add(part);
+        }
+    }
+    format!("{:06x}", hash[0] >> 8)
+}
+
 fn reserve(root: &Path, name: &str, id: &str) -> Result<PathBuf> {
     fs::create_dir_all(root)?;
     let folder = root.join(name);
     match fs::create_dir(&folder) {
         Ok(()) => Ok(folder),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let suffix = format!("{:x}", Sha1::digest(id.as_bytes()));
-            let path = root.join(format!("{name}-{}", &suffix[..6]));
+            let path = root.join(format!("{name}-{}", suffix(id)));
             match fs::create_dir(&path) {
                 Ok(()) => Ok(path),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(io::Error::new(
@@ -322,6 +358,24 @@ fn prepare(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_taken_name_gets_the_same_six_digits_of_the_id_as_ever() {
+        // The first three are the digests of FIPS 180's examples.
+        for (id, digits) in [
+            ("", "da39a3"),
+            ("abc", "a9993e"),
+            (
+                "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "84983e",
+            ),
+            ("two", "ad782e"),
+            ("5da661a5-412b-4ce3-b486-d8ca0bfba719", "40db3d"),
+        ] {
+            assert_eq!(super::suffix(id), digits, "{id}");
+        }
+        assert_eq!(super::suffix(&"a".repeat(1_000_000)), "34aa97");
+    }
+
     #[test]
     fn a_name_of_dots_stays_dots_as_it_did() {
         for (name, expected) in [(".", "."), ("..", ".."), ("./.", ".."), ("-.-", ".")] {
