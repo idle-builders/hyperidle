@@ -3,9 +3,9 @@
 # The integration branch: what changes are compared with and merged into.
 base=rust
 
-# CI's PATH and settings; lean profiles, so libraries cloned by worktree.sh stay fresh.
+# CI's PATH and settings; no incremental builds, as worktree.sh does not clone them.
 export PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export MACOSX_DEPLOYMENT_TARGET=14.0 RUNE_VERIFY_MEMO=panic CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+export MACOSX_DEPLOYMENT_TARGET=14.0 RUNE_VERIFY_MEMO=panic CARGO_INCREMENTAL=0
 export CARGO_TARGET_DIR="$root/target"
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_TARGET CARGO_BUILD_WARNINGS RUSTUP_TOOLCHAIN HYPERIDLE_TEST_PG
 

@@ -7,9 +7,37 @@ version = "0.1.0-rc.1"
 edition = "2024"
 publish = false
 
-# Unoptimised Rune dependencies push hyperidle-native's __eh_frame past macOS ld's 16 MiB limit.
+# No debug information: panics and test failures name their file and line without it. For a
+# debugger, set CARGO_PROFILE_DEV_DEBUG=2.
+[profile.dev]
+debug = false
+
+# Unoptimised, hyperidle-native's __eh_frame fills macOS ld's 16 MiB limit to the last percent and
+# its tests run five times as long. Level 2 costs a third more to build and its tests run no faster.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
+
+# Cargo gives the level above to procedural macros and build scripts too, where it buys nothing.
+# The slowest of them to optimise:
+[profile.dev.package]
+syn.opt-level = 0
+darling_core.opt-level = 0
+serde_derive.opt-level = 0
+serde_derive_internals.opt-level = 0
+rmcp-macros.opt-level = 0
+schemars_derive.opt-level = 0
+thiserror-impl.opt-level = 0
+zerofrom-derive.opt-level = 0
+zerovec-derive.opt-level = 0
+yoke-derive.opt-level = 0
+zeroize_derive.opt-level = 0
+async-trait.opt-level = 0
+tracing-attributes.opt-level = 0
+tokio-macros.opt-level = 0
+futures-macro.opt-level = 0
+displaydoc.opt-level = 0
+synstructure.opt-level = 0
+cc.opt-level = 0
 
 # What ships is optimised across all crates at once: a fifth smaller, at the price of a slower
 # release build. Keep unwinding so a panicking request can leave the server running.
