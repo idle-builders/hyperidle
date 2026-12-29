@@ -3,6 +3,7 @@ use crate::support;
 use axum::{Json, Router, http::StatusCode, routing::get};
 use futures_util::{SinkExt, StreamExt};
 use hyperidle_domain::base64::encode_url;
+use hyperidle_http::{Client, ClientRequest, form_encode};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -14,6 +15,8 @@ use std::{
 };
 use support::raw_path;
 use tokio_tungstenite::tungstenite::Message;
+
+const FORM: &str = "application/x-www-form-urlencoded";
 
 async fn app(router: Router) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1132,26 +1135,29 @@ fn provider_logout() {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let token = idp.sign_claims(payload);
-            let response = reqwest::Client::new()
-                .post(format!("http://{addr}/api/auth/backchannel-logout"))
-                .form(&[("logout_token", token)])
-                .send()
+            let url = format!("http://{addr}/api/auth/backchannel-logout");
+            let response = Client::default()
+                .send(
+                    &ClientRequest::post(url)
+                        .content(FORM, form_encode([("logout_token", &*token)])),
+                )
                 .await
                 .unwrap();
-            assert_eq!(response.headers()["cache-control"], "no-store");
-            response.status().as_u16()
+            let kept = response.head().headers.get("cache-control");
+            assert_eq!(kept, Some(&b"no-store"[..]));
+            response.status()
         };
         let url = format!("http://{addr}/api/auth/backchannel-logout");
+        let twice = form_encode([("logout_token", "x"), ("logout_token", "y")]);
         for request in [
-            reqwest::Client::new().post(&url),
-            reqwest::Client::new()
-                .post(&url)
-                .form(&[("logout_token", "x"), ("logout_token", "y")]),
+            ClientRequest::post(&url),
+            ClientRequest::post(&url).content(FORM, twice),
         ] {
-            let response = request.send().await.unwrap();
+            let response = Client::default().send(&request).await.unwrap();
             assert_eq!(response.status(), 400);
+            let body = response.bytes(4096).await.unwrap();
             assert_eq!(
-                response.json::<Value>().await.unwrap()["error"],
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
                 "Invalid logout token."
             );
         }

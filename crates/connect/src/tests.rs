@@ -1,5 +1,5 @@
 use super::*;
-use hyperidle_http::{Head, Response};
+use hyperidle_http::{Address, Head, Response, form_decode};
 use std::{
     collections::HashMap,
     future::Future,
@@ -11,10 +11,26 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+/// What the sign-in page's address asks for.
+fn query_of(url: &str) -> HashMap<String, String> {
+    let query = Address::parse(url).unwrap().query.unwrap();
+    form_decode(&query).into_iter().collect()
+}
+
 /// Where the sign-in page is told to send the browser back to.
-fn callback(url: &Url) -> String {
-    let found = url.query_pairs().find(|(k, _)| k == "redirect_uri");
-    found.unwrap().1.into_owned()
+fn callback(url: &str) -> String {
+    query_of(url)["redirect_uri"].clone()
+}
+
+/// The status and words of one GET, as a browser coming back gets them.
+async fn get(url: &str) -> (u16, String) {
+    let response = Client::default()
+        .send(&ClientRequest::get(url))
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.bytes(64 * 1024).await.unwrap();
+    (status, String::from_utf8(body).unwrap())
 }
 
 /// The host and port a callback address is served on.
@@ -27,7 +43,7 @@ fn listens_on(callback: &str) -> &str {
 /// `Login::start` on a free callback port: the app's own one may be taken.
 async fn sign_in(
     base: &str,
-    browser: impl FnOnce(Url) -> Result<(), Error>,
+    browser: impl FnOnce(String) -> Result<(), Error>,
 ) -> Result<Login, Error> {
     Login::start_at(base, 0, browser).await
 }
@@ -120,6 +136,12 @@ fn address_normalizes_and_rejects_invalid_inputs() {
         Ok("http://localhost:3001".into())
     );
 
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        address("https://Bücher.example/team"),
+        Ok("https://xn--bcher-kva.example/team".into())
+    );
+
     for bad in [
         "",
         "   ",
@@ -177,9 +199,9 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             reply(409, &json!({"details": {"needsTeam": true}}))
         })
         .on("POST /token", move |_, body| {
-            let mut form = Url::parse("http://form/").unwrap();
-            form.set_query(Some(str::from_utf8(body).unwrap()));
-            let f: HashMap<String, String> = form.query_pairs().into_owned().collect();
+            let f: HashMap<String, String> = form_decode(str::from_utf8(body).unwrap())
+                .into_iter()
+                .collect();
             assert_eq!(f["code"], "code+here");
             assert_eq!(f["client_id"], "desktop");
             assert_eq!(f["grant_type"], "authorization_code");
@@ -264,19 +286,14 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             .unwrap(),
     );
 
-    let stale_state = stale
-        .query_pairs()
-        .find(|(k, _)| k == "state")
-        .unwrap()
-        .1
-        .into_owned();
+    let stale_state = query_of(&stale)["state"].clone();
     let callback_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let task_slot = callback_task.clone();
     let used = asked.clone();
     let login = sign_in(&base, move |url| {
         let callback = callback(&url);
         *used.lock().unwrap() = callback.clone();
-        let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
+        let q = query_of(&url);
         assert_eq!(q["response_type"], "code");
         assert_eq!(q["client_id"], "desktop");
         assert_eq!(q["scope"], "openid profile");
@@ -287,36 +304,14 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         *expected.lock().unwrap() = q["code_challenge"].clone();
         assert_ne!(q["state"], stale_state);
         *task_slot.lock().unwrap() = Some(tokio::spawn(async move {
-            let http = Client::builder().no_proxy().build().unwrap();
             // Non-callback path returns 404 and keeps waiting.
-            assert_eq!(
-                http.get(callback.trim_end_matches("callback"))
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                404
-            );
+            assert_eq!(get(callback.trim_end_matches("callback")).await.0, 404);
             // Stale code callback returns 400 and keeps waiting.
-            assert_eq!(
-                http.get(format!("{callback}?state={stale_state}&code=old"))
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                400
-            );
+            let old = format!("{callback}?state={stale_state}&code=old");
+            assert_eq!(get(&old).await.0, 400);
             // Stale error callback returns 400 and keeps waiting.
-            assert_eq!(
-                http.get(format!(
-                    "{callback}?state={stale_state}&error=access_denied"
-                ))
-                .send()
-                .await
-                .unwrap()
-                .status(),
-                400
-            );
+            let denied = format!("{callback}?state={stale_state}&error=access_denied");
+            assert_eq!(get(&denied).await.0, 400);
             // Duplicate state (stale + current, or current + extra) must be rejected as 400 without consuming login.
             for dup in [
                 format!(
@@ -325,19 +320,13 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
                 ),
                 format!("{callback}?state={}&state=extra&code=hijack", q["state"]),
             ] {
-                assert_eq!(http.get(dup).send().await.unwrap().status(), 400);
+                assert_eq!(get(&dup).await.0, 400);
             }
             // Valid callback finishes the login with 200.
-            let ok = http
-                .get(format!("{callback}?state={}&code=code%2Bhere", q["state"]))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(ok.status(), 200);
-            assert_eq!(
-                ok.text().await.unwrap(),
-                "Signed in. You can close this tab."
-            );
+            let (status, words) =
+                get(&format!("{callback}?state={}&code=code%2Bhere", q["state"])).await;
+            assert_eq!(status, 200);
+            assert_eq!(words, "Signed in. You can close this tab.");
         }));
         Ok(())
     })
@@ -587,25 +576,15 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         let res = sign_in(&base, move |url| {
             let callback = callback(&url);
             *seen.lock().unwrap() = callback.clone();
-            let state = url
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1
-                .into_owned();
+            let state = query_of(&url)["state"].clone();
             let query = if suffix.is_empty() {
                 format!("state={state}")
             } else {
                 format!("state={state}&{suffix}")
             };
             *slot.lock().unwrap() = Some(tokio::spawn(async move {
-                let http = Client::builder().no_proxy().build().unwrap();
-                let resp = http
-                    .get(format!("{callback}?{query}"))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(resp.status(), 400, "suffix={suffix}");
+                let status = get(&format!("{callback}?{query}")).await.0;
+                assert_eq!(status, 400, "suffix={suffix}");
             }));
             Ok(())
         })
@@ -634,20 +613,10 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         let res = sign_in(&base, move |url| {
             let callback = callback(&url);
             *seen.lock().unwrap() = callback.clone();
-            let state = url
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1
-                .into_owned();
+            let state = query_of(&url)["state"].clone();
             *slot.lock().unwrap() = Some(tokio::spawn(async move {
-                let http = Client::builder().no_proxy().build().unwrap();
-                let resp = http
-                    .get(format!("{callback}?state={state}&code=ok"))
-                    .send()
-                    .await
-                    .unwrap();
-                assert_eq!(resp.status(), 200);
+                let url = format!("{callback}?state={state}&code=ok");
+                assert_eq!(get(&url).await.0, 200);
             }));
             Ok(())
         })
@@ -661,8 +630,8 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
 async fn signed_in_identity_checks_reject_invalid_accounts() {
     struct Scenario {
         name: &'static str,
-        auth: (StatusCode, Value),
-        open_user: (StatusCode, Value),
+        auth: (u16, Value),
+        open_user: (u16, Value),
         expected: Error,
         expect_open_user_called: bool,
     }
@@ -670,16 +639,16 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
     let scenarios = [
         Scenario {
             name: "deployment key (empty userId)",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": ""})),
-            open_user: (StatusCode::OK, json!({"ok": true, "data": {"user": null}})),
+            auth: (200, json!({"status": "ok", "userId": ""})),
+            open_user: (200, json!({"ok": true, "data": {"user": null}})),
             expected: Error::Identity,
             expect_open_user_called: false,
         },
         Scenario {
             name: "auth status not ok",
-            auth: (StatusCode::OK, json!({"status": "bad", "userId": "ada"})),
+            auth: (200, json!({"status": "bad", "userId": "ada"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
             ),
             expected: Error::Identity,
@@ -687,9 +656,9 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "open_user ok false",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            auth: (200, json!({"status": "ok", "userId": "ada"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": false, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
             ),
             expected: Error::Identity,
@@ -697,9 +666,9 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "mismatched user id",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            auth: (200, json!({"status": "ok", "userId": "ada"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": true, "data": {"user": {"id": "bob", "kind": "human", "teams": [{"id": "g", "isGlobal": true}]}}}),
             ),
             expected: Error::Identity,
@@ -707,9 +676,9 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "non-human user",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "mira"})),
+            auth: (200, json!({"status": "ok", "userId": "mira"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": true, "data": {"user": {"id": "mira", "kind": "ai", "teams": [{"id": "g", "isGlobal": true}]}}}),
             ),
             expected: Error::Identity,
@@ -717,9 +686,9 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "no global team",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            auth: (200, json!({"status": "ok", "userId": "ada"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "sub", "isGlobal": false}]}}}),
             ),
             expected: Error::Identity,
@@ -727,9 +696,9 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "global team blank id",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
+            auth: (200, json!({"status": "ok", "userId": "ada"})),
             open_user: (
-                StatusCode::OK,
+                200,
                 json!({"ok": true, "data": {"user": {"id": "ada", "kind": "human", "teams": [{"id": "   ", "isGlobal": true}]}}}),
             ),
             expected: Error::Identity,
@@ -737,28 +706,22 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         },
         Scenario {
             name: "409 needsTeam on health/auth is Unavailable",
-            auth: (
-                StatusCode::CONFLICT,
-                json!({"details": {"needsTeam": true}}),
-            ),
-            open_user: (StatusCode::OK, json!({})),
+            auth: (409, json!({"details": {"needsTeam": true}})),
+            open_user: (200, json!({})),
             expected: Error::Unavailable,
             expect_open_user_called: false,
         },
         Scenario {
             name: "409 needsTeam on open_user is Unavailable",
-            auth: (StatusCode::OK, json!({"status": "ok", "userId": "ada"})),
-            open_user: (
-                StatusCode::CONFLICT,
-                json!({"details": {"needsTeam": true}}),
-            ),
+            auth: (200, json!({"status": "ok", "userId": "ada"})),
+            open_user: (409, json!({"details": {"needsTeam": true}})),
             expected: Error::Unavailable,
             expect_open_user_called: true,
         },
         Scenario {
             name: "401 on health/auth is Denied",
-            auth: (StatusCode::UNAUTHORIZED, json!({"error": "nope"})),
-            open_user: (StatusCode::OK, json!({})),
+            auth: (401, json!({"error": "nope"})),
+            open_user: (200, json!({})),
             expected: Error::Denied,
             expect_open_user_called: false,
         },
@@ -771,19 +734,15 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         let open_resp = scenario.open_user;
         let base = Service::default()
             .says("POST /api/join", 200, json!({"key": "person-key"}))
-            .says("GET /api/health/auth", auth_resp.0.as_u16(), auth_resp.1)
+            .says("GET /api/health/auth", auth_resp.0, auth_resp.1)
             .on("POST /api/actions/open_user", move |_, _| {
                 open_flag.store(true, Ordering::SeqCst);
-                reply(open_resp.0.as_u16(), &open_resp.1)
+                reply(open_resp.0, &open_resp.1)
             })
             .spawn()
             .await;
         let login = Login {
-            http: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .unwrap(),
+            http: Client::default(),
             base,
             token: "signed".into(),
         };
@@ -811,7 +770,7 @@ async fn signed_in_identity_checks_reject_invalid_accounts() {
         .spawn()
         .await;
     let login = Login {
-        http: Client::builder().no_proxy().build().unwrap(),
+        http: Client::default(),
         base,
         token: "signed".into(),
     };
@@ -962,7 +921,7 @@ async fn verify_rejects_non_canonical_address_bad_keys_and_malformed_identity() 
         .spawn()
         .await;
     let login = Login {
-        http: Client::builder().no_proxy().build().unwrap(),
+        http: Client::default(),
         base: bad_join_key,
         token: "signed".into(),
     };
@@ -1086,11 +1045,9 @@ async fn a_server_that_cannot_be_joined_is_told_in_the_old_words() {
 async fn signed_in(base: &str, answer: &'static str) -> Result<Login, Error> {
     sign_in(base, move |url| {
         let callback = callback(&url);
-        let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
-        let url = format!("{callback}?state={state}{answer}");
+        let url = format!("{callback}?state={}{answer}", query_of(&url)["state"]);
         tokio::spawn(async move {
-            let http = Client::builder().no_proxy().build().unwrap();
-            let _ = http.get(url).send().await;
+            let _ = Client::default().send(&ClientRequest::get(url)).await;
         });
         Ok(())
     })
@@ -1107,13 +1064,13 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
         "tokenEndpoint": format!("{base}/token"),
     });
     let token = Arc::new(Mutex::new(json!({"id_token": "signed"})));
-    let joined = Arc::new(Mutex::new((StatusCode::OK, json!({}))));
+    let joined = Arc::new(Mutex::new((200, json!({}))));
     let (token_reply, join_reply) = (token.clone(), joined.clone());
     ok_health("1.0")
         .says("GET /api/join", 200, fields)
         .on("POST /api/join", move |_, _| {
             let (status, body) = join_reply.lock().unwrap().clone();
-            reply(status.as_u16(), &body)
+            reply(status, &body)
         })
         .on("POST /token", move |_, _| {
             reply(200, &token_reply.lock().unwrap())
@@ -1156,21 +1113,17 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
     let login = signed_in(&base, "&code=ok").await.unwrap();
     for (status, body, sentence) in [
         (
-            StatusCode::UNAUTHORIZED,
+            401,
             json!({"error": "Sign in again: the sign-in did not prove your email."}),
             "Sign in again: the sign-in did not prove your email.",
         ),
         (
-            StatusCode::BAD_REQUEST,
+            400,
             json!({"error": "Name your company."}),
             "Name your company.",
         ),
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({}),
-            "That did not work.",
-        ),
-        (StatusCode::OK, json!({}), "That did not work."),
+        (500, json!({}), "That did not work."),
+        (200, json!({}), "That did not work."),
     ] {
         *joined.lock().unwrap() = (status, body);
         let said = login.join(None).await.err().unwrap().to_string();
@@ -1209,12 +1162,7 @@ async fn callback_rejects_dns_rebinding_host_and_head_method() {
     let login = sign_in(&base, move |url| {
         let cb = callback(&url);
         let addr = listens_on(&cb).to_owned();
-        let state = url
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
+        let state = query_of(&url)["state"].clone();
         *slot.lock().unwrap() = Some(tokio::spawn(async move {
             let send = async |raw: String| {
                 let mut s = TcpStream::connect(&addr).await.unwrap();

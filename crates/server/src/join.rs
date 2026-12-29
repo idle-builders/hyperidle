@@ -1,7 +1,7 @@
 use super::*;
 use crate::login_token::Token;
 use axum::{body::Body, http::HeaderMap};
-use reqwest::{Client, Url};
+use hyperidle_http::{Address, Client, ClientRequest, Config};
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
@@ -27,14 +27,10 @@ fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
     if input.is_empty() || input != input.trim() || input.chars().any(char::is_control) {
         return false;
     }
-    Url::parse(input).is_ok_and(|url| {
-        url.username().is_empty()
-            && url.password().is_none()
-            && url.fragment().is_none()
-            && (url.scheme() == "https"
-                || (allow_loopback_http
-                    && url.scheme() == "http"
-                    && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))))
+    Address::parse(input).is_some_and(|url| {
+        !url.credentials
+            && url.fragment.is_none()
+            && (url.secure || (allow_loopback_http && matches!(&*url.host, "127.0.0.1" | "[::1]")))
     })
 }
 
@@ -102,11 +98,13 @@ impl SignIn {
         {
             return Err("Invalid sign-in configuration");
         }
-        let http = Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()
-            .map_err(|_| "Cannot start sign-in")?;
+        // A company's server may reach its sign-in service only through a proxy.
+        let http = Client::new(Config {
+            timeout: Some(Duration::from_secs(8)),
+            keep: Some(Duration::from_secs(90)),
+            env_proxy: true,
+            ..Config::default()
+        });
         Ok(Self {
             allow_loopback_http: issuer.starts_with("http://"),
             issuer: issuer.into(),
@@ -117,28 +115,18 @@ impl SignIn {
     }
 
     async fn fetch(&self, url: &str) -> Result<Value, Failure> {
-        let mut response = self
+        let response = self
             .http
-            .get(url)
-            .send()
+            .send(&ClientRequest::get(url))
             .await
             .map_err(|_| bad_provider())?;
-        if !response.status().is_success() {
+        if !(200..300).contains(&response.status()) {
             return Err(bad_provider());
         }
-        if response
-            .content_length()
-            .is_some_and(|len| len > MAX_PROVIDER_BODY as u64)
-        {
-            return Err(bad_provider());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| bad_provider())? {
-            if bytes.len().saturating_add(chunk.len()) > MAX_PROVIDER_BODY {
-                return Err(bad_provider());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = response
+            .bytes(MAX_PROVIDER_BODY)
+            .await
+            .map_err(|_| bad_provider())?;
         serde_json::from_slice(&bytes).map_err(|_| bad_provider())
     }
 

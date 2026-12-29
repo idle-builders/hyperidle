@@ -8,7 +8,7 @@ publish.workspace = true
 postgres = "0.19"
 native-tls = "0.2"
 postgres-native-tls = "0.5"
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
+hyperidle-http = { path = "../http" }
 hyperidle-storage = { path = "../storage" }
 hyperidle-domain = { path = "../domain", features = ["sort"] }
 axum = { version = "0.8", features = ["ws"] }
