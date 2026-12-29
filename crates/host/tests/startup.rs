@@ -89,7 +89,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 fn each_failed_start_says_which_it_was() {
     let shipped = PathBuf::from(env::var_os("HYPERIDLE_RESOURCES").expect("HYPERIDLE_RESOURCES"));
     let bin = PathBuf::from(env::var_os("HYPERIDLE_BIN_DIR").expect("HYPERIDLE_BIN_DIR"));
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let temp = tempfile::tempdir().unwrap();
     let profile = temp.path().join("Local");
     let data = profile.join("postgres");
     starts(&profile, &shipped, &bin);

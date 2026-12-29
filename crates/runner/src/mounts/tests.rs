@@ -765,3 +765,14 @@ fn concurrent_mount_and_cleanup_on_same_repo_and_folder_do_not_collide() {
         ["agent/Bot/tasks/t1", "main"].map(String::from).into()
     );
 }
+
+#[test]
+fn finished_working_folders_release_their_queues() {
+    let root = TempDir::new().unwrap();
+    let held = queue(root.path());
+    let finished: Vec<_> = (0..100)
+        .map(|i| Arc::downgrade(&queue(&root.path().join(i.to_string()))))
+        .collect();
+    assert!(Arc::ptr_eq(&held, &queue(root.path())));
+    assert_eq!(finished.iter().filter(|q| q.upgrade().is_some()).count(), 0);
+}

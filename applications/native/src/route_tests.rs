@@ -112,3 +112,16 @@ fn history_pushes_replaces_and_drops_what_was_ahead() {
     assert!(history.back());
     assert_eq!(at(&history), "/work/b");
 }
+
+#[test]
+fn back_keeps_the_last_fifty_addresses_like_chromium() {
+    let mut history = History::default();
+    for i in 1..=80 {
+        history.push(Route::task(i.to_string()));
+    }
+    assert_eq!(history.entries.len(), 50);
+    while history.back() {}
+    assert_eq!(history.current(), &Route::task("31"));
+    assert!(history.forward());
+    assert_eq!(history.current(), &Route::task("32"));
+}

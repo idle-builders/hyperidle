@@ -121,6 +121,7 @@ impl Shown {
         self.codes.clear();
         self.codes.reserve(parts.len());
         self.words.clear();
+        let mut previous = std::mem::take(&mut self.pictures);
         for part in parts {
             let id = string(part, "id").unwrap_or_default();
             match string(part, "kind") {
@@ -143,7 +144,7 @@ impl Shown {
                     let url = string(part, "url").unwrap_or_default();
                     let key = (id.to_owned(), url.to_owned());
                     if !self.pictures.contains_key(&key) {
-                        let picture = self.picture(url);
+                        let picture = previous.remove(&key).unwrap_or_else(|| self.picture(url));
                         self.pictures.insert(key, picture);
                     }
                 }
@@ -933,4 +934,18 @@ fn items(slot: &str, part: &Value) -> El {
 /// Words in a button: they wrap and are not selected.
 fn label(words: String, font: rune::TextStyle, color: rune::Color) -> El {
     text(words).font(font).color(color).wrap().shrink()
+}
+
+#[test]
+fn a_new_review_round_releases_the_previous_images() {
+    let mut shown = Shown::new(Arc::new(|| {}));
+    for i in 0..10 {
+        shown.read(&[crate::local::json(&format!(
+            r#"{{"kind":"image","id":"chart","url":"data:image/svg+xml,{i}"}}"#
+        ))
+        .unwrap()]);
+    }
+    assert_eq!(shown.pictures.len(), 1);
+    shown.read(&[]);
+    assert!(shown.pictures.is_empty());
 }

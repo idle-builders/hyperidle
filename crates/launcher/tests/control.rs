@@ -308,7 +308,7 @@ fn verifies_boot_and_key_and_isolates_profiles_on_stop() {
 
 #[test]
 fn join_rejects_private_profile_before_launching_browser() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("key"), "local").unwrap();
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_hyperidle"))
         .arg("join")
@@ -323,7 +323,7 @@ fn join_rejects_private_profile_before_launching_browser() {
 
 #[test]
 fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery() {
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let temp = tempfile::tempdir().unwrap();
 
     // 1. Failing join on a brand-new profile must not leave the directory behind.
     let fresh = temp.path().join("nested/fresh-profile");
@@ -508,7 +508,7 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
 
 #[test]
 fn start_hands_on_why_the_host_could_not_start() {
-    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let temp = tempfile::tempdir().unwrap();
     let bin = temp.path().join("stub-bin");
     fs::create_dir(&bin).unwrap();
     let host_stub = bin.join("hyperidle-host");

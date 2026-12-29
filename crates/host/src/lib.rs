@@ -1590,7 +1590,7 @@ mod tests {
 
     #[test]
     fn service_kills_hung_process_group_and_errors_on_dirty_stop() {
-        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("pids");
         let mut cmd = Command::new("/bin/sh");
         cmd.args([
@@ -1911,7 +1911,7 @@ mod tests {
     #[test]
     #[ignore = "packaged PostgreSQL and Rust binaries"]
     fn gives_up_on_a_runner_that_keeps_ending() {
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let temp = tempfile::tempdir().unwrap();
         let profile = temp.path().join("profile");
         let starts = temp.path().join("starts");
         let bin = fake_bin(
@@ -1964,7 +1964,7 @@ mod tests {
     #[test]
     #[ignore = "packaged PostgreSQL and Rust binaries"]
     fn a_first_start_that_ends_signed_out_retires_the_sign_in() {
-        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("joined");
         let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
@@ -2019,7 +2019,7 @@ mod tests {
 
     #[test]
     fn joined_profile_open_isolates_local_artifacts_and_checks_canonical_address() {
-        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
         let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
         let write_private = |p: &Path, text: &str| {
             fs::write(p, text).unwrap();

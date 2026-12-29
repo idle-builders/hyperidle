@@ -28,11 +28,12 @@ export function watchPictures(folder) {
 }
 
 // The pipe closes even on SIGKILL. A new run can already own the same path by then.
-function watchFolder(folder, mode) {
-	const args = [path.join(import.meta.dirname, "cleanup.mjs"), folder, String(fs.statSync(folder).ino), mode];
+function watchFolder(folder, mode, lock = "") {
+	const args = [path.join(import.meta.dirname, "cleanup.mjs"), folder, String(fs.statSync(folder).ino), mode, lock];
 	const child = spawn(process.execPath, args, { detached: true, stdio: ["pipe", "ignore", "ignore"] });
 	child.stdin.unref();
 	child.unref();
+	return child;
 }
 
 let requested = false;
@@ -46,28 +47,36 @@ export async function launch(old, options = {}) {
 	const turn = path.join(os.tmpdir(), "hyperidle-parity-browser.pid");
 	if (requested) throw new Error("This script already requested a browser: open another page in it");
 	requested = true;
-	let locked = false;
+	// The watcher stays alive until it has released the lock, even if this script dies.
+	const folder = fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-browser-"));
+	const watcher = watchFolder(folder, "remove", turn);
 	const free = () => {
 		requested = false;
-		if (locked) fs.rmSync(turn, { force: true });
+		watcher.stdin.end();
 	};
 	try {
 		// shlock takes over from a script that is gone.
 		for (let waits = 0; ; waits++) {
-			const lock = spawnSync("shlock", ["-p", String(process.pid), "-f", turn]);
+			const lock = spawnSync("shlock", ["-p", String(watcher.pid), "-f", turn]);
 			if (lock.error) throw lock.error;
 			if (lock.status === 0) break;
 			// Keep random-editor's two-minute stall watch from killing a waiting recorder.
 			if (waits % 60 === 0) console.error("Waiting for the browser of another run");
 			await new Promise((done) => setTimeout(done, 1000));
 		}
-		locked = true;
+		// The browser's profile and downloads go in a folder that is removed also when this script
+		// is killed hard. The browser reads the folder for them from TMPDIR.
+		const usual = process.env.TMPDIR;
+		process.env.TMPDIR = folder;
 		// Without its handlers a signal ends the script, and the browser goes with it.
 		const browser = await chromium.launch({
 			handleSIGINT: false,
 			handleSIGTERM: false,
 			handleSIGHUP: false,
 			...options,
+		}).finally(() => {
+			if (usual === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = usual;
 		});
 		if (!browser.isConnected()) throw new Error("Browser disconnected during launch");
 		browser.once("disconnected", free);

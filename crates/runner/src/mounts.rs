@@ -199,12 +199,10 @@ fn canonical(path: &Path) -> PathBuf {
 /// Working folders come before repositories, and several of them in order of path.
 pub(crate) fn queue(path: &Path) -> Arc<Mutex<()>> {
     static QUEUES: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
-    QUEUES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(canonical(path))
-        .or_default()
-        .clone()
+    let path = canonical(path);
+    let mut queues = QUEUES.lock().unwrap_or_else(PoisonError::into_inner);
+    queues.retain(|_, queue| Arc::strong_count(queue) > 1);
+    queues.entry(path).or_default().clone()
 }
 
 fn write_exclude(git_dir: &Path) -> io::Result<()> {

@@ -405,7 +405,11 @@ impl History {
     pub fn push(&mut self, route: Route) {
         self.entries.truncate(self.at + 1);
         self.entries.push((route, None));
-        self.at += 1;
+        // BrowserRouter uses Chromium's 50-entry session history.
+        if self.entries.len() > 50 {
+            self.entries.remove(0);
+        }
+        self.at = self.entries.len() - 1;
     }
 
     /// `navigate(to, { replace: true })`.
