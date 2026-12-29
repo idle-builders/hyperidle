@@ -13,7 +13,7 @@ use crate::{
 };
 use hyperidle_domain::{needs::Need, transitions::TaskState};
 use rune::Waker;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub struct SidebarData {

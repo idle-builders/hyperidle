@@ -8,7 +8,7 @@ use crate::{
     sidebar_lists::{MONTHS, WEEKDAYS, month_and_day, need_words, state_words},
 };
 use hyperidle_domain::{needs::Need, transitions::TaskState};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// One sender's messages this close together share one name and time.

@@ -9,7 +9,7 @@ use super::{Look, apply, controls};
 use crate::local::json;
 use rune::a11y::{Role, Toggled};
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Tx, col};
-use rune_json::Value;
+use serde_json::Value;
 use std::time::Instant;
 
 fn text(s: &str) -> Inline {

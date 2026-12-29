@@ -7,7 +7,7 @@ use crate::{
 };
 use rune::Waker;
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     sync::{
         LazyLock,
@@ -200,7 +200,10 @@ fn call(request: &Request) -> Answer {
 pub fn read(reason: &str, bytes: &[u8]) -> Option<Result<Value, Option<String>>> {
     let mut body = json(std::str::from_utf8(bytes).ok()?)?;
     match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
-        Some(true) => Some(Ok(body.remove("data").unwrap_or(Value::Null))),
+        Some(true) => Some(Ok(body
+            .get_mut("data")
+            .map(Value::take)
+            .unwrap_or(Value::Null))),
         Some(false) => {
             let problems = body.get("problems")?.as_array()?;
             let message = problems.first().and_then(|p| p.get("message")?.as_str());

@@ -8,7 +8,7 @@ use crate::{
     work::tests::until,
 };
 use rune::{Key, KeyEvent, Mods};
-use rune_json::Value;
+use serde_json::Value;
 use std::time::Instant;
 
 #[path = "editor_tests.rs"]
@@ -248,7 +248,7 @@ fn no_workflows_draw_no_list_and_adding_one_opens_it() {
     assert_eq!(
         edits(&live),
         [
-            r#"{"add":[{"teamId":"t","name":"New workflow","steps":[{"who":{"type":"program","program":"claude"}}]}]}"#
+            r#"{"add":[{"name":"New workflow","steps":[{"who":{"program":"claude","type":"program"}}],"teamId":"t"}]}"#
         ]
     );
 }

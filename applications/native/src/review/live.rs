@@ -8,7 +8,7 @@ use crate::reader::{object, string};
 use hyperidle_viewer::{Event, Page, Pointing, Preview, Rect};
 use rune::raw_window_handle::HasWindowHandle;
 use rune::{Cursor, Drag, El, Pixels, PointerEvent, col, el, row};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// A page's height until it tells its own.

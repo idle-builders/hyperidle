@@ -9,7 +9,7 @@ use crate::plugins::words as plugin;
 use crate::reader::{object, string};
 use crate::sidebar_lists::{Clock, Names, Team, short_name};
 use crate::workflows::words::*;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashSet;
 
 /// 2026-10-21 12:00 UTC.
@@ -98,7 +98,7 @@ fn start_row(p: &Pair) -> Value {
         fields.push(("id".into(), maybe(p.id.clone())));
         fields.push(("paused".into(), p.paused.into()));
     }
-    Value::Object(fields)
+    Value::Object(fields.into_iter().collect())
 }
 
 fn job_row(j: &Job) -> Value {
@@ -214,7 +214,7 @@ fn answer(name: &str, input: &Value) -> Value {
                 if let Some(state) = d.state {
                     fields.push(("filter".into(), object([("state", state.into())])));
                 }
-                Value::Object(fields)
+                Value::Object(fields.into_iter().collect())
             }));
             object([("about", (*about).into()), ("does", does)])
         })),
@@ -425,8 +425,7 @@ fn with(mut row: Value, fields: &str) -> Value {
     let Value::Object(kept) = &mut row else {
         panic!("an object")
     };
-    kept.retain(|(k, _)| !changes.iter().any(|(c, _)| c == k));
-    kept.extend(changes.iter().cloned());
+    kept.extend(changes.clone());
     row
 }
 
@@ -1047,7 +1046,7 @@ fn habits(rest: &str) -> Value {
     let Value::Object(fields) = &mut row else {
         panic!("an object")
     };
-    fields.push(("contributions".into(), contributions));
+    fields.insert("contributions".into(), contributions);
     row
 }
 

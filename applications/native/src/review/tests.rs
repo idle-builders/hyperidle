@@ -278,7 +278,7 @@ fn a_rejection_needs_a_reason_and_cancel_keeps_it() {
     assert_eq!(
         sends(live),
         [
-            r#"send_message {"threadId":"t","verdict":{"decision":"reject","resolvesMessageId":"r1","note":"Too vague."}}"#
+            r#"send_message {"threadId":"t","verdict":{"decision":"reject","note":"Too vague.","resolvesMessageId":"r1"}}"#
         ]
     );
 }

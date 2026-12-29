@@ -1,5 +1,8 @@
-use rune_json::{ParseOptions, Value};
+use serde_core::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
 use std::{
+    collections::HashSet,
+    fmt,
     fs::{self, File, OpenOptions, TryLockError},
     io::ErrorKind,
     os::unix::{
@@ -16,8 +19,83 @@ use std::{
 
 pub const PROFILE: &str = "Use --profile with an absolute path to a started scratch workspace.";
 
+/// One JSON value; none when an object says a key twice or a number is past what `f64` holds.
 pub fn json(text: &str) -> Option<Value> {
-    rune_json::parse_owned_with(text, ParseOptions::default().reject_duplicate_keys(true)).ok()
+    serde_json::from_str::<Unique>(text).ok()?;
+    serde_json::from_str(text).ok().filter(finite)
+}
+
+// serde_json keeps numbers as written here, so it lets `1e400` through.
+fn finite(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.as_f64().is_some(),
+        Value::Array(items) => items.iter().all(finite),
+        Value::Object(fields) => fields.values().all(finite),
+        _ => true,
+    }
+}
+
+/// Reads through a value, keeping nothing, and fails on a repeated key.
+struct Unique;
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        input.deserialize_any(Unique)
+    }
+}
+
+impl<'de> Visitor<'de> for Unique {
+    type Value = Unique;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("JSON")
+    }
+
+    fn visit_unit<E>(self) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Unique, E> {
+        Ok(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Unique, A::Error> {
+        while items.next_element::<Unique>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Unique, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = fields.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(A::Error::custom("a key is said twice"));
+            }
+            fields.next_value::<Unique>()?;
+        }
+        Ok(self)
+    }
+}
+
+/// How the app writes `text`, for tests that name the bytes it sends.
+#[cfg(test)]
+pub(crate) fn sorted(text: &str) -> String {
+    json(text).expect(text).to_string()
 }
 
 fn uuid(id: &str) -> bool {
@@ -248,6 +326,79 @@ impl Drop for WindowLock {
 mod tests {
     use super::*;
     const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
+    #[test]
+    fn json_reads_and_writes_known_values() {
+        let deep = |n: usize| "[".repeat(n) + &"]".repeat(n);
+        for good in [
+            r#"{"a":{"b":1},"c":[{"b":1},null,true]}"#,
+            " \t\r\n[] ",
+            r#""\ud83e\udd80 \/ \u0000""#,
+            "-0.5e+3",
+            &deep(127),
+        ] {
+            assert!(json(good).is_some(), "{good}");
+        }
+        for bad in [
+            "",
+            "{",
+            "1 2",
+            "[1,]",
+            r#"{"a":1,}"#,
+            "01",
+            "1.",
+            "+1",
+            "NaN",
+            "Infinity",
+            "1e400",
+            "[1e400]",
+            "'a'",
+            "/**/1",
+            "\u{feff}1",
+            "\"a\nb\"",
+            r#""\ud800""#,
+            r#""\udc00""#,
+            r#""\x41""#,
+            r#"{"a":1,"a":1}"#,
+            r#"{"a":1,"\u0061":2}"#,
+            r#"[{"x":{"k":1,"k":2}}]"#,
+            &deep(129),
+        ] {
+            assert!(json(bad).is_none(), "{bad}");
+        }
+
+        let data = json(
+            r#"{"max":18446744073709551615,"past":18446744073709551616,"edge":9223372036854775808,
+            "min":-9223372036854775808,"one":1.0,"exp":1e3,"half":0.5,"word":"7","none":null}"#,
+        )
+        .unwrap();
+        let number = |key: &str| {
+            let value = &data[key];
+            (value.as_u64(), value.as_i64(), value.as_f64())
+        };
+        assert_eq!(number("max"), (Some(u64::MAX), None, Some(u64::MAX as f64)));
+        assert_eq!(number("past"), (None, None, Some(18446744073709551616.0)));
+        assert_eq!(
+            number("edge"),
+            (Some(1 << 63), None, Some((1_u64 << 63) as f64))
+        );
+        assert_eq!(number("min"), (None, Some(i64::MIN), Some(i64::MIN as f64)));
+        assert_eq!(number("one"), (None, None, Some(1.0)));
+        assert_eq!(number("exp"), (None, None, Some(1000.0)));
+        assert_eq!(number("half"), (None, None, Some(0.5)));
+        assert_eq!(number("word"), (None, None, None));
+        assert_eq!(data["word"].as_str(), Some("7"));
+        assert_eq!(data["word"].as_bool(), None);
+        assert!(data["none"].is_null() && data.get("none").is_some());
+        assert!(data["gone"].is_null() && data.get("gone").is_none());
+        assert!(data["word"].get("x").is_none() && data["word"]["x"][0].is_null());
+
+        let text = "a\"\\/\u{8}\u{c}\n\r\t\u{1}\u{1f}\u{7f}é🦀\u{2028}";
+        assert_eq!(
+            Value::from(text).to_string(),
+            "\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é🦀\u{2028}\""
+        );
+    }
+
     #[test]
     fn discovery_matches_marker_and_protocol() {
         let ready = format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":321}}"#);

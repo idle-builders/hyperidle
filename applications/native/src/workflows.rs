@@ -19,7 +19,7 @@ use crate::{
     navigation::{self, Destination, Pending},
 };
 use rune::{Cx, El, TextEdit, Tx, col, row};
-use rune_json::Value;
+use serde_json::Value;
 use words::{filled, full_names, list, loop_words, starts_words, who_name, workflow_row};
 
 const ADD_FAILED: &str = "Could not add the workflow.";

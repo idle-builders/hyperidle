@@ -7,7 +7,7 @@
 use crate::reader::{parse_iso_ms, string};
 use hyperidle_domain::{needs::Need, transitions::TaskState};
 use icu_collator::{Collator, CollatorBorrowed};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::Entry},

@@ -26,7 +26,7 @@ impl Writes for Page {
 
     /// The name the old editor's world offers first.
     fn people(&self) -> Vec<Mentionable> {
-        let row = rune_json::json!({ "id": "builder", "name": "Builder", "kind": "agent" });
+        let row = serde_json::json!({ "id": "builder", "name": "Builder", "kind": "agent" });
         crate::composer::mention::mentionables([&row].into_iter(), "")
     }
 

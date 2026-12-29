@@ -13,7 +13,7 @@ use crate::{
 };
 use hyperidle_audio::Call as Page;
 use rune_http::Client;
-use rune_json::Value;
+use serde_json::Value;
 use serde_json::{Value as Json, json};
 use speech::{Heard, Speech};
 use std::{path::PathBuf, sync::mpsc::TryRecvError};

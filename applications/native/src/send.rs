@@ -1,6 +1,6 @@
 use crate::local::{Connection, json};
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::time::Duration;
 
 /// Thread.tsx: a refusal that gives no reason.
@@ -38,7 +38,11 @@ pub fn deliver(
         .header("X-API-Key", &link.key)
         .header("Content-Type", "application/json")
         .timeout(Duration::from_secs(5))
-        .body(Value::Object(fields).to_string().into_bytes());
+        .body(
+            Value::Object(fields.into_iter().collect())
+                .to_string()
+                .into_bytes(),
+        );
     let Ok(response) = crate::transport::send(client, &request) else {
         return Receipt::Unknown;
     };
@@ -250,9 +254,9 @@ mod tests {
                 }
                 assert!(authenticated);
                 let expected = if lookup {
-                    br#"{"threadId":"t","clientKey":"rune:123"}"#.as_slice()
+                    br#"{"clientKey":"rune:123","threadId":"t"}"#.as_slice()
                 } else {
-                    br#"{"threadId":"t","clientKey":"rune:123","text":"hello\nworld"}"#.as_slice()
+                    br#"{"clientKey":"rune:123","text":"hello\nworld","threadId":"t"}"#.as_slice()
                 };
                 assert_eq!(length, expected.len());
                 let mut request = vec![0; length];

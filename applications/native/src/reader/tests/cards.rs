@@ -146,7 +146,7 @@ fn picking_an_option_answers_in_place() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert_eq!(
         json(&sent[0]).unwrap().to_string(),
-        r#"{"threadId":"t","answer":{"resolvesMessageId":"q","option":"I will own it"}}"#
+        r#"{"answer":{"option":"I will own it","resolvesMessageId":"q"},"threadId":"t"}"#
     );
     let (name, pressed, disabled) = node(&mut live, "opt-q-0");
     assert_eq!(name.as_deref(), Some("I will own it chosen by you"));
@@ -706,7 +706,7 @@ fn reads_send_exact_inputs_re_read_on_reconnect_and_never_leak_across_conversati
     );
     assert!(
         sent.iter()
-            .any(|s| s == r#"search_documents {"parent":{"kind":"thread","id":"t"}}"#),
+            .any(|s| s == r#"search_documents {"parent":{"id":"t","kind":"thread"}}"#),
         "{sent:?}"
     );
     assert!(

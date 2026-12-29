@@ -1,4 +1,4 @@
-use rune_json::{ParseOptions, Value};
+use serde_json::Value;
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
@@ -78,14 +78,11 @@ impl Scope {
             }
         }
         let parent_dir = File::open(parent)?;
-        let data = Value::Object(vec![
-            ("version".into(), 1_u64.into()),
-            ("text".into(), record.text.as_str().into()),
-            (
-                "clientKey".into(),
-                record.key.as_deref().map_or(Value::Null, Value::from),
-            ),
-        ]);
+        let data = format!(
+            r#"{{"version":1,"text":{},"clientKey":{}}}"#,
+            Value::from(record.text.as_str()),
+            record.key.as_deref().map_or(Value::Null, Value::from),
+        );
         let temporary = path.with_file_name(format!("pending-{}.tmp", new_key()?));
         let mut file = OpenOptions::new()
             .write(true)
@@ -93,7 +90,7 @@ impl Scope {
             .mode(0o600)
             .open(&temporary)?;
         let result = (|| {
-            file.write_all(data.to_string().as_bytes())?;
+            file.write_all(data.as_bytes())?;
             // Every key saves the draft. Only what is about to be sent must outlive a power cut.
             if record.key.is_some() {
                 file.sync_all()?;
@@ -135,9 +132,7 @@ fn valid_key(key: &str) -> bool {
 
 fn decode(bytes: &[u8]) -> Option<Record> {
     let text = std::str::from_utf8(bytes).ok()?;
-    let data =
-        rune_json::parse_owned_with(text, ParseOptions::default().reject_duplicate_keys(true))
-            .ok()?;
+    let data = crate::local::json(text)?;
     if data.as_object()?.len() != 3 || data.get("version")?.as_u64()? != 1 {
         return None;
     }
@@ -320,6 +315,54 @@ mod tests {
                 assert!(!path.exists());
                 assert_eq!(fs::read_dir(parent)?.count(), index + 1);
             }
+            Ok(())
+        })();
+        fs::remove_dir_all(profile)?;
+        result
+    }
+
+    #[test]
+    fn drafts_on_disk_keep_their_shape() -> io::Result<()> {
+        let profile = std::env::temp_dir().join(new_key()?);
+        fs::create_dir(&profile)?;
+        let result = (|| -> io::Result<()> {
+            let scope = Scope {
+                workspace: "ws".into(),
+                user: "u".into(),
+                thread: "t".into(),
+            };
+            for (record, written) in [
+                (
+                    Record {
+                        text: "a \"b\"\n\u{1}é🦀/".into(),
+                        key: None,
+                    },
+                    "{\"version\":1,\"text\":\"a \\\"b\\\"\\n\\u0001é🦀/\",\"clientKey\":null}",
+                ),
+                (
+                    Record {
+                        text: String::new(),
+                        key: Some("key-1234".into()),
+                    },
+                    r#"{"version":1,"text":"","clientKey":"key-1234"}"#,
+                ),
+            ] {
+                scope.save(&profile, &record)?;
+                assert_eq!(fs::read_to_string(scope.path(&profile))?, written);
+                assert_eq!(scope.load(&profile)?, Some(record));
+            }
+            // Any order, spacing and escapes read the same.
+            fs::write(
+                scope.path(&profile),
+                "{ \"clientKey\": null,\n \"text\": \"\\u00e9\\/\", \"version\": 1 }\n",
+            )?;
+            assert_eq!(
+                scope.load(&profile)?,
+                Some(Record {
+                    text: "é/".into(),
+                    key: None,
+                })
+            );
             Ok(())
         })();
         fs::remove_dir_all(profile)?;
