@@ -196,7 +196,8 @@ pub async fn search(
         return detail(tx, threads.remove(0), &cards).await.map(Some);
     }
     let mut last = HashMap::new();
-    for row in tx.query("SELECT DISTINCT ON(thread_id) thread_id,sender_id,payload FROM messages WHERE thread_id=ANY($1) AND deleted_at IS NULL ORDER BY thread_id,created_at DESC,id DESC",&[&keys]).await?{
+    // Each conversation's newest, from the end of its index: never a sort of every message.
+    for row in tx.query("SELECT m.thread_id,m.sender_id,m.payload FROM unnest($1::text[]) AS t(id) CROSS JOIN LATERAL (SELECT thread_id,sender_id,payload FROM messages WHERE thread_id=t.id AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1) m",&[&keys]).await?{
  last.insert(row.try_get::<_,String>(0)?,row);
  }
     for (thread, id) in threads.iter_mut().zip(&keys) {
