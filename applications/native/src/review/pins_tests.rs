@@ -807,6 +807,51 @@ fn pins_stand_where_the_old_page_put_them() {
 }
 
 #[test]
+fn the_reject_dialog_stands_over_an_open_pin() {
+    let anchor = on(
+        "gone",
+        "p",
+        "Gone",
+        r#"{"kind":"text","quote":"not there"}"#,
+    );
+    let extra = format!(
+        r#"{FINNS},"parts":[{{"id":"p","kind":"items","label":"Replies","title":"Part","items":[]}}]"#
+    );
+    let rows = vec![review("r1", &extra), comment("m", "u", &anchor, "Why?")];
+    let mut page = open(&rows, "r1");
+    let live = &mut page.live;
+    click(live, "pin-gone");
+    // Over what comes after its part: its box takes the press, not the list below.
+    let [_, y, _, h] = rect(live, "pin-say");
+    assert!(y + h / 2. > rect(live, "qa-gone")[1], "they overlap");
+    live.focus("review-approve");
+    click(live, "pin-say");
+    assert_eq!(live.focused().as_deref(), Some("pin-say"));
+    click(live, "review-reject");
+    // Its corner dragged down, so that its buttons are where the comments are.
+    let [x, y, w, h] = rect(live, "reject-grip");
+    let (x, y) = (x + w / 2., y + h / 2.);
+    live.rt.pointer_down(x, y);
+    live.rt.pointer_move(x, y + 120.);
+    live.rt.pointer_up(x, y + 120.);
+    live.rt.frame(1.);
+    live.rt.frame(1.);
+    live.settle();
+    let pop = rect(live, "pop");
+    let send = rect(live, "reject-send");
+    let at = [send[0] + send[2] / 2., send[1] + send[3] / 2.];
+    assert!(
+        at[0] > pop[0] && at[0] < pop[0] + pop[2] && at[1] > pop[1] && at[1] < pop[1] + pop[3],
+        "they overlap: {pop:?} {send:?}"
+    );
+    type_in(live, "reject-reason", "Too vague.");
+    live.answer("send_message", "{}");
+    click(live, "reject-send");
+    live.settle();
+    assert_eq!(sends(live).len(), 1);
+}
+
+#[test]
 fn a_pin_on_a_line_out_of_view_is_reached_from_the_list() {
     let lines: Vec<_> = (1..=5000)
         .map(|i| format!(r#"{{"op":"add","n":{i},"text":"let line_{i} = {i};"}}"#))

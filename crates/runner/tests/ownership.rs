@@ -312,26 +312,8 @@ fn discover_filters_and_validation_guards() {
     let runner_url = temp.prepare(&url, "disc_r", Store::Runner, "runner-db");
     let ai_runner_url = temp.prepare(&url, "disc_ai", Store::Runner, "runner-db");
     let bad_runner_url = temp.prepare(&url, "disc_bad", Store::Runner, "runner-db");
+    let fresh_runner_url = temp.prepare(&url, "disc_fresh", Store::Runner, "runner-db");
     let mut ws = Client::connect(&remote, NoTls).unwrap();
-    ws.batch_execute(
-        "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
-            ('me','Me','human','founder','active','2025',encode(sha256('person'),'hex')),
-            ('other','Other','human','member','active','2025',NULL);
-         INSERT INTO users(id,name,kind,role,status,created_at,owner_user_id,key_hash) VALUES
-            ('a','A','ai','agent','active','2025','me',NULL),
-            ('b','B','ai','agent','idle','2025',NULL,NULL),
-            ('c','C','ai','agent','active','2025','other',NULL),
-            ('d','D','ai','agent','retired','2025','me',NULL),
-            ('e','E','ai','agent','inactive','2025','me',NULL),
-            ('f','F','ai','agent','active','2025',NULL,NULL),
-            ('held','Held','ai','agent','active','2025','me',encode(sha256('agent-key'),'hex'));
-         INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025'),('t2','Team2','2025');
-         INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
-            ('b','t',false),('me','t',true),
-            ('f','t2',false),('me','t2',false),('other','t2',true);",
-    )
-    .unwrap();
-
     let claimed_paths = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorded = claimed_paths.clone();
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -370,6 +352,34 @@ fn discover_filters_and_validation_guards() {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     });
+
+    // A new workspace has no person yet: there is nobody to run for, which is no refusal.
+    let mut fresh = Owner::new(
+        Client::connect(&fresh_runner_url, NoTls).unwrap(),
+        addr,
+        "deployment",
+    )
+    .unwrap();
+    fresh.discover().unwrap();
+
+    ws.batch_execute(
+        "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
+            ('me','Me','human','founder','active','2025',encode(sha256('person'),'hex')),
+            ('other','Other','human','member','active','2025',NULL);
+         INSERT INTO users(id,name,kind,role,status,created_at,owner_user_id,key_hash) VALUES
+            ('a','A','ai','agent','active','2025','me',NULL),
+            ('b','B','ai','agent','idle','2025',NULL,NULL),
+            ('c','C','ai','agent','active','2025','other',NULL),
+            ('d','D','ai','agent','retired','2025','me',NULL),
+            ('e','E','ai','agent','inactive','2025','me',NULL),
+            ('f','F','ai','agent','active','2025',NULL,NULL),
+            ('held','Held','ai','agent','active','2025','me',encode(sha256('agent-key'),'hex'));
+         INSERT INTO teams(id,name,created_at) VALUES('t','Team','2025'),('t2','Team2','2025');
+         INSERT INTO user_teams(user_id,team_id,is_default_runner) VALUES
+            ('b','t',false),('me','t',true),
+            ('f','t2',false),('me','t2',false),('other','t2',true);",
+    )
+    .unwrap();
 
     // Control characters in person key are refused before connecting.
     assert!(matches!(

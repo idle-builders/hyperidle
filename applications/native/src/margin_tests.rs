@@ -726,9 +726,12 @@ fn picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered()
     );
     click(&mut live, "comment-add");
     assert!(has(&live, "comment-cancel"));
-    // The end goes to the middle of the words.
-    let end = middle(rect(&live, "comment-grip-end"));
+    // The end goes to the middle of the words, held by its knob, which hangs below the line.
     let words = line(&live, SECOND);
+    let end = [
+        middle(rect(&live, "comment-grip-end"))[0],
+        words[1] + words[3] + 2.,
+    ];
     let at = [words[0] + words[2] * 0.3, words[1] + words[3] / 2.];
     drag(&mut live, end, at);
     send_new(&mut live, "Is this still true?");
@@ -742,13 +745,33 @@ fn picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered()
 }
 
 #[test]
+fn a_press_beside_the_knob_does_not_drag_the_highlight() {
+    for key in ["comment-grip-start", "comment-grip-end"] {
+        let mut live = open_with(&two());
+        click(&mut live, "open-comment-c2");
+        let x = rect(&live, key)[0];
+        let [_, y, _, h] = line(&live, SECOND);
+        let beside = if key == "comment-grip-start" {
+            y - 1.
+        } else {
+            y + h + 2.
+        };
+        press(&mut live, x + 1., beside);
+        assert!(!has(&live, "comment-close"), "{key}");
+    }
+}
+
+#[test]
 fn a_dragged_end_never_passes_the_other_and_counts_from_the_next_reply() {
     let mut live = open_with(&two());
     click(&mut live, "open-comment-c2");
-    let start = middle(rect(&live, "comment-grip-start"));
     let words = line(&live, FIRST);
     let at = [words[0] + 2., words[1] + words[3] / 2.];
-    // Across lines, up into the first block.
+    // Across lines, up into the first block, held by the knob, which stands above the line.
+    let start = [
+        middle(rect(&live, "comment-grip-start"))[0],
+        line(&live, SECOND)[1] - 1.,
+    ];
     drag(&mut live, start, at);
     // The end dragged past the start stops one character after it.
     let end = middle(rect(&live, "comment-grip-end"));
