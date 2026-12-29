@@ -4,7 +4,7 @@
 
 ## Numbers
 
-Apple silicon, 10 cores, Cargo 1.100.1, other agents building at the same time (load 8 to 35, so read differences under 30 percent as noise). Command: `cargo build --workspace --all-targets`. "Lean" is `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`.
+Apple silicon, 10 cores, Cargo 1.100.1, other agents building at the same time (load 8 to 35, so read differences under 30 percent as noise). Command: `cargo build --workspace --all-targets`. "Lean" is `CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0`. Since [compile-time](compile-time.md) there is no debug information by default, checks build incrementally, and the profile differs from the one measured here.
 
 | Lean | Empty | Clone (chosen) | sccache 0.23 |
 | --- | --- | --- | --- |

@@ -1,6 +1,11 @@
 #!/bin/sh
 # Cargo puts test binaries in deps/ or build/<package>/<hash>/out/. Benches
 # share those paths but Cargo passes --bench. Run programs and examples directly.
+# check.sh and db-tests.sh build the whole workspace, so that nothing is compiled again for a
+# selection, and name in HYPERIDLE_TEST_PACKAGES the packages whose tests are to run.
+if [ -n "${HYPERIDLE_TEST_PACKAGES-}" ]; then
+	case " $HYPERIDLE_TEST_PACKAGES " in *" $CARGO_PKG_NAME "*) ;; *) exit 0 ;; esac
+fi
 exec perl -e '
     use strict;
     my $binary = $ARGV[0];

@@ -171,7 +171,7 @@ The example allows WebSockets to stay idle for 24 hours so quiet calls survive t
 From the repository root, use the [PostgreSQL build instructions](../../tools/postgres-mac/README.md) to set `HI_POSTGRES_BIN`. Run the following command with the built-in Apache available.
 
 ```sh
-cargo test --locked -p hyperidle-server --test join shared_https_restart -- --ignored
+cargo test --locked -p hyperidle-server --test server join::shared_https::shared_https_restart -- --ignored
 ```
 
 The test creates a temporary database, runs migrations twice, and starts an isolated Apache process on loopback. It uses a temporary certificate trusted only by the test clients and a simulated identity provider. It joins once, creates a task and receives a live update. Then it restarts the server and reads the saved task with the original key, waits past the HTTP timeout and verifies another live update. It leaves the system Apache configuration and certificate trust unchanged.

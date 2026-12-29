@@ -1,3 +1,12 @@
+# Agents build several at once on one Mac, beside everything else it runs: one build takes at most
+# 3 cores and one test program runs 3 tests at a time. These two numbers are the only place to
+# change that. CI sets the variables of the same names to use all of its own cores.
+[build]
+jobs = 3
+
+[env]
+RUST_TEST_THREADS = "3"
+
 # Every test program gets a time limit: the test harness itself has none.
 [target.'cfg(unix)']
 runner = "tools/test-limit.sh"
