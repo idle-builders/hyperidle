@@ -111,7 +111,7 @@ step() {
 	[ "$code" -eq 0 ] || failures "$scratch/step"
 }
 
-# The crates that differ from the base and those that use them, as cargo arguments.
+# The crates that differ from the base and those that use them; nothing means all.
 affected() {
 	crates=
 	while IFS= read -r file; do
@@ -120,19 +120,19 @@ affected() {
 			crates/*/* | applications/*/*)
 				manifest=$(printf '%s\n' "$file" | cut -d/ -f1,2)/Cargo.toml
 				crate=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$manifest" 2>/dev/null | sed -n '1p' || true)
-				[ -n "$crate" ] || { echo --workspace; return; }
+				[ -n "$crate" ] || return 0
 				crates="$crates $crate"
 				;;
 			docs/*) crates="$crates hyperidle-website" ;;
-			*) echo --workspace; return ;;
+			*) return 0 ;;
 		esac
 	done <<END
 $changed
 END
 	for crate in $crates; do
 		perl -e 'alarm 120; exec @ARGV' cargo tree --locked --workspace -i "$crate" --prefix none --format '{p}' 2>>"$log" || echo --workspace
-	done | awk -v root="($root/" '$1 == "--workspace" { all = 1 } index($0, root) && !seen[$1]++ { list = list (list ? " " : "") "-p " $1 }
-		END { print all || !list ? "--workspace" : list }'
+	done | awk -v root="($root/" '$1 == "--workspace" { all = 1 } index($0, root) && !seen[$1]++ { list = list (list ? " " : "") $1 }
+		END { if (!all) print list }'
 }
 
 # Include edits undone during the run and ignored build inputs.
@@ -155,13 +155,13 @@ export CARGO_BUILD_WARNINGS=deny
 step format 120 cargo fmt --all --check
 step check 1800 cargo check --locked --workspace --all-targets --keep-going
 if [ "$mode" = full ]; then
-	step launcher 1800 cargo check --locked -p hyperidle --features distribution --all-targets
-	selected=--workspace
+	step launcher 1800 cargo check --locked --workspace --features hyperidle/distribution --all-targets
+	selected=
 else
 	selected=$(affected)
 fi
-# shellcheck disable=SC2086
-step tests 2700 env HYPERIDLE_TEST_WEBKIT=1 cargo test --locked --no-fail-fast $selected
+step tests 2700 env HYPERIDLE_TEST_WEBKIT=1 HYPERIDLE_TEST_PACKAGES="$selected" \
+	cargo test --locked --no-fail-fast --workspace
 
 # Only these cannot change what the database tests see. An empty difference runs them.
 window='^(applications/(native|website)|crates/(audio|editor|spell|viewer|login|menu)|docs)/'
@@ -179,7 +179,7 @@ if ! cmp -s "$scratch/before" "$scratch/after"; then
 fi
 
 if [ "$mode" = quick ]; then
-	echo "quick, not a merge check: no database or distribution; tests ran for $selected"
+	echo "quick, not a merge check: no database or distribution; tests ran for ${selected:-every package}"
 elif [ "$status" -eq 0 ]; then
 	printf '%s %s %s\n' "$head" "$clean" "$fork" >"$proof.tmp" || fail "cannot write $proof"
 	mv "$proof.tmp" "$proof"

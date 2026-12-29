@@ -50,19 +50,29 @@ output=$(mktemp)
 if [ -z "$database" ]; then trap 'rm -f "$output"' EXIT; fi
 # Require both Cargo success and at least one passing test for each filter, also in CI.
 tests() {
-	if cargo test --locked --no-fail-fast "$@" >"$output" 2>&1; then ok=1; else ok=0; fi
+	package=$1
+	shift
+	# Cargo picks a library's features by what is selected, so `-p` compiles it and all that uses it
+	# again. The Mac selects the workspace, as check.sh does; Linux cannot build the Mac's window.
+	if [ "$(uname)" = Darwin ]; then
+		run() { HYPERIDLE_TEST_PACKAGES=$package cargo test --locked --no-fail-fast --workspace "$@"; }
+	else
+		run() { cargo test --locked --no-fail-fast -p "$package" "$@"; }
+	fi
+	if run "$@" >"$output" 2>&1; then ok=1; else ok=0; fi
 	cat "$output"
-	{ [ "$ok" = 1 ] && grep -q '^test result: ok\. [1-9]' "$output"; } || { echo "error: failed or empty test run: $*"; status=1; }
+	{ [ "$ok" = 1 ] && grep -q '^test result: ok\. [1-9]' "$output"; } || { echo "error: failed or empty test run: $package $*"; status=1; }
 }
-tests -p hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
-tests -p hyperidle-server -- --include-ignored
-tests -p hyperidle-runner --lib worker:: -- --ignored
-tests -p hyperidle-runner --test database -- --ignored
-tests -p hyperidle-parity --test compare -- --ignored the_rust
+tests hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
+tests hyperidle-server --lib --bins --tests -- --include-ignored
+tests hyperidle-runner --lib worker:: -- --ignored
+tests hyperidle-runner --test database -- --ignored
+tests hyperidle-parity --test compare -- --ignored the_rust
 if [ -n "${database-}" ]; then
 	export HYPERIDLE_BIN_DIR="$root/target/debug" HYPERIDLE_RESOURCES="$root"
-	cargo build --locked -p hyperidle-host -p hyperidle-server -p hyperidle-runner &&
-		tests -p hyperidle --test control -- --ignored || status=1
-	tests -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
+	# Also builds the programs the launcher starts.
+	cargo test --locked --workspace --no-run &&
+		tests hyperidle --test control -- --ignored || status=1
+	tests hyperidle-storage --test cluster --test restart --test restore -- --ignored
 fi
 exit $status
