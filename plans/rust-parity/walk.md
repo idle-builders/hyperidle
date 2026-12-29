@@ -17,9 +17,9 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 | # | Where | What differs | How bad | Package |
 |---|---|---|---|---|
 | 23 | Document edits around rules, tables, lists and code (DO26, DO51, DO76, DO77) | A few drags beside rules end elsewhere (the cases in `DIFFER`, field_tests.rs); ⇧ and an arrow that takes words out of or into a table ends elsewhere; some deletes at nested list and cell boundaries | low | open |
-| 24 | Document keyboard focus (DO78–79) | Tab reaches the empty line before the cards and skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
-| 3 | Line breaks in documents (DO16) | Where an address or a dash may break differs; in a column narrower than a word the last letter moves down with its space | low | open |
-| 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
+| 24 | Document keyboard focus (DO78–79) | The page’s own stop between the last and the first control is missing. Ctrl+Y does not restore a kill from another field | low | open |
+| 3 | Line breaks and scrolling in documents (DO16, DO22–23, DO52) | Where an address or a dash may break differs; in a column narrower than a word the last letter moves down with its space | low | open |
+| 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried with VoiceOver) | Letter boxes of joined and right-to-left letters; past 64 KiB wrong boxes and no headings | medium | open |
 | 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
 | 31 | Time of a workflow step (WF19, `workflow-edit-new-time`) | Both have separate hour and minute parts and a clock button. The native picker has two scrolling lists and always uses 24 hours. | low | owner |
 | 32 | Selecting text with the mouse or ⌘A outside messages and documents | Old takes any words of the window into one selection, sidebar and lists included. New selects titles, facts, messages, cards and review and document text, each block by itself except inside a conversation, a task’s log, a document, a review part and an answer. Words in lists, rows and buttons cannot be selected | low | 14.7 |
@@ -54,7 +54,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | Area | Rows | same | differs | not tried |
 |---|---|---|---|---|
-| Shell and navigation | 82 | 77 | 4 | 1 |
+| Shell and navigation | 83 | 78 | 4 | 1 |
 | Find and Ask | 36 | 36 | 0 | 0 |
 | Notifications | 15 | 14 | 0 | 1 |
 | First start, joining, settings | 13 | 13 | 0 | 0 |
@@ -65,14 +65,14 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Tasks | 62 | 60 | 2 | 0 |
 | Reviews | 45 | 41 | 3 | 1 |
 | Knowledge | 1 | 1 | 0 | 0 |
-| Documents and editor | 82 | 72 | 10 | 0 |
+| Documents and editor | 82 | 69 | 13 | 0 |
 | Apps in documents | 6 | 6 | 0 | 0 |
 | People and agents | 62 | 62 | 0 | 0 |
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 34 | 1 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 614 | 578 | 31 | 5 |
+| **All** | 615 | 576 | 34 | 5 |
 
 ## Shell and navigation
 
@@ -156,6 +156,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | SH76 | A refused list leaves the last answer in place | `useAction.ts:42` | test `load_tests::every_refusal_shape_keeps_data_and_gives_the_same_words_as_the_old_app` | same |  | B36 |
 | SH77 | Back and forward keep the place | `Sidebar.tsx:36` | test `navigation::back_and_forward_walk_the_screens_and_keep_what_was_being_written` | same |  | B9 |
 | SH78 | Narrow window: sidebar and screen share 900 px | `app.css` | every narrow picture | same |  | none |
+| SH83 | A window too narrow for a screen’s header | `main.ts` sets no minimum width. The browser window scrolls sideways to the last button | `a_narrow_window_scrolls_sideways_to_the_document_actions`, `pictures.sh … document-edit 600x800` | same | The frame scrolls without widening the page. At 600 px, Trials needs 808 px for Edit and 791 for Done. The draft with comments needs 996 for Publish. The plugin needs 746. The app document’s last button ends at 641 in Chromium and 649 in Rune. | none |
 | SH79 | Drag image over another row | `Sidebar.tsx:189` | conversations-drag, work-drag | not tried | In My order drag one pinned thread over another, hold before dropping and compare both windows with an external camera. Repeat on two active tasks. Browser screenshots omit the ghost. | B21 |
 | SH80 | Selecting words with the mouse, ⌘A | `app.css` (`user-select` off only while dragging and on pictures) | tests `design/page_tests::titles_and_facts_can_be_selected`, `work/conversation_tests::text_selection_runs_across_messages_on_the_task_page` | differs | Finding 32: one selection does not run over the whole window. | none |
 | SH81 | ⇧Tab from the footer into a long sidebar list | `Sidebar.tsx` (all rows are there) | `sidebar_tests::tabbing_back_from_you_reaches_the_last_row` | differs | Finding 33. Rune’s `virtual_keep_mounted_up_to` keeps up to 200 entries available, including headings (199 pinned rows and their heading fit). On longer lists Rune chooses among mounted stops before a scroll to the bottom takes effect. Tab forwards reaches all. | none |
@@ -507,10 +508,10 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO19 | Someone else saved meanwhile: stale words, text kept | `Think.tsx:586` | document-stale; test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E25 |
 | DO20 | Refused save says why | `Think.tsx:587` | document-problem; test `writing_tests::a_save_that_is_not_made_says_why_keeps_the_text_and_is_tried_again` | same |  | E23 |
 | DO21 | Block line at end "Type / for a block, @ to ask someone" | `Think.tsx:1083` | document-blocks-writing; test `writing_tools_tests::the_line_under_the_text_starts_a_new_line_at_the_end_once` | same |  | E14 |
-| DO22 | Slash menu and filtering | `DocEditor.tsx` | document-slash-menu, document-slash-menu-filtered; test `writing_menu_tests::what_is_typed_after_the_slash_narrows_the_blocks_and_the_chosen_row_is_kept` | same |  | E16 |
-| DO23 | @ picker in the text | `DocEditor.tsx` | document-mention-picker, document-mention-picker-filtered; test `writing_menu_tests::an_at_offers_everyone_but_the_programs_and_takes_a_name` | same | The document reads members without runs separately from the sidebar. The picker excludes the current user and programs. | E20 |
+| DO22 | Slash menu and filtering | `DocEditor.tsx` | document-slash-menu, document-slash-menu-filtered; test `writing_menu_tests::what_is_typed_after_the_slash_narrows_the_blocks_and_the_chosen_row_is_kept` | differs | Finding 3. At 600 and 700 px, going back through the card to the title can scroll the frame sideways. The menu still opens under the slash but in a different place on screen. | E16 |
+| DO23 | @ picker in the text | `DocEditor.tsx` | document-mention-picker, document-mention-picker-filtered; test `writing_menu_tests::an_at_offers_everyone_but_the_programs_and_takes_a_name` | differs | Same scroll difference as DO22. The document reads members without runs separately from the sidebar. The picker excludes the current user and programs. | E20 |
 | DO24 | Floating format bar, pressed piece | `Think.tsx:1106` | document-writing-pressed; test `writing_tools_tests::the_pressed_button_follows_the_caret_whether_or_not_the_text_has_the_focus` | same |  | E15 |
-| DO25 | Link box "Paste or type a link…" | `Think.tsx:1146` | document-writing-link; test `writing_tools_tests::return_in_the_link_box_links_the_words_with_what_was_typed_trimmed` | same |  | E19 |
+| DO25 | Link box "Paste or type a link…" | `Think.tsx:1146` | document-writing-link; test `writing_tools_tests::return_in_the_link_box_links_the_words_with_what_was_typed_trimmed` | same | At 600 px, focusing the box scrolls the frame 42 px right in both apps. | E19 |
 | DO26 | Typing shortcuts, keys, undo, paste, clipboard | `DocEditor.tsx` | test `field_tests::copy_cut_paste_undo_and_redo` | differs | Cells are picked as in the old editor. Left: ⇧ and an arrow across a table’s edge in words (`editor.md`), and the exceptions in DO51, DO76 and DO77. | none |
 | DO27 | Do block handles move blocks? | `DocEditor.tsx` | a drag from the ⠿ handle tried in both apps | same | Neither app moves a block. A drag from the handle is DO82. | none |
 | DO28 | Select words shows Comment button | `Think.tsx:1055` | comments-picked; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E30 |
@@ -537,7 +538,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO49 | Reply with change | `Think.tsx:352` | comments-change-reply; test `margin_tests::a_reply_keeps_its_change_when_it_does_not_go_and_drops_it_with_the_comment` | same |  | E32 |
 | DO50 | Apply when text changed: refusal words | `Think.tsx:687` | comments-change-refused; test `margin_tests::a_change_whose_text_is_gone_is_refused_and_nothing_is_written` | same |  | E34 |
 | DO51 | Rule blocks picked and caret | `DocEditor.tsx` | rules-picked, rules-caret-table, rules-caret-rule, `field_tests::presses_beside_rules_and_tables_do_what_the_old_editor_does` | differs | Finding 23. Pictured cases match. `DIFFER` in `field_tests.rs` names what is left: presses between two rules alone in a quote, drags let go under a paragraph before a rule or table, drags in a document that begins and ends with a rule, ⌘↑ on cells picked by keys. | none |
-| DO52 | Narrow window: margin comments | `app.css` | comments-* narrow | same | Cards stand where old stands them and the text beside them breaks at the same words. | none |
+| DO52 | Narrow window: margin comments | `app.css` | comments-* narrow | differs | At 600 and 700 px the text breaks to single letters. The card stays beside its words but the different breaks put it higher (finding 3). In documents of up to 32 top-level blocks with comments, Rune keeps the anchors mounted. Tab reaches the title and the offscreen card (`a_card_below_the_fold_is_reachable_when_opened_for_writing`). | none |
 | DO53 | Live update when others edit | `Think.tsx:527` | test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E8 |
 | DO54 | Stale document shows its state and Publish, hides Follow | `Think.tsx:810` | test `knowledge_tests::a_stale_or_archived_document_says_so_and_can_be_published` | same |  | none |
 | DO55 | For menu stays open on outside click and Esc | `Think.tsx:90` | test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | E38 |
@@ -563,10 +564,10 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO75 | Move a selected horizontal rule | `DocEditor.tsx` | editor.md, Gaps and spelling findings | same | A picked rule drags to another place, with the old drop line. | none |
 | DO76 | Replace a selection across blocks or delete at a boundary | `DocEditor.tsx` | editor.md, Ordinary edits, run D 976 | differs | Finding 23. Backspace after a final empty code block and the drags beside blocks now match. Left: some deletes at nested list and cell boundaries (`editor.md`, Ordinary edits). 24 short cases of replacing a selection that starts in code all match. | none |
 | DO77 | Marked emoji and line movement | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 23. In a heading starting with a URL, press ⌘B at its start and type 😀. The old editor splits the character in two and saves broken text; ours keeps the emoji, on purpose. Vertical arrows may land one letter away where line layout differs. | none |
-| DO78 | Tab order and typing after redraw | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 24. From the document text, native reaches the empty line before the waiting cards. Chromium reaches the cards first. Put a checklist below 72 short paragraphs on the test page. Native can skip it. Separately, start with a checklist item “a” and an empty line, then Tab, ⌘A and type “more”. Old keeps “m”, native “more”. | none |
-| DO79 | Kill and restore between fields | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 24. Kill text in the message box with Ctrl+K, then try Ctrl+Y in the document. Native does not bring it across. | none |
+| DO78 | Tab order and typing after redraw | `DocEditor.tsx` | `field_tests::tab_reaches_a_box_below_what_is_built_and_space_ticks_it`, `typing_on_a_box_that_the_text_takes_away_goes_nowhere_after_the_first_letter`, `tab_back_from_another_field_writes_at_the_start`, `tab_from_beside_a_table_leaves_the_text`; `pictures.sh … keys` | differs | Finding 24. Tab and ⇧Tab reach offscreen boxes from the text, the first card and the line below. Tab keeps the range for Comment while reading and writing (`shift_tab_reaches_a_box_scrolled_out_of_the_window`, `tab_keeps_the_picked_words_for_a_comment`). Chromium also stops on the page itself (`<body>`) each round and after a button goes away. Rune clears the visual highlight of read-only text when focus moves (`selection/selectable.rs`). | none |
+| DO79 | Kill and restore between fields | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 24. ⌥⌫ or ⌘⌫ in the message box, then Ctrl+Y in the document (or the other way): nothing comes across. Rune keeps its fields’ killed words in a private field of its runtime (`selection/caret.rs`, `kill_buffer`); no call reads or writes it, and the document is not a Rune field. | none |
 | DO80 | Wrapped selection and spelling marks | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 25. Chrome highlights one space width past the end of a wrapped line, and a few px past the end of a block the selection goes on from. The UI library’s highlight stops at the text’s end: its side padding is the same on both sides, and where a line wraps is not known when the page is built. Dots start at the same place in the pictures taken. | E54 |
-| DO81 | Screen reader letter positions and labels | `DocEditor.tsx` | `field_tests::a_reader_is_told_where_each_letter_is_drawn`, E55 | differs | Finding 7. Check joined letters, mixed direction text and a document over 64 KiB. Heading information can disappear. Native’s accessibility tree puts the empty line before the cards. The old markup puts it after them. VoiceOver itself was not exercised. | E55 |
+| DO81 | Screen reader letter positions and labels | `DocEditor.tsx` | `field_tests::a_reader_is_told_where_each_letter_is_drawn`, E55 | differs | Finding 7. The order (cards, then the line under the text) matches. Joined emoji and accents can have zero-width boxes and mixed right-to-left text negative widths (Rune places a run’s letters left to right). Past 64 KiB Rune gives no per-letter runs (`rune-runtime-a11y` `a11y/text.rs`, `RUN_MAX_BYTES`), so boxes are its own and headings are lost. Both trees include the `⠿` handles. Chromium also includes them in heading names. Rune exposes the handles of mounted rows separately. VoiceOver itself was not exercised. | E55 |
 | DO82 | Dragging from the ⠿ handle or into the margin | `app.css:2172` | tried in both apps | same | A drag from the handle picks text from the block’s start. Dragging from the text into a waiting card ends at the same place and shows the Comment button in both. | none |
 
 ## Apps in documents

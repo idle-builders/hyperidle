@@ -180,16 +180,18 @@ impl Margin {
         Some(button.left_frac(1.).ml(t.sp_2 - t.sp_6 - look::WIDTH))
     }
 
+    pub(super) fn grip_lines(&self) -> Option<(&[f32; 4], &[f32; 4])> {
+        let id = self.front.as_deref()?;
+        let lines = self.lines.get(id)?;
+        self.drawn()
+            .any(|(drawn, _)| drawn == id)
+            .then_some((lines.first()?, lines.last()?))
+    }
+
     /// The two ends of the open comment's highlight, level with the letters.
     pub(super) fn grips(&self) -> Vec<El> {
         let front = self.front.as_deref();
-        let Some(lines) = front
-            .filter(|&id| self.drawn().any(|(drawn, _)| drawn == id))
-            .and_then(|id| self.lines.get(id))
-        else {
-            return Vec::new();
-        };
-        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        let Some((first, last)) = self.grip_lines() else {
             return Vec::new();
         };
         // The piece each end's block is in.
@@ -247,7 +249,7 @@ pub(super) fn new_box(state: &State, m: &Margin) -> El {
     let under = [
         picker,
         change::draft(m),
-        change::offer(m, true),
+        change::offer(m, true, false),
         Some(note),
         Some(acts),
     ];
@@ -260,7 +262,7 @@ pub(super) fn reply_box(state: &State, m: &Margin) -> El {
     let input = controls::growing(&m.say, REPLY, "Reply…", !used, |field| bind(field));
     let picker = mention_picker(state, m);
     let acts = used.then(|| look::field_acts([send_button(m, "Reply")]));
-    let under = [picker, change::draft(m), change::offer(m, used), acts];
+    let under = [picker, change::draft(m), change::offer(m, used, true), acts];
     look::field(keys(input, false), under)
 }
 
@@ -268,7 +270,7 @@ pub(super) fn reply_box(state: &State, m: &Margin) -> El {
 const NEW_BOX: &str = "comment-draft";
 
 fn bind(field: El) -> El {
-    field
+    crate::knowledge::beside_text(field)
         .bind_field(|s: &mut State| margin(s).map(|m| &mut m.say))
         .on_input_change(|s: &mut State, _: &mut Tx| {
             if let Some(m) = margin(s) {
@@ -322,6 +324,9 @@ fn mention_picker(state: &State, m: &Margin) -> Option<El> {
             &who.what,
             who.load,
         )
+        // Leaving the box closes the picker, so Tab must not come to its rows (the old
+        // browser goes on past them).
+        .tab_index(-1)
         .on_press(move |s: &mut State, _: &mut Tx| {
             if let Some(m) = margin(s) {
                 take(m, at, &name);
@@ -481,7 +486,11 @@ impl State {
             let to = ends.iter().map(|e| e.1).max()?;
             Some((from, to))
         });
-        self.pick(selected, tx);
+        // Tab clears Rune's text highlight. Think.tsx only samples the selection on a
+        // release in the text, so the button keeps the range while focus walks the cards.
+        if selected.is_some() || !tx.focus_visible() {
+            self.pick(selected, tx);
+        }
     }
 
     /// Think.tsx's drag effect: the end follows the character under the pointer, never past

@@ -58,11 +58,17 @@ fn words(said: impl Into<String>, font: rune::TextStyle, ink: rune::Color) -> El
 }
 
 /// app.css `.sum` in the margin: who is in it, how many, and the latest on up to two lines.
-pub fn summary(key: String, avatars: Vec<El>, count: &str, last: Option<String>) -> El {
+pub fn summary(
+    key: String,
+    faces: &str,
+    avatars: Vec<El>,
+    count: &str,
+    last: Option<String>,
+) -> El {
     let t = theme();
     let label = match &last {
-        Some(last) => format!("{count} {last}"),
-        None => count.to_owned(),
+        Some(last) => format!("{faces}{count} {last}"),
+        None => format!("{faces}{count}"),
     };
     let head = row()
         .items_center()

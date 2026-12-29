@@ -518,6 +518,63 @@ fn a_press_ticks_a_box_and_tab_moves_in_lists_and_tables() {
 }
 
 #[test]
+fn tab_reaches_a_box_below_what_is_built_and_space_ticks_it() {
+    let long = "A line.\n\n".repeat(120) + "- [ ] far down";
+    let mut w = Window::open(&long);
+    w.start_of("A line.");
+    w.key(Key::Tab);
+    let on_box = w.rt.elements().into_iter().find(|e| e.focused);
+    let on_box = on_box.and_then(|e| e.key);
+    let box_key = format!("{PREFIX}check0");
+    assert_eq!(on_box.as_deref(), Some(box_key.as_str()));
+    assert!(w.scrolled() > 100., "{}", w.scrolled());
+    w.key(Key::Text(" ".into()));
+    assert!(w.saved().contains("- [x] far down"), "{}", w.saved());
+}
+
+#[test]
+fn typing_on_a_box_that_the_text_takes_away_goes_nowhere_after_the_first_letter() {
+    let mut w = Window::open("- [ ] a\n\n");
+    w.start_of("a");
+    w.key(Key::Tab);
+    w.command('a');
+    w.write("more");
+    assert_eq!(w.saved().trim(), "m");
+}
+
+#[test]
+fn tab_back_from_another_field_writes_at_the_start() {
+    let mut w = Window::open("one\n\ntwo\n\n- [ ] a");
+    w.start_of("two");
+    w.key(Key::Tab);
+    w.key_with(Key::Tab, shift());
+    w.write("x");
+    assert!(w.saved().starts_with("one\n\nxtwo"), "{}", w.saved());
+    w.rt.update(|s, tx| {
+        s.field.left_for_a_field();
+        tx.focus("elsewhere", false);
+    });
+    w.settle();
+    w.key(Key::Tab);
+    w.write("y");
+    assert!(w.saved().starts_with("yone"), "{}", w.saved());
+}
+
+#[test]
+fn tab_from_beside_a_table_leaves_the_text() {
+    let mut w = Window::open("Before.\n\n---\n\n| a |\n|---|\n| b |\n\nThe end.");
+    let rule = w.rt.find(&format!("{PREFIX}r1")).expect("the rule");
+    w.click(rule);
+    w.key(Key::Right);
+    let held = w.editor().selection().hold;
+    assert!(matches!(held, Hold::Gap { .. }), "{held:?}");
+    let before = w.saved();
+    w.key(Key::Tab);
+    assert_eq!(w.saved(), before);
+    assert!(!w.rt.state.field.focused);
+}
+
+#[test]
 fn converting_block_above_a_checklist_keeps_checkbox_indices_in_sync() {
     let mut w = Window::open("first\n\nmiddle\n\n- [ ] second");
     w.start_of("first");
@@ -2107,4 +2164,39 @@ fn a_space_has_the_same_place_for_the_reader_pointer_and_copy() {
         w.command('c');
         assert_eq!(w.board.text().as_deref().map(String::as_str), Some(" "));
     }
+}
+
+#[test]
+fn tab_visits_the_nested_box_in_a_quote_once_even_after_undo() {
+    let mut w = Window::open("Start\n\n> - [ ] outer\n>   - [ ] inner\n> - [ ] last");
+    w.start_of("Start");
+    w.write("x");
+    w.key(Key::Tab);
+    w.command('z');
+    w.key(Key::Tab);
+    w.key(Key::Text(" ".into()));
+    assert!(w.saved().contains("[x] inner"), "{}", w.saved());
+    assert!(!w.saved().contains("xStart"));
+}
+
+#[test]
+fn tab_reaches_a_task_pasted_in_a_table_cell() {
+    let mut w = Window::open("Start\n\n| A | B |\n| --- | --- |\n| cc | d |");
+    w.start_of("cc");
+    w.key(Key::Right);
+    w.board.set_content(ClipboardContent::new("plain").with_html(
+        "<ul data-type='taskList'><li data-type='taskItem' data-checked='true'><p>yes</p></li><li data-type='taskItem' data-checked='false'><p>no</p></li></ul>",
+    ));
+    w.command('v');
+    w.start_of("Start");
+    w.key(Key::Tab);
+    let focused = |w: &Window| {
+        w.rt.elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    };
+    assert_eq!(focused(&w), Some(format!("{PREFIX}check0")));
+    w.key(Key::Text(" ".into()));
+    assert_eq!(focused(&w).as_deref(), Some(KEY));
 }

@@ -1062,8 +1062,17 @@ impl Editor {
         } else {
             self.sel.head.block
         };
+        // A table held whole, or the room beside one, is not in it.
+        let outside = match self.sel.hold {
+            Hold::Gap { depth, .. } | Hold::Node(depth) => !self.blocks[i]
+                .path
+                .iter()
+                .take(depth)
+                .any(|f| matches!(f, Frame::Table(_))),
+            Hold::Text | Hold::Cells => false,
+        };
         // With no previous cell, Shift+Tab still reaches the enclosing list.
-        if self.blocks[i].table().is_some() && self.next_cell(i, back) {
+        if !outside && self.blocks[i].table().is_some() && self.next_cell(i, back) {
             return true;
         }
         if picked {

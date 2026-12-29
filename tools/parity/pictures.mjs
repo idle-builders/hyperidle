@@ -280,12 +280,13 @@ async function oldStep(page, step, open) {
 	else if (verb === "hover") await page.locator(value).first().hover();
 	else if (verb === "type") await page.keyboard.type(value);
 	else if (verb === "paste") await page.keyboard.insertText(value);
-	else if (verb === "press") await page.keyboard.press(value);
-	else if (verb === "wait") await page.getByText(value).first().waitFor();
+	else if (verb === "press") {
+		for (let i = 0; i < (step.times ?? 1); i++) await page.keyboard.press(value);
+	} else if (verb === "wait") await page.getByText(value).first().waitFor();
 	else if (verb === "scroll") {
-		const [x, y, dy] = value;
+		const [x, y, dy, dx = 0] = value;
 		await page.mouse.move(x, y);
-		await page.mouse.wheel(0, -dy);
+		await page.mouse.wheel(-dx, -dy);
 		// The wheel is taken on a later frame.
 		await page.waitForTimeout(200);
 	} else if (verb === "pick") {
@@ -574,8 +575,8 @@ function script(steps, look, dt = 0.1) {
 		if (verb === "wait") return [{ ...keyed, type: "key-up", name: "a" }];
 		if (verb === "scroll" || verb === "narrowScroll") {
 			if (verb === "narrowScroll" && look !== "narrow") return [];
-			const [x, y, dy] = value;
-			return [{ t: at, type: "scroll", x, y, dy }];
+			const [x, y, dy, dx = 0] = value;
+			return [{ t: at, type: "scroll", x, y, dy, dx }];
 		}
 		// A press at a point, for what has no key of its own, such as a link inside a message.
 		if (verb === "tap") {
@@ -602,7 +603,9 @@ function script(steps, look, dt = 0.1) {
 		if (verb === "paste") return [{ t: at, type: "paste", text: value }];
 		if (verb === "press") {
 			const name = value.replace(/^Shift\+/, "");
-			return [{ t: at, type: "key", name, shift: name !== value }];
+			return Array.from({ length: step.times ?? 1 }, (_, i) => ({
+				t: i ? next() : at, type: "key", name, shift: name !== value,
+			}));
 		}
 		throw new Error(`Unknown step "${verb}"`);
 	});

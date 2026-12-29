@@ -557,3 +557,14 @@ fn wrapping_the_previous_paragraph_moves_the_dismissed_place() {
     hit(&mut live, Key::Right);
     assert_eq!(ids(&live), BLOCKS);
 }
+
+#[test]
+fn a_menu_opens_where_the_window_leaves_the_text_no_width() {
+    let mut live = page("line\n\nline");
+    line_end(&mut live, Key::Down);
+    hit(&mut live, Key::Enter);
+    live.rt.set_viewport((368., 800.), 1.);
+    settle_frames(&mut live);
+    put(&mut live, "/");
+    assert!(open_menu(&live));
+}

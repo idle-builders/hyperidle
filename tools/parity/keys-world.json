@@ -1,0 +1,29 @@
+{
+ "documents": [
+  {
+   "id": "parity-doc-keys",
+   "title": "Keys",
+   "body": "Line 1.\n\nLine 2.\n\nLine 3.\n\nLine 4.\n\nLine 5.\n\nLine 6.\n\nLine 7.\n\nLine 8.\n\nLine 9.\n\nLine 10.\n\nLine 11.\n\nLine 12.\n\nLine 13.\n\nLine 14.\n\nLine 15.\n\nLine 16.\n\nLine 17.\n\nLine 18.\n\nLine 19.\n\nLine 20.\n\nLine 21.\n\nLine 22.\n\nLine 23.\n\nLine 24.\n\nLine 25.\n\nLine 26.\n\nLine 27.\n\nLine 28.\n\nLine 29.\n\nLine 30.\n\nLine 31.\n\nLine 32.\n\nLine 33.\n\nLine 34.\n\nLine 35.\n\nLine 36.\n\nLine 37.\n\nLine 38.\n\nLine 39.\n\nLine 40.\n\nLine 41.\n\nLine 42.\n\nLine 43.\n\nLine 44.\n\nLine 45.\n\nLine 46.\n\nLine 47.\n\nLine 48.\n\nLine 49.\n\nLine 50.\n\nLine 51.\n\nLine 52.\n\nLine 53.\n\nLine 54.\n\nLine 55.\n\nLine 56.\n\nLine 57.\n\nLine 58.\n\nLine 59.\n\nLine 60.\n\nLine 61.\n\nLine 62.\n\nLine 63.\n\nLine 64.\n\nLine 65.\n\nLine 66.\n\nLine 67.\n\nLine 68.\n\nLine 69.\n\nLine 70.\n\nLine 71.\n\nLine 72.\n\n- [ ] A box far down\n- [x] A ticked one\n\nThe [end](https://example.com) of it.",
+   "format": "markdown",
+   "status": "active",
+   "version": 2,
+   "updated_by": "demo-agent-growth",
+   "created_at": "2026-09-26T16:37:04.457Z",
+   "updated_at": "2026-12-23T16:37:04.457Z",
+   "scope_kind": "team",
+   "scope_id": "demo-team-product",
+   "slot": "ordinary",
+   "parent_kind": null,
+   "parent_id": null,
+   "position": 9000,
+   "confidence": null,
+   "meta": null,
+   "read_count": 0,
+   "last_read_at": null,
+   "session_use_count": 0,
+   "last_used_at": null,
+   "discipline": null,
+   "icon": "🧱"
+  }
+ ]
+}

@@ -344,7 +344,7 @@ fn screen(state: &State, cx: &mut Cx<State>) -> El {
         Ok(_) => start::view(state),
     };
     let screen = if state.sidebar.is_some() && state.signed_in() {
-        frame(state, screen, theme, cx.window_size().0)
+        frame(state, screen, theme, cx)
     } else {
         screen
     };
@@ -396,14 +396,34 @@ fn screen(state: &State, cx: &mut Cx<State>) -> El {
 
 /// app.css `.frame` and `.frame--app`: the sidebar, the open screen beside it, and the app the
 /// address names beside that. A window too narrow for the three scrolls sideways.
-fn frame(state: &State, screen: El, theme: design::Theme, width: f32) -> El {
+fn frame(state: &State, screen: El, theme: design::Theme, cx: &Cx<State>) -> El {
+    let width = cx.window_size().0;
     let Some(sidebar) = &state.sidebar else {
         return screen;
     };
     let screen = state.bare().unwrap_or(screen);
     let pane = pane::view(state);
-    // `var(--w-queue) minmax(320px, 1fr) minmax(360px, 1fr)`: under their sum each keeps its least.
-    let narrow = pane.is_some() && width < theme.w_queue + 320. + 360.;
+    // CSS gives the two panes at least 320 and 360 px. With no pane, only the
+    // header can stick out. Keep the page narrow and let the whole frame scroll.
+    let beside = pane.is_some();
+    let room = (width - theme.w_queue).max(0.);
+    let least = if beside { 320. } else { room };
+    let extra = if beside {
+        0.
+    } else {
+        // Measure from the page, since both rects move when the frame scrolls.
+        cx.layout("document-actions")
+            .or_else(|| cx.layout("head-end"))
+            .zip(cx.layout("screen"))
+            .map_or(0., |(end, screen)| {
+                (end[0] + end[2] - screen[0] - room).max(0.)
+            })
+    };
+    let narrow = if beside {
+        room < 320. + 360.
+    } else {
+        extra > 0.
+    };
     let column = |el: El, least: f32| {
         let el = el.min_w(least).min_h(0.).h_full();
         if narrow {
@@ -412,7 +432,6 @@ fn frame(state: &State, screen: El, theme: design::Theme, width: f32) -> El {
             el.grow(1.).shrink()
         }
     };
-    let beside = pane.is_some();
     let frame = rune::row()
         .key("frame")
         .w_full()
@@ -421,9 +440,11 @@ fn frame(state: &State, screen: El, theme: design::Theme, width: f32) -> El {
         .child(sidebar::view(state, sidebar))
         .child(column(
             col().key("screen").child(screen),
-            if beside { 320. } else { 0. },
+            if narrow || beside { least } else { 0. },
         ))
-        .children(pane.map(|pane| column(pane, 360.)));
+        .children(pane.map(|pane| column(pane, 360.)))
+        // Rune measures horizontal overflow on direct children only.
+        .children((extra > 0.).then(|| rune::el().w(extra)));
     if narrow { frame.scroll_x() } else { frame }
 }
 

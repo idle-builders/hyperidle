@@ -639,6 +639,30 @@ impl Margin {
         cards
     }
 
+    /// The first Tab stop after the written text, in page order.
+    pub(super) fn first_after_text(&self, key: &str) -> bool {
+        if self.grip_lines().is_some() {
+            return key == start::GRIPS[0];
+        }
+        if let Some(i) = self.cards().into_iter().filter_map(|(i, _)| i).min() {
+            let id = &self.comments[i].id;
+            return if self.front.as_ref() == Some(id) {
+                key == "comment-also"
+            } else {
+                key.strip_prefix("open-comment-") == Some(id)
+            };
+        }
+        if self.front.as_deref() == Some(NEW) {
+            key == "comment-draft"
+        } else if self.resolved.is_some() {
+            key == "comment-undo"
+        } else if self.add_button().is_some() {
+            key == "comment-add"
+        } else {
+            key == "document-line"
+        }
+    }
+
     fn card_id(&self, i: Option<usize>) -> &str {
         i.map_or(NEW, |i| self.comments[i].id.as_str())
     }
@@ -930,9 +954,14 @@ impl People<'_> {
         name.map_or("Someone", |name| name.split(' ').next().unwrap_or(name))
     }
 
+    fn full_name(&self, id: &str) -> &str {
+        let user = self.users.get(id);
+        user.and_then(|u| string(u, "name")).unwrap_or_default()
+    }
+
     fn avatar(&self, id: &str) -> El {
         let user = self.users.get(id);
-        let name = user.and_then(|u| string(u, "name")).unwrap_or_default();
+        let name = self.full_name(id);
         let face = if user.and_then(|u| string(u, "kind")) == Some("human") {
             marks::Face::Person
         } else {
@@ -942,8 +971,20 @@ impl People<'_> {
     }
 }
 
-/// The cards down the margin, the receipt of a resolved one, and how far down they reach.
-pub(super) fn view(state: &State, open: &Open) -> (El, Option<El>, Vec<El>, f32) {
+/// What stands beside the text, in the order the old page has it, which Tab walks.
+pub(super) struct Beside {
+    /// The grips of the open comment.
+    pub grips: Vec<El>,
+    pub column: El,
+    /// The receipt of a resolved comment and the comment button.
+    pub over: Vec<El>,
+    /// app.css: the button stands over the waiting comments and under the open card.
+    pub under_card: bool,
+    /// How far down the cards reach.
+    pub reach: f32,
+}
+
+pub(super) fn view(state: &State, open: &Open) -> Beside {
     let m = &open.margin;
     fn rows(load: &Load) -> HashMap<&str, &Value> {
         load.data()
@@ -966,8 +1007,11 @@ pub(super) fn view(state: &State, open: &Open) -> (El, Option<El>, Vec<El>, f32)
     let handed = comments::tasks_in(&m.comments, &m.tasks);
     let mut reach = 0f32;
     let mut furthest = 0f32;
-    let slots: Vec<El> = m
-        .cards()
+    let mut placed = m.cards();
+    // The old cards stand in the comments' own order, the new one last; down the page they
+    // never overlap.
+    placed.sort_by_key(|(i, _)| i.unwrap_or(usize::MAX));
+    let slots: Vec<El> = placed
         .into_iter()
         .map(|(i, top)| {
             let id = m.card_id(i).to_owned();
@@ -997,7 +1041,7 @@ pub(super) fn view(state: &State, open: &Open) -> (El, Option<El>, Vec<El>, f32)
         })
         .collect();
     let column = look::column(slots).min_h(furthest);
-    let mut cards = Vec::new();
+    let mut over = Vec::new();
     if m.resolved.is_some() {
         let undo = look::undo().on_press(|s: &mut State, tx: &mut Tx| {
             let comment = margin(s).and_then(|m| m.resolved.clone());
@@ -1005,15 +1049,16 @@ pub(super) fn view(state: &State, open: &Open) -> (El, Option<El>, Vec<El>, f32)
                 resolve(s, &comment, false, tx);
             }
         });
-        cards.push(look::receipt(m.body_top, undo));
+        over.push(look::receipt(m.body_top, undo));
     }
-    // app.css: the button stands over the waiting comments and under the open card.
-    let mut under = m.add_button();
-    if m.front.is_none() {
-        cards.extend(under.take());
+    over.extend(m.add_button());
+    Beside {
+        grips: m.grips(),
+        column,
+        over,
+        under_card: m.front.is_some(),
+        reach: furthest,
     }
-    cards.extend(m.grips());
-    (column, under, cards, furthest)
 }
 
 fn summary(comment: &Comment, people: &People) -> El {
@@ -1037,8 +1082,13 @@ fn summary(comment: &Comment, people: &People) -> El {
         format!("{}: {words}", people.name(&said.sender))
     });
     let avatars = who.iter().map(|id| people.avatar(id)).collect();
+    // The old button's name takes in the letters on its faces.
+    let faces: String = who
+        .iter()
+        .map(|id| format!("{} ", marks::initials(people.full_name(id))))
+        .collect();
     let id = comment.id.clone();
-    look::summary(format!("open-comment-{id}"), avatars, &count, last).on_press(
+    look::summary(format!("open-comment-{id}"), &faces, avatars, &count, last).on_press(
         move |s: &mut State, tx: &mut Tx| {
             if let Some(m) = margin(s) {
                 m.open(id.clone());

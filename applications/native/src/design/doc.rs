@@ -771,9 +771,14 @@ fn list<S: 'static, B: Borrow<Block>>(
                     &said
                 };
                 let mut mark = checkbox(done, t).label(format!("Task item checkbox for {said}"));
-                if let Mode::Write(write, boxes) = look.mode {
-                    let n = boxes.get(&id).copied().unwrap_or(0);
-                    mark = (write.tick)(mark, n);
+                match look.mode {
+                    Mode::Write(write, boxes) => {
+                        let n = boxes.get(&id).copied().unwrap_or(0);
+                        mark = (write.tick)(mark, n);
+                    }
+                    // The old read page's boxes are stops of their own, which change nothing.
+                    Mode::Read(_, _, Some(_)) => mark = mark.focusable(true),
+                    Mode::Read(..) => {}
                 }
                 return col()
                     .role("listitem")
@@ -1026,11 +1031,13 @@ fn top<S: 'static, B: Borrow<Block>>(
             .border_layout(),
         _ => holder,
     };
-    let holder = holder.child(piece(blocks, from, to, 0, At::Top, look));
-    let Mode::Write(write, _) = look.mode else {
-        return holder.hover_group_shared(wash(from));
-    };
-    handled(holder, t, &*write.pointer).hover_group_shared(wash(from))
+    // Chromium reads the ::before handle before the block's words.
+    if let Mode::Write(write, _) = look.mode {
+        holder = handled(holder, t, &*write.pointer);
+    }
+    holder
+        .child(piece(blocks, from, to, 0, At::Top, look))
+        .hover_group_shared(wash(from))
 }
 
 /// What the piece starting at block `from` is hovered as, with a grip drawn over it: the old
@@ -1065,8 +1072,7 @@ fn handled(holder: El, t: Theme, pointer: &dyn Fn(El, bool) -> El) -> El {
         .color(t.ink_3)
         .align(Align::Center)
         .w_full()
-        .group_opacity(0., 1.)
-        .a11y_hidden();
+        .group_opacity(0., 1.);
     let handle = col()
         .absolute(-GRIP_LEFT, 2.) // app.css .doc-body--edit .tiptap > *::before
         .w(18.) // app.css .doc-body--edit .tiptap > *::before
@@ -1195,14 +1201,16 @@ fn tasks(block: &Block) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-/// Every checklist item, with its place from the top.
-fn numbered(blocks: &[Rc<Block>]) -> HashMap<u32, usize> {
-    let mut seen = HashMap::new();
-    for id in blocks.iter().flat_map(|b| tasks(b)) {
-        let next = seen.len();
-        seen.entry(id).or_insert(next);
-    }
-    seen
+/// Checklist items in Tab order, with the top-level row to reveal. An item spans
+/// consecutive blocks, so only its first block starts a new stop.
+pub(crate) fn boxes(blocks: &[Rc<Block>]) -> impl Iterator<Item = (u32, usize)> + '_ {
+    tops(blocks).enumerate().flat_map(move |(row, (from, to))| {
+        (from..to).flat_map(move |i| {
+            tasks(&blocks[i])
+                .filter(move |&id| i == from || !tasks(&blocks[i - 1]).any(|parent| parent == id))
+                .map(move |id| (id, row))
+        })
+    })
 }
 
 /// A table row can keep its layout when another row in the same piece changes.
@@ -1253,12 +1261,19 @@ pub(crate) fn written<S: 'static>(
 ) -> El {
     let name = key.to_owned();
     let count = pieces.len();
-    let boxes = numbered(&blocks);
+    // Even a short document can wrap to many screens beside the cards.
+    // Keep their anchors measurable before the first scroll.
+    let keep = if write.comments.is_empty() { 0 } else { 32 };
+    let boxes: HashMap<_, _> = boxes(&blocks)
+        .enumerate()
+        .map(|(n, (id, _))| (id, n))
+        .collect();
     col()
         .key(key.to_owned())
         .w_full()
         .gap(theme().sp_2)
         .growth(GrowthSpec::default())
+        .virtual_keep_mounted_up_to(keep)
         .virtual_rows(
             count,
             40.,

@@ -30,7 +30,7 @@ impl Margin {
 }
 
 /// `± Propose a change`, where there are words to change.
-pub(super) fn offer(m: &Margin, used: bool) -> Option<El> {
+pub(super) fn offer(m: &Margin, used: bool, reply: bool) -> Option<El> {
     if !used || m.to.is_some() || m.covered().is_none_or(str::is_empty) {
         return None;
     }
@@ -47,7 +47,13 @@ pub(super) fn offer(m: &Margin, used: bool) -> Option<El> {
                 m.to = Some(typed);
             }
         });
-    Some(link)
+    // Leaving an empty reply box takes this away, so Tab must not come to it (the old
+    // browser goes on to the next card).
+    Some(if reply && m.say.text.is_empty() {
+        link.tab_index(-1)
+    } else {
+        link
+    })
 }
 
 /// The change being proposed: the covered words going, and what comes typed into its line.
@@ -62,7 +68,7 @@ pub(super) fn draft(m: &Margin) -> Option<El> {
     let covered = m.covered().into_iter().flat_map(|c| c.split('\n'));
     parts.extend(covered.map(|line| look::line_out(&content::collapse_space(line))));
     parts.push(look::line_typed(to, |input| {
-        input
+        crate::knowledge::beside_text(input)
             .bind_field(|s: &mut State| margin(s).and_then(|m| m.to.as_mut()))
             // The old line has no keys of its own: Escape and `⌘↵` do nothing in it.
             .on_key_preview(|_: &mut State, event: &rune::KeyEvent, _: &mut Tx| {

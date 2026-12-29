@@ -194,7 +194,8 @@ pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
         .no_focus_ring()
         .grow(1.)
         .shrink()
-        .min_w(0.);
+        // Tab still reaches the title when CSS gives it no room beside the icon.
+        .min_w(1.);
     let field = marked(field, &editor.title, style, true)
         .bind_field(|s: &mut State| editor_title(s))
         .on_input_change(|s: &mut State, tx: &mut Tx| {
@@ -206,6 +207,7 @@ pub(super) fn title(editor: &Editor, icon: Option<&str>) -> El {
                 editor.text.focus(tx);
             }
         });
+    let field = beside_text(field);
     row()
         .gap(style.size * 0.3) // app.css `.page-title--row`
         .mb(t.sp_3)
@@ -239,15 +241,35 @@ fn text_changed(s: &mut State, tx: &mut Tx) {
     s.place_comments(tx);
 }
 
-/// ⌘Z from elsewhere on the page: Chrome takes it to the text once the person has typed or
-/// deleted there, and keeps the focus where it is. Its ⇧⌘Z finds nothing.
+/// Keys from elsewhere on the page that still need the written text.
 pub(super) fn page_key(s: &mut State, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == rune::Key::Tab
+        && event.mods.shift
+        && !event.mods.alt
+        && !event.mods.cmd
+        && let Some(key) = tx.focused()
+        && let Some(open) = &s.navigation.knowledge.open
+        && let Some(editor) = &open.editor
+        && open.margin.first_after_text(key)
+    {
+        return editor.text.last_box(tx);
+    }
+    // Chrome takes ⌘Z to the text once the person has typed or deleted there, and
+    // keeps the focus where it is. Its ⇧⌘Z finds nothing.
     let undo = !event.mods.shift && event.key == rune::Key::Command('z');
     if !undo || !text_field(s).is_some_and(Field::undo_unfocused) {
         return false;
     }
     text_changed(s, tx);
     true
+}
+
+/// `field` is one of the page's other fields.
+pub(crate) fn beside_text(field: El) -> El {
+    field.chain_on_focus_change(|s: &mut State, on, tx| match text_field(s).filter(|_| on) {
+        Some(text) => text.left_for_a_field(),
+        None => tx.live_only(),
+    })
 }
 
 /// The line under the text: a press starts a new one at its end.
@@ -325,12 +347,14 @@ fn link_box(edit: &TextEdit) -> El {
             }
         })
         .on_focus_change(|s: &mut State, on, tx| {
-            if !on {
+            if on {
+                tx.scroll_into_view("doc-link-box");
+            } else {
                 close_link(s);
                 margin::measure(s, tx);
             }
         });
-    crate::design::surfaces::doc_link_box(field).on_key_preview(
+    crate::design::surfaces::doc_link_box(beside_text(field)).on_key_preview(
         |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
             let escape = event.key == rune::Key::Escape;
             if escape {

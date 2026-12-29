@@ -34,7 +34,20 @@ fn open_handed(messages: &[String], tasks: &str) -> Live {
 }
 
 fn open_document(messages: &[String], tasks: &str, document: &str) -> Live {
+    open_at(messages, tasks, document, "/knowledge/d1", None)
+}
+
+fn open_at(
+    messages: &[String],
+    tasks: &str,
+    document: &str,
+    path: &str,
+    width: Option<f32>,
+) -> Live {
     let mut live = Live::new();
+    if let Some(width) = width {
+        live.rt.set_viewport((width, 800.), 1.);
+    }
     live.answer(
         "open_user",
         r#"{"user":{"id":"man","kind":"human"},"follows":[]}"#,
@@ -45,7 +58,7 @@ fn open_document(messages: &[String], tasks: &str, document: &str) -> Live {
     live.answer("search_threads", r#"[{"id":"th"}]"#);
     live.answer("open_thread", &thread(messages));
     live.answer("search_tasks", tasks);
-    go(&mut live, "/knowledge/d1");
+    go(&mut live, path);
     until(&mut live, |live| {
         live.shows("Hide comments")
             || has(live, "document-comments")
@@ -1760,4 +1773,166 @@ fn replying_without_an_anchor_does_not_rewrite_the_document() {
     assert!(live.shows("Where?"));
     assert!(sent(&live.sent(), "edit_document").is_empty());
     assert!(sent(&live.sent(), "send_message").is_empty());
+}
+
+#[test]
+fn words_beside_cards_break_to_a_narrow_column_while_written() {
+    let mut live = open_with(&two());
+    click(&mut live, "document-edit");
+    live.rt.set_viewport((360., 800.), 1.);
+    settle(&mut live);
+    let [_, _, width, _] = rect(&live, "document-text-column");
+    assert!(width <= 24.5, "{width}");
+}
+
+#[test]
+fn a_narrow_window_scrolls_sideways_to_the_document_actions() {
+    let mut live = open_with(&two());
+    live.rt.update(|s, _| s.sync_sidebar());
+    until(&mut live, |l| has(l, "frame"));
+    live.rt.set_viewport((600., 800.), 1.);
+    settle(&mut live);
+    settle(&mut live);
+    let right = |l: &Live| {
+        let [x, _, w, _] = rect(l, "document-edit");
+        x + w
+    };
+    assert!(right(&live) > 600.);
+    live.rt.wheel_xy(450., 30., -1000., 0.);
+    settle(&mut live);
+    assert!(right(&live) <= 600., "{}", right(&live));
+    assert_eq!(rect(&live, "document-page")[2], 252.);
+    click(&mut live, "document-edit");
+    assert!(has(&live, "document-done"));
+    live.rt.wheel_xy(450., 30., 1000., 0.);
+    settle(&mut live);
+    click(&mut live, "format-link");
+    let [x, _, w, _] = rect(&live, "doc-link-box");
+    assert!((x + w - 600.).abs() < 1., "right edge {}", x + w);
+}
+
+#[test]
+fn tab_keeps_the_picked_words_for_a_comment() {
+    for writing in [false, true] {
+        let mut live = open_with(&two());
+        if writing {
+            click(&mut live, "document-edit");
+        }
+        pick_line(&mut live, SECOND);
+        assert!(live.shows("Comment"));
+        for _ in 0..20 {
+            pressed(&mut live, rune::Key::Tab, false);
+            assert!(live.shows("Comment"), "{writing} {:?}", live.focused());
+            if live.focused().as_deref() == Some("comment-add") {
+                break;
+            }
+        }
+        assert_eq!(live.focused().as_deref(), Some("comment-add"));
+        pressed(&mut live, rune::Key::Enter, false);
+        assert!(has(&live, "comment-cancel"));
+    }
+}
+
+#[test]
+fn shift_tab_reaches_a_box_scrolled_out_of_the_window() {
+    for messages in [vec![], two()] {
+        let long = format!("{BODY}\n\n{}- [ ] far down", "A line.\n\n".repeat(120));
+        let mut live = open_document(&messages, "[]", &with(&[("body", &long)]));
+        click(&mut live, "document-edit");
+        let [x, y, _, _] = line(&live, FIRST);
+        press(&mut live, x + 2., y + 5.);
+        pressed(&mut live, rune::Key::Tab, false);
+        assert_eq!(live.focused().as_deref(), Some("document-text-check0"));
+        pressed(&mut live, rune::Key::Tab, false);
+        live.rt.wheel(x, y, 9000.);
+        settle(&mut live);
+        assert!(!has(&live, "document-text-check0"));
+        pressed(&mut live, rune::Key::Tab, true);
+        assert_eq!(live.focused().as_deref(), Some("document-text-check0"));
+    }
+}
+
+#[test]
+fn clicking_the_words_after_the_title_and_switching_windows_keeps_the_clicked_place() {
+    let mut live = open_with(&[]);
+    click(&mut live, "document-edit");
+    click(&mut live, "document-title");
+    let [x, y, _, h] = line(&live, SECOND);
+    press(&mut live, x + 1., y + h / 2.);
+    live.rt.window_focus(false);
+    live.poll();
+    live.rt.window_focus(true);
+    live.poll();
+    live.write("Still? ");
+    settle(&mut live);
+    assert!(
+        live.shows(&format!("Still? {SECOND}")),
+        "{:?}",
+        live.shown()
+    );
+}
+
+#[test]
+fn narrow_pages_keep_their_left_padding_even_when_the_margin_overflows() {
+    let mut live = open_with(&two());
+    click(&mut live, "document-edit");
+    live.rt.set_viewport((252., 800.), 1.);
+    settle(&mut live);
+    settle(&mut live);
+    let [x, _, w, _] = rect(&live, "document-text-column");
+    assert_eq!(x, 68.);
+    assert!(w >= 1.);
+    assert!(rect(&live, "document-line")[2] > 0.);
+}
+
+#[test]
+fn space_on_a_read_only_box_leaves_it_unticked() {
+    let mut live = open_document(&[], "[]", &with(&[("body", "- [ ] do this")]));
+    for _ in 0..12 {
+        pressed(&mut live, rune::Key::Tab, false);
+        if live
+            .rt
+            .elements()
+            .iter()
+            .any(|e| e.focused && e.role == "checkbox")
+        {
+            pressed(&mut live, rune::Key::Text(" ".into()), false);
+            let tree = live.rt.accessibility_tree();
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.role() == rune::a11y::Role::CheckBox)
+                .unwrap();
+            assert_eq!(node.toggled(), Some(rune::a11y::Toggled::False));
+            return;
+        }
+    }
+    panic!("Tab skipped the checkbox");
+}
+
+#[test]
+fn a_card_below_the_fold_is_reachable_when_opened_for_writing() {
+    let body = format!("{}\n\n## Reasons\n\n- {SECOND}", FIRST.repeat(6));
+    let mut live = open_at(
+        &two()[1..],
+        "[]",
+        &with(&[("body", &body)]),
+        "/knowledge/d1?edit",
+        Some(252.),
+    );
+    assert!(has(&live, "document-done"));
+    assert!(rect(&live, "open-comment-c2")[1] > 800.);
+    let mut title = false;
+    for _ in 0..20 {
+        pressed(&mut live, rune::Key::Tab, false);
+        title |= live.focused().as_deref() == Some("document-title");
+        if live.focused().as_deref() == Some("open-comment-c2") {
+            assert!(title, "Tab skipped the title");
+            pressed(&mut live, rune::Key::Enter, false);
+            settle(&mut live);
+            assert!(live.shows("Source?"));
+            return;
+        }
+    }
+    panic!("Tab skipped the comment");
 }

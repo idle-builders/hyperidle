@@ -62,6 +62,8 @@ pub(crate) struct Field {
     /// The last press: when, where, and how many in a row.
     pressed: (f64, [f32; 2], u32),
     focused: bool,
+    /// Another field has had the keyboard since the text did.
+    away: bool,
     /// A screen reader is at work.
     reader: doc::Reader,
     /// Where it was told the letters are.
@@ -91,6 +93,7 @@ impl Default for Field {
             moving: None,
             pressed: (-1., [0.; 2], 0),
             focused: false,
+            away: false,
             reader: doc::Reader::Off,
             drawn: Default::default(),
             measure: false,
@@ -120,6 +123,21 @@ impl Field {
         self.spelling.borrow_mut().reset();
         self.preedit.clear();
         self.goal = None;
+    }
+
+    /// Shift+Tab from the first control below or beside the text.
+    pub(crate) fn last_box(&self, tx: &mut Tx) -> bool {
+        let Some((n, (_, row))) = doc::boxes(self.blocks()).enumerate().last() else {
+            return false;
+        };
+        to_box(row, n, true, tx);
+        true
+    }
+
+    /// Another field took the keyboard: Tab back starts the text over, as a browser puts the
+    /// caret at the start of text whose selection a field took away.
+    pub(crate) fn left_for_a_field(&mut self) {
+        self.away = true;
     }
 
     /// ⌘Z pressed while the text has no focus: see [`Editor::typed`].
@@ -624,6 +642,10 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     field.pastes.clear();
     field.focused = on;
     if on {
+        if std::mem::take(&mut field.away) && tx.focus_visible() {
+            let start = field.first_place();
+            field.editor.select(start, start);
+        }
         field.spelling.borrow_mut().focused(now());
     } else {
         field.end_drag();
@@ -848,16 +870,69 @@ fn key<S: Writes>(state: &mut S, target: Target<S>, event: &KeyEvent, tx: &mut T
             }
             return;
         }
+        let on_box = tx.focused().and_then(box_number);
+        let boxed = on_box.and_then(|n| doc::boxes(f.blocks()).nth(n));
         match act(f, target, event, tx) {
-            Act::Pass => taken = false,
+            Act::Pass => taken = next_box(f, on_box, event, tx),
             Act::Done => {
                 f.blink = now();
                 follow(tx, target, true);
+                if let Some((item, _)) = boxed {
+                    keep_box(f, item, tx);
+                }
             }
             Act::Later => f.blink = now(),
         }
     });
     taken
+}
+
+fn box_number(key: &str) -> Option<usize> {
+    key.strip_prefix(PREFIX)?
+        .strip_prefix("check")?
+        .parse()
+        .ok()
+}
+
+/// Focuses the `n`th task's box, bringing its piece into the window first: only pieces near the
+/// window are built, and Tab reaches every box of the old page.
+fn to_box(row: usize, n: usize, ring: bool, tx: &mut Tx) {
+    tx.scroll_into_view(doc::row_key(ROWS, row));
+    tx.focus_when_shown(format!("{PREFIX}check{n}"), ring);
+}
+
+/// Tab that nothing in the text takes goes from the text to the first box, and from a box to the
+/// next or the one before.
+fn next_box(f: &Field, on_box: Option<usize>, event: &KeyEvent, tx: &mut Tx) -> bool {
+    let Mods {
+        shift, alt, cmd, ..
+    } = event.mods;
+    if event.key != Key::Tab || alt || cmd {
+        return false;
+    }
+    let to = match on_box {
+        Some(n) if shift => n.checked_sub(1),
+        Some(n) => Some(n + 1),
+        None => (!shift && tx.focused() == Some(KEY)).then_some(0),
+    };
+    let Some(n) = to else { return false };
+    let Some((_, row)) = doc::boxes(f.blocks()).nth(n) else {
+        return false;
+    };
+    to_box(row, n, true, tx);
+    true
+}
+
+/// A key on a box changed the text: the old box keeps the keys if it is still there, and drops
+/// them if it is gone.
+fn keep_box(f: &Field, item: u32, tx: &mut Tx) {
+    match doc::boxes(f.blocks())
+        .enumerate()
+        .find(|(_, (id, _))| *id == item)
+    {
+        Some((n, (_, row))) => to_box(row, n, tx.focus_visible(), tx),
+        None => tx.blur(),
+    }
 }
 
 /// What is pressed right after ⌘V comes after what it pastes.

@@ -5,8 +5,8 @@
 use super::controls::{Css, pressable, underline_words};
 use super::{Theme, icons, theme};
 use rune::{
-    Align, Current, Cursor, Cx, DragAutoScroll, El, ScrollSpec, Span, SpanStyle, TextDecoration,
-    Tx, col, el, rich, row, text,
+    Align, Current, Cursor, Cx, DragAutoScroll, El, GridTrack, ScrollSpec, Span, SpanStyle,
+    TextDecoration, Tx, col, el, rich, row, text,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -183,6 +183,8 @@ pub fn detail_head(parts: impl IntoIterator<Item = El>) -> El {
         .border_sides([0., 0., t.line_w, 0.], t.line)
         .border_layout()
         .children(parts)
+        // The last item's edge, including what spills past the frame.
+        .child(el().key("head-end").w(0.).ml(-t.sp_3))
 }
 
 /// app.css `.detail-head h2`.
@@ -790,42 +792,68 @@ pub fn page(main: El, side: El) -> El {
 /// app.css `.page`: a document's column, with room at its right for the comments.
 pub fn doc_page(parts: impl IntoIterator<Item = El>) -> El {
     let t = theme();
-    col()
-        .key(DOC)
+    // CSS auto margins stop at zero. Center the unpadded width so a window
+    // narrower than the page padding still starts the text at the same left edge.
+    let page = col()
         .w_full()
-        .max_w(1040.) // app.css .page
-        .self_center()
         .pt(t.sp_5)
         .pr(272. + t.sp_6) // app.css .page
         .pb(t.sp_9)
         .pl(t.sp_7)
         .gap(t.sp_2)
-        .children(parts)
+        .children(parts);
+    col()
+        .key(DOC)
+        .w_full()
+        .max_w(1040.)
+        .self_center()
+        .child(page)
 }
 
 /// The page's text with the margin's cards standing in the flow beside it: the page is as tall
 /// as they are in the same frame, so a box that grows can be scrolled to at once. They start at
 /// the page's top and may reach into what is under the page.
-pub fn doc_beside(parts: impl IntoIterator<Item = El>, cards: El) -> El {
+pub fn doc_beside(
+    parts: impl IntoIterator<Item = El>,
+    grips: Vec<El>,
+    cards: El,
+    (over, under_card): (Vec<El>, bool),
+    after: Option<El>,
+) -> El {
     let t = theme();
     let main = col()
         .key("document-text-column")
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
         .gap(t.sp_2)
         .children(parts);
     let cards = el()
-        .w(0.)
         .self_start()
         .mt(-t.sp_5)
         .mb(-(t.sp_9 + t.sp_6))
         .child(cards);
-    row()
-        .key("document-beside")
+    // Places on the page, as the page's own children have them.
+    let page = |children: Vec<El>| {
+        el().pin(
+            Some(-t.sp_7),
+            Some(-t.sp_5),
+            Some(-(272. + t.sp_6)), // app.css .page
+            None,
+        )
+        .children(children)
+        .grid_place(0, 1, 0, 1)
+    };
+    // Tab walks the grips after the text and the cards before what stands under it.
+    // Cards longer than the text only make the second row taller.
+    el().key("document-beside")
         .w_full()
-        .child(main)
-        .child(cards)
+        // Even without room for text, the caret needs a position for its menu and
+        // the line below needs a nonempty box for Tab to reach it.
+        .grid_columns(&[GridTrack::new(1., 1.), GridTrack::fixed(0.)])
+        .grid_rows(&[GridTrack::auto(), GridTrack::fr(1.)])
+        .child(main.grid_place(0, 1, 0, 1))
+        .child(page(grips).paint_order(1))
+        .child(cards.grid_place(1, 1, 0, 2))
+        .child(page(over).paint_order(if under_card { -1 } else { 0 }))
+        .children(after.map(|line| line.mt(t.sp_2).self_start().grid_place(0, 1, 1, 1)))
 }
 
 /// app.css `.tbox`: the info box. `label` says aloud what it is about.

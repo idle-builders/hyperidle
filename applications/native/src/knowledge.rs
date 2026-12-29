@@ -26,7 +26,7 @@ use std::{
     },
     time::Duration,
 };
-pub(crate) use writing::{UNTITLED, window_blur};
+pub(crate) use writing::{UNTITLED, beside_text, window_blur};
 
 const UNEXPECTED: &str = "Unexpected knowledge response.";
 /// Think.tsx `write`: what a change on an older version says.
@@ -1075,7 +1075,10 @@ fn actions(panel: &Panel, open: Option<&Open>, doc: &DocumentView) -> El {
         );
     }
     // With too little room they run off the window's right edge, not over what is before them.
-    row().grow(1.).child(el().grow(1.)).child(actions)
+    row()
+        .grow(1.)
+        .child(el().grow(1.))
+        .child(actions.key("document-actions"))
 }
 
 fn follow_button(me: &Value, doc: &DocumentView) -> El {
@@ -1244,22 +1247,24 @@ fn detail(state: &State, id: &str) -> El {
             )),
         ]
     };
-    if editor.is_some() {
-        parts.push(writing::append_line());
-    }
+    let append = editor.is_some().then(writing::append_line);
     let mut dragging = false;
     if let Some(open) = open {
-        let (column, under, cards, below) = margin::view(state, open);
+        let margin = margin::view(state, open);
         // The old margin is absolutely positioned. Its last card can extend into
         // the bottom padding of .detail-scroll.
-        reach = reach.max(below - t.sp_6);
-        let beside = page::doc_beside(parts, column);
-        parts = under
-            .into_iter()
-            .chain([beside, margin::page_marker()])
-            .chain(cards)
-            .collect();
+        reach = reach.max(margin.reach - t.sp_6);
+        let beside = page::doc_beside(
+            parts,
+            margin.grips,
+            margin.column,
+            (margin.over, margin.under_card),
+            append,
+        );
+        parts = vec![beside, margin::page_marker()];
         dragging = open.margin.dragging();
+    } else {
+        parts.extend(append);
     }
     let mut page = page::doc_page(parts).selection_group(true).min_h(reach);
     if dragging {

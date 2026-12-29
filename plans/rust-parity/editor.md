@@ -151,7 +151,9 @@ Typing over a selection keeps the marks of its first letter. A paragraph break h
 A mark picked for typing is forgotten by the next key that is not typing. ⇧⌘B is bold where no quote can be.
 
 Tab with nothing to indent leaves the words for the page's next stop. That is first a task's box, if
-the document has one, then the line under the text. On a box the editor's own keys still work (⌘Z,
+the document has one, then the comment cards, then the line under the text. A box below what is built
+is scrolled to first. From beside a table (a gap or a picked rule) Tab leaves the text. Back from
+another field, typing starts at the start of the text. On a box the editor's own keys still work (⌘Z,
 ⌘B, Return), arrows do nothing, letters do nothing unless the
 selection runs over more than one line, and Space ticks it and goes back to the words. ⌘Z from
 elsewhere on the page reaches the text once it was typed in.
@@ -181,7 +183,7 @@ many of them native keeps words the old editor drops. What they are:
 
 | Cause | A, B, C, D | Shortest case (old → native) | Why it stays |
 |---|---|---|---|
-| Keys while a task's box has focus, after Tab. Once Return or a join redraws the box, native gives the keys back to the text; the old editor leaves them on the box, or drops them when the box is gone | 4, 1, 10, 4 | `- [ ] a` / empty line, Tab, ⌘A, type `more` → `m` / `more` | Rune moves the focus itself when it redraws the box; keeping it needs the focused box tracked through every edit |
+| Keys while a task's box has focus, after Tab | 4, 1, 10, 4 (before T-hrxrme) | `- [ ] a` / empty line, Tab, ⌘A, type `more` → `m` / `m` | Copied since T-hrxrme: the box keeps the keys or loses them, as the old one. The sessions were not run again |
 | Where ↑ or ↓ (also with ⇧ or ⌥) lands depends on the drawn line | 3, 1, 8, 5 | `- see [link](https://x.com) now` / `- the plan 😀`, ↑ from the end of line 2, type `1` → `now1` / `no1w` | The two text layouts place the letters differently |
 | The old editor cuts an emoji in half when a mark lands on it | 2, 2, 2, 1 | `### http://x.com`, ⌘B at the start, type 😀 → two broken characters / 😀 | An old fault that loses the person's emoji; native keeps it |
 | Everything else, one or two sessions each | 4, 4, 9, 4 | See below | Not found to share a cause; fixing each is a rule of its own |
@@ -219,8 +221,7 @@ from the end of the last cell leaves a caret before the table, and six ⇧→ fr
 in the field test copy both headers where native copies “Finn”. Native stays where it is or runs
 on into the next cell.
 
-Tab reaches the first built box. On the test page, 71 short paragraphs before a checklist still
-let Tab reach it. With 72, Tab goes to the line under the text. The boundary depends on layout.
+Tab and ⇧Tab bring offscreen boxes into view, including the last box when coming back from the first card or the line under the text.
 
 ## Gaps and spelling findings
 
@@ -260,7 +261,8 @@ let Tab reach it. With 72, Tab goes to the line under the text. The boundary dep
   alone in a quote; a drag let go just under a paragraph that a rule or table follows;
   drags in a document that begins and ends with a rule;
   ⌘↑ on cells picked by keys. Beside them: some deletes at nested list and cell boundaries (counted under Ordinary
-  edits); Control+Y does not put back what was killed in another field (the message box); holding an
+  edits); Control+Y does not put back what was killed in another field (the message box): Rune's kill
+  buffer is private to its runtime; holding an
   arrow at the window's edge moves slower (a move that scrolls takes about 7 frames); a selection
   stops at each line's last glyph, where Chrome goes one space further past a wrapped line or block.
   Rune suppresses padding at interior breaks (`wrapped_edge_pads`). The selection rectangles come
