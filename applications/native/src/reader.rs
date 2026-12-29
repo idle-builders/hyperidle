@@ -497,7 +497,7 @@ impl Reader {
         if task.is_some_and(|id| self.roots().iter().any(|t| string(t, "id") == Some(id)))
             && let Some(tasks) = &mut self.tasks
         {
-            tasks.reload();
+            tasks.reload_later();
         }
         for load in self.loads() {
             load.changed(topic);

@@ -60,7 +60,9 @@ pub struct Load {
     data: Option<Value>,
     problem: Option<Option<String>>,
     /// The read under way. Replacing or dropping it leaves its answer nowhere to go.
-    answer: Option<Receiver<Result<Value, Option<String>>>>,
+    answer: Option<Receiver<Answer>>,
+    /// Something changed: one more read at the next `poll` that finds none under way.
+    due: bool,
 }
 
 impl Load {
@@ -81,14 +83,15 @@ impl Load {
             data: None,
             problem: None,
             answer: None,
+            due: false,
         };
         load.reload();
         load
     }
 
-    /// A read is under way.
+    /// A read is under way, or due.
     pub fn pending(&self) -> bool {
-        self.answer.is_some()
+        self.answer.is_some() || self.due
     }
 
     /// The last good answer.
@@ -123,8 +126,14 @@ impl Load {
 
     pub fn changed(&mut self, topic: &str) {
         if self.topics.iter().any(|t| t == topic) {
-            self.reload();
+            self.reload_later();
         }
+    }
+
+    /// Reads again for a change: once, however many asked before the next `poll`, and only
+    /// after a read under way has ended.
+    pub fn reload_later(&mut self) {
+        self.due = true;
     }
 
     /// Like useAction, keep the last answer while a changed input is read.
@@ -141,9 +150,11 @@ impl Load {
         self.set_input(input);
     }
 
+    /// Reads now. A read under way is left behind: its answer goes nowhere.
     pub fn reload(&mut self) {
         let (send, receive) = mpsc::channel();
         self.answer = Some(receive);
+        self.due = false;
         let request = Request::post(format!(
             "{}/api/actions/{}",
             self.link.endpoint, self.action
@@ -157,31 +168,37 @@ impl Load {
         thread::spawn(move || {
             #[cfg(test)]
             let _under_way = under_way;
-            if let Some(answer) = call(&request)
-                && send.send(answer).is_ok()
-            {
+            // Also with no answer: a read that is due starts then.
+            if send.send(call(&request)).is_ok() {
                 wake();
             }
         });
     }
 
-    /// Takes an answer that has arrived. Returns whether there was one.
+    /// Takes an answer that has arrived and starts a read that is due. Returns whether there was
+    /// an answer.
     pub fn poll(&mut self) -> bool {
+        let arrived = self.take();
+        if self.due && self.answer.is_none() {
+            self.reload();
+        }
+        arrived
+    }
+
+    fn take(&mut self) -> bool {
         let answer = match self.answer.as_ref().map(Receiver::try_recv) {
             None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
             Some(answer) => answer,
         };
         self.answer = None;
-        // The server did not answer: what was read before stays.
-        let Ok(answer) = answer else {
-            return false;
-        };
         match answer {
-            Ok(data) => {
+            Ok(Some(Ok(data))) => {
                 self.data = Some(data);
                 self.problem = None;
             }
-            Err(problem) => self.problem = Some(problem),
+            Ok(Some(Err(problem))) => self.problem = Some(problem),
+            // The server did not answer: what was read before stays.
+            _ => return false,
         }
         true
     }
