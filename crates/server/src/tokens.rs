@@ -59,10 +59,9 @@ impl Tokens {
 
     pub fn consume(&mut self, token: &str, now_ms: u64) -> Option<String> {
         self.purge_expired(now_ms);
-        let index = self
-            .records
-            .iter()
-            .position(|record| crate::same_hash(record.token.as_bytes(), token.as_bytes()))?;
+        let index = self.records.iter().position(|record| {
+            hyperidle_domain::same_bytes(record.token.as_bytes(), token.as_bytes())
+        })?;
         Some(self.records.remove(index).identity)
     }
 
