@@ -152,7 +152,7 @@ fn unavailable(cause: impl std::fmt::Display) -> Error {
 pub(super) fn new_key() -> Result<(String, String), Error> {
     use std::fmt::Write;
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
+    hyperidle_domain::random::fill(&mut bytes)
         .map_err(|e| unavailable(format!("new_key randomness failed: {e}")))?;
     let mut key = String::with_capacity(64);
     for byte in bytes {

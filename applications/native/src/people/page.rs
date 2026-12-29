@@ -832,8 +832,20 @@ impl State {
             ..Default::default()
         };
         tx.open_folder(options, move |s: &mut State, picked, _| {
-            let Ok(Some(path)) = picked else {
-                return;
+            let path = match picked {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                // No window to ask in: the folders' own problem line says why.
+                Err(why) => {
+                    if s.navigation.person.visit() == visit
+                        && let Some(open) = &mut s.navigation.person.open
+                    {
+                        open.device.problem = Some(why.to_string());
+                        // Or the page is not drawn again.
+                        open.rev = crate::work::next_rev();
+                    }
+                    return;
+                }
             };
             let (Ok(then), Ok(now)) = (&asked, &s.status) else {
                 return;

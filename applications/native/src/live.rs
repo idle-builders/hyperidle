@@ -2,7 +2,6 @@
 //! connection subscribes by difference and says which of them changed.
 
 use crate::local::{Connection, json};
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rune_http::{Client, Request};
 use rune_json::Value;
 use std::{
@@ -358,7 +357,7 @@ fn dial(
     let url = format!(
         "ws{}/api/ws?token={}",
         base.strip_prefix("http")?,
-        utf8_percent_encode(token, NON_ALPHANUMERIC)
+        crate::percent::encode(token)
     );
     let uri: tungstenite::http::Uri = url.parse().ok()?;
     let secure = uri.scheme_str() == Some("wss");

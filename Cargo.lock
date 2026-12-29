@@ -892,8 +892,6 @@ name = "hyperidle-connect"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
- "base64 0.23.1",
- "getrandom 0.4.4",
  "hyperidle-domain",
  "reqwest",
  "serde_json",
@@ -922,7 +920,6 @@ dependencies = [
 name = "hyperidle-host"
 version = "0.1.0-rc.1"
 dependencies = [
- "getrandom 0.4.4",
  "hyperidle-connect",
  "hyperidle-domain",
  "hyperidle-profile",
@@ -931,11 +928,9 @@ dependencies = [
  "rune-notify",
  "security-framework",
  "serde_json",
- "socket2",
  "tempfile",
  "tokio",
  "ureq",
- "uuid",
 ]
 
 [[package]]
@@ -955,7 +950,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "semver",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -965,7 +959,6 @@ dependencies = [
 name = "hyperidle-native"
 version = "0.1.0-rc.1"
 dependencies = [
- "base64 0.22.1",
  "hyperidle-audio",
  "hyperidle-connect",
  "hyperidle-domain",
@@ -977,9 +970,9 @@ dependencies = [
  "hyperidle-viewer",
  "icu_collator",
  "native-tls",
- "percent-encoding",
  "rcgen",
  "rune",
+ "rune-codecs",
  "rune-http",
  "rune-json",
  "rustls",
@@ -1011,11 +1004,11 @@ dependencies = [
 name = "hyperidle-profile"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "security-framework",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -1024,7 +1017,6 @@ version = "0.1.0-rc.1"
 dependencies = [
  "axum",
  "futures-util",
- "getrandom 0.4.4",
  "hyperidle-domain",
  "hyperidle-server",
  "hyperidle-storage",
@@ -1033,16 +1025,13 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rune-notify",
- "rustix",
  "rustls",
  "serde_json",
- "sha1",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
- "tokio-util",
  "ureq",
 ]
 
@@ -1051,9 +1040,7 @@ name = "hyperidle-server"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
- "base64 0.23.1",
  "futures-util",
- "getrandom 0.4.4",
  "hyperidle-connect",
  "hyperidle-domain",
  "hyperidle-storage",
@@ -1066,7 +1053,6 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
- "subtle",
  "tempfile",
  "time",
  "tokio",
@@ -1089,7 +1075,6 @@ version = "0.1.0-rc.1"
 dependencies = [
  "libc",
  "postgres",
- "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -2150,6 +2135,7 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
+ "rune-dbus",
  "rune-devtools",
  "rune-edit",
  "rune-el",
@@ -2195,6 +2181,11 @@ dependencies = [
 
 [[package]]
 name = "rune-alloc"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
+
+[[package]]
+name = "rune-avif-parse"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 
@@ -2354,6 +2345,7 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-cpu-boot",
+ "rune-dbus",
  "rune-el",
  "rune-gpu",
  "rune-image",
@@ -2387,7 +2379,9 @@ name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 dependencies = [
+ "libc",
  "procwatch",
+ "rune-avif-parse",
  "rune-codecs",
  "rune-core",
  "rune-deflate",
@@ -2613,6 +2607,7 @@ dependencies = [
  "libc",
  "raw-window-handle",
  "rune-core",
+ "rune-dbus",
  "rune-el",
  "rune-gpu",
  "rune-host",
@@ -2645,6 +2640,7 @@ source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb823
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-font",
 ]
 
 [[package]]
@@ -3574,17 +3570,6 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
-
-[[package]]
-name = "uuid"
-version = "1.30.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
-dependencies = [
- "getrandom 0.4.4",
- "js-sys",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "vcpkg"

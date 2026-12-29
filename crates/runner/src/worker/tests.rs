@@ -1,5 +1,6 @@
 use super::support;
 
+use crate::CancellationToken;
 use crate::{
     Turn, queue,
     worker::{Error, TurnRequest, Worker},
@@ -16,7 +17,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio_util::sync::CancellationToken;
 
 /// Queues work for a runnable agent, as every real request carries it.
 fn enqueue(

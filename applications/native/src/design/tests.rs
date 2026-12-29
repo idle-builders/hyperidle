@@ -820,3 +820,69 @@ fn chip_button_node_and_mention_behave_like_the_old_markup() {
     assert_eq!(find_a11y("nd-pp").1.toggled(), Some(Toggled::True));
     assert!(find_a11y("nd-dis").1.is_disabled());
 }
+
+/// app.css `.chips button` is a flex item: it shrinks to the line and its words wrap inside it.
+#[test]
+fn a_long_choice_wraps_inside_its_line() {
+    use super::controls;
+    use rune::{El, col};
+
+    fn view(_: &(), cx: &mut rune::Cx<()>) -> El {
+        let t = apply(Look::Light, false, false);
+        controls::defaults(cx, t);
+        let long = "Customer support agent for the northern region of Europe";
+        let narrow = col()
+            .w(200.)
+            .child(
+                controls::chips()
+                    .child(controls::chip("c-short", "Monday", false))
+                    .child(controls::chip("c-next", "Tuesday", true))
+                    .child(controls::chip("c-again", "Monday", false))
+                    .child(controls::chip("c-long", long, false))
+                    .child(controls::chip_button("c-button", long))
+                    .child(controls::chip(
+                        "c-word",
+                        "Supercalifragilisticexpialidocious1234567890",
+                        false,
+                    )),
+            )
+            .child(controls::chip("c-free", "Monday", false).self_start());
+        col().child(narrow)
+    }
+
+    let mut rt = Runtime::new((), view, (600., 400.), Env::new(false, 2.));
+    rt.frame(0.);
+    let elems = rt.elements();
+    let by_key = |k: &str| elems.iter().find(|e| e.path.ends_with(k)).unwrap();
+
+    for key in ["/c-long", "/c-button"] {
+        let chip = by_key(key);
+        assert!(chip.rect[2] <= 200., "{key} {:?}", chip.rect);
+        assert!(chip.rect[3] > 28., "{key} {:?}", chip.rect);
+        let words = elems
+            .iter()
+            .find(|e| e.path.starts_with(&format!("{}/", chip.path)) && e.text.is_some())
+            .unwrap();
+        assert!(words.rect[2] <= chip.rect[2], "{key} {:?}", words.rect);
+        assert!(words.rect[3] < chip.rect[3], "{key} {:?}", words.rect);
+    }
+    // A short chip keeps its size.
+    assert_eq!(by_key("/c-short").rect[2..], by_key("/c-free").rect[2..]);
+    let short = by_key("/c-short").rect;
+    assert_eq!(by_key("/c-next").rect[1], short[1]);
+    let again = by_key("/c-again").rect;
+    assert!(again[1] > short[1]);
+    assert_eq!(again[2..], short[2..]);
+    // The border and padding enclose even a word wider than the line.
+    let word = by_key("/c-word");
+    let inside = elems
+        .iter()
+        .find(|e| e.path.starts_with(&format!("{}/", word.path)) && e.text.is_some())
+        .unwrap();
+    let t = theme();
+    let padding = t.sp_2 + t.line_w;
+    assert!(inside.rect[2] > 200., "{:?}", inside.rect);
+    assert!((word.rect[2] - inside.rect[2] - 2. * padding).abs() < 0.1);
+    assert!((inside.rect[0] - word.rect[0] - padding).abs() < 0.1);
+    assert!(inside.rect[3] < 20., "{:?}", inside.rect);
+}

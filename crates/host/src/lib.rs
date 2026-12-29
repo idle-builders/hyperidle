@@ -1,6 +1,7 @@
 //! Own a local profile independently of any open window.
 mod log_file;
 
+use hyperidle_domain::uuid::{self, is_uuid};
 use hyperidle_domain::{log, startup::StartFailure};
 use hyperidle_storage::{
     Refused, Store, backup,
@@ -29,7 +30,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -57,14 +57,6 @@ fn stopping() -> bool {
 fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and never fails.
     unsafe { libc::geteuid() }
-}
-
-fn is_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 fn normalize_profile_path(raw: PathBuf) -> Result<PathBuf> {
@@ -271,7 +263,7 @@ impl Profile {
         let stale_sock = probe_socket(&sock)?;
 
         let marker = path.join("workspace-id");
-        let id = private_file(&marker, || Ok(Uuid::new_v4().to_string()))?;
+        let id = private_file(&marker, || Ok(uuid::v4()?))?;
         if !is_uuid(&id) {
             return Err("Invalid workspace-id".into());
         }
@@ -321,7 +313,8 @@ impl Profile {
                     None,
                     private_file(&key_path, || {
                         let mut secret = [0u8; 32];
-                        getrandom::fill(&mut secret).map_err(|_| "Randomness unavailable")?;
+                        hyperidle_domain::random::fill(&mut secret)
+                            .map_err(|_| "Randomness unavailable")?;
                         Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
                     })?,
                 )
@@ -744,7 +737,7 @@ fn accept_control(
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
         };
-        let wire_id = Uuid::new_v4().to_string();
+        let wire_id = uuid::v4()?;
         let mut forward = serde_json::json!({
             "type": kind,
             "agentId": agent_id,
@@ -832,6 +825,21 @@ fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Resul
 }
 
 const CONTROL_REPLY: usize = 128 * 1024;
+
+/// Sets `SO_SNDBUF` or `SO_RCVBUF`.
+fn set_buffer(socket: &UnixDatagram, option: libc::c_int, bytes: usize) -> io::Result<()> {
+    let value = bytes as libc::c_int;
+    let length = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `value` outlives the call and `length` is its size.
+    let done = unsafe {
+        let value = (&raw const value).cast();
+        libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, value, length)
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
 fn parse_version(raw: Option<&std::ffi::OsStr>) -> Result<String> {
     match raw {
         None => Ok(env!("CARGO_PKG_VERSION").into()),
@@ -1373,10 +1381,10 @@ fn serve(
         }
         let (host, runner) = UnixDatagram::pair()?;
         // macOS defaults to 2 KiB per datagram. A folder listing can carry many paths.
-        socket2::SockRef::from(&runner).set_send_buffer_size(CONTROL_REPLY)?;
-        socket2::SockRef::from(&host).set_recv_buffer_size(CONTROL_REPLY + 4096)?;
-        socket2::SockRef::from(&host).set_send_buffer_size(8192)?;
-        socket2::SockRef::from(&runner).set_recv_buffer_size(16384)?;
+        set_buffer(&runner, libc::SO_SNDBUF, CONTROL_REPLY)?;
+        set_buffer(&host, libc::SO_RCVBUF, CONTROL_REPLY + 4096)?;
+        set_buffer(&host, libc::SO_SNDBUF, 8192)?;
+        set_buffer(&runner, libc::SO_RCVBUF, 16384)?;
         host.set_write_timeout(Some(Duration::from_millis(250)))?;
         host.set_nonblocking(true)?;
         cmd.stdin(Stdio::from(OwnedFd::from(runner)))
@@ -1388,7 +1396,7 @@ fn serve(
     // The workspace does not wait for it. What is asked meanwhile waits in its socket.
     let mut runner: Option<Service> = None;
     let mut pending: Vec<PendingCall> = Vec::new();
-    let boot = Uuid::new_v4().to_string();
+    let boot = uuid::v4()?;
     if !stopping() {
         profile.publish(addr, &boot)?;
     }
@@ -1557,6 +1565,32 @@ fn serve(
 mod tests {
     use super::*;
 
+    #[test]
+    fn each_socket_buffer_gets_the_size_asked_for() {
+        let size = |socket: &UnixDatagram, option| {
+            let mut bytes: libc::c_int = 0;
+            let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: both pointers are to live values of the lengths given.
+            let done = unsafe {
+                let value = (&raw mut bytes).cast();
+                libc::getsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    value,
+                    &mut length,
+                )
+            };
+            assert_eq!(done, 0);
+            bytes as usize
+        };
+        let (socket, _other) = UnixDatagram::pair().unwrap();
+        set_buffer(&socket, libc::SO_SNDBUF, CONTROL_REPLY).unwrap();
+        set_buffer(&socket, libc::SO_RCVBUF, 16384).unwrap();
+        assert_eq!(size(&socket, libc::SO_SNDBUF), CONTROL_REPLY);
+        assert_eq!(size(&socket, libc::SO_RCVBUF), 16384);
+    }
+
     fn process_is_gone(pid: libc::pid_t) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -1580,15 +1614,6 @@ mod tests {
         assert!(validate_server_addr("[::1]:4321").is_err());
         assert!(validate_server_addr("127.0.0.2:4321").is_err());
         assert!(validate_server_addr("not-an-addr").is_err());
-    }
-
-    #[test]
-    fn validates_uuid_matching_native_local() {
-        assert!(is_uuid("5da661a5-412b-4ce3-b486-d8ca0bfba719"));
-        assert!(is_uuid("5DA661A5-412B-4CE3-B486-D8CA0BFBA719"));
-        assert!(!is_uuid("5da661a5412b4ce3b486d8ca0bfba719"));
-        assert!(!is_uuid("{5da661a5-412b-4ce3-b486-d8ca0bfba719}"));
-        assert!(!is_uuid("urn:uuid:5da661a5-412b-4ce3-b486-d8ca0bfba719"));
     }
 
     #[test]

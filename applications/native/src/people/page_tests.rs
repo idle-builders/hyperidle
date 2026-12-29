@@ -550,6 +550,30 @@ fn a_folder_is_linked_from_the_macs_question_and_unlinked() {
 }
 
 #[test]
+fn a_folder_question_that_fails_says_why() {
+    let (mut live, runner) = open(AGENT, "/people/bot", &[("folder_list", NONE)]);
+    press(&mut live, "folder-add");
+    // Rune refuses a question it cannot show: the same answer as a Mac without the window.
+    assert!(live.rt.refuse_offscreen_dialogs());
+    let error = "offscreen input cannot open native file dialogs";
+    says(&mut live, &["Folders", error]);
+    press(&mut live, "folder-add");
+    live.rt.resolve_file_dialog(None).unwrap();
+    live.poll();
+    assert!(live.shows(error));
+    assert_eq!(runner.times("folder_add"), 0);
+
+    runner.says("folder_add", DONE);
+    runner.says("folder_list", TWO);
+    press(&mut live, "folder-add");
+    live.rt
+        .resolve_file_dialog(Some("/work/app".into()))
+        .unwrap();
+    says(&mut live, &["app", "gone"]);
+    assert!(!live.shows(error));
+}
+
+#[test]
 fn a_link_nothing_answers_says_so() {
     let (mut live, _runner) = open(AGENT, "/people/bot", &[("folder_list", NONE)]);
     press(&mut live, "folder-add");

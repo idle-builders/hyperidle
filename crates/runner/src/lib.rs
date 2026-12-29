@@ -19,7 +19,6 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_util::sync::CancellationToken;
 
 static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -38,17 +37,21 @@ impl Bridge {
     /// With the route the Stop hook asks before a program stops.
     async fn open<T: Tools>(tools: T, gate: Option<returns::Gate>) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes)
+        hyperidle_domain::random::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
         let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        let server = mcp::Server::new(tools, cancel.child_token());
+        let stop = cancel.child_token();
         let mut app = axum::Router::new().route(
             &path,
-            axum::routing::any(move |request| mcp_route(server.clone(), request)),
+            // Any other method is answered with 405.
+            axum::routing::post(move |headers, body| {
+                mcp_route(tools.clone(), stop.clone(), headers, body)
+            })
+            .layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
         );
         if let Some(gate) = gate {
             let bearer = format!("Bearer {token}");
@@ -100,48 +103,40 @@ impl Drop for Bridge {
     }
 }
 
-/// Hands an HTTP request to the MCP server and sends back what it answers.
+/// Hands a POST to the MCP server.
 async fn mcp_route<T: Tools>(
-    server: mcp::Server<T>,
-    request: axum::extract::Request,
+    tools: T,
+    stop: CancellationToken,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let (head, body) = request.into_parts();
-    let body = axum::body::to_bytes(body, mcp::MAX_BODY).await.ok();
-    let reply = server
-        .answer(mcp::Request {
-            method: head.method.as_str(),
-            headers: head
-                .headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes()))
-                .collect(),
-            authority: head.uri.authority().map(|a| a.as_str()),
-            body: body.as_deref(),
-        })
-        .await;
-    let (status, headers, body) = match reply {
-        mcp::Reply::Full {
-            status,
-            headers,
-            body,
-        } => (status, headers, axum::body::Body::from(body)),
-        mcp::Reply::Stream { headers, events } => {
-            let chunks = futures_util::stream::unfold(events, |mut events| async {
-                let chunk = events.next().await?;
-                Some((Ok::<_, std::convert::Infallible>(chunk), events))
-            });
-            (200, headers, axum::body::Body::from_stream(chunks))
-        }
-    };
-    let mut response = axum::response::Response::new(body);
-    *response.status_mut() =
-        axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::OK);
-    for (name, value) in headers {
-        if let Ok(value) = value.parse() {
-            response.headers_mut().insert(name, value);
-        }
+    use axum::{http::StatusCode, response::IntoResponse};
+    let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
+    // Keeps a web page out, also one whose domain resolves here.
+    if !text("host").is_some_and(mcp::own_host)
+        || text("origin").is_some_and(|o| !o.strip_prefix("http://").is_some_and(mcp::own_host))
+    {
+        return StatusCode::FORBIDDEN.into_response();
     }
-    response
+    let version = headers.get("mcp-protocol-version").cloned();
+    // Its own task: a client that hangs up does not stop a call half done.
+    let call = tokio::spawn(async move {
+        mcp::answer(&tools, version.as_ref().map(|v| v.as_bytes()), &body).await
+    });
+    let answer = tokio::select! {
+        answer = call => answer.ok(),
+        _ = stop.cancelled() => None,
+    };
+    match answer {
+        Some((status, body)) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            match body {
+                Some(body) => (status, axum::Json(body)).into_response(),
+                None => status.into_response(),
+            }
+        }
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -761,7 +756,7 @@ impl Run<'_> {
         let space = std::path::absolute(self.space)?;
         let session = match resume {
             Some(id) => id.to_owned(),
-            None => new_session_id()?,
+            None => hyperidle_domain::uuid::v4()?,
         };
         let mut command = self.command_with_binary(binary, &space, resume, &session)?;
         if steer.is_some() && self.program == Program::Claude {
@@ -840,22 +835,6 @@ impl Run<'_> {
             Err(err) => Err(err),
         }
     }
-}
-
-fn new_session_id() -> io::Result<String> {
-    let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|_| io::Error::other("session randomness unavailable"))?;
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
 }
 
 /// What a program writes to stderr: read as it comes, so it never blocks, and only the end kept.
@@ -1375,6 +1354,8 @@ pub mod shell_path;
 mod tests;
 
 pub mod actions;
+mod cancel;
+pub use cancel::CancellationToken;
 #[cfg(target_os = "macos")]
 mod awake;
 pub mod delivery;

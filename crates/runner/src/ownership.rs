@@ -1,4 +1,5 @@
 //! One blocking ownership loop per local runner database.
+use crate::CancellationToken;
 use crate::Server;
 use hyperidle_storage::keys::*;
 use postgres::Client;
@@ -7,7 +8,6 @@ use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
-use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub enum Error {
     Storage(postgres::Error),

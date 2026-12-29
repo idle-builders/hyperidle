@@ -1,6 +1,6 @@
 //! The speech helper a call writes into: the call's sound goes in, each sentence comes out.
 
-use base64::{Engine, engine::general_purpose::STANDARD};
+use hyperidle_domain::base64;
 use std::{
     io::{self, BufRead, BufReader, Write},
     process::{Child, Command, Stdio},
@@ -89,7 +89,7 @@ impl Speech {
 
     /// Takes 100 ms of sound, as the page sends it. Sound a slow helper has no room for is lost.
     pub(super) fn feed(&self, pcm: &str) {
-        if let Ok(block) = STANDARD.decode(pcm)
+        if let Some(block) = base64::decode(pcm)
             && block.len() == 6400
         {
             let _ = self.blocks.try_send(block);
@@ -130,8 +130,8 @@ echo '{"kind":"final","text":"Second."}'
 echo '{"kind":"error","message":"Unavailable"}'"#,
         );
         speech.feed("invalid");
-        speech.feed(&STANDARD.encode([0; 4]));
-        speech.feed(&STANDARD.encode([1; 6400]));
+        speech.feed("AAAAAA==");
+        speech.feed(&format!("{}AQ==", "AQEB".repeat(2133)));
         assert_eq!(next(&speech), Heard::Said("First.".into()));
         assert_eq!(next(&speech), Heard::Said("Second.".into()));
         assert_eq!(next(&speech), Heard::Failed("Unavailable".into()));
@@ -149,7 +149,7 @@ echo '{{"kind":"final","text":"After delay."}}'"#,
         ));
         // More than the queue holds, while nothing is reading.
         for _ in 0..40 {
-            speech.feed(&STANDARD.encode([0; 6400]));
+            speech.feed(&format!("{}AA==", "AAAA".repeat(2133)));
         }
         std::fs::write(go, "").unwrap();
         assert_eq!(next(&speech), Heard::Said("After delay.".into()));
