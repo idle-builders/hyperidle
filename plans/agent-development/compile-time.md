@@ -16,6 +16,8 @@
 | `target/debug` of a checked worktree | 4.3 GB | about 3.5 GB |
 | Compilers one build runs at once | 10 | 3 |
 
+Measured before the package removal of T-82wbkt landed. After it, a full `tools/check.sh` under load 13 took 11 minutes: tests 421 s, database tests 213 s, against limits of 2700 s each. The longest test program in them ran 72 s, against `test-limit.sh`'s 900 s.
+
 The first starting point, with 10 cores and load 12 rising to 91: 380 s wall, 1400 s processor. The line times for server and runner "before" were taken after the profile change, which does not touch them; the native line without incremental builds is what `tools/check.sh` did before.
 
 ## What made it slow
