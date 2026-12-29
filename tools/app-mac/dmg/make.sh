@@ -13,7 +13,7 @@ ln -s /Applications "$volume/Applications"
 cp "$here/background.tiff" "$volume/.background.tiff"
 cp "$app/Contents/Resources/icon.icns" "$volume/.VolumeIcon.icns"
 hdiutil create -quiet -fs HFS+ -format UDRW -volname "$title" -srcfolder "$volume" "$scratch/writable.dmg"
-trap 'if mount | grep -Fq " on $mount ("; then hdiutil detach -quiet "$mount" || hdiutil detach -force "$mount"; fi' EXIT
+trap 'if mount | grep -F " on $mount (" >/dev/null; then hdiutil detach -quiet "$mount" || hdiutil detach -force "$mount"; fi' EXIT
 hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$mount" "$scratch/writable.dmg"
 perl "$here/layout.pl" "$mount" "$(basename "$app")" "$title" > "$mount/.DS_Store"
 # Shows the volume's own icon.

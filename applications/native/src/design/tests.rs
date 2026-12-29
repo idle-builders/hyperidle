@@ -836,6 +836,8 @@ fn a_long_choice_wraps_inside_its_line() {
             .child(
                 controls::chips()
                     .child(controls::chip("c-short", "Monday", false))
+                    .child(controls::chip("c-next", "Tuesday", true))
+                    .child(controls::chip("c-again", "Monday", false))
                     .child(controls::chip("c-long", long, false))
                     .child(controls::chip_button("c-button", long))
                     .child(controls::chip(
@@ -866,11 +868,21 @@ fn a_long_choice_wraps_inside_its_line() {
     }
     // A short chip keeps its size.
     assert_eq!(by_key("/c-short").rect[2..], by_key("/c-free").rect[2..]);
-    // A word wider than the line is not broken: it sticks out, as in the browser.
+    let short = by_key("/c-short").rect;
+    assert_eq!(by_key("/c-next").rect[1], short[1]);
+    let again = by_key("/c-again").rect;
+    assert!(again[1] > short[1]);
+    assert_eq!(again[2..], short[2..]);
+    // The border and padding enclose even a word wider than the line.
     let word = by_key("/c-word");
     let inside = elems
         .iter()
         .find(|e| e.path.starts_with(&format!("{}/", word.path)) && e.text.is_some())
         .unwrap();
+    let t = theme();
+    let padding = t.sp_2 + t.line_w;
+    assert!(inside.rect[2] > 200., "{:?}", inside.rect);
+    assert!((word.rect[2] - inside.rect[2] - 2. * padding).abs() < 0.1);
+    assert!((inside.rect[0] - word.rect[0] - padding).abs() < 0.1);
     assert!(inside.rect[3] < 20., "{:?}", inside.rect);
 }
