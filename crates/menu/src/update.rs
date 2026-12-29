@@ -1,7 +1,9 @@
 //! The app updates itself as the old one did: a released app looks for a newer release, loads it
 //! silently, and puts it in its own place once nothing of the app runs.
-use crate::Kqueue;
-use semver::Version;
+use crate::{
+    Kqueue,
+    version::{Version, is_prerelease, kind},
+};
 use serde_json::Value;
 use sha2::{Digest, Sha512};
 use std::{
@@ -267,11 +269,6 @@ fn tagged(release: &Value) -> Option<Version> {
     Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
 }
 
-/// `rc` of `0.1.0-rc.1`.
-fn kind(version: &Version) -> &str {
-    version.pre.as_str().split('.').next().unwrap_or_default()
-}
-
 pub struct Updater<'a> {
     /// The address of the releases, fixed when the app is built. Tests have their own.
     pub releases: String,
@@ -314,7 +311,7 @@ impl<'a> Updater<'a> {
     /// but only when the latest stable release offers nothing.
     pub fn round(&self) {
         let found = self.check(false).or_else(|| {
-            let pre = !self.version.pre.is_empty();
+            let pre = is_prerelease(&self.version);
             pre.then(|| self.check(true)).flatten()
         });
         if let Some(release) = found
@@ -407,7 +404,11 @@ impl<'a> Updater<'a> {
         let staged = self.folder.join("staged");
         let receipt = fs::read_to_string(staged.join("receipt")).ok()?;
         let (version, sum) = receipt.split_once(' ')?;
-        Some((only_app(&staged)?, version.parse().ok()?, sum.into()))
+        Some((
+            only_app(&staged)?,
+            Version::parse(version).ok()?,
+            sum.into(),
+        ))
     }
 
     fn forget(&self) {
