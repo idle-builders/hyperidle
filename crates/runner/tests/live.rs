@@ -1,6 +1,6 @@
 use hyperidle_runner::CancellationToken;
-use hyperidle_runner::{Bridge, Program, Run};
-use rmcp::{tool, tool_router};
+use hyperidle_runner::{Bridge, Program, Run, Tools};
+use serde_json::{Value, json};
 use std::{
     sync::{
         Arc,
@@ -14,15 +14,20 @@ struct Probe {
     calls: Arc<AtomicUsize>,
     cancel: CancellationToken,
 }
-#[tool_router(server_handler)]
-impl Probe {
-    #[tool(description = "Read the next workspace check number")]
-    fn workspace_check(&self) -> String {
+impl Tools for Probe {
+    fn list(&self) -> Vec<Value> {
+        vec![json!({
+            "name": "workspace_check",
+            "description": "Read the next workspace check number",
+            "inputSchema": {"type": "object", "properties": {}},
+        })]
+    }
+    async fn call(&self, _: String, _: Value) -> Result<String, String> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         if n == 2 {
             self.cancel.cancel();
         }
-        format!("DONE{}", n + 50)
+        Ok(format!("DONE{}", n + 50))
     }
 }
 async fn exercise(program: Program) {
