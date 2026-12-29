@@ -11,7 +11,7 @@ use crate::sidebar_lists::{
 };
 use crate::workflows::words::{agent_trigger, event_words, filled, first_cased, list};
 use hyperidle_domain::{PERSON_REASONS, needs};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 const MINUTE: i64 = 60_000;

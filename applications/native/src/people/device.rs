@@ -3,7 +3,7 @@
 
 use crate::reader::{object, string};
 use rune::Waker;
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -166,7 +166,7 @@ fn call(
         ("reqId", req.as_str().into()),
     ]);
     if let (Value::Object(map), Some((key, value))) = (&mut body, extra) {
-        map.push((key.into(), value.into()));
+        map.insert(key.into(), value.into());
     }
     let payload = format!("{body}\n");
     if payload.len() > MAX_REQUEST_LINE {

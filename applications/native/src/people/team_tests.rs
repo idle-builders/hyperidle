@@ -345,7 +345,7 @@ fn in_your_team_you_say_who_runs_its_agents() {
     assert!(
         live.sent()
             .iter()
-            .any(|r| r == r#"edit_user {"id":"bo","defaultRunnerFor":"t"}"#)
+            .any(|r| r == r#"edit_user {"defaultRunnerFor":"t","id":"bo"}"#)
     );
 }
 
@@ -535,7 +535,7 @@ fn an_unlisted_runner_selects_the_first_person_even_with_identical_names() {
     assert!(
         live.sent()
             .iter()
-            .any(|r| r == r#"edit_user {"id":"u","defaultRunnerFor":"t"}"#)
+            .any(|r| r == r#"edit_user {"defaultRunnerFor":"t","id":"u"}"#)
     );
 }
 
@@ -576,7 +576,7 @@ fn runner_keyboard_and_unanswered_changes_keep_the_last_read_value() {
     assert!(
         live.sent()
             .iter()
-            .any(|r| r == r#"edit_user {"id":"bo","defaultRunnerFor":"t"}"#)
+            .any(|r| r == r#"edit_user {"defaultRunnerFor":"t","id":"bo"}"#)
     );
     live.poll();
     press(&mut live, "team-runner");

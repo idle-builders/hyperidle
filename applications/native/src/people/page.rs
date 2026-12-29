@@ -16,7 +16,7 @@ use crate::{
     reader::{object, string},
 };
 use rune::{El, Tx, col, el, text};
-use rune_json::Value;
+use serde_json::Value;
 use std::{path::Path, rc::Rc, time::Duration};
 
 /// useNow: how often ages are worked out again.
@@ -249,6 +249,7 @@ pub(super) struct Reasons {
 pub(crate) fn rows(load: Option<&Load>) -> &[Value] {
     load.and_then(Load::data)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -256,6 +257,7 @@ pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 

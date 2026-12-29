@@ -11,7 +11,7 @@ use crate::navigation::{Pending, dispatch};
 use crate::reader::{self, object, string};
 use crate::{State, draft, timeline};
 use rune::{Cursor, Cx, El, Family, Key, SelectionChange, TextEdit, Tx, col, el, row, text};
-use rune_json::Value;
+use serde_json::Value;
 
 const PIN: f32 = 22.;
 const POP: f32 = 300.;
@@ -210,12 +210,9 @@ fn anchor_of(from: &Value, review: &str) -> Value {
     let Value::Object(fields) = from else {
         return Value::Null;
     };
-    let mut anchor: Vec<_> = fields
-        .iter()
-        .filter(|(name, _)| name != "review" && name != "says")
-        .cloned()
-        .collect();
-    anchor.push(("review".into(), review.into()));
+    let mut anchor = fields.clone();
+    anchor.remove("says");
+    anchor.insert("review".into(), review.into());
     Value::Object(anchor)
 }
 
@@ -282,7 +279,7 @@ impl State {
                     ("review".into(), review.into()),
                 ];
                 anchor.extend(d.spot.clone().map(|spot| ("spot".into(), spot)));
-                Some(Value::Object(anchor))
+                Some(Value::Object(anchor.into_iter().collect()))
             }),
             None => None,
         };

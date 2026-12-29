@@ -16,7 +16,7 @@ use crate::{
 };
 use rune::{El, ScrollSpec, Tx, col, text};
 use rune_http::{Client, Request as HttpRequest};
-use rune_json::Value;
+use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
 const PLACE: Place = Place {
@@ -311,7 +311,7 @@ impl State {
         }
         let start = Start {
             profile: self.profile.clone(),
-            body: Value::Object(fields).to_string(),
+            body: Value::Object(fields.into_iter().collect()).to_string(),
             earlier: self.composer.new_attempt().cloned(),
             text,
         };

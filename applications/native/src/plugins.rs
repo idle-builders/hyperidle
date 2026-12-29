@@ -18,7 +18,7 @@ use crate::{
     reader::{object, string},
 };
 use rune::{El, Tx, text};
-use rune_json::Value;
+use serde_json::Value;
 use std::{rc::Rc, time::Duration};
 
 /// useNow: how often ages are worked out again.
@@ -148,7 +148,7 @@ pub(crate) fn teams(users: &[Value]) -> Vec<Team> {
 fn model(open: &Open, clock: crate::sidebar_lists::Clock) -> Option<Model> {
     let users = open.users.data()?;
     let listing = listing(open)?;
-    let users = users.as_array().unwrap_or_default();
+    let users = users.as_array().map(Vec::as_slice).unwrap_or_default();
     let me = open.me.data().and_then(|d| d.get("user"));
     let you = me.and_then(|u| string(u, "id")).unwrap_or_default();
     let first = || {

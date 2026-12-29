@@ -9,7 +9,7 @@ use crate::{
     sidebar_lists::{need_words, pause_words, short_name},
 };
 use hyperidle_domain::{needs::Need, transitions::TaskState};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub type People<'a> = HashMap<&'a str, Sender<'a>>;
@@ -43,6 +43,7 @@ fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -223,6 +224,7 @@ pub fn waits_for(task: &Value) -> Vec<String> {
     };
     parsed
         .as_array()
+        .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))

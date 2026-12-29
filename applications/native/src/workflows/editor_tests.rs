@@ -99,10 +99,10 @@ fn save(live: &mut Live) -> String {
 }
 
 fn changed(steps: &[&str]) -> String {
-    format!(
+    crate::local::sorted(&format!(
         r#"{{"change":[{{"id":"w","steps":[{}]}}]}}"#,
         steps.join(",")
-    )
+    ))
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn a_time_replaces_a_loop_and_its_mark() {
     let saved = workflow("w", "t", "Plan", false, &[new, after("b", "a", "done")]);
     live.answer("edit_workflow", &listed(&[&saved]));
     let sent = save(&mut live);
-    assert!(sent.contains(r#""schedule":"30 14 * * *"}"#), "{sent}");
+    assert!(sent.contains(r#""schedule":"30 14 * * *","#), "{sent}");
     says(&mut live, &["Every day at 14:30 UTC"]);
     assert!(!live.shows("↺Back to 1 when stopped"));
 }
@@ -303,7 +303,7 @@ fn each_event_sends_its_own_and_only_a_done_task_a_state() {
         }
         let sent = save(&mut live);
         assert!(
-            sent.ends_with(&format!("{wanted}]}}]}}")),
+            sent.contains(&format!(r#"{{{},"id":"a","#, &wanted[..wanted.len() - 1])),
             "{choice}: {sent}"
         );
     }
@@ -330,8 +330,8 @@ fn a_saved_event_opens_as_itself_and_one_outside_the_choices_is_kept() {
         tap(&mut live, "wf-step-0");
         assert_eq!(says_in(&mut live, "What happens"), said);
         let sent = save(&mut live);
-        let trigger = trigger.replace(r#","prompt":"""#, "");
-        assert!(sent.ends_with(&format!("{trigger}}}]}}]}}")), "{sent}");
+        let kept = format!(r#"{{{},"id":"a","#, &trigger[1..]);
+        assert!(sent.contains(&kept), "{sent}");
     }
 }
 
@@ -355,7 +355,7 @@ fn a_later_step_shows_and_changes_the_state_it_waits_for() {
     assert_eq!(says_in(&mut live, "Becomes"), "is in review");
     let sent = save(&mut live);
     assert!(
-        sent.contains(r#""filter":{"step":"a","state":"review"}"#),
+        sent.contains(r#""filter":{"state":"review","step":"a"}"#),
         "{sent}"
     );
     // A state outside the short list is offered too.
@@ -386,14 +386,14 @@ fn who_offers_the_programs_the_teams_agents_its_people_and_the_one_it_has() {
     assert!(pressed(&mut live, "Builder") && !pressed(&mut live, "Far Away"));
     let sent = save(&mut live);
     assert!(
-        sent.contains(r#""who":{"type":"agent","agentId":"builder"}"#),
+        sent.contains(r#""who":{"agentId":"builder","type":"agent"}"#),
         "{sent}"
     );
     tap(&mut live, "wf-add-step");
     tap(&mut live, "wf-who-3");
     let sent = save(&mut live);
     assert!(
-        sent.contains(r#"{"who":{"type":"person","userId":"u"},"#),
+        sent.contains(r#""who":{"type":"person","userId":"u"}}"#),
         "{sent}"
     );
 }

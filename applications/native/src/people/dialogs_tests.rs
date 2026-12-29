@@ -151,7 +151,7 @@ fn editing_an_agent_saves_what_it_does_and_its_discipline() {
     until(&mut live, |live| !open(live));
     assert_eq!(
         changes(&live),
-        [r#"edit_user {"id":"bot","what":"Builds, tests and ships.","discipline":"Platform"}"#]
+        [r#"edit_user {"discipline":"Platform","id":"bot","what":"Builds, tests and ships."}"#]
     );
     until(&mut live, |live| {
         live.asked().iter().any(|a| a == "open_user")
@@ -178,7 +178,7 @@ fn a_refusal_keeps_the_dialog_and_what_was_typed() {
     user(&mut live, |u| assert_eq!(u.name.text, "Smith"));
     assert_eq!(
         changes(&live),
-        [r#"edit_user {"id":"bot","name":"Smith","what":null,"discipline":"Engineering"}"#]
+        [r#"edit_user {"discipline":"Engineering","id":"bot","name":"Smith","what":null}"#]
     );
     // Return on the button that opened it does not open it anew.
     tab_to(&mut live, "person-edit");
@@ -323,7 +323,7 @@ fn adding_someone_asks_who_they_work_for_and_opens_their_page() {
     assert_eq!(
         changes(&live),
         [
-            r#"edit_user {"kind":"ai","name":"Researcher","what":"Reads what competitors ship.","teams":["Product"],"ownerUserId":"u","identity":""}"#
+            r#"edit_user {"identity":"","kind":"ai","name":"Researcher","ownerUserId":"u","teams":["Product"],"what":"Reads what competitors ship."}"#
         ]
     );
 }
@@ -344,7 +344,7 @@ fn a_new_agent_of_the_team_has_no_owner_and_a_team_you_are_not_in_offers_only_it
     assert_eq!(
         changes(&live),
         [
-            r#"edit_user {"kind":"ai","name":"Scout","what":null,"discipline":"Design","teams":["Product"],"identity":""}"#
+            r#"edit_user {"discipline":"Design","identity":"","kind":"ai","name":"Scout","teams":["Product"],"what":null}"#
         ]
     );
 
@@ -422,7 +422,7 @@ fn an_agents_reasons_are_listed_added_and_their_document_opens() {
     assert_eq!(
         changes(&live),
         [
-            r#"edit_workflow {"add":[{"teamId":"t","name":"Pricing check","steps":[{"who":{"type":"agent","agentId":"bot"},"event":"task.changed","filter":{"state":"done"},"prompt":""}]},{"teamId":"t","name":"Pricing check","steps":[{"who":{"type":"agent","agentId":"bot"},"schedule":"0 8 * * 4","prompt":""}]}],"change":[{"id":"w1","paused":true}]}"#
+            r#"edit_workflow {"add":[{"name":"Pricing check","steps":[{"event":"task.changed","filter":{"state":"done"},"prompt":"","who":{"agentId":"bot","type":"agent"}}],"teamId":"t"},{"name":"Pricing check","steps":[{"prompt":"","schedule":"0 8 * * 4","who":{"agentId":"bot","type":"agent"}}],"teamId":"t"}],"change":[{"id":"w1","paused":true}]}"#
         ]
     );
 }
@@ -477,7 +477,7 @@ fn your_address_asks_for_what_you_are_told_about() {
     assert_eq!(
         changes(&live),
         [
-            r#"edit_user {"id":"u","follows":{"add":[{"event":"thread.created"}],"change":[{"id":"f2","paused":false}]}}"#
+            r#"edit_user {"follows":{"add":[{"event":"thread.created"}],"change":[{"id":"f2","paused":false}]},"id":"u"}"#
         ]
     );
     // No step back was made for the closing.
@@ -672,7 +672,7 @@ fn a_rename_keeps_the_draft_but_a_missing_user_takes_the_page_away() {
     assert_eq!(
         changes(&live),
         [
-            r#"edit_user {"id":"bot","name":"builder","what":"Writes the code","discipline":"Engineering"}"#
+            r#"edit_user {"discipline":"Engineering","id":"bot","name":"builder","what":"Writes the code"}"#
         ]
     );
     live.answer("open_user", r#"{"user":null}"#);
@@ -700,8 +700,8 @@ fn follows_send_empty_lists_and_keep_the_first_switch_order_even_when_toggled_ba
     assert_eq!(
         changes(&live),
         [
-            r#"edit_user {"id":"u","follows":{"add":[],"change":[]}}"#,
-            r#"edit_user {"id":"u","follows":{"add":[],"change":[{"id":"f2","paused":true},{"id":"f1","paused":true}]}}"#
+            r#"edit_user {"follows":{"add":[],"change":[]},"id":"u"}"#,
+            r#"edit_user {"follows":{"add":[],"change":[{"id":"f2","paused":true},{"id":"f1","paused":true}]},"id":"u"}"#
         ]
     );
 }

@@ -255,9 +255,9 @@ fn a_question_is_answered_in_place() {
     assert_eq!(
         sends(&live),
         [
-            r#"send_message {"threadId":"th-t","answer":{"resolvesMessageId":"q","option":"Alpha"}}"#,
-            r#"send_message {"threadId":"th-t","answer":{"resolvesMessageId":"q","option":"Beta"}}"#,
-            r#"send_message {"threadId":"th-t","answer":{"resolvesMessageId":"q","option":"Beta"}}"#,
+            r#"send_message {"answer":{"option":"Alpha","resolvesMessageId":"q"},"threadId":"th-t"}"#,
+            r#"send_message {"answer":{"option":"Beta","resolvesMessageId":"q"},"threadId":"th-t"}"#,
+            r#"send_message {"answer":{"option":"Beta","resolvesMessageId":"q"},"threadId":"th-t"}"#,
         ]
     );
 }

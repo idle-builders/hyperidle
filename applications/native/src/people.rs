@@ -46,7 +46,7 @@ pub(crate) mod tests {
                 object([]),
             )
             .map_err(|_| "Unavailable.")?;
-            data.as_array().map(<[_]>::len).ok_or("Unexpected.")
+            data.as_array().map(Vec::len).ok_or("Unexpected.")
         }
     }
 

@@ -3,7 +3,7 @@ use super::find_overlay::{at_work, has, open, plain, press, typed};
 use super::*;
 use crate::find::ask::askable;
 use rune::{Key, Mods};
-use rune_json::Value;
+use serde_json::Value;
 
 const SAVED: &str = "Saved as a thread in Conversations";
 const MADE: &str = r#"{"thread":{"id":"th-new"}}"#;

@@ -361,7 +361,7 @@ impl Runner {
                     continue;
                 };
                 let request = crate::local::json(request).unwrap();
-                let said = |field| request.get(field).and_then(rune_json::Value::as_str);
+                let said = |field| request.get(field).and_then(serde_json::Value::as_str);
                 let kind = said("type").unwrap();
                 let mut words = vec![kind, said("agentId").unwrap()];
                 words.extend(said("path").or(said("name")));
@@ -1389,7 +1389,7 @@ fn a_switch_sends_the_change_and_shows_what_the_server_then_says() {
     assert!(!live.shows("Not yours"));
     assert_eq!(
         requests(&live, "edit_user"),
-        [r#"edit_user {"id":"u","follows":{"change":[{"id":"f-mention","paused":true}]}}"#]
+        [r#"edit_user {"follows":{"change":[{"id":"f-mention","paused":true}]},"id":"u"}"#]
     );
 
     // An accepted change is what the next read says.
@@ -1404,7 +1404,7 @@ fn a_switch_sends_the_change_and_shows_what_the_server_then_says() {
     assert_eq!(checked(&mut live, "told-f-made"), Some(Toggled::True));
     assert_eq!(
         requests(&live, "edit_user")[1],
-        r#"edit_user {"id":"u","follows":{"change":[{"id":"f-made","paused":false}]}}"#
+        r#"edit_user {"follows":{"change":[{"id":"f-made","paused":false}]},"id":"u"}"#
     );
 
     // No answer at all: nothing changes and nothing is read again.

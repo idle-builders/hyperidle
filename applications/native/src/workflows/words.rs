@@ -4,13 +4,14 @@
 use crate::design::content::js_space;
 use crate::reader::{object, string};
 use crate::sidebar_lists::{Names, program_name};
-use rune_json::Value;
+use serde_json::Value;
 
 /// The rows of a list field; none when it is missing.
 pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -404,7 +405,7 @@ pub fn workflow_examples(
             ("filter".to_owned(), filter),
             ("prompt".to_owned(), prompt.into()),
         ]);
-        Value::Object(fields)
+        Value::Object(fields.into_iter().collect())
     };
     [
         (

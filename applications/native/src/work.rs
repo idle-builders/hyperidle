@@ -27,7 +27,7 @@ use crate::{
 use graph::Slot;
 use hyperidle_domain::transitions::TaskState;
 use rune::{Cx, El, Tx, col};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     cell::Cell,
     collections::HashSet,
@@ -116,7 +116,10 @@ impl Open {
 }
 
 fn rows(value: Option<&Value>) -> &[Value] {
-    value.and_then(Value::as_array).unwrap_or_default()
+    value
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
 /// The top task of one that is a part, as `open_task` names its ancestors.

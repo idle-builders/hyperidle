@@ -7,7 +7,7 @@ use crate::design::{
 };
 use crate::reader::string;
 use crate::sidebar_lists::program_name;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// The agent programs: `@claude` starts a fresh run of Claude.

@@ -16,7 +16,7 @@ use crate::{
 };
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use rune_http::Client;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashSet;
 
 pub(super) const HINT: &str = "Ask anything — an agent answers with sources";
@@ -120,7 +120,7 @@ impl navigation::Request for Question {
                     let members = vec![self.agent.id.as_str().into()];
                     fields.push(("members".into(), Value::Array(members)));
                 }
-                let body = Value::Object(fields);
+                let body = Value::Object(fields.into_iter().collect());
                 match self.create.write(|| call("adjust_thread", &body)) {
                     Ok(Ok(data)) => {
                         let id = data.get("thread").and_then(|t| string(t, "id"));
@@ -205,6 +205,7 @@ fn answering(thread: &Load, you: &str) -> Answering {
     let rows = thread
         .data()
         .and_then(|d| d.get("messages")?.as_array())
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let plain = rows.iter().rev().filter(|m| {
         string(m, "type") == Some("plain")

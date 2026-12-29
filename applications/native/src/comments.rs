@@ -6,7 +6,7 @@
 
 use crate::reader::{redacted, string};
 use hyperidle_editor::{Block, Pos};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -99,6 +99,7 @@ fn said(message: &Value) -> Said {
     let refs = payload
         .and_then(|p| p.get("refs"))
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default();
     let mentions = refs.iter().filter(|r| string(r, "kind") == Some("mention"));
     let field = |m: &Value, key| string(m, key).unwrap_or_default().to_owned();

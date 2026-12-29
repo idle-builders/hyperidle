@@ -221,7 +221,7 @@ fn starting_joins_on_the_server_shows_the_strip_and_then_waits_for_the_microphon
     start(&mut app);
     assert_eq!(
         sent(&app, "send_message"),
-        [r#"{"threadId":"t","huddle":{}}"#]
+        [r#"{"huddle":{},"threadId":"t"}"#]
     );
     assert!(app.shows(WAITING));
     assert!(has(&app, "mute-huddle") && has(&app, "leave-huddle"));
@@ -241,7 +241,7 @@ fn another_persons_huddle_is_named_and_joining_offers_once_the_microphone_opens(
     join(&mut app);
     assert_eq!(
         sent(&app, "adjust_thread"),
-        [r#"{"id":"t","message":{"id":"h1","huddle":"join"}}"#]
+        [r#"{"id":"t","message":{"huddle":"join","id":"h1"}}"#]
     );
     // Do not offer before the microphone opens so an incoming offer queued while asking wins.
     assert!(told().is_empty(), "offered before ready: {:?}", told());
@@ -340,7 +340,7 @@ fn mute_is_accented_stays_within_the_call_and_is_off_again_in_the_next() {
     until(&mut app, "Huddle again", |app| has(app, "start-huddle"));
     assert_eq!(
         sent(&app, "adjust_thread").last().unwrap(),
-        r#"{"id":"t","message":{"id":"h1","huddle":"leave"}}"#
+        r#"{"id":"t","message":{"huddle":"leave","id":"h1"}}"#
     );
     start(&mut app);
     assert!(app.shows("Mute") && !app.shows("Unmute"));
@@ -380,7 +380,7 @@ fn a_microphone_that_does_not_open_leaves_the_huddle_and_says_why() {
         assert!(!app.rt.state.huddle.active());
         assert_eq!(
             sent(&app, "adjust_thread"),
-            [r#"{"id":"t","message":{"id":"h1","huddle":"leave"}}"#]
+            [r#"{"id":"t","message":{"huddle":"leave","id":"h1"}}"#]
         );
         assert!(told().contains(&"1 closed".into()));
     }
@@ -502,7 +502,7 @@ fn what_is_said_is_sent_to_the_huddles_conversation_from_anywhere_until_the_help
     });
     assert_eq!(
         sent(&app, "send_message")[1],
-        r#"{"threadId":"t","text":"Hello there."}"#
+        r#"{"text":"Hello there.","threadId":"t"}"#
     );
     // Nobody waits for that answer: it must not be taken for a change lost with its screen.
     assert!(!crate::transport::take_unsaved());
@@ -688,8 +688,8 @@ exec sleep 30",
     assert_eq!(
         &sent(&app, "send_message")[1..],
         [
-            r#"{"threadId":"t","text":"First sentence."}"#,
-            r#"{"threadId":"t","text":"Second sentence."}"#,
+            r#"{"text":"First sentence.","threadId":"t"}"#,
+            r#"{"text":"Second sentence.","threadId":"t"}"#,
         ]
     );
     // A refused sentence send is ignored silently, as in huddle-call.ts.
