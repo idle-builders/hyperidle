@@ -783,8 +783,8 @@ dependencies = [
 name = "hyperidle-connect"
 version = "0.1.0-rc.1"
 dependencies = [
- "axum",
  "hyperidle-domain",
+ "hyperidle-http",
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
@@ -821,6 +821,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "ureq",
+]
+
+[[package]]
+name = "hyperidle-http"
+version = "0.1.0-rc.1"
+dependencies = [
+ "httparse",
+ "hyperidle-domain",
+ "tokio",
 ]
 
 [[package]]
@@ -910,6 +919,7 @@ dependencies = [
  "axum",
  "futures-util",
  "hyperidle-domain",
+ "hyperidle-http",
  "hyperidle-notify",
  "hyperidle-server",
  "hyperidle-storage",

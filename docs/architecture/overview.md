@@ -18,6 +18,7 @@ Run `cargo run --locked -p hyperidle-website` to publish the landing page and us
 ```
 crates/server  — task · thread · document · user · plugin · workflow · changes
 crates/runner  — inbox · context · queue · sessions · return gate · MCP bridge
+crates/http    — our HTTP/1.1 server: the MCP bridge and the sign-in callback
 crates/domain  — access rules · task states · what needs you
 applications/native — the window
 ```
