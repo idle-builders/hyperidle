@@ -2,9 +2,9 @@
 pub mod backup;
 pub mod keys;
 pub mod reports;
+use hyperidle_domain::sha::{Sha256, hex};
 use postgres::{Client, IsolationLevel};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
 /// Runner exit status that tells the host to retire this sign-in instead of restarting.
@@ -125,7 +125,7 @@ fn load_migrations(store: Store, folder: &Path) -> Result<Vec<LoadedMigration>, 
             return Err(format!("duplicate migration tag: {}", entry.tag).into());
         }
         let sql = fs::read_to_string(folder.join(format!("{}.sql", entry.tag)))?;
-        let hash = format!("{:x}", Sha256::digest(sql.as_bytes()));
+        let hash = hex(Sha256::digest(sql.as_bytes()));
         migrations.push(LoadedMigration {
             when: entry.when,
             tag: entry.tag,

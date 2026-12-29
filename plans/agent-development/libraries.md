@@ -1,16 +1,28 @@
 # Outside packages: the joint decision (2026-12-29)
 
+**Choices are made for Macs with Apple silicon, and for the company server and the agent runner on Linux too** (owner, 2026-12-29). On Linux that is `crates/server` and `crates/runner` with `crates/storage`, `crates/domain` and `crates/notify`, and the image's own libraries count as the system's there.
+
+The owner on the plan (2026-12-29): "10k lines is not bad, the relevant part is what does it take to optimize and make that code robust. Be smart about where you pull in a library as a core piece or not. Stuff that is core to rust and the runtime like std & Tokio is more acceptable than bloated libraries and drivers where we use tiny pieces, or just tiny scripts." So a replacement for a big piece takes over only after it has proven itself:
+
+- **HTTP and live connections:** every split of the input, random broken input, slow and vanishing clients, 1,500 idle connections, a proxy in front, and speed no worse than axum. If it does not hold, `hyper` takes its place.
+- **Database:** the trial's numbers, a lost network, cancelled callers, rollback. If it does not hold, today's driver stays.
+- **Encryption:** `native-tls` stays unless the direct way is as safe and clearly simpler. Few packages saved are no reason.
+
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
-Start 296 (254 not Rune). After the first round 261 (220 not Rune). With all of the big jobs below 83, or 85 with `ring`.
+Start 296 (254 not Rune). After the first round 261 (220 not Rune), after name sorting and login tokens 214 (173 not Rune). With all of the big jobs below 83, or 85 with `ring`.
 
 ## First round, done
 
 Our own code or the system's now does what these did: `uuid`, `semver`, `subtle`, `sha1`, `percent-encoding`, `base64`, `getrandom`, `socket2`, `rustix`, `tokio-util`, `serde` with its derive, `rune-json`, `rune-notify`, `objc2-service-management`, `rmcp`, `tempfile`, `time`; in tests `rcgen` and `rustls`. Some stay in the tree because a package below still brings them.
 
-## Left, for the joint session with the owner
+## Big jobs, begun
 
-"Left after" adds up from row to row.
+- Web server: `crates/http` (ours, on `httparse`) serves the runner's tool connection and the sign-in callback. `axum` is left in the server's shipped code and in runner tests.
+
+## Original estimates after the first round
+
+Starting from 261, each row assumes the changes above it. See the [separate audit](libraries-audit.md) for Linux costs and alternatives.
 
 | Job | Packages of ours | Left after |
 |---|---|---:|
@@ -27,9 +39,8 @@ The last 83: Rune 40, Tokio and what it needs, the Mac bindings (`objc2` and its
 The owner's decision, and it overrules the Codex review below where they differ. It covers encryption, signature checks and the Keychain. Random ids and small helpers are not security work.
 
 - **Stay:** `native-tls` (the system's own encryption; step 17 of the review is dropped) and `security-framework` (Keychain; `native-tls` brings it anyway; step 7 is dropped).
-- **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by the system's library, or by one verified package if that cannot do every kind (next section).
-- **`sha2` goes with it:** whatever checks the signatures also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain.
-- To settle in that step: supported signature kinds (RS and PS, ES 256 and 384, EdDSA), and the same answers on both systems.
+- **Removed:** `jsonwebtoken` and `sha2`. Login rules live in `login_token.rs`. Security.framework on Mac and libcrypto on Linux verify RS and PS (256, 384, 512) and ES (256, 384). **EdDSA is no longer accepted.**
+- Name sorting uses the system's ICU.
 
 ## Picks for the big jobs
 
@@ -43,7 +54,7 @@ The owner's measure: a light library with few packages, chosen because it is pro
 | | **`httparse`** and our own layer on `tokio` | **1** | **3,100** | first choice: it is the parser inside `hyper`, the part that reads hostile input |
 | Live connections | `tungstenite` | 18 | 71,000 | goes; `fastwebsockets` adds 9 |
 | | **our own frames** on the same layer | **0** | | first choice; a short, fixed standard |
-| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security on the Mac, OpenSSL on Linux) | **0** | | first choice, if both check every signature kind we accept today, EdDSA too |
+| Signatures and SHA-256 | **system libraries** | **0** | in use |
 | | `ring` | 2 | 184,000 | fallback; last release March 2025 |
 | | `aws-lc-rs` | 3 | 1,757,000 | too big |
 | Database | **`libpq`**, its few functions declared by us | **0** | | first choice, below |
@@ -72,7 +83,6 @@ What we use: parameterised queries, batches, prepared statements, transactions w
 
 To settle before the drivers go, in a small trial:
 - the libpq in the Mac app is built without TLS: does a Mac server ever reach a remote database, and what does building it with TLS cost in size;
-- the Linux image needs `libpq5`, which brings Kerberos and LDAP libraries from Debian: count them, or build a plain libpq ourselves;
 - speed and number of connections against today's driver, waiting without blocking a Tokio thread, transactions rolled back when dropped, the TLS modes of `database.rs`.
 
 If the trial fails, today's drivers stay until a better answer exists.

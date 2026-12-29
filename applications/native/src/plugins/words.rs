@@ -5,8 +5,9 @@
 use crate::design::content::js_space;
 use crate::people::words::{Pair, join_words, since_words};
 use crate::reader::{parse_iso_ms, string};
-use crate::sidebar_lists::{Clock, Team, compare_words, names_of};
+use crate::sidebar_lists::{Clock, Team, names_of};
 use crate::workflows::words::{filled, first_cased, list};
+use hyperidle_domain::sort;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -317,7 +318,7 @@ pub fn page(
             .collect()
     };
     detached.sort_by(|a, b| {
-        compare_words(
+        sort::names(
             string(a, "detachedAt").unwrap_or(""),
             string(b, "detachedAt").unwrap_or(""),
         )

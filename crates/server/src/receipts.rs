@@ -3,8 +3,8 @@
 use crate::Failure;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
+use hyperidle_domain::sha::Sha256;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 
 pub struct Receipt {

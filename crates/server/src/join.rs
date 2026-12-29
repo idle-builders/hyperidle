@@ -1,9 +1,6 @@
 use super::*;
+use crate::login_token::Token;
 use axum::{body::Body, http::HeaderMap};
-use jsonwebtoken::{
-    Algorithm, DecodingKey, Header, Validation, decode, decode_header,
-    jwk::{Jwk, KeyOperations, PublicKeyUse},
-};
 use reqwest::{Client, Url};
 use std::time::Duration;
 use tokio::sync::OnceCell;
@@ -76,20 +73,6 @@ fn needs_team() -> Failure {
 fn is_blank(text: &str) -> bool {
     text.chars()
         .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-}
-
-fn is_signing_key(key: &Jwk, header: &Header) -> bool {
-    let c = &key.common;
-    !(header.kid.is_some() && header.kid != c.key_id
-        || c.public_key_use
-            .as_ref()
-            .is_some_and(|u| *u != PublicKeyUse::Signature)
-        || c.key_operations
-            .as_ref()
-            .is_some_and(|ops| !ops.contains(&KeyOperations::Verify))
-        || c.key_algorithm
-            .as_ref()
-            .is_some_and(|alg| alg.to_string() != format!("{:?}", header.alg)))
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -191,41 +174,14 @@ impl SignIn {
 
     async fn verified(&self, token: &str, logout: bool) -> Result<Value, Failure> {
         let provider = self.discover().await?;
-        let header = decode_header(token).map_err(|_| denied())?;
-        if matches!(
-            header.alg,
-            Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
-        ) {
-            return Err(denied());
-        }
+        let token = Token::read(token).ok_or_else(denied)?;
         let jwks = self.fetch(&provider.keys).await?;
-        let raw_keys = jwks["keys"].as_array().ok_or_else(bad_provider)?;
-        let mut validation = Validation::new(header.alg);
-        validation.set_issuer(&[&provider.issuer]);
-        validation.set_audience(&[&self.client_id]);
-        if logout {
-            validation.set_required_spec_claims(&["iss", "aud"]);
-        } else {
-            validation.set_required_spec_claims(&["iss", "aud", "exp", "sub"]);
-        }
-        validation.leeway = 0;
-        validation.reject_tokens_expiring_in_less_than = 1;
-        validation.validate_nbf = true;
-        for entry in raw_keys {
-            let Ok(key) = serde_json::from_value::<Jwk>(entry.clone()) else {
-                continue;
-            };
-            if !is_signing_key(&key, &header) {
-                continue;
-            }
-            if let Ok(decoding_key) = DecodingKey::from_jwk(&key)
-                && let Ok(token_data) = decode::<Value>(token, &decoding_key, &validation)
-                && token_data.claims["iss"].as_str() == Some(provider.issuer.as_str())
-            {
-                return Ok(token_data.claims);
-            }
-        }
-        Err(denied())
+        let keys = jwks["keys"].as_array().ok_or_else(bad_provider)?;
+        keys.iter()
+            .any(|key| token.signed_by(key))
+            .then(|| token.claims(&provider.issuer, &self.client_id, logout))
+            .flatten()
+            .ok_or_else(denied)
     }
 }
 

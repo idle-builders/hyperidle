@@ -4,8 +4,8 @@ use crate::{
     Kqueue,
     version::{Version, is_prerelease, kind},
 };
+use hyperidle_domain::sha::{Sha512, hex};
 use serde_json::Value;
-use sha2::{Digest, Sha512};
 use std::{
     ffi::{CString, OsStr},
     fs::{self, DirBuilder, File},
@@ -463,7 +463,7 @@ impl<'a> Updater<'a> {
         if size != release.size {
             return Err(format!("Expected {} bytes, got {size}", release.size));
         }
-        let sum = format!("{:x}", file.sum.finalize());
+        let sum = hex(file.sum.finish());
         if sum != release.sha512 {
             return Err("sha512 checksum mismatch".into());
         }

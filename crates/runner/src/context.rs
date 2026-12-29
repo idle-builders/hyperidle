@@ -3,8 +3,8 @@ mod golden_tests;
 #[cfg(test)]
 mod tests;
 use crate::context_text;
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -112,7 +112,7 @@ fn filename(doc: &Value, used: &mut HashSet<String>) -> String {
         || !token.bytes().all(|c| c.is_ascii_alphanumeric())
         || !used.insert(token.to_ascii_lowercase())
     {
-        token = format!("{:x}", Sha256::digest(json!([id, attempt]).to_string()))[..8].to_owned();
+        token = hex(Sha256::digest(json!([id, attempt]).to_string()))[..8].to_owned();
         attempt += 1;
     }
     let title = doc["title"].as_str().unwrap_or_default();
