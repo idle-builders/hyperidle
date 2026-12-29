@@ -1012,10 +1012,10 @@ dependencies = [
  "getrandom 0.4.4",
  "hyperidle-connect",
  "hyperidle-domain",
+ "hyperidle-notify",
  "hyperidle-profile",
  "hyperidle-storage",
  "libc",
- "rune-notify",
  "security-framework",
  "serde_json",
  "socket2",
@@ -1079,6 +1079,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-notify"
+version = "0.1.0-rc.1"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "hyperidle-parity"
 version = "0.1.0-rc.1"
 dependencies = [
@@ -1114,6 +1123,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "hyperidle-domain",
+ "hyperidle-notify",
  "hyperidle-server",
  "hyperidle-storage",
  "libc",
@@ -1121,7 +1131,6 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rmcp",
- "rune-notify",
  "rustix",
  "rustls",
  "serde_json",
@@ -2698,19 +2707,6 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 dependencies = [
  "rune-alloc",
-]
-
-[[package]]
-name = "rune-notify"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
-dependencies = [
- "js-sys",
- "rune-core",
- "rune-dbus",
- "rune-objc",
- "rune-win32",
- "wasm-bindgen",
 ]
 
 [[package]]
