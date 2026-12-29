@@ -1,10 +1,11 @@
 use crate::{
     changes::{Error, problem, record_change},
+    conversations::{MESSAGE, message},
     send_rules,
     send_target::Target,
 };
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
+use tokio_postgres::{Row, Transaction};
 
 pub struct Saved {
     pub data: Value,
@@ -77,18 +78,32 @@ fn same_body(kind: &str, mut stored: Value, candidate: &Value) -> bool {
     stored == *candidate
 }
 
+/// The answer for a message row that is read after all else was written.
 async fn output(
     tx: &Transaction<'_>,
     actor: &str,
     thread_id: &str,
     id: &str,
 ) -> Result<Value, Error> {
+    let row = tx
+        .query_one(
+            &format!("SELECT {MESSAGE} FROM messages WHERE id=$1 AND thread_id=$2"),
+            &[&id, &thread_id],
+        )
+        .await?;
+    acknowledge(tx, actor, thread_id, &row).await
+}
+
+async fn acknowledge(
+    tx: &Transaction<'_>,
+    actor: &str,
+    thread_id: &str,
+    row: &Row,
+) -> Result<Value, Error> {
     let thread = crate::conversations::thread_after_write(tx, actor, thread_id).await?;
-    let msg=tx.query_one("SELECT sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE id=$1 AND thread_id=$2",&[&id,&thread_id]).await?;
-    let p: Value = serde_json::from_str(msg.try_get(7)?)
+    let payload: Value = serde_json::from_str(row.try_get("payload")?)
         .map_err(|e| crate::changes::unavailable(format!("stored message payload JSON: {e}")))?;
-    let data = json!({"thread":thread,"message":{"id":id,"threadId":thread_id,"senderId":msg.try_get::<_,&str>(0)?,"type":msg.try_get::<_,&str>(1)?,"clientKey":msg.try_get::<_,&str>(2)?,"resolvedAt":msg.try_get::<_,Option<&str>>(3)?,"deletedAt":msg.try_get::<_,Option<&str>>(4)?,"redactedAt":msg.try_get::<_,Option<&str>>(5)?,"createdAt":msg.try_get::<_,&str>(6)?,"payload":p}});
-    Ok(data)
+    Ok(json!({"thread":thread,"message":message(thread_id, row, payload)?}))
 }
 
 async fn reviewer(tx: &Transaction<'_>, review: &Value) -> Result<(), Error> {
@@ -563,9 +578,9 @@ pub async fn write(
         )
         .await?
     } else {
-        tx.query_one("INSERT INTO messages(id,sender_id,thread_id,type,payload,client_key,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,COALESCE($5,gen_random_uuid()::text),$6) RETURNING id,client_key",&[&actor,&thread,&kind,&payload.to_string(),&text(input,"clientKey"),&now]).await?
+        tx.query_one(&format!("INSERT INTO messages(id,sender_id,thread_id,type,payload,client_key,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,COALESCE($5,gen_random_uuid()::text),$6) RETURNING {MESSAGE}"),&[&actor,&thread,&kind,&payload.to_string(),&text(input,"clientKey"),&now]).await?
     };
-    let id: &str = stored.try_get(0)?;
+    let id: &str = stored.try_get("id")?;
     let mut resolved = None;
     if let Some(target) = &reply {
         if tx
@@ -583,7 +598,7 @@ pub async fn write(
             resolved = Some(now)
         }
     }
-    let mut after = json!({"messageId":id,"type":kind,"payload":payload,"clientKey":stored.try_get::<_,&str>(1)?,"createdAt":now});
+    let mut after = json!({"messageId":id,"type":kind,"payload":payload,"clientKey":stored.try_get::<_,&str>("client_key")?,"createdAt":now});
     if original != c.members {
         after["members"] = json!(c.members)
     }
@@ -664,7 +679,11 @@ pub async fn write(
         );
     }
     // The answer shows the message and its task's step; parents finish after it.
-    let data = output(tx, actor, &thread, id).await?;
+    // Nothing above writes to a new message again; an edited one is read back.
+    let data = match edit {
+        None => acknowledge(tx, actor, &thread, &stored).await?,
+        Some(_) => output(tx, actor, &thread, id).await?,
+    };
     for task in finished {
         crate::task_edit::finish_parents(tx, &task, now, &mut changes, &mut nudges).await?;
     }

@@ -1,8 +1,9 @@
 use crate::input::{Field, Rule, validate};
+use crate::visibility::{COLUMNS, DOCUMENT};
 use hyperidle_domain::app_page;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tokio_postgres::{Error, Transaction};
+use tokio_postgres::{Error, Row, Transaction};
 
 pub const HOST: Rule = Rule::Object(
     &[
@@ -144,13 +145,14 @@ pub async fn search(
     let rows = tx
         .query(
             &format!(
-                "SELECT id,participants,{PROJECTION}::text AS data
- FROM threads WHERE deleted_at IS NULL AND ($1::text[] IS NULL OR id=ANY($1))
- AND ($2::text IS NULL OR (host_kind=$2 AND host_id=$3))
- AND ($4::text IS NULL OR strpos(participants,$4)>0)
- ORDER BY last_active_at DESC,id DESC"
+                "SELECT {COLUMNS},{PROJECTION}::text AS data
+ FROM threads t {DOCUMENT} WHERE t.deleted_at IS NULL AND ($2::text[] IS NULL OR t.id=ANY($2))
+ AND ($3::text IS NULL OR (t.host_kind=$3 AND t.host_id=$4))
+ AND ($5::text IS NULL OR strpos(t.participants,$5)>0)
+ ORDER BY t.last_active_at DESC,t.id DESC"
             ),
             &[
+                &actor,
                 &ids,
                 &host,
                 &input["host"]["id"].as_str(),
@@ -161,37 +163,27 @@ pub async fn search(
     let mut threads = vec![];
     for row in rows {
         let members = participants(row.try_get("participants")?);
-        if member.is_some_and(|m| !members.iter().any(|s| s == m)) {
+        if member.is_some_and(|m| !members.iter().any(|s| s == m))
+            || !crate::visibility::readable(&row, actor, false)?
+        {
             continue;
         }
         let mut thread: Value = serde_json::from_str(row.try_get("data")?).expect("Postgres JSON");
         thread["members"] = json!(members);
         threads.push(thread);
     }
-    let ids = |rows: &[Value]| {
-        rows.iter()
-            .map(|r| r["id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>()
-    };
-    let visible = crate::visibility::threads(tx, actor, &ids(&threads)).await?;
-    threads.retain(|t| visible.contains(t["id"].as_str().unwrap()));
     if let Some(n) = limit {
         threads.truncate(n)
     }
     if threads.is_empty() {
         return Ok((!open).then(|| json!([])));
     }
-    let keys = ids(&threads);
-    let titles = crate::thread_titles::titles(tx, actor, &keys).await?;
+    crate::thread_titles::add(tx, actor, &mut threads).await?;
+    let keys: Vec<_> = threads
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_owned())
+        .collect();
     let cards = active(tx, &keys).await?;
-    for (thread, id) in threads.iter_mut().zip(&keys) {
-        thread["computedTitle"] = json!(
-            titles
-                .get(id)
-                .map(String::as_str)
-                .unwrap_or("Untitled conversation")
-        );
-    }
     if open {
         return detail(tx, threads.remove(0), &cards).await.map(Some);
     }
@@ -392,11 +384,29 @@ async fn detail(
 
 async fn history(tx: &Transaction<'_>, id: &str) -> Result<Vec<Value>, Error> {
     let mut messages = vec![];
-    for row in tx.query("SELECT id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC",&[&id]).await?{
- let payload:Value=serde_json::from_str(row.try_get(8)?).unwrap_or(Value::Null);
- messages.push(json!({"id":row.try_get::<_,&str>(0)?,"threadId":id,"senderId":row.try_get::<_,&str>(1)?,"type":row.try_get::<_,&str>(2)?,"clientKey":row.try_get::<_,&str>(3)?,"resolvedAt":row.try_get::<_,Option<&str>>(4)?,"deletedAt":row.try_get::<_,Option<&str>>(5)?,"redactedAt":row.try_get::<_,Option<&str>>(6)?,"createdAt":row.try_get::<_,&str>(7)?,"payload":payload}));
- }
+    for row in tx
+        .query(
+            &format!(
+                "SELECT {MESSAGE} FROM messages WHERE thread_id=$1 ORDER BY created_at DESC,id DESC"
+            ),
+            &[&id],
+        )
+        .await?
+    {
+        let payload = serde_json::from_str(row.try_get("payload")?).unwrap_or(Value::Null);
+        messages.push(message(id, &row, payload)?);
+    }
     Ok(messages)
+}
+
+pub(crate) const MESSAGE: &str =
+    "id,sender_id,type,client_key,resolved_at,deleted_at,redacted_at,created_at,payload";
+
+/// A row of [`MESSAGE`] as callers see it. What a broken payload means is the caller's.
+pub(crate) fn message(thread: &str, row: &Row, payload: Value) -> Result<Value, Error> {
+    Ok(
+        json!({"id":row.try_get::<_,&str>("id")?,"threadId":thread,"senderId":row.try_get::<_,&str>("sender_id")?,"type":row.try_get::<_,&str>("type")?,"clientKey":row.try_get::<_,&str>("client_key")?,"resolvedAt":row.try_get::<_,Option<&str>>("resolved_at")?,"deletedAt":row.try_get::<_,Option<&str>>("deleted_at")?,"redactedAt":row.try_get::<_,Option<&str>>("redacted_at")?,"createdAt":row.try_get::<_,&str>("created_at")?,"payload":payload}),
+    )
 }
 
 const PROJECTION: &str = "json_build_object('id',id,'hostKind',host_kind,'hostId',host_id,'initiatorId',initiator_id,'title',title,'pinned',pinned,'position',position,'resolvedAt',resolved_at,'deletedAt',deleted_at,'lastActiveAt',last_active_at,'createdAt',created_at)";
@@ -429,13 +439,6 @@ pub(crate) async fn thread_after_write(
         .await?;
     let mut thread: Value = serde_json::from_str(row.try_get(1)?).expect("Postgres JSON");
     thread["members"] = json!(participants(row.try_get(0)?));
-    let keys = [id.to_owned()];
-    let titles = crate::thread_titles::titles(tx, actor, &keys).await?;
-    thread["computedTitle"] = json!(
-        titles
-            .get(id)
-            .map(String::as_str)
-            .unwrap_or("Untitled conversation")
-    );
+    crate::thread_titles::add(tx, actor, std::slice::from_mut(&mut thread)).await?;
     Ok(thread)
 }

@@ -1,6 +1,15 @@
 use hyperidle_domain::access::{can_read_document, can_read_thread};
 use std::collections::HashSet;
-use tokio_postgres::{Error, GenericClient};
+use tokio_postgres::{Error, GenericClient, Row};
+
+/// What [`readable`] judges a conversation `t` by, with the join [`DOCUMENT`]; `$1` is who asks.
+pub(crate) const COLUMNS: &str =
+    "t.host_kind,t.participants,d.parent_kind,d.scope_kind,d.scope_id,d.slot,
+ CASE WHEN d.scope_id=$1 OR EXISTS(SELECT FROM users u WHERE u.id=d.scope_id AND u.owner_user_id=$1)
+ THEN d.scope_id END AS subject";
+pub(crate) const DOCUMENT: &str =
+    "LEFT JOIN (SELECT id AS document_id,parent_kind,scope_kind,scope_id,slot FROM documents) d
+ ON t.host_kind='document' AND t.host_id=d.document_id";
 
 /// Resolve hosts and the viewer's owned identities in one snapshot.
 pub async fn threads(
@@ -24,53 +33,56 @@ async fn visible_threads(
     }
     let rows = db
         .query(
-            "SELECT t.id, t.host_kind, t.participants, d.parent_kind,
- d.scope_kind,d.scope_id,d.slot,
- CASE WHEN d.scope_id=$2 OR EXISTS(SELECT FROM users u WHERE u.id=d.scope_id AND u.owner_user_id=$2)
- THEN d.scope_id END AS subject
- FROM threads t LEFT JOIN documents d ON t.host_kind='document' AND t.host_id=d.id
- WHERE t.deleted_at IS NULL AND t.id=ANY($1)",
-            &[&ids, &actor],
+            &format!("SELECT t.id,{COLUMNS} FROM threads t {DOCUMENT} WHERE t.deleted_at IS NULL AND t.id=ANY($2)"),
+            &[&actor, &ids],
         )
         .await?;
     let mut visible = HashSet::new();
     for row in rows {
-        let host: &str = row.try_get("host_kind")?;
-        let members: Vec<String> = if host == "document" {
-            vec![]
-        } else {
-            match serde_json::from_str(row.try_get("participants")?) {
-                Ok(parts) => parts,
-                Err(_) if subscribing => continue,
-                Err(_) => vec![],
-            }
-        };
-        let members = if members.iter().any(String::is_empty) {
-            vec![]
-        } else {
-            members.iter().map(String::as_str).collect()
-        };
-        let document = match (
-            row.try_get::<_, Option<&str>>("scope_kind")?,
-            row.try_get::<_, Option<&str>>("slot")?,
-        ) {
-            (Some(scope), Some(slot)) if actor != "system:propagation" => {
-                let subject: Option<&str> = row.try_get("subject")?;
-                Some(can_read_document(
-                    subject.as_slice(),
-                    row.try_get("parent_kind")?,
-                    scope,
-                    row.try_get("scope_id")?,
-                    slot,
-                ))
-            }
-            _ => None,
-        };
-        if can_read_thread(actor, host, &members, document) {
+        if readable(&row, actor, subscribing)? {
             visible.insert(row.try_get("id")?);
         }
     }
     Ok(visible)
+}
+
+/// Whether `actor` may read the conversation of a row holding [`COLUMNS`].
+pub(crate) fn readable(row: &Row, actor: &str, subscribing: bool) -> Result<bool, Error> {
+    if actor.is_empty() {
+        return Ok(false);
+    }
+    let host: &str = row.try_get("host_kind")?;
+    let members: Vec<String> = if host == "document" {
+        vec![]
+    } else {
+        match serde_json::from_str(row.try_get("participants")?) {
+            Ok(parts) => parts,
+            Err(_) if subscribing => return Ok(false),
+            Err(_) => vec![],
+        }
+    };
+    let members = if members.iter().any(String::is_empty) {
+        vec![]
+    } else {
+        members.iter().map(String::as_str).collect()
+    };
+    let document = match (
+        row.try_get::<_, Option<&str>>("scope_kind")?,
+        row.try_get::<_, Option<&str>>("slot")?,
+    ) {
+        (Some(scope), Some(slot)) if actor != "system:propagation" => {
+            let subject: Option<&str> = row.try_get("subject")?;
+            Some(can_read_document(
+                subject.as_slice(),
+                row.try_get("parent_kind")?,
+                scope,
+                row.try_get("scope_id")?,
+                slot,
+            ))
+        }
+        _ => None,
+    };
+    Ok(can_read_thread(actor, host, &members, document))
 }
 
 pub async fn topic(db: &tokio_postgres::Client, actor: &str, topic: &str) -> Result<bool, Error> {
