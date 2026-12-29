@@ -1,7 +1,8 @@
 #!/bin/sh
 # Pictures screens of the old web app and of the native app from the same demo company, as
 # Finn, side by side: <name>-old-<look>.png, <name>-native-<look>.png, <name>-<look>.png.
-#   tools/parity/pictures.sh <old checkout> <folder> [name prefix] [light|dark|narrow]
+#   tools/parity/pictures.sh <old checkout> <folder> [name prefix, or names with commas] [light|dark|narrow|keys|<width>x<height>]
+# "keys" writes <name>-{old,native}-keys.txt instead: Tab stops, ⇧Tab stops and names.
 # The screens and their steps are in screens.json. Needs Node 24 and, as demo.sh does,
 # HYPERIDLE_PG_BIN. An old checkout's npm packages must be installed.
 set -eu

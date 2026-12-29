@@ -1014,6 +1014,7 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let thread = Route::conversation(string(sel, "threadId").unwrap_or_default());
     part.push(page::section_head_with(
         "Conversation",
+        "Conversation also in Conversations",
         page::tbox_link("task-conversation", "also in Conversations").on_press(
             move |s: &mut State, tx: &mut Tx| {
                 s.go(thread.clone(), tx);

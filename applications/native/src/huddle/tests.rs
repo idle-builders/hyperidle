@@ -673,6 +673,13 @@ exec sleep 30",
     let mut app = open(&[]);
     app.rt.state.huddle.helper = Some(helper);
     start(&mut app);
+    // Speech wakes the window after putting each sentence in the channel.
+    let (wake, heard) = std::sync::mpsc::channel();
+    app.rt.update(move |s, _| {
+        s.wake = Some(std::sync::Arc::new(move || {
+            let _ = wake.send(());
+        }));
+    });
     page_says(json!({"type":"ready"}));
     app.poll();
     until(&mut app, "first two sentences", |app| {
@@ -691,12 +698,10 @@ exec sleep 30",
     // Wait until the third sentence is sitting in the helper's channel, then Leave immediately
     // without polling first: Leave must flush it BEFORE adjust_thread(leave).
     let start_wait = Instant::now();
-    loop {
-        assert!(start_wait.elapsed() < Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(20));
-        // Once the helper wrote its third line, sleep briefly and leave without calling poll_said.
-        if start_wait.elapsed() >= Duration::from_millis(120) {
-            break;
+    for _ in 0..3 {
+        while heard.try_recv().is_err() {
+            assert!(start_wait.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
         }
     }
     press(&mut app, "leave-huddle");
@@ -870,11 +875,10 @@ fn tab_order_and_accessibility_match_the_old_dom() {
     app.focus("pin-thread");
     assert_eq!(tab(&mut app).as_deref(), Some("archive-thread"));
     assert_eq!(tab(&mut app).as_deref(), Some("join-huddle"));
-    assert_eq!(tab(&mut app).as_deref(), Some("messages-list"));
     assert_eq!(tab(&mut app).as_deref(), Some("fold-h1"));
     assert_eq!(tab(&mut app).as_deref(), Some("message-draft"));
 
-    // In call: Mute -> Leave -> messages-list -> fold, and Record is disabled + skipped by Tab.
+    // In call: Mute -> Leave -> fold, and Record is disabled + skipped by Tab.
     join(&mut app);
     page_says(json!({"type":"ready"}));
     app.poll();
@@ -887,7 +891,6 @@ fn tab_order_and_accessibility_match_the_old_dom() {
     app.focus("archive-thread");
     assert_eq!(tab(&mut app).as_deref(), Some("mute-huddle"));
     assert_eq!(tab(&mut app).as_deref(), Some("leave-huddle"));
-    assert_eq!(tab(&mut app).as_deref(), Some("messages-list"));
     assert_eq!(tab(&mut app).as_deref(), Some("fold-h1"));
 
     // Tabbing past the last format button skips disabled Record and disabled Send.

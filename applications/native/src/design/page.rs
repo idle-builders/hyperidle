@@ -2,7 +2,7 @@
 //! with its fixed header, the titles and breadcrumbs, the two columns with the info box, and the
 //! rows. A button here is returned without its `.on_press`, but for [`att`]'s two.
 
-use super::controls::{pressable, underline_words};
+use super::controls::{Css, pressable, underline_words};
 use super::{Theme, icons, theme};
 use rune::{
     Align, Current, Cursor, Cx, DragAutoScroll, El, ScrollSpec, Span, SpanStyle, TextDecoration,
@@ -195,6 +195,7 @@ pub fn head_title(words: &str) -> El {
         .level(2)
         .truncate()
         .shrink()
+        .select_text()
 }
 
 /// app.css `.detail-head > .meta`: what is left of the line.
@@ -207,12 +208,16 @@ pub fn head_meta(words: &str) -> El {
         .grow(1.)
         .shrink()
         .flex_basis(0.)
+        .select_text()
 }
 
 /// app.css `.doc-state`.
 pub fn doc_state(words: &str) -> El {
     let t = theme();
-    text(words.to_owned()).font(t.t_meta).color(t.ink_3)
+    text(words.to_owned())
+        .font(t.t_meta)
+        .color(t.ink_3)
+        .select_text()
 }
 
 /// app.css `.doc-mode`: that the page is being written.
@@ -266,6 +271,7 @@ fn heading_text(words: &str, font: rune::TextStyle, t: Theme) -> El {
         .color(t.ink)
         .role("heading")
         .wrap()
+        .select_text()
 }
 
 /// app.css `.stand`: where it stands, under the title, after the mark of what it needs.
@@ -284,7 +290,8 @@ pub fn stand(mark: Option<El>, words: &str) -> El {
                 .color(t.ink)
                 .wrap()
                 .min_w(0.)
-                .shrink(),
+                .shrink()
+                .select_text(),
         )
 }
 
@@ -384,7 +391,6 @@ pub fn wf_h(said: &str) -> El {
         .color(t.ink_3)
         .role("heading")
         .level(3)
-        .label(said.to_owned())
         .mt(t.sp_5)
 }
 
@@ -591,23 +597,22 @@ pub fn wf_problem(said: &str) -> El {
 /// app.css `.tk-main h3`: a section's name and a few words about it.
 pub fn section_head(title: &str, tally: &str) -> El {
     let t = theme();
+    // Both are words of the old h3.
+    let said = format!("{title} {tally}").trim_end().to_owned();
     let tally = (!tally.is_empty()).then(|| {
-        text(tally.to_owned())
-            .font(t.t_meta)
-            .color(t.ink_3)
-            .wrap()
-            .min_w(0.)
-            .shrink()
+        let words = text(tally.to_owned()).font(t.t_meta).color(t.ink_3);
+        super::marks::flex_words(words, tally, t.t_meta)
     });
-    heading_row(title, tally)
+    heading_row(title, said, tally)
 }
 
 /// A [`section_head`] with something to press beside the name.
-pub fn section_head_with(title: &str, beside: El) -> El {
-    heading_row(title, Some(beside))
+pub fn section_head_with(title: &str, said: &str, beside: El) -> El {
+    heading_row(title, said.to_owned(), Some(beside))
 }
 
-fn heading_row(title: &str, beside: Option<El>) -> El {
+/// `said` is the heading's name: the old h3 holds what stands beside the title too.
+fn heading_row(title: &str, said: String, beside: Option<El>) -> El {
     let t = theme();
     let mut font = t.t_title;
     font.size = 17.; // app.css .tk-main h3
@@ -617,7 +622,14 @@ fn heading_row(title: &str, beside: Option<El>) -> El {
         .gap(t.sp_3)
         .mt(t.sp_5)
         .max_w(MEASURE)
-        .child(heading_text(title, font, t).level(3).min_w(0.).shrink())
+        .role("heading")
+        .level(3)
+        .label(said)
+        .child(super::marks::flex_words(
+            text(title.to_owned()).font(font).color(t.ink),
+            title,
+            font,
+        ))
         .children(beside)
 }
 
@@ -710,7 +722,7 @@ pub fn crumb(key: impl Into<String>, name: &str) -> El {
     let mark = Span::new(mark_at, said.len()).color(t.ink_3);
     let gap = SpanStyle::new(name.len(), mark_at).letter_spacing(t.sp_2 - space_w);
     let underline = TextDecoration::underline(0..name.len()).offset(3.); // app.css .crumbs button
-    pressable(key, name)
+    pressable(key, &format!("{name} ›"))
         .radius(t.r_sm)
         .max_w_full()
         .min_w(0.)
@@ -869,7 +881,9 @@ pub fn tbox_facts(facts: impl IntoIterator<Item = El>) -> El {
 
 pub fn fact(said: &str) -> El {
     let t = theme();
-    words(said, t.t_meta, t.ink_2).role("listitem")
+    words(said, t.t_meta, t.ink_2)
+        .role("listitem")
+        .select_text()
 }
 
 /// app.css `.tbox-wrap`: a path or an address, which has no spaces to break at.

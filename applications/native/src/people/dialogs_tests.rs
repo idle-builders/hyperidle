@@ -271,7 +271,7 @@ fn disciplines_in_use_are_offered_while_typing() {
             .unwrap()
     };
     assert_eq!(discipline(&live).role, "combobox");
-    assert_eq!(discipline(&live).expanded, Some(false));
+    assert_eq!(discipline(&live).expanded, None);
     assert!(!has(&live, "dlg-offer-0"), "not until asked");
     hit(&mut live, Key::Down);
     says(&mut live, &["Design", "Engineering", "Support"]);

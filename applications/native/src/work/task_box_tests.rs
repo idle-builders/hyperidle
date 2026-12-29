@@ -427,6 +427,7 @@ fn attached() -> Live {
     live.answer("search_documents", &format!("[{}]", documents.join(",")));
     live.answer("open_document", "{}");
     open(&mut live, "/work/t", "When do we ask?");
+    says(&mut live, &["Doc app", "Draft by Maya · 2 days ago"]);
     live
 }
 

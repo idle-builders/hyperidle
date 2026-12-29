@@ -280,6 +280,8 @@ fn screen(state: &State, cx: &mut Cx<State>) -> El {
         cx.system_reduced_transparency(),
     );
     design::controls::defaults(cx, theme);
+    // As Chromium: what leaves the page takes the keyboard with it, to nowhere.
+    cx.no_focus_rescue();
     cx.zoom(menus::factor() as f32);
     #[cfg(target_os = "macos")]
     if state.join.shown {

@@ -492,15 +492,15 @@ pub fn msg<S: 'static>(
         ),
         None => (
             avatar.self_start(),
-            text(m.name.to_owned())
-                .font(strong)
-                .color(t.ink)
-                .wrap()
-                .shrink()
-                .select_text(),
+            marks::flex_words(
+                text(m.name.to_owned()).font(strong).color(t.ink),
+                m.name,
+                strong,
+            )
+            .select_text(),
         ),
     };
-    let meta = |words: &str| marks::meta(words).select_text();
+    let meta = |words: &str| marks::flex_words(marks::meta(words), words, t.t_meta).select_text();
     let who = row()
         .items_baseline()
         .gap(t.sp_2)
@@ -544,6 +544,7 @@ fn link_name(key: String, name: &str) -> El {
     // The underlined words lie over the plain ones and only show under the pointer.
     pressable(key, name)
         .shrink()
+        .min_w(marks::longest_word(name, t.t_body))
         .radius(t.r_sm)
         .hover_group_pointer()
         .child(
@@ -1095,16 +1096,21 @@ fn looped(place: Place, title: &str, tally: Vec<String>, rows: Vec<Row>) -> El {
         }
         Place::Review => t.sp_2,
     };
-    let title_words = text(collapse_space(title))
-        .font(font)
-        .color(t.ink)
-        .wrap()
-        .shrink()
-        .select_text();
-    let tally = (!tally.is_empty()).then(|| marks::meta(tally.join(" · ")).shrink().select_text());
+    let title_words = collapse_space(title);
+    let title_words = marks::flex_words(
+        text(title_words.clone()).font(font).color(t.ink),
+        &title_words,
+        font,
+    )
+    .select_text();
+    let tally = tally.join(" · ");
+    let said = format!("{title} {tally}").trim_end().to_owned();
+    let tally = (!tally.is_empty())
+        .then(|| marks::flex_words(marks::meta(tally.clone()), &tally, t.t_meta).select_text());
     let heading = row()
         .role("heading")
         .level(3)
+        .label(said)
         .items_baseline()
         .gap(gap)
         .child(title_words)

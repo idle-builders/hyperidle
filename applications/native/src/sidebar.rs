@@ -1146,6 +1146,8 @@ fn rows(
                 )
             },
         )
+        // Shift+Tab from You enters the last mounted row. Keep ordinary lists whole.
+        .virtual_keep_mounted_up_to(200)
         .virtual_rows_version((sidebar.cache.stamp.clone(), order, version));
     Some(rows)
 }

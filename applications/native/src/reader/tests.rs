@@ -649,8 +649,8 @@ fn pin_and_archive_handle_quick_clicks_switch_http_errors_focus_and_sidebar() {
     reread(&mut live, "archive vanished", |live| {
         live.rt.find("archive-thread").is_none()
     });
-    // Rune moves focus off the vanished button onto its live neighbor.
-    assert_eq!(live.focused().as_deref(), Some("pin-thread"));
+    // As in the old window, the keyboard goes with the button.
+    assert!(!live.rt.has_focus());
 
     // Refusal with multiple problems takes the first; 401/403/500 error & reason; unreadable ignored.
     for (reply, want) in [
@@ -959,6 +959,37 @@ fn selected_words_stay_selected_while_the_conversation_is_read_again() {
     rt.update(|s, _| s.arrive(&data));
     rt.frame(0.1);
     assert_eq!(rt.selected_text(), Some(before));
+}
+
+// Thread.tsx's list holds no Tab stop of its own, though its words can be selected with keys.
+#[test]
+fn tab_never_stops_on_the_message_list_itself() {
+    let data = one("plain", r#"{"text":"Read this sentence with care."}"#);
+    let (mut rt, _jobs) = shows(&data);
+    for _ in 0..12 {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        });
+        rt.frame(0.1);
+        assert!(!rt.elements().iter().any(|e| e.role == "log" && e.focused));
+    }
+}
+
+// Chromium drops the keyboard when what holds it leaves the page.
+#[test]
+fn a_control_that_goes_leaves_the_keyboard_nowhere() {
+    let mut live = open(&[row("m1", "builder", "08:12", "Hello")]);
+    live.focus("said-m1-name");
+    live.rt.frame(0.1);
+    assert!(live.rt.has_focus());
+    live.answer("open_thread", &thread(&[]));
+    live.rt.update(|s, _| s.changed("thread:t"));
+    wait(&mut live, "the message gone", |live| {
+        keyed(live, "said-m1-name").is_none()
+    });
+    live.rt.frame(1.);
+    assert!(!live.rt.has_focus());
 }
 
 #[test]

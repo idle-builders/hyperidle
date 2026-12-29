@@ -837,7 +837,7 @@ fn stop_is_a_focusable_button_between_header_and_composer_in_accessibility_and_t
     assert_eq!(stop.label(), Some("Stop"));
     assert!(!stop.is_disabled());
 
-    // Shift+Tab from the composer reaches Stop right after the message list (caret browsing).
+    // Shift+Tab from the composer reaches Stop.
     live.click("message-draft");
     let mut reached = false;
     for _ in 0..4 {

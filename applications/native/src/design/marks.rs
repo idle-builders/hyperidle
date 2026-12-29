@@ -124,6 +124,20 @@ fn two_letters(units: impl Iterator<Item = u16>) -> String {
     String::from_utf16_lossy(&units.take(2).collect::<Vec<_>>()).to_uppercase()
 }
 
+/// Text in a row, shrinking as far as the old flex item did (`min-width: auto`): to its longest
+/// word, not to nothing.
+pub fn flex_words(el: El, words: &str, font: rune::TextStyle) -> El {
+    el.wrap().shrink().min_w(longest_word(words, font))
+}
+
+/// The width the old flex item stopped at.
+pub fn longest_word(words: &str, font: rune::TextStyle) -> f32 {
+    words
+        .split_whitespace()
+        .map(|word| rune::text::measure(word, &[], font, None).0)
+        .fold(0., f32::max)
+}
+
 /// app.css `.meta`.
 pub fn meta(words: impl Into<String>) -> El {
     let t = theme();
@@ -437,7 +451,7 @@ pub fn node(key: impl Into<String>, n: Node) -> El {
             .items_center()
             .gaps(2., t.sp_2) // app.css .nd-sub
             .mt(1.) // app.css .nd-sub
-            .children((!n.words.is_empty()).then(|| meta(n.words)))
+            .children((!n.words.is_empty()).then(|| flex_words(meta(n.words), n.words, t.t_meta)))
             .children(n.inside.iter().map(|&(kind, count)| {
                 row()
                     .items_center()

@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { stopOrphanPostgres } from "./cleanup.mjs";
 import { launch, startWatched, watchPictures } from "./programs.mjs";
+import { nativeKeys, nativeKeySteps, oldKeys } from "./keys.mjs";
 
 const [old, out, target, prefix, only] = process.argv.slice(2);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -24,13 +25,18 @@ const LOOKS = [
 	{ look: "light", width: 1440, height: 900, scheme: "light" },
 	{ look: "dark", width: 1440, height: 900, scheme: "dark" },
 	{ look: "narrow", width: 900, height: 800, scheme: "light" },
-].filter((l) => !only || l.look === only);
+	// Not a picture: every Tab stop, ⇧Tab stop and name of the screen, as text (keys.mjs).
+	{ look: "keys", width: 1440, height: 900, scheme: "light" },
+].filter((l) => (only ? l.look === only : l.look !== "keys"));
+// Any other window, as <width>x<height>, to see what folds where.
+const sized = /^(\d+)x(\d+)$/.exec(only ?? "");
+if (sized) LOOKS.push({ look: only, width: Number(sized[1]), height: Number(sized[2]), scheme: "light" });
 const screens = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "screens.json"), "utf-8"))
-	.filter((s) => s.name.startsWith(prefix));
+	.filter((s) => (prefix.includes(",") ? prefix.split(",").includes(s.name) : s.name.startsWith(prefix)));
 if (!screens.length || !LOOKS.length) throw new Error(`No screen "${prefix}" or look "${only}"`);
 const hasNative = (screen) => Array.isArray(screen.native);
 const picture = (screen, side, look) =>
-	path.join(out, [screen.name, side, look].filter(Boolean).join("-") + ".png");
+	path.join(out, [screen.name, side, look].filter(Boolean).join("-") + (look === "keys" ? ".txt" : ".png"));
 
 // One fixed folder, short enough for a socket: paths shown on a screen are the same every run.
 const TEMP = "/tmp/hiw.pictures";
@@ -415,6 +421,7 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 			const hover = screen.old.at(-1)?.hover;
 			if (hover) await page.locator(hover).first().hover();
 		}
+		if (look === "keys") return await oldKeys(page, picture(screen, "old", "keys"));
 		await page.screenshot({
 			path: picture(screen, "old", look),
 			animations: "disabled",
@@ -657,6 +664,7 @@ async function nativePicture(dir, screen, look) {
 	const outFile = picture(screen, "native", look.look);
 	for (let take = 1; ; take++) {
 		await stubbed(dir, screen.stub, () => nativeTake(dir, screen, look, tree, take));
+		if (look.look === "keys") return nativeKeys(tree, picture(screen, "native", "keys"));
 		const raw = fs.readFileSync(tree, "utf-8");
 		const loading = LOADING.exec(raw);
 		if (!loading) {
@@ -686,6 +694,8 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 	fs.rmSync(path.join(dir, "thread-drafts"), { recursive: true, force: true });
 	const steps = path.join(TEMP, "steps.json");
 	const events = script(screen.native, look, take > 1 ? 0.25 : 1);
+	const keys = look === "keys" ? nativeKeySteps(events.at(-1)?.t ?? 0) : null;
+	if (keys) events.push(...keys.events);
 	const last = events.at(-1)?.t ?? 0;
 	const tail = take === 1 ? 2 : 0.4 * take;
 	const end = { t: Number((last + tail).toFixed(3)), type: "mark", name: "end" };
@@ -696,9 +706,10 @@ function nativeTake(dir, screen, { look, width, height, scheme }, tree, take) {
 			"--profile",
 			dir,
 			"--snap",
-			picture(screen, "native", look),
+			keys ? path.join(TEMP, "keys.png") : picture(screen, "native", look),
 			"--tree",
 			tree,
+			...(keys ? ["--tree-at", keys.at] : []),
 			"--settle",
 			// A speech helper answers on the real clock.
 			...(take > 1 || screen.speech || screen.mic ? ["--realtime"] : []),
@@ -805,7 +816,7 @@ try {
 	await profile("full", false);
 	const sides = await Promise.allSettled([oldSide(browser), nativeSide()]);
 	for (const side of sides) if (side.status === "rejected") fail("a side", side.reason.stack);
-	await together(browser);
+	if (only !== "keys") await together(browser);
 } finally {
 	await clean();
 }

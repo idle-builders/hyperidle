@@ -626,18 +626,21 @@ fn header_view(ctx: &ShownReview) -> El {
     .collect::<Vec<_>>()
     .join(" · ");
 
-    let left = row()
-        .grow(1.)
-        .shrink()
-        .min_w(0.)
-        .items_center()
-        .gap(t.sp_3)
+    // app.css `.rev-head`: the chip and the stage keep their width, so a narrow window pushes
+    // the verdict off the edge rather than drawing it over them.
+    let mut header = head_frame()
         .child(back_chip(&ctx.open.thread))
         .child(text(stage).font(t.t_label).color(t.ink_3).select_text())
         .child(page::head_title(title).help(title.to_owned()).select_text())
-        .child(line(&raised_by, t.t_meta, t.ink_3));
-
-    let mut header = head_frame().child(left).child(verdict_view(ctx));
+        // The title and byline shrink in proportion to their text widths. Extra space
+        // after the byline pushes the verdict right (.rev-act's auto margin).
+        .child(
+            line(&raised_by, t.t_meta, t.ink_3)
+                .grow(1.)
+                .min_w(0.)
+                .flex_basis(rune::text::measure(&raised_by, &[], t.t_meta, None).0),
+        )
+        .child(verdict_view(ctx));
     if ctx.open.rejecting && ctx.verdict.is_none() {
         header = header.child(surfaces::reject(
             &ctx.open.reason,

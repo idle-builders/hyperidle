@@ -884,6 +884,7 @@ fn the_edit_dialog_leads_to_the_instructions_and_back_leads_to_the_page() {
         live.answer("search_documents", docs);
         go(&mut live, "/people/bot");
         says(&mut live, &["Instructions, skills and memory"]);
+        settled(&mut live);
         press(&mut live, "person-edit");
         press(&mut live, "dlg-file");
         there(&mut live, to);

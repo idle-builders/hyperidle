@@ -537,6 +537,7 @@ fn disabled_now(live: &Live, key: &str) -> bool {
 fn tab_walks_the_form_and_return_presses_or_sends() {
     let mut live = open(&[program("a", ""), program("b", "")]);
     tap(&mut live, "wf-step-1");
+    until(&mut live, |live| has(live, "wf-who-4"));
     let mut walked = Vec::new();
     for _ in 0..14 {
         hit(&mut live, Key::Tab);

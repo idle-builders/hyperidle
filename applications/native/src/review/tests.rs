@@ -186,6 +186,28 @@ fn the_header_says_the_round_who_raised_it_and_what_is_open() {
 }
 
 #[test]
+fn the_title_and_byline_share_the_space_left_before_the_verdict() {
+    let mut page = open(&two_rounds(), "r2");
+    let rt = &mut page.live.rt;
+    let head = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("review-head"))
+        .unwrap();
+    rt.set_viewport((head.rect[0] + 552., 800.), 2.);
+    rt.frame(1.);
+    for text in ["Trial-end explainer", "Builder · Explain the trial"] {
+        let words = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .unwrap();
+        assert!(words.rect[2] > 0., "{text} disappeared: {:?}", words.rect);
+    }
+    assert!(rt.find("review-verdict").is_some());
+}
+
+#[test]
 fn the_rounds_lead_to_each_other() {
     let mut page = open(&two_rounds(), "r2");
     let live = &mut page.live;

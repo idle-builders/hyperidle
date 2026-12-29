@@ -1,12 +1,12 @@
 //! ReviewPart.tsx: each part of a review in its frame.
 
 use super::pins::{self, Layer};
-use super::{line, list, spots, strong, words};
+use super::{list, spots, strong, words};
 use crate::State;
 use crate::design::{
-    controls::{pressable, tool_button},
+    controls::{Css, pressable, tool_button},
     doc,
-    marks::tight_col,
+    marks::{self, tight_col},
     theme,
 };
 use crate::reader::{self, string};
@@ -340,11 +340,19 @@ impl Shown {
             .fill(t.canvas)
             .clip_corners([t.r, t.r, 0., 0.])
             .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
-            .child(line(&title(part), t.t_meta, t.ink_3));
+            .child({
+                let title = title(part);
+                marks::flex_words(text(title.clone()).font(t.t_meta), &title, t.t_meta)
+                    .color(t.ink_3)
+                    .select_text()
+            });
         let bar = if matches!(of("kind"), "preview" | "code" | "image") {
             let of = slot.to_owned();
             bar.child(row().grow(1.)).child(
                 tool_button(format!("review-wide-{slot}"), "More space")
+                    // As the old flex item: its label wraps before the row overflows.
+                    .shrink()
+                    .min_w(marks::longest_word("space", t.t_label) + 2. * (t.sp_3 + t.line_w))
                     .on_press(move |s: &mut State| s.more_space(of.clone())),
             )
         } else {

@@ -983,6 +983,8 @@ fn log(state: &State, page: &Page) -> El {
             .padding(t.sp_6)
             .selection_group(true)
             .caret_browsing(true)
+            // Keys still move a selection here; the old list is no Tab stop.
+            .tab_index(-1)
             .role("log")
             .label("Messages");
         let tasks = state.reader.roots();

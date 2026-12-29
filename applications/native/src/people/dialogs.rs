@@ -741,7 +741,6 @@ fn user_dialog(state: &State, user: &User, problem: Option<&str>) -> Option<El> 
         s.user_form().map(|u| &mut u.discipline)
     })
     .role("combobox")
-    .expanded(listing)
     .on_focus_lost(|s: &mut State, _| {
         if let Some(u) = s.user_form() {
             u.listing = false;
@@ -761,7 +760,7 @@ fn user_dialog(state: &State, user: &User, problem: Option<&str>) -> Option<El> 
         false
     });
     let input = if listing {
-        input.controls("suggestions")
+        input.expanded(true).controls("suggestions")
     } else {
         input
     };

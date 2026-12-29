@@ -1448,7 +1448,7 @@ fn many_pinned(count: usize) -> String {
 
 #[test]
 fn dragging_at_the_edge_scrolls_the_list() {
-    let (mut live, _) = ordered(&many_pinned(80));
+    let (mut live, _) = ordered(&many_pinned(2000));
     assert_eq!(rows(&live)[0], "row-p0000");
     let (x, _) = centre(&live, "row-p0000");
     let list = live.rt.elements().into_iter();
@@ -1799,6 +1799,29 @@ fn drag_down_equal_positions_press_removed_row_and_workspace_restart() {
     live.poll();
     release(&mut live, x, y);
     assert!(sidebar(&live).drag.is_none());
+}
+
+#[test]
+fn tabbing_back_from_you_reaches_the_last_row() {
+    let (mut live, _) = ordered(&many_pinned(60));
+    let back = || KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    };
+    for _ in 0..40 {
+        live.rt.key(back());
+        live.rt.frame(1.);
+        if live.focused().as_deref() == Some("open-you") {
+            break;
+        }
+    }
+    assert_eq!(live.focused().as_deref(), Some("open-you"));
+    live.rt.key(back());
+    live.rt.frame(1.);
+    assert_eq!(live.focused().as_deref(), Some("row-p0059"));
 }
 
 #[test]

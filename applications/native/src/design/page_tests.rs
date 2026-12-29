@@ -4,7 +4,7 @@ use super::compose::{self, CHAT_FORMATS, DOC_FORMATS, Edit, MessageBox, add_form
 use super::controls::{self, Kind, Size};
 use super::icons::Format;
 use super::marks::{self, AvatarSize, Face};
-use super::{Look, apply, page, theme};
+use super::{Look, apply, content, page, theme};
 use rune::a11y::{AriaCurrent, Role, Toggled};
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, WheelEvent, col, el};
 
@@ -372,7 +372,7 @@ fn the_parts_say_what_the_old_markup_said() {
     };
     assert_eq!(all(Role::Navigation), ["Where you are"]);
     assert_eq!(all(Role::Toolbar), ["Add formatting", "Add formatting"]);
-    for heading in ["A title", "Page", "Parts"] {
+    for heading in ["A title", "Page", "Parts 2 of 3"] {
         assert!(all(Role::Heading).iter().any(|h| h == heading), "{heading}");
     }
     let node = |id: &str| {
@@ -383,7 +383,7 @@ fn the_parts_say_what_the_old_markup_said() {
             .unwrap_or_else(|| panic!("no {id}"))
             .1
     };
-    assert_eq!(node("team").label(), Some("Design"));
+    assert_eq!(node("team").label(), Some("Design ›")); // the drawn mark is part of the name
     assert!(
         tree.nodes
             .iter()
@@ -659,4 +659,87 @@ fn a_long_message_scrolls_as_far_as_the_old_box() {
     let (from, to) = rt.state.text.range();
     assert!(from < to);
     assert_eq!(to, rt.state.text.text.len());
+}
+
+fn narrow_view(_: &S, cx: &mut Cx<S>) -> El {
+    base(cx)
+        .child(page::section_head(
+            "Parts",
+            "6 of 12 done · 1 needs input · 1 needs review",
+        ))
+        .child(content::msg(
+            "said",
+            content::Msg {
+                face: Face::Other,
+                who: "GR",
+                name: "Growth",
+                about: "",
+                at: "04:27 · on Most cancellations happen on day 13.",
+            },
+            None::<fn(&mut S, &mut Tx)>,
+            [],
+        ))
+}
+
+// In a narrow window the old flex rows keep a name's words whole; what follows wraps.
+#[test]
+fn narrow_heads_wrap_beside_the_name_instead_of_over_it() {
+    let rt = run(S::default(), (260., 500.), narrow_view);
+    let words = |text: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("no {text}"))
+            .rect
+    };
+    for (name, after) in [
+        ("Parts", "6 of 12 done · 1 needs input · 1 needs review"),
+        ("Growth", "04:27 · on Most cancellations happen on day 13."),
+    ] {
+        let (name_box, after_box) = (words(name), words(after));
+        let measured = rune::text::measure(name, &[], theme().t_title, None).0;
+        assert!(
+            name_box[2] > 0.6 * measured,
+            "{name} squeezed: {name_box:?}"
+        );
+        assert!(
+            name_box[0] + name_box[2] <= after_box[0] + 0.5,
+            "{name} {name_box:?} under {after_box:?}"
+        );
+    }
+}
+
+fn titles_view(_: &S, _: &mut Cx<S>) -> El {
+    col()
+        .w_full()
+        .child(page::page_title("Trials"))
+        .child(page::stand(None, "Waiting"))
+        .child(page::fact("Finished"))
+        .child(page::head_title("Refunds"))
+}
+
+// Chromium lets every title and fact be selected; a double click takes the word.
+#[test]
+fn titles_and_facts_can_be_selected() {
+    let mut rt = run(S::default(), (600., 500.), titles_view);
+    for (n, word) in ["Trials", "Waiting", "Finished", "Refunds"]
+        .into_iter()
+        .enumerate()
+    {
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(word))
+            .unwrap_or_else(|| panic!("no {word}"))
+            .rect;
+        let (x, y) = (rect[0] + 3., rect[1] + rect[3] / 2.);
+        // Far enough apart in time that no click joins the one before.
+        rt.frame(10. * (n + 1) as f64);
+        for _ in 0..2 {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        }
+        rt.frame(10. * (n + 1) as f64 + 0.1);
+        assert_eq!(rt.selected_text().as_deref(), Some(word));
+    }
 }

@@ -18,12 +18,13 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 |---|---|---|---|---|
 | 23 | Document edits around rules, tables, lists and code (DO26, DO51, DO76, DO77) | A few drags beside rules end elsewhere (the cases in `DIFFER`, field_tests.rs); ⇧ and an arrow that takes words out of or into a table ends elsewhere; some deletes at nested list and cell boundaries | low | open |
 | 24 | Document keyboard focus (DO78–79) | Tab reaches the empty line before the cards and skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
-| 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
 | 3 | Line breaks in documents (DO16) | Where an address or a dash may break differs; in a column narrower than a word the last letter moves down with its space | low | open |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
-| 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
 | 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
 | 31 | Time of a workflow step (WF19, `workflow-edit-new-time`) | Both have separate hour and minute parts and a clock button. The native picker has two scrolling lists and always uses 24 hours. | low | owner |
+| 32 | Selecting text with the mouse or ⌘A outside messages and documents | Old takes any words of the window into one selection, sidebar and lists included. New selects titles, facts, messages, cards and review and document text, each block by itself except inside a conversation, a task’s log, a document, a review part and an answer. Words in lists, rows and buttons cannot be selected | low | 14.7 |
+| 33 | ⇧Tab into a long sidebar list (SH81) | Old reaches its last row first. New reaches the last row through 200 entries. Above that, it can skip rows below the mounted window | low | 14.7 |
+| 34 | Tab after a control disappears (SH82) | After closing Find or choosing All teams with Return, the next Tab starts at Find. Old continues from the control that went away | low | 14.7 |
 
 Previously recorded exceptions (see the named rows for scope):
 
@@ -39,6 +40,7 @@ Previously recorded exceptions (see the named rows for scope):
 | 26 | Huddle, leaving and joining again quickly (HU5) | New connects both, old can leave both silent | The old silence is an accident of timing, not something the app does. Shown to the owner, 2026-12-28 |
 | 27 | Keys in the message box (BX22) | Caret or selection differs in a few key cases; Return with unfinished Japanese letters does not send, old sends them | The caret places need the drawn lines, which only the UI library has. Return belongs to the input method. Shown to the owner, 2026-12-28 |
 | 28 | Start at login (MC13) | Off until chosen, old registers once | Owner choice, J20 |
+| 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | The UI library draws a link’s ring inside its box (`rune-text-types/src/span/link.rs`), and widening the box moves the words around it |
 | 22 | Silent shared server at login (MC32) | Box after ten minutes of tries, old after 30 seconds | The owner’s own “Start at login” (J20): the network is often not up when a Mac logs in |
 | 9 | Cut text in sidebar rows, headers, card previews (SH22) | `trial...`, old `trial ...` | Forced by the UI library: its cut always drops the space before the dots, with no switch |
 
@@ -52,11 +54,11 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 
 | Area | Rows | same | differs | not tried |
 |---|---|---|---|---|
-| Shell and navigation | 79 | 77 | 1 | 1 |
+| Shell and navigation | 82 | 77 | 4 | 1 |
 | Find and Ask | 36 | 36 | 0 | 0 |
 | Notifications | 15 | 14 | 0 | 1 |
 | First start, joining, settings | 13 | 13 | 0 | 0 |
-| Conversations | 64 | 62 | 2 | 0 |
+| Conversations | 64 | 63 | 1 | 0 |
 | Messages and message box | 23 | 21 | 2 | 0 |
 | Huddles and dictation | 10 | 7 | 2 | 1 |
 | Work | 2 | 2 | 0 | 0 |
@@ -65,12 +67,12 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Knowledge | 1 | 1 | 0 | 0 |
 | Documents and editor | 82 | 72 | 10 | 0 |
 | Apps in documents | 6 | 6 | 0 | 0 |
-| People and agents | 61 | 61 | 0 | 0 |
+| People and agents | 62 | 62 | 0 | 0 |
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 34 | 1 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 610 | 576 | 29 | 5 |
+| **All** | 614 | 578 | 31 | 5 |
 
 ## Shell and navigation
 
@@ -155,6 +157,9 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | SH77 | Back and forward keep the place | `Sidebar.tsx:36` | test `navigation::back_and_forward_walk_the_screens_and_keep_what_was_being_written` | same |  | B9 |
 | SH78 | Narrow window: sidebar and screen share 900 px | `app.css` | every narrow picture | same |  | none |
 | SH79 | Drag image over another row | `Sidebar.tsx:189` | conversations-drag, work-drag | not tried | In My order drag one pinned thread over another, hold before dropping and compare both windows with an external camera. Repeat on two active tasks. Browser screenshots omit the ghost. | B21 |
+| SH80 | Selecting words with the mouse, ⌘A | `app.css` (`user-select` off only while dragging and on pictures) | tests `design/page_tests::titles_and_facts_can_be_selected`, `work/conversation_tests::text_selection_runs_across_messages_on_the_task_page` | differs | Finding 32: one selection does not run over the whole window. | none |
+| SH81 | ⇧Tab from the footer into a long sidebar list | `Sidebar.tsx` (all rows are there) | `sidebar_tests::tabbing_back_from_you_reaches_the_last_row` | differs | Finding 33. Rune’s `virtual_keep_mounted_up_to` keeps up to 200 entries available, including headings (199 pinned rows and their heading fit). On longer lists Rune chooses among mounted stops before a scroll to the bottom takes effect. Tab forwards reaches all. | none |
+| SH82 | Next Tab after the focused control disappears | `Find.tsx`, `Sidebar.tsx` | `main.rs`, Rune `runtime/input/focus/keys/tab.rs` | differs | Finding 34. Try ⌘K, Escape, Tab or open the team menu, Tab, Return, Tab. Chromium reaches New conversation or Inbox respectively. After a Find choice, plugin removal or Resolve, Chromium reached Inbox, the first team member or Undo. Rune restarted at Find in all five cases. Rune’s Tab anchor needs web focus and a surviving path. There is no public setter for a lost position. Automatic rescue, a neighbour or a placeholder would take focus before Tab. | none |
 
 ## Find and Ask
 
@@ -244,7 +249,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | CO3 | Pin / Pinned button | `Thread.tsx:561` | thread-head-pinned; test `reader/tests::the_header_pins_and_archives_and_stays_on_the_conversation` | same |  | D63 |
 | CO4 | Archive only when nothing was said; Unarchive when archived | `Thread.tsx:569` | thread-head-archived; test `reader/tests::archive_is_hidden_while_something_waits_for_an_answer` | same |  | C4 |
 | CO5 | Header button hover | `app.css .btn` | thread-head-hover | same |  | none |
-| CO6 | Header button keyboard focus ring | `app.css` | thread-head-focus | differs | The ring is the same. The order is not (finding 1): one stop more, on the message list, between the sender’s name and Archive (⇧Tab from the reply box). | none |
+| CO6 | Header button keyboard focus ring | `app.css` | thread-head-focus; test `reader/tests::tab_never_stops_on_the_message_list_itself` | same |  | none |
 | CO7 | Refused pin/archive says why above the box | `Thread.tsx:538` | test `reader/tests::a_refused_pin_or_archive_says_why_above_the_composer` | same |  | D69 |
 | CO8 | Thread loading: header only | `Thread.tsx:559` | test `reader/tests::before_the_first_answer_there_is_the_chip_and_no_buttons` | same |  | D63 |
 | CO9 | Thread failed: "This thread did not load.", why, Try again | `Thread.tsx:522` | failed-conversation; test `reader/tests::a_conversation_that_did_not_load_says_why_and_tries_again` | same |  | C56 |
@@ -640,6 +645,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | PE59 | "What you are told about" dialog | `Setup.tsx:222` | person-notifications; test `people/dialogs_tests::your_address_asks_for_what_you_are_told_about` | same |  | none |
 | PE60 | Live updates of jobs | `People.tsx:661` | test `people/page_tests::live_work_and_the_clock_change_the_lists_without_leaving_the_page` | same |  | F28 |
 | PE61 | Edit agent → Instructions opens its document | `Setup.tsx:483` | person-edit-agent; test `people/page_tests::the_edit_dialog_leads_to_the_instructions_and_back_leads_to_the_page` | same | Written instructions open for reading, unwritten ones for writing; Back leads to the agent with the dialog closed. No Edit on someone else’s agent. | none |
+| PE62 | What a screen reader says of the closed Discipline field | `Setup.tsx` (`<input list>`) | the Tab recording of person-edit-agent (`tools/parity/keys.mjs`); test `people::dialogs::tests::disciplines_in_use_are_offered_while_typing` | same | Neither says open or closed until the suggestions appear. | none |
 
 ## Teams
 
