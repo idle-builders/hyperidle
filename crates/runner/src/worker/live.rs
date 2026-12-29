@@ -1,5 +1,6 @@
 use crate::Server;
 use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::{Client, ClientRequest};
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -122,7 +123,7 @@ pub(super) enum Mint {
 }
 
 pub(super) async fn mint_with(
-    client: &reqwest::Client,
+    client: &Client,
     addr: &Server,
     key: &str,
     agent: Option<&str>,
@@ -130,23 +131,19 @@ pub(super) async fn mint_with(
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
-    let mut response = match client
-        .post(addr.api("auth/ws-token"))
-        .header("X-API-Key", key)
-        .send()
-        .await
-    {
+    let request = ClientRequest::post(addr.api("auth/ws-token")).header("X-API-Key", key);
+    let response = match client.send(&request).await {
         Ok(response) => response,
         Err(err) => {
             hyperidle_domain::log::warn(
                 "runner",
                 "ws-token fetch failed; will retry with backoff",
-                json!({"agentId": agent, "error": err.without_url().to_string()}),
+                json!({"agentId": agent, "error": err.to_string()}),
             );
             return Mint::Unavailable;
         }
     };
-    let status = response.status().as_u16();
+    let status = response.status();
     match status {
         401 => return Mint::Unauthorized,
         200 => {}
@@ -159,19 +156,9 @@ pub(super) async fn mint_with(
             return Mint::Unavailable;
         }
     }
-    if response.content_length().is_some_and(|n| n > 4096) {
+    let Ok(body) = response.bytes(4096).await else {
         return Mint::Unavailable;
-    }
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(bytes)) if body.len().saturating_add(bytes.len()) <= 4096 => {
-                body.extend_from_slice(&bytes)
-            }
-            Ok(None) => break,
-            _ => return Mint::Unavailable,
-        }
-    }
+    };
     let Ok(data) = serde_json::from_slice::<Value>(&body) else {
         return Mint::Unavailable;
     };
@@ -189,10 +176,8 @@ pub(super) async fn mint(addr: &Server, key: &str, agent: Option<&str>) -> Mint 
     if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
         return Mint::Unauthorized;
     }
-    let Ok(client) = crate::server::client() else {
-        return Mint::Unavailable;
-    };
-    mint_with(&client, addr, key, agent).await
+    // Straight to the server, a connection each time.
+    mint_with(&Client::default(), addr, key, agent).await
 }
 
 async fn listen(

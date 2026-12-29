@@ -1,4 +1,5 @@
 use crate::{Server, Tools};
+use hyperidle_http::{Blocking, ClientRequest};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::Client;
@@ -11,7 +12,7 @@ pub struct Actions {
     agent: String,
     pub(crate) context: Value,
     catalog: Arc<Vec<Value>>,
-    http: ureq::Agent,
+    http: Blocking,
 }
 
 fn error(code: &str, message: impl Into<String>) -> Value {
@@ -153,21 +154,16 @@ impl Actions {
         let context = self.context.to_string();
         let body = args.to_string();
         let data = tokio::task::spawn_blocking(move || {
-            let mut response = http
-                .post(url)
+            let request = ClientRequest::post(url)
                 .header("X-API-Key", key)
-                .header("Content-Type", "application/json")
                 .header("X-HyperIdle-Run", context)
-                .send(body.as_str())
+                .json(body);
+            let response = http
+                .send(&request, 32 * 1024 * 1024)
                 .map_err(|_| unavailable())?;
-            let status = response.status().as_u16();
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(32 * 1024 * 1024)
-                .read_to_vec()
-                .map_err(|_| unavailable())?;
-            let mut reply: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
+            let status = response.status;
+            let mut reply: Value =
+                serde_json::from_slice(&response.body).map_err(|_| unavailable())?;
             match (status, reply.get("ok").and_then(Value::as_bool)) {
                 (200, Some(true)) => reply
                     .as_object_mut()

@@ -266,15 +266,9 @@ fn live_presence_wake_and_clean_stop() {
     assert_eq!(reply, "ready\n");
 
     let post = |path: &str, body: serde_json::Value| -> serde_json::Value {
-        let mut resp = ureq::post(format!("http://{addr}/api/{path}"))
-            .header("X-API-Key", "never-print-this")
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str())
-            .unwrap();
-        assert_eq!(resp.status(), 200);
-        serde_json::from_slice::<serde_json::Value>(&resp.body_mut().read_to_vec().unwrap())
-            .unwrap()["data"]
-            .clone()
+        let url = format!("http://{addr}/api/{path}");
+        let words = support::post(url, "never-print-this", &body);
+        serde_json::from_str::<serde_json::Value>(&words).unwrap()["data"].clone()
     };
     let online = |id: &str| {
         post("actions/search_users", serde_json::json!({"ids":[id]}))[0]["runnerConnected"] == true

@@ -90,12 +90,11 @@ impl Live {
 
     pub fn say(&self, thread: &str, mut body: Value) {
         body["threadId"] = json!(thread);
-        let response = ureq::post(format!("http://{}/api/actions/send_message", self.addr))
-            .header("X-API-Key", "person-key")
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str())
-            .unwrap();
-        assert_eq!(response.status(), 200);
+        support::post(
+            format!("http://{}/api/actions/send_message", self.addr),
+            "person-key",
+            &body,
+        );
     }
 
     pub fn until<T>(&mut self, what: &str, mut seen: impl FnMut(&mut Self) -> Option<T>) -> T {

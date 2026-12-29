@@ -6,6 +6,7 @@ use crate::{
     ownership::{Error, client, post},
     queue,
 };
+use hyperidle_http::Blocking;
 use postgres::{Client, GenericClient, Transaction, error::SqlState};
 use serde_json::{Value, json};
 use std::{
@@ -174,7 +175,7 @@ fn verify_key(db: &mut Client, agent: &str, key: &str) -> Result<()> {
 
 struct Door<'a> {
     addr: Server,
-    http: ureq::Agent,
+    http: Blocking,
     key: &'a str,
 }
 

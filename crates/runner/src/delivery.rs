@@ -1,6 +1,7 @@
 use crate::CancellationToken;
 use crate::Server;
 use crate::report_queue::{self, Delivery};
+use hyperidle_http::{Blocking, ClientRequest};
 use hyperidle_storage::reports::*;
 use postgres::{Client, Error};
 use serde_json::Value;
@@ -8,24 +9,22 @@ use std::time::Duration;
 
 /// Matches the TS `reportDoor` request timeout (`AbortSignal.timeout(5_000)`).
 const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_REPLY_BYTES: u64 = 1024 * 1024;
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const FLUSH_LOCK_KEY: i32 = 106_514;
 
-fn build_http(timeout: Duration) -> ureq::Agent {
+fn build_http(timeout: Duration) -> Blocking {
     crate::server::http(timeout)
 }
 
-fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Value) -> bool {
+fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value) -> bool {
     let addr = addr.into();
     if !addr.allowed() {
         return false;
     }
-    let mut response = match http
-        .post(addr.api("actions/edit_session"))
+    let request = ClientRequest::post(addr.api("actions/edit_session"))
         .header("X-API-Key", key)
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-    {
+        .json(body);
+    let response = match http.send(&request, MAX_REPLY_BYTES) {
         Ok(response) => response,
         Err(err) => {
             hyperidle_domain::log::error(
@@ -40,7 +39,7 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
             return false;
         }
     };
-    let status = response.status().as_u16();
+    let status = response.status;
     if !matches!(status, 200 | 403 | 422) {
         hyperidle_domain::log::error(
             "runner",
@@ -53,15 +52,7 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
         );
         return false;
     }
-    let Ok(bytes) = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_REPLY_BYTES)
-        .read_to_vec()
-    else {
-        return false;
-    };
-    let Ok(reply) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(reply) = serde_json::from_slice::<Value>(&response.body) else {
         return false;
     };
     match (status, reply["ok"].as_bool()) {
@@ -118,7 +109,7 @@ impl Drop for AdvisoryLockGuard<'_> {
 struct Local<'a> {
     db: &'a mut Client,
     addr: Server,
-    http: ureq::Agent,
+    http: Blocking,
     now: &'a str,
     cancel: &'a CancellationToken,
 }
