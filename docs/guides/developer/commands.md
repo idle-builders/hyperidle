@@ -4,7 +4,7 @@ Run from the checkout root.
 
 | Goal | Command |
 | --- | --- |
-| Make a worktree that starts from built libraries | `tools/worktree.sh <folder> -b <branch> origin/main` |
+| Make a worktree that starts from built libraries | `tools/worktree.sh <folder> -b <branch> origin/rust` |
 | Check what you changed, while working | `tools/check.sh quick` |
 | Check everything a merge needs | `tools/check.sh` |
 | Merge a checked worktree into `rust` and push | `tools/merge.sh <folder> "<message>"` |
