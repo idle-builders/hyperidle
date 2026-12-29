@@ -10,6 +10,7 @@ use hyperidle_domain::{
     dates::{DAY, from_unix_nanos, parse_rfc3339, unix_nanos, utc},
     log::timestamp,
 };
+use hyperidle_http::{Client, ClientRequest as Request};
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Map, Value, json};
@@ -105,7 +106,7 @@ fn moment(text: &str) -> Option<SystemTime> {
 }
 
 /// Sends the steps of a case in order, carrying named values from answer to answer.
-async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case) -> Vec<Answer> {
+async fn play(client: &Client, address: &str, root: &Path, case: &Case) -> Vec<Answer> {
     let _ = fs::remove_dir_all(root.join("case"));
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut answers = Vec::new();
@@ -131,7 +132,16 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
             Some(action) => ("POST", format!("/api/actions/{action}")),
             None => ("GET", fill(step["path"].as_str().unwrap())),
         };
-        let method = step["method"].as_str().unwrap_or(method);
+        let method = match step["method"].as_str().unwrap_or(method) {
+            "GET" => "GET",
+            "POST" => "POST",
+            "PUT" => "PUT",
+            "PATCH" => "PATCH",
+            "DELETE" => "DELETE",
+            "HEAD" => "HEAD",
+            "OPTIONS" => "OPTIONS",
+            other => panic!("unknown method {other}"),
+        };
         // Too long to write out: each named place in the input is a text repeated.
         let mut input = step.get("input").cloned();
         for (pointer, long) in step["long"].as_object().into_iter().flatten() {
@@ -142,8 +152,7 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
             *input.as_mut().unwrap().pointer_mut(pointer).unwrap() = text.into();
         }
         let send = async || {
-            let mut request =
-                client.request(method.parse().unwrap(), format!("http://{address}{path}"));
+            let mut request = Request::new(method, format!("http://{address}{path}"));
             let key: Option<String> = match step["as"].as_str().unwrap() {
                 "finn" => Some(FINN_KEY.to_owned()),
                 "maya" => Some(MAYA_KEY.to_owned()),
@@ -169,9 +178,10 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
                     .header("Content-Type", "application/json")
                     .body(fill(&input.to_string()));
             }
-            let response = request.send().await.unwrap();
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap();
+            let response = client.send(&request).await.unwrap();
+            let status = response.status();
+            let text = response.bytes(usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&text);
             let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({"notJson": text}));
             Answer { status, body }
         };
@@ -655,7 +665,7 @@ fn record_share(old: &Path, cases: &[&Case]) -> Vec<Vec<Value>> {
     let demo = Demo::new();
     let known = known_ids(&demo.world);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let client = reqwest::Client::new();
+    let client = Client::default();
     let mut server = OldServer::start(old, &demo);
     let mut recorded = Vec::new();
     for case in cases {
@@ -988,7 +998,7 @@ fn compare_worker(
     drop(sync_db);
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let http = reqwest::Client::new();
+    let http = Client::default();
     runtime.block_on(async {
         let (db, connection) = url
             .parse::<tokio_postgres::Config>()
