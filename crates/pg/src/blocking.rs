@@ -176,7 +176,7 @@ pub struct Transaction<'a> {
 impl Transaction<'_> {
     pub fn commit(mut self) -> Result<(), Error> {
         self.open = false;
-        self.execute("COMMIT", &[]).map(drop)
+        self.client.ask("COMMIT", Some(&[]))?.committed()
     }
 
     pub fn rollback(mut self) -> Result<(), Error> {

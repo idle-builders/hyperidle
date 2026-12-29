@@ -625,3 +625,84 @@ fn callers_without_a_runtime() {
     assert!(db.query("SELECT 1", &[]).is_err());
     assert!(db.is_closed());
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn commit_reports_an_aborted_transaction() {
+    let mut db = open(&server()).await;
+    let tx = db.transaction().await.unwrap();
+    assert!(tx.execute("SELECT 1/0", &[]).await.is_err());
+    assert!(tx.commit().await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn too_many_parameters_do_not_disconnect_other_callers() {
+    let db = open(&server()).await;
+    let params = vec![&1_i32 as &(dyn hyperidle_pg::types::ToSql + Sync); 65536];
+    assert!(db.execute("SELECT 1", &params).await.is_err());
+    db.query_one("SELECT 1", &[]).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn abort_after_client_drop_still_interrupts_a_silent_socket() {
+    let network = Network::new();
+    let (db, connection) = connect(&network.address, NoTls).await.unwrap();
+    let backend = pid(&db).await;
+    let watcher = open(&server()).await;
+    network.set(SILENT);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), db.query("SELECT 1", &[]))
+            .await
+            .is_err()
+    );
+    drop(db);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(connection);
+    let end = Instant::now() + Duration::from_secs(2);
+    while state(&watcher, backend).await.is_some() {
+        assert!(Instant::now() < end, "still connected");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_custom_column_index_cannot_wrap_to_another_column() {
+    struct Wrapped;
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("wrapped")
+        }
+    }
+    impl hyperidle_pg::types::RowIndex for Wrapped {
+        fn column(&self, _: &hyperidle_pg::Row) -> Option<usize> {
+            Some(1_usize << 32)
+        }
+    }
+    let db = open(&server()).await;
+    let row = db.query_one("SELECT 1", &[]).await.unwrap();
+    assert!(row.try_get::<_, i32>(Wrapped).is_err());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn large_replies_and_parameters_make_progress_together() {
+    let db = open(&server()).await;
+    let bytes = vec![7_u8; 8 * 1024 * 1024];
+    let (first, second, third) = soon(async {
+        tokio::join!(
+            db.query_one("SELECT repeat('x', 8388608)", &[]),
+            async {
+                db.query_one("SELECT octet_length($1::bytea)", &[&bytes])
+                    .await
+            },
+            db.query_one("SELECT 3", &[])
+        )
+    })
+    .await;
+    assert_eq!(first.unwrap().get::<_, &str>(0).len(), bytes.len());
+    assert_eq!(second.unwrap().get::<_, i32>(0) as usize, bytes.len());
+    assert_eq!(third.unwrap().get::<_, i32>(0), 3);
+}

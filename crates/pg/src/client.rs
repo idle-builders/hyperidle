@@ -48,14 +48,38 @@ pub struct Queries(pub(crate) Handle);
 impl Queries {
     pub(crate) fn send(&self, sql: &str, params: Option<&[&(dyn ToSql + Sync)]>) -> Answer {
         let (answer, answered) = oneshot::channel();
-        match CString::new(sql) {
-            Ok(sql) => self.0.send(Request {
+        // Bind counts are 16-bit. libpq uses signed int lengths for its output buffer.
+        let encode = || -> Result<_, Error> {
+            let too_large = || Error::new(Kind::TooLarge, None);
+            let mut remaining = (i32::MAX as usize - 64)
+                .checked_sub(sql.len())
+                .ok_or_else(too_large)?;
+            let sql = CString::new(sql).map_err(|e| Error::with(Kind::Config, e))?;
+            let Some(params) = params else {
+                return Ok((sql, None));
+            };
+            if params.len() > u16::MAX as usize {
+                return Err(too_large());
+            }
+            let mut encoded = Vec::with_capacity(params.len());
+            for param in params {
+                let param = param.to_sql();
+                // Type OID, format, length, then the bytes.
+                remaining = remaining
+                    .checked_sub(10 + param.value.as_ref().map_or(0, Vec::len))
+                    .ok_or_else(too_large)?;
+                encoded.push(param);
+            }
+            Ok((sql, Some(encoded)))
+        };
+        match encode() {
+            Ok((sql, params)) => self.0.send(Request {
                 sql,
-                params: params.map(|params| params.iter().map(|p| p.to_sql()).collect()),
+                params,
                 answer,
             }),
             Err(error) => {
-                let _ = answer.send(Err(Error::with(Kind::Config, error)));
+                let _ = answer.send(Err(error));
             }
         }
         answered
@@ -206,7 +230,7 @@ impl Transaction<'_> {
 
     pub async fn commit(mut self) -> Result<(), Error> {
         self.open = false;
-        self.batch("COMMIT").await
+        self.client.ask("COMMIT", Some(&[])).await?.committed()
     }
 
     pub async fn rollback(mut self) -> Result<(), Error> {

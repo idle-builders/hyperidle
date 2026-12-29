@@ -229,6 +229,16 @@ impl Reply {
         unsafe { (self.libpq.PQresultStatus)(self.raw) }
     }
 
+    pub fn committed(&self) -> Result<(), Error> {
+        // COMMIT in an aborted transaction succeeds with a ROLLBACK command tag.
+        let tag = unsafe { (self.libpq.PQcmdStatus)(self.raw) };
+        if !tag.is_null() && unsafe { std::ffi::CStr::from_ptr(tag) } == c"COMMIT" {
+            Ok(())
+        } else {
+            Err(Error::new(Kind::RolledBack, None))
+        }
+    }
+
     pub fn affected(&self) -> u64 {
         unsafe { ffi::text((self.libpq.PQcmdTuples)(self.raw)) }
             .parse()
@@ -308,6 +318,7 @@ impl Row {
     pub fn try_get<'a, I: RowIndex, T: FromSql<'a>>(&'a self, index: I) -> Result<T, Error> {
         let column = index
             .column(self)
+            .filter(|&column| column < self.len())
             .ok_or_else(|| Error::new(Kind::Column(index.to_string()), None))?;
         let Reply { libpq, raw } = *self.reply;
         let (row, at) = (self.row, column as i32);

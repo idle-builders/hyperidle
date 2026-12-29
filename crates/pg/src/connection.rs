@@ -127,6 +127,7 @@ pub(crate) fn start(settings: Settings) -> Result<(Client, Connection, Ready), E
                 requests,
                 woken,
                 dropped: false,
+                wake_closed: false,
                 aborted,
                 waiting: VecDeque::new(),
             };
@@ -155,6 +156,7 @@ struct Queue {
     woken: UnixStream,
     /// The client is gone: nothing more will come.
     dropped: bool,
+    wake_closed: bool,
     aborted: Arc<AtomicBool>,
     waiting: VecDeque<Request>,
 }
@@ -162,7 +164,13 @@ struct Queue {
 impl Queue {
     fn take(&mut self) {
         let mut bytes = [0; 64];
-        while matches!(self.woken.read(&mut bytes), Ok(n) if n > 0) {}
+        // Connection retains a wake writer for abort even after Client is gone.
+        while let Ok(n) = self.woken.read(&mut bytes) {
+            if n == 0 {
+                self.wake_closed = true;
+                break;
+            }
+        }
         loop {
             match self.requests.try_recv() {
                 Ok(request) => self.waiting.push_back(request),
@@ -185,7 +193,7 @@ impl Queue {
             },
             libc::pollfd {
                 // A dropped wake-up pipe stays readable; a negative descriptor is skipped.
-                fd: if self.dropped {
+                fd: if self.wake_closed {
                     -1
                 } else {
                     self.woken.as_raw_fd()

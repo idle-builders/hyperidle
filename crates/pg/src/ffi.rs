@@ -85,6 +85,7 @@ libpq! {
     PQgetvalue(*const PGresult, c_int, c_int) -> *const c_char;
     PQgetlength(*const PGresult, c_int, c_int) -> c_int;
     PQgetisnull(*const PGresult, c_int, c_int) -> c_int;
+    PQcmdStatus(*mut PGresult) -> *const c_char;
     PQcmdTuples(*mut PGresult) -> *const c_char;
     PQclear(*mut PGresult);
     PQconninfoParse(*const c_char, *mut *mut c_char) -> *mut ConninfoOption;
