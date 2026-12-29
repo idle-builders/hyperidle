@@ -5,7 +5,7 @@ use super::page_tests::{app, body, go, has, loaded, open, says, sent, with};
 use crate::navigation::refresh_tests::Live;
 use crate::work::tests::until;
 use rune::{Key, KeyEvent, Mods};
-use rune_json::Value;
+use serde_json::Value;
 
 const MADE: &str = r#"{"document":{"version":2}}"#;
 const STALE: &str = "Someone else saved this document while you were writing. Your text is still \

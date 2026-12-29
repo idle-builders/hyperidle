@@ -977,16 +977,16 @@ fn writes(sent: &Mutex<Vec<String>>) -> Vec<String> {
 }
 
 /// What was sent, parsed, so the order of the fields says nothing.
-fn parsed(line: &str) -> (String, rune_json::Value) {
+fn parsed(line: &str) -> (String, serde_json::Value) {
     let (name, body) = line.split_once(' ').unwrap();
     (name.to_owned(), crate::local::json(body).unwrap())
 }
 
-fn call(name: &str, body: &str) -> (String, rune_json::Value) {
+fn call(name: &str, body: &str) -> (String, serde_json::Value) {
     (name.to_owned(), crate::local::json(body).unwrap())
 }
 
-fn sent_writes(sent: &Mutex<Vec<String>>) -> Vec<(String, rune_json::Value)> {
+fn sent_writes(sent: &Mutex<Vec<String>>) -> Vec<(String, serde_json::Value)> {
     writes(sent).iter().map(|line| parsed(line)).collect()
 }
 

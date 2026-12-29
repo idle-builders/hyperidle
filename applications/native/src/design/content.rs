@@ -11,7 +11,7 @@ use rune::{
     Align, Color, Cursor, Curve, Easing, El, Link, LinkPaint, Span, SpanBox, TextDecoration,
     TextStyle, Tx, col, el, row, text,
 };
-use rune_json::Value;
+use serde_json::Value;
 
 // ---------------------------------------------------------------------------------------------
 // Formatted text

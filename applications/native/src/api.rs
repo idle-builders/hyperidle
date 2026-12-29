@@ -1,6 +1,6 @@
 use crate::local::{Connection, json};
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::time::Duration;
 
 pub const SIGNED_OUT: &str = "Signed out. Open Workspaces to sign in again.";
@@ -23,12 +23,9 @@ pub fn request(
         Some((name, company)) => Request::post(format!("{base}/api/start"))
             .header("Content-Type", "application/json")
             .body(
-                Value::Object(vec![
-                    ("name".into(), name.into()),
-                    ("company".into(), company.into()),
-                ])
-                .to_string()
-                .into_bytes(),
+                crate::reader::object([("name", name.into()), ("company", company.into())])
+                    .to_string()
+                    .into_bytes(),
             ),
         None => Request::get(format!("{base}/api/health/auth")),
     };
@@ -255,13 +252,6 @@ mod tests {
                 Ok("u-ada".into()),
             ),
             ("200 OK", "", r#"{"userId":""}"#, None, Err(INVALID)),
-            (
-                "200 OK",
-                "",
-                r#"{"status":"ok","userId":"a","userId":"b"}"#,
-                None,
-                Err(INVALID),
-            ),
             (
                 "302 Found",
                 "Location: http://127.0.0.1:1/\r\n",

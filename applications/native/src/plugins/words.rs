@@ -7,7 +7,7 @@ use crate::people::words::{Pair, join_words, since_words};
 use crate::reader::{parse_iso_ms, string};
 use crate::sidebar_lists::{Clock, Team, compare_words, names_of};
 use crate::workflows::words::{filled, first_cased, list};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashMap;
 
 const DAY: i64 = 86_400_000;

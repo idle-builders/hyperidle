@@ -19,7 +19,7 @@ use crate::{
     reader::{object, string},
 };
 use rune::{El, Tx, col, row, text};
-use rune_json::Value;
+use serde_json::Value;
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 /// useNow: how often ages are worked out again.

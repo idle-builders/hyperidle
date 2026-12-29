@@ -3,7 +3,7 @@
 //! the one it answers. Pins are the sender's flags and the comments anchored to the round.
 
 use crate::reader::string;
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, PartialEq)]
@@ -78,6 +78,7 @@ pub fn flags(round: &Value) -> &[Value] {
     round
         .get("payload")
         .and_then(|p| p.get("flags")?.as_array())
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 

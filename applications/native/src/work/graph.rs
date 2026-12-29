@@ -8,7 +8,7 @@ use crate::{
     sidebar_lists::Paused,
 };
 use hyperidle_domain::{needs::Need, transitions::TaskState};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 fn id(task: &Value) -> &str {

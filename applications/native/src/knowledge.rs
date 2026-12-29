@@ -18,7 +18,7 @@ use crate::{
 };
 use rune::{El, Tx, col, el, row, text};
 use rune_http::{Client, Request as HttpRequest};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     sync::{
         Arc,
@@ -271,6 +271,7 @@ impl Open {
         let rows = |load: &Load| {
             load.data()
                 .and_then(Value::as_array)
+                .map(Vec::as_slice)
                 .unwrap_or_default()
                 .iter()
                 .filter_map(|row| string(row, "discipline"))
@@ -311,6 +312,7 @@ impl Panel {
             .members
             .data()
             .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .unwrap_or_default();
         crate::composer::mention::mentionables(members.iter(), you)
     }
@@ -1085,6 +1087,7 @@ fn follow_button(me: &Value, doc: &DocumentView) -> El {
     let follow = me
         .get("follows")
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .find(|f| {

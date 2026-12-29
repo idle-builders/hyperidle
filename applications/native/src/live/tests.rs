@@ -129,7 +129,7 @@ fn listening(server: &Server, names: &[&str]) -> Socket {
 }
 
 fn sub(kind: &str, topic: &str) -> String {
-    format!(r#"{{"type":"{kind}","topic":"{topic}"}}"#)
+    format!(r#"{{"topic":"{topic}","type":"{kind}"}}"#)
 }
 
 #[test]

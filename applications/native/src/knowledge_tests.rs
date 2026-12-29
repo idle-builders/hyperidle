@@ -4,7 +4,7 @@
 use crate::navigation::refresh_tests::Live;
 use crate::route::Route;
 use crate::work::tests::until;
-use rune_json::Value;
+use serde_json::Value;
 
 const ME: &str = r#"{"user":{"id":"man","kind":"human"},"follows":[]}"#;
 const FOLLOWING: &str = r#"{"user":{"id":"man","kind":"human"},"follows":[{"id":"f1","event":"document.changed","objectId":"d1"}]}"#;

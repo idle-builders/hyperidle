@@ -1201,21 +1201,13 @@ enum End {
 }
 
 fn notify(title: &str, text: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::atomic::AtomicU64;
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let id = format!(
-            "hyperidle-host-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let note = rune_notify::Notification::new(id, title)
-            .body(text)
-            .sound(true);
-        rune_notify::post(&note);
-    }
-    let _ = title;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let id = format!(
+        "hyperidle-host-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    hyperidle_notify::post(&id, title, text);
     log::write(text.to_owned());
 }
 

@@ -21,7 +21,7 @@ use crate::{
 };
 use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
 use rune_http::Client;
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     borrow::Cow,
     collections::HashMap,

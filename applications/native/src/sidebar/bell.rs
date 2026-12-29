@@ -11,7 +11,7 @@ use crate::{
     sidebar_lists::{Clock, Names, Notification, age, note_what},
 };
 use rune::{El, Tx, Waker};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 const EMPTY: &str = "Nothing yet. What happens in what you follow shows up here.";

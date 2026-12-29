@@ -3,7 +3,7 @@
 
 use crate::local::{Connection, json};
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     io::{self, Read, Write},

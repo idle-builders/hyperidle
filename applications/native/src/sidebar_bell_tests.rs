@@ -114,14 +114,14 @@ fn settle(live: &mut Live) {
     live.poll();
 }
 
-fn marked(ids: &str) -> (String, rune_json::Value) {
+fn marked(ids: &str) -> (String, serde_json::Value) {
     call(
         "edit_user",
         &format!(r#"{{"id":"u","inbox":{{"read":{ids}}}}}"#),
     )
 }
 
-fn titles_in(sent: &[String]) -> Vec<(String, rune_json::Value)> {
+fn titles_in(sent: &[String]) -> Vec<(String, serde_json::Value)> {
     let mut asked: Vec<_> = sent
         .iter()
         .filter(|line| line.starts_with("search_") && line.contains(r#""ids""#))
@@ -130,7 +130,7 @@ fn titles_in(sent: &[String]) -> Vec<(String, rune_json::Value)> {
     asked.into_iter().map(|line| parsed(line)).collect()
 }
 
-fn asked_titles(sent: &Mutex<Vec<String>>) -> Vec<(String, rune_json::Value)> {
+fn asked_titles(sent: &Mutex<Vec<String>>) -> Vec<(String, serde_json::Value)> {
     titles_in(&sent.lock().unwrap())
 }
 

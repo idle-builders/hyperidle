@@ -16,7 +16,7 @@ use crate::{
 };
 use hyperidle_domain::{app_page, transitions::TaskState};
 use rune::{El, Tx};
-use rune_json::Value;
+use serde_json::Value;
 use std::collections::HashSet;
 
 /// What a button changes, which says what follows the answer.

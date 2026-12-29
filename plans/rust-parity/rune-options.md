@@ -43,7 +43,7 @@ Rune also enables `full-runtime` for the window, `text-full` for fonts, `a11y-tr
 | `tooling`, `keys-overlay`, `frame-profile`, `alloc-sites`, `hot`, `split`, `test-*`, `text-compare` | Development tools and macros unused in the shipped app. The picture comparison build enables `tooling` |
 | `dbus`, `x11`, `jspi`, `web-*`, `wayland-*`, `windows-*`, `direct-*` | Other systems (`dbus` comes along with `native-file-dialog` and builds nothing on a Mac) |
 
-Nothing to switch for: clipboard, saved passwords and drag out work without an option; the old app pastes no pictures, sets no Dock badge and opens no share sheet. Notices are `rune-notify`, which has no options, as `rune-http` and `rune-json` have none.
+Nothing to switch for: clipboard, saved passwords and drag out work without an option; the old app pastes no pictures, sets no Dock badge and opens no share sheet. Notices are our own (`crates/notify`); `rune-http` has no options.
 
 ## Still not as the old app
 
