@@ -5,13 +5,12 @@
 //! Each list is in priority order: what you owe first, then what is new to you, then the rest. "New
 //! to you" is an unread notification about the thing.
 use crate::reader::{parse_iso_ms, string};
+use hyperidle_domain::sort;
 use hyperidle_domain::{needs::Need, transitions::TaskState};
-use icu_collator::{Collator, CollatorBorrowed};
 use serde_json::Value;
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::Entry},
-    sync::LazyLock,
 };
 
 pub const SYSTEM_ACTOR_ID: &str = "system:propagation";
@@ -166,15 +165,6 @@ pub struct Doc {
 }
 
 pub type Names = HashMap<String, String>;
-
-/// `localeCompare`, as the browser orders names and titles.
-pub(crate) fn compare_words(a: &str, b: &str) -> Ordering {
-    static COLLATOR: LazyLock<Option<CollatorBorrowed<'static>>> =
-        LazyLock::new(|| Collator::try_new(Default::default(), Default::default()).ok());
-    COLLATOR
-        .as_ref()
-        .map_or_else(|| a.cmp(b), |c| c.compare(a, b))
-}
 
 /// Pairs by key, as a JavaScript `Map` keeps them: in the order first seen, with the last value.
 pub(crate) fn latest<'a, V>(pairs: impl IntoIterator<Item = (&'a str, V)>) -> Vec<(&'a str, V)> {
@@ -361,7 +351,7 @@ pub fn teams_of<'a>(memberships: impl IntoIterator<Item = (&'a str, &'a str)>) -
             name: name.into(),
         })
         .collect();
-    teams.sort_by(|a, b| compare_words(&a.name, &b.name));
+    teams.sort_by(|a, b| sort::names(&a.name, &b.name));
     teams
 }
 
@@ -627,7 +617,7 @@ pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Doc> {
     sorted.sort_by(|a, b| {
         a.position
             .cmp(&b.position)
-            .then_with(|| compare_words(a.title, b.title))
+            .then_with(|| sort::names(a.title, b.title))
     });
     let mut roots: HashMap<&str, Vec<&DocRow>> = HashMap::new();
     let mut kids: HashMap<&str, Vec<&DocRow>> = HashMap::new();

@@ -6,15 +6,15 @@
 # tolerates a read-only root filesystem — all writes go to /tmp and /data.
 
 FROM rust:1.100.1-slim-trixie AS build
-RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev pkg-config
+RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev libicu-dev pkg-config
 WORKDIR /src
 # Cargo reads every workspace member's manifest and sources, though it builds only the server.
 COPY . .
 RUN cargo build --release --locked -p hyperidle-server
 
 FROM debian:trixie-slim
-# OpenSSL and the public certificate authorities.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+# OpenSSL, the public certificate authorities and ICU, which orders names.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libicu76 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /data
 COPY --from=build /src/target/release/hyperidle-server /usr/local/bin/

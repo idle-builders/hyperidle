@@ -1,3 +1,4 @@
+use hyperidle_domain::sort;
 use serde_json::{Value, json};
 use tokio_postgres::{Error, GenericClient};
 
@@ -108,14 +109,12 @@ async fn sole_human_for_agent(
     if candidates.is_empty() {
         candidates = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
     }
-    let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
-        .expect("default collator");
     // Match JS `a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)`.
     candidates.sort_by(|(a_id, a_at), (b_id, b_at)| {
         if a_at == b_at {
-            collator.compare(a_id, b_id)
+            sort::names(a_id, b_id)
         } else {
-            collator.compare(a_at, b_at)
+            sort::names(a_at, b_at)
         }
     });
     Ok(candidates.into_iter().next().map(|(id, _)| id))
