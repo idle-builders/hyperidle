@@ -82,13 +82,43 @@ pub use live::Inbox;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt, sync::Arc};
-use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone)]
 struct SecretHash([u8; 32]);
+
+/// The time taken must not tell how much of the key's hash matched: no early exit, and `black_box`
+/// keeps the compiler from adding one.
+fn same_hash(a: &[u8], b: &[u8]) -> bool {
+    let differs = a
+        .iter()
+        .zip(b)
+        .fold(0, |all, (x, y)| std::hint::black_box(all | (x ^ y)));
+    a.len() == b.len() && differs == 0
+}
+
+#[cfg(test)]
+mod same_hash_tests {
+    use super::same_hash;
+
+    #[test]
+    fn only_the_same_bytes_are_the_same_hash() {
+        let hash: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert!(same_hash(&hash, &hash));
+        for (at, bit) in [(0, 1), (0, 0x80), (15, 4), (31, 1), (31, 0x80)] {
+            let mut other = hash;
+            other[at] ^= bit;
+            assert!(!same_hash(&hash, &other), "byte {at}");
+        }
+        // Differences that would cancel out if they were added up.
+        let mut other = hash;
+        (other[1], other[2]) = (hash[2], hash[1]);
+        assert!(!same_hash(&hash, &other));
+        assert!(!same_hash(&hash, &hash[..31]) && !same_hash(&hash[..0], &hash));
+    }
+}
 
 impl fmt::Debug for SecretHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -487,9 +517,7 @@ async fn authenticate(
         internal(error)
     })? {
         Some(found) => found,
-        None if bool::from(digest.as_slice().ct_eq(&ws.deployment.0)) => {
-            (String::new(), Credential::Deployment)
-        }
+        None if same_hash(&digest, &ws.deployment.0) => (String::new(), Credential::Deployment),
         None => {
             ws.log_rejected_auth(&method, path, &request);
             return Err(unauthorized());
