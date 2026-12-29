@@ -187,7 +187,8 @@ env_run "$bin" start "$support/Local2" >/dev/null
 # Open without a window starts the app, which reopens the last workspace.
 await test -S "$support/menu-bar.sock"
 say open
-window_pid(){ local id; id=$(running hyperidle-native) && [[ $(grep -c . <<<"$id") == 1 ]] && lsof -an -p "$id" -U 2>/dev/null | grep -Fq "$profile/window.sock" && echo "$id"; }
+# Not grep -q: it leaves early, lsof then fails to write, and pipefail takes that for a no.
+window_pid(){ local id; id=$(running hyperidle-native) && [[ $(grep -c . <<<"$id") == 1 ]] && lsof -an -p "$id" -U 2>/dev/null | grep -F "$profile/window.sock" >/dev/null && echo "$id"; }
 await window_pid
 first=$(window_pid)
 # Opening again, from the menu, from Finder or by the same workspace, keeps the one window.
