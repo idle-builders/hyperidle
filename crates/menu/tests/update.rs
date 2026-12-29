@@ -603,7 +603,10 @@ fn installs_the_loaded_update_in_the_apps_place() {
     // A part of an app from an install that was cut short.
     fs::create_dir_all(beside(&world).join("Test.app/Contents")).unwrap();
     fs::create_dir(world.app.with_file_name(".Test.app.update")).unwrap();
+    let not_ours = world.app.with_file_name(".Test.app.update-backup");
+    fs::create_dir(&not_ours).unwrap();
     world.install();
+    fs::remove_dir(&not_ours).unwrap();
     assert_eq!(world.said(), [""; 0]);
     assert_eq!(world.installed(), "1.1.0");
     let rule = format!("-R=identifier \"{ID}\"");

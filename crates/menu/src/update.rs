@@ -508,7 +508,10 @@ impl<'a> Updater<'a> {
         // A part of an app, or the old one, from an earlier install that was cut short.
         let left = format!(".{}.update", name.to_string_lossy());
         for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with(&left) {
+            let found = entry.file_name();
+            let suffix = found.to_str().and_then(|found| found.strip_prefix(&left));
+            // As `TempDir` names it below, or without an ending as before.
+            if suffix.is_some_and(|s| s.is_empty() || s.len() == 7 && s.starts_with('.')) {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
