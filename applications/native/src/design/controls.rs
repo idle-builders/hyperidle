@@ -326,7 +326,16 @@ fn chip_as(key: impl Into<String>, label: &str, on: bool) -> El {
     } else {
         (t.line, t.ink_2)
     };
-    pressable(key, label)
+    let button = pressable(key, label);
+    // A single word keeps its intrinsic width. Only a choice with breaks can shrink.
+    let button = if label.split_whitespace().nth(1).is_some() {
+        button
+            .shrink()
+            .min_w(super::marks::longest_word(label, t.t_label) + 2. * (t.sp_2 + t.line_w))
+    } else {
+        button
+    };
+    button
         .min_h(28.) // app.css .chips button
         .px(t.sp_2)
         .radius(t.r_sm)
