@@ -5,9 +5,9 @@ use axum::{
     routing::get,
 };
 use hyperidle_domain::base64;
+use hyperidle_domain::sha::Sha256;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,

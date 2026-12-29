@@ -34,6 +34,7 @@ mod plugin_parts;
 mod plugins;
 pub use plugins::BundledPlugins;
 mod join;
+mod login_token;
 mod notices;
 mod profile;
 mod program_run;
@@ -48,6 +49,7 @@ mod send_input;
 mod send_rules;
 mod send_target;
 mod sessions;
+mod signature;
 mod start;
 mod step_rules;
 mod stop;
@@ -78,9 +80,9 @@ use axum::{
     response::Response,
     routing::get,
 };
+use hyperidle_domain::sha::{Sha256, hex};
 pub use live::Inbox;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::time::SystemTime;
 use std::{fmt, sync::Arc};
 
@@ -253,7 +255,7 @@ fn router_with_log(
     let ws = Workspace {
         issuer: sign_in.as_ref().map(|config| config.issuer.clone()),
         inbox,
-        deployment: SecretHash(Sha256::digest(deployment).into()),
+        deployment: SecretHash(Sha256::digest(deployment)),
         version,
         log,
     };
@@ -510,8 +512,8 @@ async fn authenticate(
         ws.log_rejected_auth(&method, path, &request);
         return Err(unauthorized());
     }
-    let digest = key.finalize();
-    let hash = format!("{digest:x}");
+    let digest = key.finish();
+    let hash = hex(digest);
     let (user_id, credential) = match ws.holder(&hash).await.map_err(|error| {
         ws.log_db_unavailable(&method, path);
         internal(error)
@@ -549,8 +551,8 @@ mod tests {
     fn secret_hash_debug_is_redacted() {
         let secret = "super-secret-deployment-key";
         let digest = Sha256::digest(secret);
-        let hex_digest = format!("{digest:x}");
-        let rendered = format!("{:?}", SecretHash(digest.into()));
+        let hex_digest = hex(digest);
+        let rendered = format!("{:?}", SecretHash(digest));
         assert_eq!(rendered, "[REDACTED]");
         assert!(!rendered.contains(secret));
         assert!(!rendered.contains(&hex_digest));

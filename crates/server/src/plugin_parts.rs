@@ -1,11 +1,10 @@
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 fn item_id(prefix: &str, kind: &str, name: &str, local: &str, team: &str) -> String {
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(format!("{kind}\0{name}\0{local}\0team\0{team}"))
-    );
+    let digest = hex(Sha256::digest(format!(
+        "{kind}\0{name}\0{local}\0team\0{team}"
+    )));
     format!("{prefix}{}", &digest[..24])
 }
 

@@ -1,8 +1,8 @@
 use crate::sockets;
 use crate::support;
 
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sockets::{expect_no_ws, next_ws, ws_connect};
 use std::net::SocketAddr;
 use support::{action, raw_path};
@@ -274,7 +274,7 @@ async fn exercise_first_start(url: &str, schema: &str) {
     assert_eq!(ok.1, json!({"threadId": thread_id}));
 
     // Health key binding resolves to the new founder; only SHA-256 hash is stored.
-    let expected_hash = format!("{:x}", Sha256::digest(b"secret"));
+    let expected_hash = hex(Sha256::digest(b"secret"));
     let health = raw_path(a, "GET", "/api/health/auth", &[("X-API-Key", "secret")], "").await;
     assert_eq!(health.0, 200);
     let user_id = health.1["userId"].as_str().unwrap().to_owned();

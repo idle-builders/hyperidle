@@ -15,6 +15,23 @@ pub fn encode_url(bytes: impl AsRef<[u8]>) -> String {
     out
 }
 
+/// The URL alphabet, without padding. As strict as [`decode`].
+pub fn decode_url(text: impl AsRef<[u8]>) -> Option<Vec<u8>> {
+    let mut standard = Vec::with_capacity(text.as_ref().len() + 3);
+    for &byte in text.as_ref() {
+        standard.push(match byte {
+            b'-' => b'+',
+            b'_' => b'/',
+            b'+' | b'/' | b'=' => return None,
+            byte => byte,
+        });
+    }
+    while !standard.len().is_multiple_of(4) {
+        standard.push(b'=');
+    }
+    decode(standard)
+}
+
 /// The standard alphabet. Refuses missing or extra padding, stray bits and every other byte.
 pub fn decode(text: impl AsRef<[u8]>) -> Option<Vec<u8>> {
     let text = text.as_ref();
@@ -62,6 +79,21 @@ mod tests {
             (&[0; 32], "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
         ] {
             assert_eq!(encode_url(bytes), text);
+        }
+    }
+
+    #[test]
+    fn url_text_is_read_only_without_padding_and_stray_bits() {
+        for (text, bytes) in [
+            ("", &b""[..]),
+            ("Zg", b"f"),
+            ("Zm9vYmE", b"fooba"),
+            ("-_-_", &[0xfb, 0xff, 0xbf]),
+        ] {
+            assert_eq!(decode_url(text).as_deref(), Some(bytes), "{text}");
+        }
+        for text in ["Zg==", "Zg=", "Z", "Zh", "+/+/", "Zm9v\n", "Zm 9"] {
+            assert_eq!(decode_url(text), None, "{text:?}");
         }
     }
 
