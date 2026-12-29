@@ -25,7 +25,7 @@ If the old app does something that looks wrong, copy the result and say so in yo
 
 `tools/parity/pictures.sh <old checkout> <folder> [name prefix] [light|dark|narrow]` pictures the screens of `tools/parity/screens.json` in both apps, from the demo company, as Finn: `<name>-old-<look>.png`, `<name>-native-<look>.png` and `<name>-<look>.png` (old left, native right). Light and dark are 1440x900, narrow is 900x800 light, all at scale 2. It needs Node 24 and `HYPERIDLE_PG_BIN`; all screens take about three minutes, one screen under half a minute. Never commit the pictures.
 
-A script of your own that needs a browser starts it with `launch` from `tools/parity/chrome.mjs`, also a throwaway one: Chrome started another way leaves a copy of itself (1.5 GB) every time, and runs on when the script is cut off. Create temporary folders with `temporaryFolder` and start programs with `startWatched` or `runWatched` from the same file.
+A script of your own that needs a browser takes it from `launch` in `tools/parity/programs.mjs`, also a throwaway one. It is Playwright's own headless browser, and only one runs at a time: open more pages in it, never a second browser, and never start the installed Chrome. Create temporary folders with `temporaryFolder` and start programs with `startWatched` or `runWatched` from the same file.
 
 `tools/prune-builds.sh <build folder>` removes our builds older than a day. Run it after merging a package.
 

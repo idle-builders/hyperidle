@@ -1,6 +1,6 @@
 // Pictures every state of the controls and marks, old beside native, light and dark, at scale 2.
 // node tools/parity/gallery/states.mjs <old app> <native binary with rune/tooling> <folder> [id prefix]
-import { temporaryFolder, runWatched } from "../chrome.mjs";
+import { temporaryFolder, runWatched } from "../programs.mjs";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

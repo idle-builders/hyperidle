@@ -712,7 +712,7 @@ await withOldEditor(old, async (page) => {
 		if (one.name.startsWith("text: ")) await page.keyboard.press("Escape");
 		await open(page, one.in);
 		await frames(page);
-		// Focusing by command alone can swallow the first arrow to the start in Chrome.
+		// Focusing by command alone can swallow the first arrow to the start in the old editor.
 		if (own && ["at", "sel"].includes(one.steps[0]?.[0])) {
 			const pos = await place(page, ...one.steps[0].slice(1));
 			if (pos !== undefined) {

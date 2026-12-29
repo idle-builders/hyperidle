@@ -1,8 +1,8 @@
-// Serves the old app's stylesheets to a headless Chrome, without a server.
+// Serves the old app's stylesheets to a headless browser, without a server.
 // Usage: the scripts beside this one take the old app's checkout as their first argument.
 import { readFileSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
-import { launch } from "../chrome.mjs";
+import { launch } from "../programs.mjs";
 
 const TYPES = { ".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".woff2": "font/woff2" };
 

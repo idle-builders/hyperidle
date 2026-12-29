@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { temporaryFolder, runWatched } from "./chrome.mjs";
+import { temporaryFolder, runWatched } from "./programs.mjs";
 
 if (!process.argv[2]) throw new Error("Expected the old checkout");
 const old = path.resolve(process.argv[2]);

@@ -1,4 +1,4 @@
-// The old web app with a document open to be written, in Chrome, for asking it what its editor does.
+// The old web app with a document open to be written, in a browser, for asking it what its editor does.
 // Needs Node 24, HYPERIDLE_PG_BIN, the built `hyperidle-parity` (CARGO_TARGET_DIR) and an old
 // checkout whose npm packages are installed and whose web app pictures.sh has built once.
 import { execFileSync } from "node:child_process";
@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { stopOrphanPostgres } from "./cleanup.mjs";
-import { launch, temporaryFolder, runWatched, startWatched } from "./chrome.mjs";
+import { launch, temporaryFolder, runWatched, startWatched } from "./programs.mjs";
 
 const MOMENT = "2030-01-07T10:00:00Z";
 const KEY = "parity-finn-key";

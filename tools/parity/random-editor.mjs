@@ -4,7 +4,7 @@
 //   node tools/parity/random-editor.mjs <old checkout> <out dir> <cases.json>   runs those cases
 //   … --shrink          cuts each case with other words down to its shortest steps, into short.json
 // A recording already in <out dir> is not made again. Needs what old-editor.mjs needs.
-import { startWatched } from "./chrome.mjs";
+import { startWatched } from "./programs.mjs";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -136,6 +136,9 @@ async function record(file, cases) {
 	await job(process.execPath, [path.join(import.meta.dirname, "record-editor.mjs"), path.resolve(old)], { CASES: file }, `${file}.log`);
 }
 
+/** The recordings, one after the other: there is one browser. */
+let recording = Promise.resolve();
+
 /** Each case as the old editor ends it, and as the native window does. */
 async function both(cases, name) {
 	const part = Math.ceil(cases.length / Math.min(PARTS, Math.ceil(cases.length / 20)));
@@ -144,7 +147,9 @@ async function both(cases, name) {
 		const file = path.join(path.resolve(dir), `${name}.${i}.json`);
 		done.push(
 			(async () => {
-				await record(file, cases.slice(i * part, (i + 1) * part));
+				const mine = cases.slice(i * part, (i + 1) * part);
+				recording = recording.catch(() => {}).then(() => record(file, mine));
+				await recording;
 				fs.rmSync(`${file}.out.here`, { force: true });
 				await job(native, ["presses_beside"], { STEP_CASES: `${file}.out`, STEP_REPORT: "1" }, `${file}.res`);
 				if (!fs.existsSync(`${file}.out.here`)) throw new Error(`Not run, see ${file}.res`);

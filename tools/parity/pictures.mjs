@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { stopOrphanPostgres } from "./cleanup.mjs";
-import { launch, startWatched, watchPictures } from "./chrome.mjs";
+import { launch, startWatched, watchPictures } from "./programs.mjs";
 
 const [old, out, target, prefix, only] = process.argv.slice(2);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -56,32 +56,31 @@ async function lock() {
 	}
 }
 
+const stop = (child) =>
+	new Promise((done) => {
+		if (!child.pid || child.exitCode !== null || child.signalCode !== null) return done();
+		const hard = setTimeout(() => {
+			try {
+				process.kill(-child.pid, "SIGKILL");
+			} catch {}
+		}, 15000);
+		child.once("exit", () => {
+			clearTimeout(hard);
+			done();
+		});
+		child.kill("SIGTERM");
+	});
+
 let cleaning;
 function clean() {
 	cleaning ??= (async () => {
 		// A server can wait for a connection held by the browser or a native child.
 		const closing = Promise.allSettled(closers.map(async (close) => close()));
-		await Promise.all(
-			children.map(
-				(child) =>
-					new Promise((done) => {
-						if (!child.pid || child.exitCode !== null || child.signalCode !== null) return done();
-						const hard = setTimeout(() => {
-							try {
-								process.kill(-child.pid, "SIGKILL");
-							} catch {}
-						}, 15000);
-						child.once("exit", () => {
-							clearTimeout(hard);
-							done();
-						});
-						child.kill("SIGTERM");
-					}),
-			),
-		);
+		await Promise.all(children.map(stop));
 		await Promise.race([closing, new Promise((done) => setTimeout(done, 5000).unref())]);
 		await stopOrphanPostgres(TEMP);
-		fs.rmSync(TEMP, { recursive: true, force: true });
+		// Seen once on a busy Mac: something still wrote into the folder while it was removed.
+		fs.rmSync(TEMP, { recursive: true, force: true, maxRetries: 10 });
 	})();
 	return cleaning;
 }
@@ -227,7 +226,7 @@ async function oldServer(dir) {
 	let log = "";
 	child.stderr.on("data", (data) => (log = (log + data).slice(-4000)));
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-	return async (line) => {
+	const say = async (line) => {
 		child.stdin.write(`${line}\n`);
 		for (;;) {
 			const { value, done } = await lines.next();
@@ -235,6 +234,7 @@ async function oldServer(dir) {
 			if (value.startsWith("PARITY ")) return value.slice(7);
 		}
 	};
+	return { child, say };
 }
 
 async function webApp(vite, dist, port) {
@@ -253,7 +253,20 @@ async function webApp(vite, dist, port) {
 	return `http://127.0.0.1:${server.httpServer.address().port}`;
 }
 
-async function oldStep(page, step) {
+/**
+ * Until every request is answered and no new one follows. Playwright's "networkidle" comes once
+ * per page load, so it says nothing about what a click asks for.
+ */
+async function answered(page, open) {
+	const end = Date.now() + 15000;
+	for (let still = 0; still < 6; still++) {
+		await page.waitForTimeout(25);
+		if (open.size) still = -1;
+		if (Date.now() > end) throw new Error(`No answer from ${[...open].map((r) => r.url()).join(", ")}`);
+	}
+}
+
+async function oldStep(page, step, open) {
 	const [[verb, value]] = Object.entries(step);
 	// The old page's folder question is answered by its stand-in.
 	if (verb === "folder") return;
@@ -283,7 +296,7 @@ async function oldStep(page, step) {
 		await page.locator(from).first().dispatchEvent("dragstart");
 		await page.locator(to).first().dispatchEvent("dragover");
 	} else throw new Error(`Unknown step "${verb}"`);
-	await page.waitForLoadState("networkidle");
+	await answered(page, open);
 }
 
 async function oldPicture(browser, address, screen, { look, width, height, scheme }) {
@@ -346,11 +359,17 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 			await context.route("**/api/actions/{edit_plugin,edit_workflow}", (route) => route.continue());
 		}
 		// The change a screen makes is never answered, or answered with nothing done.
-		if (screen.stub === "hang") await context.route("**/api/actions/edit_workflow", () => {});
+		const open = new Set();
+		if (screen.stub === "hang") {
+			await context.route("**/api/actions/edit_workflow", (route) => void open.delete(route.request()));
+		}
 		const page = await context.newPage();
+		page.on("request", (request) => open.add(request));
+		for (const end of ["requestfinished", "requestfailed"]) page.on(end, (request) => open.delete(request));
 		await page.goto(address + (screen.start ?? screen.address), { waitUntil: "networkidle" });
-		for (const step of screen.old ?? []) await oldStep(page, step);
+		for (const step of screen.old ?? []) await oldStep(page, step, open);
 		await page.evaluate(() => document.fonts.ready);
+		await answered(page, open);
 		// Lets what a last answer changed be painted, and a press's look be gone.
 		await page.waitForTimeout(250);
 		const landed = new URL(page.url());
@@ -490,7 +509,7 @@ async function oldSide(browser) {
 			}
 			fs.writeFileSync(path.join(dir, "world.json"), JSON.stringify(world));
 		}
-		const say = await oldServer(dir);
+		const { child, say } = await oldServer(dir);
 		const port = await say(group.empty ? "empty" : "seeded");
 		if (group.setup) await applySetup(port, group.setup);
 		const address = await webApp(vite, dist, port);
@@ -503,6 +522,8 @@ async function oldSide(browser) {
 			}
 		};
 		await Promise.all(Array.from({ length: 4 }, work));
+		// macOS holds only 32 databases at once, and each company takes memory.
+		await stop(child);
 	}
 }
 
@@ -528,6 +549,7 @@ async function host(dir) {
 		}
 		await new Promise((done) => setTimeout(done, 100));
 	}
+	return child;
 }
 
 /** The steps as Rune's `--script`: each waits, on the real clock, for the element it needs. */
@@ -713,7 +735,7 @@ async function nativeSide() {
 			: group.setup || group.inbox || group.rows || group.fresh
 				? await profile(`native-setup-${setupN++}`, false, group.inbox, group.rows)
 				: path.join(TEMP, "full");
-		await host(dir);
+		const child = await host(dir);
 		const said = {};
 		await runnerStandIn(dir, said);
 		if (group.setup) {
@@ -728,6 +750,7 @@ async function nativeSide() {
 				);
 			}
 		}
+		await stop(child);
 	}
 }
 
@@ -773,9 +796,9 @@ try {
 			"--disable-gpu",
 			"--num-raster-threads=1",
 			"--disable-partial-raster",
+			// A sandboxed frame in a process of its own is pictured at half its size.
+			"--disable-features=IsolateSandboxedIframes",
 		],
-		// A sandboxed frame in a process of its own is pictured at half its size in headless Chrome.
-		off: ["IsolateSandboxedIframes"],
 	});
 	closers.push(() => browser.close());
 	await site();

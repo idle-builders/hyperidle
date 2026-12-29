@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { temporaryFolder } from "./chrome.mjs";
+import { temporaryFolder } from "./programs.mjs";
 import { cases } from "./prompts-cases.mjs";
 
 const [old, out] = process.argv.slice(2).map((arg) => path.resolve(arg));
