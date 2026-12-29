@@ -60,11 +60,11 @@ fn task(state: &str) -> String {
 
 struct Page {
     live: Live,
-    profile: tempfile::TempDir,
+    profile: hyperidle_domain::temp::TempDir,
 }
 
 fn app(rows: &[String]) -> Page {
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut live = Live::new();
     live.rt.state.profile = profile.path().to_path_buf();
     live.rt.set_viewport((1440., 2400.), 2.);

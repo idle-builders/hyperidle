@@ -55,7 +55,7 @@ fn contexts(folder: &Path, found: &mut String) {
 #[tokio::test]
 #[ignore = "requires local signed-in Claude Code"]
 async fn claude_takes_the_chosen_model_and_effort() {
-    let space = tempfile::tempdir().unwrap();
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut seen = Vec::new();
     for effort in ["low", "high"] {
         let agent = chosen(
@@ -78,7 +78,7 @@ async fn claude_takes_the_chosen_model_and_effort() {
 #[tokio::test]
 #[ignore = "requires local signed-in Codex"]
 async fn codex_takes_the_chosen_model_and_effort() {
-    let space = tempfile::tempdir().unwrap();
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
     let agent = chosen(
         space.path(),
         "gpt-5.6-luna",
@@ -96,7 +96,7 @@ async fn codex_takes_the_chosen_model_and_effort() {
 #[tokio::test]
 #[ignore = "requires local signed-in Codex"]
 async fn codex_is_given_none_of_the_persons_own_tools() {
-    let space = tempfile::tempdir().unwrap();
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
     let agent = chosen(
         space.path(),
         "gpt-5.6-luna",
@@ -123,7 +123,7 @@ async fn codex_is_given_none_of_the_persons_own_tools() {
 #[tokio::test]
 #[ignore = "requires local signed-in Codex"]
 async fn codex_says_a_model_it_does_not_have_is_not_supported() {
-    let space = tempfile::tempdir().unwrap();
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
     let agent = chosen(space.path(), "gpt-nonexistent-model-x", "{}");
     let error = turn(Program::Codex, space.path(), &agent, "Reply with OK.")
         .await

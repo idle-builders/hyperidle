@@ -118,7 +118,7 @@ const CASES: [&str; 10] = [
 fn an_agent_reads_what_it_read_in_the_old_app() {
     let mut wrong = vec![];
     for name in CASES {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let case = recorded(name);
         let mut previous: Option<std::path::PathBuf> = None;
         for step in case["steps"].as_array().unwrap() {
@@ -259,7 +259,7 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
         };
         let local = databases.prepare(&url, &name.replace('-', "_"), Store::Runner, "runner-db");
         let mut db = Client::connect(&local, NoTls).unwrap();
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let case = recorded(name);
         let agent = case["agent"]["id"].as_str().unwrap();
         hyperidle_storage::keys::persist_agent_runner_key(&mut db, agent, "key", NOW).unwrap();

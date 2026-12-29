@@ -27,4 +27,3 @@ rune-notify = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84
 rustls={version="0.23",default-features=false,features=["aws_lc_rs","std","tls12"]}
 rcgen = "0.14"
 hyperidle-server = { path = "../server" }
-tempfile = "3"

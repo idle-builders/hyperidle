@@ -2,7 +2,7 @@ use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
 #[test]
 fn finder_opens_onboarding_before_starting_any_host() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let contents = home.path().join("Contents");
     let bin = contents.join("MacOS");
     fs::create_dir_all(&bin).unwrap();
@@ -34,7 +34,7 @@ fn finder_opens_onboarding_before_starting_any_host() {
 
 #[test]
 fn a_stopped_workspace_stays_stopped_until_it_really_starts() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = home.path().canonicalize().unwrap().join("workspace");
     fs::create_dir(&path).unwrap();
     fs::write(path.join("workspace-id"), "demo").unwrap();

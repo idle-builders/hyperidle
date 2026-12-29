@@ -198,7 +198,10 @@ fn zipped(app: &Path) -> Vec<u8> {
 }
 
 fn zip_of(version: &str) -> Vec<u8> {
-    zipped(&bundle(tempfile::tempdir().unwrap().path(), version))
+    zipped(&bundle(
+        hyperidle_domain::temp::TempDir::new().unwrap().path(),
+        version,
+    ))
 }
 
 fn version_of(app: &Path) -> String {
@@ -210,7 +213,7 @@ fn version_of(app: &Path) -> String {
 }
 
 struct World {
-    temp: tempfile::TempDir,
+    temp: hyperidle_domain::temp::TempDir,
     app: PathBuf,
     server: Server,
     said: RefCell<Vec<String>>,
@@ -218,7 +221,7 @@ struct World {
 
 impl World {
     fn new(version: &str) -> Self {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         fs::create_dir(temp.path().join("Applications")).unwrap();
         let app = bundle(&temp.path().join("Applications"), version);
         Self {
@@ -308,7 +311,7 @@ fn checks_at_once_and_again_after_each_round() {
 
 #[test]
 fn only_the_released_app_updates_itself() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     for (name, id, is) in [
         ("release", "com.hyperidle.native", true),
         ("build", "com.hyperidle.native.development", false),
@@ -536,7 +539,7 @@ fn a_broken_or_half_file_is_thrown_away_and_loaded_anew() {
 fn only_an_app_signed_like_the_running_one_and_as_promised_is_kept() {
     let world = World::new("1.0.0");
     let build = |act: &dyn Fn(&Path) -> PathBuf| {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         zipped(&act(temp.path()))
     };
     let bad = [

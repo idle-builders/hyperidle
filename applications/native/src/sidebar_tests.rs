@@ -277,7 +277,7 @@ fn an_address_says_which_section_it_is_in() {
 
 #[test]
 fn the_view_switch_is_remembered_and_a_broken_file_means_the_defaults() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     assert_eq!(Views::load(dir.path()), Views::default());
     let views = Views {
         conversations: true,
@@ -720,7 +720,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
     assert_eq!(address(&live), "/conversations/new");
 
     // 3. A conversation keeps its open thread and unsent composer draft across Find.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     live.rt.update(|s, _| {
         let session = s.status.as_ref().unwrap().clone();
         s.profile = dir.path().to_owned();

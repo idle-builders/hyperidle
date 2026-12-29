@@ -352,7 +352,7 @@ fn real_process_handoff(program: &str) {
     let local = temp.prepare(&url, "process_local", Store::Runner, "runner-db");
     let mut db = Client::connect(&local, NoTls).unwrap();
     let mut ws = Client::connect(&remote, NoTls).unwrap();
-    let spaces = tempfile::tempdir().unwrap();
+    let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
 
     let (mut server, raw_addr) = Process::start(
         "hyperidle-server",

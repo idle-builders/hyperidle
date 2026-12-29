@@ -382,7 +382,7 @@ mod tests {
             assert_eq!(super::slug(name, false), expected, "{name}");
         }
         // Its folder is taken, so it gets the id's suffix like any taken name.
-        let root = tempfile::tempdir().unwrap();
+        let root = hyperidle_domain::temp::TempDir::new().unwrap();
         let made = super::reserve(root.path(), "..", "two").unwrap();
         assert_eq!(made, root.path().join("..-ad782e"));
     }

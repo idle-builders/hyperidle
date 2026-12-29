@@ -181,7 +181,7 @@ fn fake_runner(temp: &Path, name: &str, script: &str) -> std::path::PathBuf {
 
 #[test]
 fn rejects_pglite_data_paths_without_mutating_profile() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
 
     // 1. Electron-style hyperidle-pg without workspace-id
@@ -244,7 +244,7 @@ fn rejects_pglite_data_paths_without_mutating_profile() {
 
 #[test]
 fn rejects_unsafe_profile_key_lock_and_socket_states() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
 
     // Relative path rejected
@@ -372,7 +372,7 @@ fn rejects_unsafe_profile_key_lock_and_socket_states() {
 #[test]
 #[ignore = "packaged PostgreSQL and Rust binaries"]
 fn private_hosts() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let p = temp.path().join("one");
     let (host, a) = start(&p);
     let t = api(&p, &a, "start", json!({"name":"Ada","company":"Studio"}));
@@ -509,7 +509,7 @@ fn private_hosts() {
 #[test]
 #[ignore = "packaged PostgreSQL and Rust binaries"]
 fn recovers_stale_host_after_sigkill_and_preserves_uppercase_workspace_id() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let p = temp.path().join("stale");
     fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
     let upper_id = "5DA661A5-412B-4CE3-B486-D8CA0BFBA719";
@@ -562,7 +562,7 @@ fn recovers_stale_host_after_sigkill_and_preserves_uppercase_workspace_id() {
 #[test]
 #[ignore = "packaged PostgreSQL and Rust binaries"]
 fn rollback_and_supervision_failure_paths() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let real_bin = std::env::var_os("HYPERIDLE_BIN_DIR")
         .map(std::path::PathBuf::from)
         .expect("HYPERIDLE_BIN_DIR required for ignored test");
@@ -1146,7 +1146,7 @@ fn joined_hosts() {
             }
         }
     }
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut cleanup = Cleanup(Vec::new());
     let p = temp.path().join("server");
     let (_host, v) = start_cmd(
@@ -1288,7 +1288,7 @@ fn joined_profile_preflight_isolation_and_version_env() {
         atomic::{AtomicBool, Ordering},
     };
 
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
 
     // Loopback listener that flags if any preflight failure mistakenly reached the network.

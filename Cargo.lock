@@ -959,7 +959,6 @@ dependencies = [
  "hyperidle-domain",
  "libc",
  "serde_json",
- "tempfile",
  "ureq",
 ]
 
@@ -1015,7 +1014,6 @@ dependencies = [
  "rune-notify",
  "security-framework",
  "serde_json",
- "tempfile",
  "tokio",
  "ureq",
 ]
@@ -1033,13 +1031,13 @@ dependencies = [
 name = "hyperidle-menu"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
 ]
 
 [[package]]
@@ -1065,7 +1063,6 @@ dependencies = [
  "rustls",
  "security-framework",
  "serde_json",
- "tempfile",
  "tokio",
  "tungstenite",
 ]
@@ -1075,13 +1072,13 @@ name = "hyperidle-parity"
 version = "0.1.0-rc.1"
 dependencies = [
  "axum",
+ "hyperidle-domain",
  "hyperidle-server",
  "hyperidle-storage",
  "libc",
  "postgres",
  "reqwest",
  "serde_json",
- "tempfile",
  "time",
  "tokio",
  "tokio-postgres",
@@ -1095,7 +1092,6 @@ dependencies = [
  "libc",
  "security-framework",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -1116,7 +1112,6 @@ dependencies = [
  "rustls",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
@@ -1141,7 +1136,6 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "time",
  "tokio",
  "tokio-postgres",
@@ -1161,11 +1155,11 @@ dependencies = [
 name = "hyperidle-storage"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "postgres",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "time",
 ]
 
@@ -1186,8 +1180,8 @@ dependencies = [
 name = "hyperidle-website"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "pulldown-cmark",
- "tempfile",
  "time",
 ]
 

@@ -40,7 +40,7 @@ create temp table tasks(id text, team_id text, owner_agent_id text, title text, 
                 .unwrap()[0]["title"],
             title
         );
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let bridge = Bridge::start(actions).await.unwrap();
         let run = Run {
             program,

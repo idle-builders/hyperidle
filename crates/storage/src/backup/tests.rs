@@ -3,6 +3,7 @@ use crate::cluster::{Cluster, Mode};
 use postgres::Client;
 use std::{
     cell::{Cell, RefCell},
+    os::unix::fs::PermissionsExt,
     process::Command,
     sync::{
         Arc,
@@ -23,8 +24,8 @@ fn make_at(data: &Path, when: &str, hidden: &str) -> PathBuf {
     path
 }
 
-fn database() -> (tempfile::TempDir, PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
+fn database() -> (hyperidle_domain::temp::TempDir, PathBuf) {
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let data = temp.path().join("postgres");
     fs::create_dir(&data).unwrap();
     (temp, data)
@@ -224,7 +225,7 @@ fn sleep_until_wakes_when_wall_clock_advances_during_sleep() {
 
 #[test]
 fn copy_data_excludes_transient_files_and_makes_pg_wal_subdirs() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let src = temp.path().join("src");
     let dst = temp.path().join("dst");
     fs::create_dir_all(src.join("global")).unwrap();
@@ -433,7 +434,7 @@ fn start_with_data(profile: &Path) -> Cluster {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn a_copy_taken_while_rows_are_written_restores() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     let cluster = start_with_data(&profile);
     let data = profile.join("postgres");
@@ -477,7 +478,7 @@ fn a_copy_taken_while_rows_are_written_restores() {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn a_linked_database_folder_restores_what_was_committed() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     start_with_data(&profile).stop().unwrap();
     let real = temp.path().join("real-db");
@@ -513,7 +514,7 @@ fn a_linked_database_folder_restores_what_was_committed() {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn a_killed_database_leaves_no_copy_and_the_next_one_works() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     let mut cluster = start_with_data(&profile);
     let data = profile.join("postgres");
@@ -570,7 +571,7 @@ fn a_killed_database_leaves_no_copy_and_the_next_one_works() {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn stopping_cancels_running_copy_cleanly_and_shared_makes_none() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let shared = Cluster::start(&pg_bin(), &temp.path().join("shared"), Mode::Joined).unwrap();
     assert!(shared.backups(|_| {}).is_none());
     shared.stop().unwrap();
@@ -614,7 +615,7 @@ fn stopping_cancels_running_copy_cleanly_and_shared_makes_none() {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn concurrent_backups_and_terminated_backend_leave_no_slots() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     let cluster = start_with_data(&profile);
     let data = profile.join("postgres");
@@ -672,7 +673,7 @@ fn concurrent_backups_and_terminated_backend_leave_no_slots() {
 #[test]
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn heavy_writes_twenty_backups_and_restore_then_backup_again() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = temp.path().join("profile");
     let cluster = start_with_data(&profile);
     let data = profile.join("postgres");

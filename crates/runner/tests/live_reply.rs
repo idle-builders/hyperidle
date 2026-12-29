@@ -61,7 +61,7 @@ fn resume_filed_question(program: &str) {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     });
-    let spaces = tempfile::tempdir().unwrap();
+    let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
     db.execute(
         "INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot',$1)",
         &[&program],

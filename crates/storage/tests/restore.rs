@@ -85,7 +85,7 @@ fn assert_same(actual: &[String; 3], expected: &[String; 3]) {
 #[ignore = "requires packaged PostgreSQL 18 binaries"]
 fn backup_restores_pending_delivery_and_search() {
     let bin = PathBuf::from(std::env::var_os("HI_POSTGRES_BIN").unwrap());
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let tmp = tmp.path();
     let source = Cluster::start(&bin, &tmp.join("original"), Mode::Local).unwrap();
     assert!(migrations(&source).iter().all(|&n| n > 0));

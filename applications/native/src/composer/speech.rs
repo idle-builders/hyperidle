@@ -409,7 +409,7 @@ mod imp {
 
         #[test]
         fn resolve_helper_requires_executable_file_and_prefers_sibling() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let macos = root.path().join("Contents/MacOS");
             let resources = root.path().join("Contents/Resources");
             std::fs::create_dir_all(&macos).unwrap();
@@ -559,7 +559,7 @@ echo '{"kind":"final","text":"last"}'"#,
 
         #[test]
         fn partial_saves_without_sending_and_switch_ends_capture() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, requests) = test_state(root.path());
             s.composer.edit = TextEdit::new("Hi");
             s.composer.edit.set_selection(2, 2);
@@ -615,7 +615,7 @@ echo '{"kind":"final","text":"all"}'"#,
 
         #[test]
         fn empty_final_without_speech_preserves_existing_selection() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _) = test_state(root.path());
             s.composer.edit = TextEdit::new("Keep THIS text");
             s.composer.edit.set_selection(5, 9);
@@ -646,7 +646,7 @@ echo '{"kind":"final","text":""}'"#,
 
         #[test]
         fn stale_capture_scope_never_writes_into_another_thread() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _) = test_state(root.path());
             let helper = Helper::spawn(
                 std::process::Command::new("/bin/sh").args([
@@ -677,7 +677,7 @@ exec cat"#,
 
         #[test]
         fn submit_clears_stale_speech_problem_and_renders_problem_below_buttons() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, _, _requests) = test_state(root.path());
             s.composer.edit = TextEdit::new("Hello");
             s.composer.speech_problem = Some(
@@ -717,7 +717,7 @@ exec cat"#,
 
         #[test]
         fn active_capture_always_renders_stop_button_in_controls() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _requests) = test_state(root.path());
             let helper = Helper::spawn(
                 std::process::Command::new("/bin/sh").args(["-c", "exec cat"]),
@@ -744,7 +744,7 @@ exec cat"#,
 
         #[test]
         fn stale_stop_never_starts_new_capture_and_double_start_never_stops() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let script = write_script(
                 root.path(),
                 "helper.sh",
@@ -796,7 +796,7 @@ echo '{"kind":"final","text":"done"}'"#,
         /// when a helper told to stop ends without them: nothing gives up.
         #[test]
         fn a_helper_that_ends_after_stop_without_words_is_waited_for() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _) = test_state(root.path());
             s.composer.test_helper = Some(write_script(
                 root.path(),
@@ -841,7 +841,7 @@ cat >/dev/null"#,
 
         #[test]
         fn helper_error_after_stop_clears_waiting_and_shows_its_words() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _) = test_state(root.path());
             s.composer.test_helper = Some(write_script(
                 root.path(),
@@ -874,7 +874,7 @@ echo '{"kind":"error","message":"No speech heard."}'"#,
 
         #[test]
         fn full_ui_flow_blocks_edits_ime_send_and_huddle_overlap() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let script = write_script(
                 root.path(),
                 "flow.sh",
@@ -983,7 +983,7 @@ echo '{"kind":"final","text":"世界 🦀"}'"#,
 
         #[test]
         fn spawn_error_helper_error_overlay_and_suspend_leave_no_lingering_process() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, _) = test_state(root.path());
             s.composer.edit = TextEdit::new("Keep me");
             s.composer.edit.set_caret(7);
@@ -1043,7 +1043,7 @@ exit 1"#,
 
         #[test]
         fn refused_refresh_stops_dictation_and_reaps_helper() {
-            let root = tempfile::tempdir().unwrap();
+            let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let helper = write_script(root.path(), "hold.sh", "exec sleep 30");
             let mut live = crate::navigation::refresh_tests::Live::new();
             live.rt.state.profile = root.path().to_path_buf();

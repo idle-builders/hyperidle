@@ -42,7 +42,7 @@ fn assigned_work() {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         addr
     });
-    let spaces = tempfile::tempdir().unwrap();
+    let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut worker = Worker::open(&local, addr, "person-key", spaces.path()).unwrap();
     assert!(Worker::open(&local, addr, "person-key", spaces.path()).is_err());
     let mut previous = (0i64, 0i64);
@@ -169,7 +169,7 @@ fn linked_folders() {
     };
     let remote = temp.prepare(&url, "linked_ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "linked_local", Store::Runner, "runner-db");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let git = |cwd: &std::path::Path, args: &[&str]| {
         let output = std::process::Command::new("git")

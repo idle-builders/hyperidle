@@ -1,4 +1,5 @@
 use crate::{BundledPlugins, plugin_manifest};
+use hyperidle_domain::temp::TempDir;
 use serde_json::Value;
 use std::{
     fs, io,
@@ -21,17 +22,14 @@ pub struct Fetched {
     pub address: String,
     source: PathBuf,
     base: Option<PathBuf>,
-    copy: Option<tempfile::TempDir>,
+    copy: Option<TempDir>,
 }
 
-struct Scratch(tempfile::TempDir);
+struct Scratch(TempDir);
 
 impl Scratch {
     fn new() -> io::Result<Self> {
-        tempfile::Builder::new()
-            .prefix("hi-plugin-")
-            .tempdir()
-            .map(Self)
+        TempDir::with_prefix(std::env::temp_dir(), "hi-plugin-").map(Self)
     }
 
     fn path(&self) -> &Path {
@@ -130,7 +128,7 @@ fn run(program: &str, command: &mut Command, args: &[&str]) -> Result<(), String
 }
 
 /// A copy of `source` inside `base`, if it can be made.
-fn copy_into(base: &Path, source: &Path) -> Option<tempfile::TempDir> {
+fn copy_into(base: &Path, source: &Path) -> Option<TempDir> {
     // A source that is itself a link, or holds the storage folder, is not copied.
     if fs::symlink_metadata(source).ok()?.is_symlink()
         || resolve_planned(base).starts_with(resolve_planned(source))
@@ -138,10 +136,7 @@ fn copy_into(base: &Path, source: &Path) -> Option<tempfile::TempDir> {
         return None;
     }
     fs::create_dir_all(base).ok()?;
-    let copy = tempfile::Builder::new()
-        .prefix("staging-")
-        .tempdir_in(base)
-        .ok()?;
+    let copy = TempDir::with_prefix(base, "staging-").ok()?;
     copy_tree(source, &copy.path().join("plugin")).ok()?;
     Some(copy)
 }
@@ -296,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_fetched_plugin_replaces_the_install_folder_only_when_persisted() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let src = dir.path().join("Local plugin");
         let base = dir.path().join("Install base");
         fs::create_dir(&src).unwrap();
@@ -328,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_plugin_holding_the_storage_folder_installs_without_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let src = dir.path().join("src");
         fs::create_dir(&src).unwrap();
         fs::write(src.join("plugin.json"), MANIFEST).unwrap();

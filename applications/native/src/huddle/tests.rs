@@ -206,7 +206,7 @@ fn join(app: &mut Live) {
     until(app, "the strip", |app| has(app, "huddle-strip"));
 }
 
-fn script(dir: &tempfile::TempDir, body: &str) -> PathBuf {
+fn script(dir: &hyperidle_domain::temp::TempDir, body: &str) -> PathBuf {
     let path = dir.path().join("speech-helper");
     std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -477,7 +477,7 @@ fn who_left_is_disconnected_and_being_taken_out_ends_the_call() {
 #[test]
 fn what_is_said_is_sent_to_the_huddles_conversation_from_anywhere_until_the_helper_fails() {
     let words = "Writing down the huddle needs Dictation on.";
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let speak = dir.path().join("speak");
     let fail = dir.path().join("fail");
     let body = format!(
@@ -520,7 +520,7 @@ fn what_is_said_is_sent_to_the_huddles_conversation_from_anywhere_until_the_help
 
 #[test]
 fn a_speech_helper_that_cannot_run_or_stops_says_so_and_the_call_goes_on() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     for (helper, words) in [
         (
             dir.path().join("missing"),
@@ -549,7 +549,7 @@ fn a_speech_helper_that_cannot_run_or_stops_says_so_and_the_call_goes_on() {
 
 #[test]
 fn a_call_left_before_the_microphone_opens_never_starts_the_helper_and_leaving_stops_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let ran = dir.path().join("ran");
     let helper = script(&dir, &format!("echo $$ > {}\nexec sleep 30", ran.display()));
     let mut app = open(&[]);
@@ -632,7 +632,7 @@ fn a_huddle_folds_what_was_said_and_opens_itself_when_you_are_in_it() {
 
 #[test]
 fn in_a_huddle_record_is_off_and_a_recording_under_way_stops() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut app = open(&[]);
     let helper = script(&dir, "exec sleep 30");
     app.rt.update(|s, _| s.composer.set_test_helper(helper));
@@ -657,7 +657,7 @@ fn in_a_huddle_record_is_off_and_a_recording_under_way_stops() {
 
 #[test]
 fn sentences_arrive_in_order_flush_before_leave_and_ignore_send_failures() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let gate = dir.path().join("gate");
     let helper = script(
         &dir,
@@ -838,7 +838,7 @@ fn tab_order_and_accessibility_match_the_old_dom() {
         Key, KeyEvent, Mods,
         a11y::{Role, Toggled},
     };
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let helper = script(&dir, "exec sleep 30");
     let mut app = open(&[huddle("h1", false, &[("maya", false)]), said("p1", "h1")]);
     app.rt.update(|s, _| s.composer.set_test_helper(helper));

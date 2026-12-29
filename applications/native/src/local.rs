@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn a_second_opening_tells_the_window_that_has_the_workspace() {
         use std::os::unix::fs::DirBuilderExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let profile = dir.path().join("Local");
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -306,7 +306,7 @@ mod tests {
     fn raise_never_blocks_window_lock_acquire() {
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::Arc;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let profile = dir.path().join("Local");
         std::fs::DirBuilder::new()
             .mode(0o700)

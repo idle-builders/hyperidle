@@ -69,7 +69,7 @@ Define HYPERIDLE_PORT {backend}
 #[test]
 #[ignore = "requires macOS Apache and HI_POSTGRES_BIN"]
 fn shared_https_restart() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let bin = std::env::var_os("HI_POSTGRES_BIN").unwrap();
     let pg = Cluster::start(Path::new(&bin), tmp.path(), Mode::Local).unwrap();
     pg.workspace()

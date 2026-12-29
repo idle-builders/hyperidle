@@ -15,7 +15,7 @@ fn sample_account() -> Account {
 
 #[test]
 fn stale_presses_are_ignored_while_a_workspace_opens() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path().join("support");
     let mut s = crate::initial(root.clone());
     let mut w = Welcome::new(&root);
@@ -33,7 +33,7 @@ fn stale_presses_are_ignored_while_a_workspace_opens() {
 
 #[test]
 fn failed_shared_save_cleans_up_reserved_profile_so_discover_lists_no_ghost() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path().join("support");
     let err = save_shared_with(&root, sample_account(), |path, identity, _| {
         // Mirror hyperidle_profile::save writing markers before Keychain put fails.
@@ -61,7 +61,7 @@ fn failed_shared_save_cleans_up_reserved_profile_so_discover_lists_no_ghost() {
 
 #[test]
 fn opened_while_window_hidden_propagates_visibility_and_clears_welcome() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path().join("support");
     let local = root.join("Local");
     fs::create_dir_all(&local).unwrap();
@@ -92,7 +92,7 @@ fn opened_while_window_hidden_propagates_visibility_and_clears_welcome() {
 
 #[test]
 fn save_last_sets_private_mode_and_survives_stale_temp_files() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     fs::write(
         root.join(format!(".last-{}-0", std::process::id())),
@@ -110,7 +110,7 @@ fn save_last_sets_private_mode_and_survives_stale_temp_files() {
 
 #[test]
 fn reserve_and_resume_handle_symlink_roots_and_duplicate_workspace_ids() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let real = home.path().join("real");
     fs::create_dir(&real).unwrap();
     let link = home.path().join("link");
@@ -138,7 +138,7 @@ fn reserve_and_resume_handle_symlink_roots_and_duplicate_workspace_ids() {
 
 #[test]
 fn rejoining_preserves_the_matching_profile_and_drafts() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     let profile = reserve(root, "Shared").unwrap();
     let data = serde_json::json!({"id": ID_A,"address":"https://team.example.org","team":"global","person":"ada"});
@@ -209,7 +209,7 @@ fn rejoining_preserves_the_matching_profile_and_drafts() {
 
 #[test]
 fn shared_host_lock_probe_does_not_mark_stopped_workspace_as_running() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir = reserve(root.path(), "Local").unwrap();
     fs::write(dir.join("workspace-id"), ID_A).unwrap();
     fs::write(dir.join("key"), "demo").unwrap();
@@ -227,7 +227,7 @@ fn shared_host_lock_probe_does_not_mark_stopped_workspace_as_running() {
 
 #[test]
 fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir = reserve(root.path(), "Local").unwrap();
     fs::write(dir.join("workspace-id"), ID_A).unwrap();
     fs::write(dir.join("key"), "demo").unwrap();
@@ -306,7 +306,7 @@ fn offline_switching_is_not_trapped_by_open_modal_edit_or_unsaved_composer() {
 
 #[test]
 fn stopping_step_ignores_stale_actions_and_updates_current_and_refresh() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let a = reserve(root.path(), "Local").unwrap();
     let b = reserve(root.path(), "Local").unwrap();
     let id_b = "550e8400-e29b-41d4-a716-446655440001";
@@ -395,7 +395,7 @@ fn stopping_step_ignores_stale_actions_and_updates_current_and_refresh() {
 
 #[test]
 fn stop_with_enforces_window_lock_discovery_and_safe_last_workspace_cleanup() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     let a = reserve(root, "Local").unwrap();
     let b = reserve(root, "Local").unwrap();
@@ -477,7 +477,7 @@ fn stop_with_enforces_window_lock_discovery_and_safe_last_workspace_cleanup() {
 
 #[test]
 fn sign_out_is_only_offered_on_joined_profiles_and_never_after_logout() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = reserve(root.path(), "Shared").unwrap();
     let local = reserve(root.path(), "Local").unwrap();
     fs::write(
@@ -520,7 +520,7 @@ fn sign_out_is_only_offered_on_joined_profiles_and_never_after_logout() {
 
 #[test]
 fn signed_out_row_prefills_address_with_caret_at_end_skips_resume_and_detects_dangling_symlink() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = reserve(root.path(), "Shared").unwrap();
     for (name, value) in [
         ("workspace-id", ID_A),
@@ -572,7 +572,7 @@ fn signed_out_row_prefills_address_with_caret_at_end_skips_resume_and_detects_da
 
 #[test]
 fn sign_out_holds_window_lock_uses_distinct_step_and_save_shared_revokes_unused_keys() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     let shared = reserve(root, "Shared").unwrap();
     let data = serde_json::json!({

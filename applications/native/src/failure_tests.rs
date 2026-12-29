@@ -245,7 +245,7 @@ fn panic_hook_handles_concurrent_worker_drop_and_long_panics_without_hanging() {
         return;
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = dir.path().join("Local");
     std::fs::create_dir(&profile).unwrap();
     for mode in [

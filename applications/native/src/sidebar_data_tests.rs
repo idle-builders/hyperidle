@@ -391,7 +391,7 @@ const DEMO_TREE: &[&str] = &[
 /// `cargo build -p hyperidle-parity -p hyperidle-host -p hyperidle-server -p hyperidle-runner`.
 struct Demo {
     host: Child,
-    profile: tempfile::TempDir,
+    profile: hyperidle_domain::temp::TempDir,
 }
 
 impl Demo {
@@ -403,10 +403,7 @@ impl Demo {
             .expect("built server programs")
             .into();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let profile = tempfile::Builder::new()
-            .prefix("hil.")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let profile = hyperidle_domain::temp::TempDir::with_prefix("/tmp", "hil.").unwrap();
         let made = Command::new(bin.join("hyperidle-parity"))
             .arg(profile.path())
             .arg(MOMENT)

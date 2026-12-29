@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub struct Live {
     _temp: support::Databases,
     _rt: tokio::runtime::Runtime,
-    _spaces: tempfile::TempDir,
+    _spaces: hyperidle_domain::temp::TempDir,
     pub worker: Worker,
     pub db: Client,
     pub ws: Client,
@@ -62,7 +62,7 @@ impl Live {
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             addr
         });
-        let spaces = tempfile::tempdir().unwrap();
+        let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
         let worker = Worker::open(&local, addr, "person-key", spaces.path()).unwrap();
         Self {
             _temp: temp,

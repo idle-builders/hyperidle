@@ -11,7 +11,6 @@ postgres-native-tls = "0.5"
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
 hyperidle-storage = { path = "../storage" }
-tempfile = "3"
 hyperidle-domain = { path = "../domain" }
 axum = { version = "0.8", features = ["ws"] }
 serde_json = "1"

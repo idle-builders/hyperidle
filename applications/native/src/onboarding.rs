@@ -880,7 +880,7 @@ mod tests {
     }
     #[test]
     fn finder_can_switch_offline_without_resuming_or_reusing_form_data() {
-        let root = tempfile::tempdir().unwrap();
+        let root = hyperidle_domain::temp::TempDir::new().unwrap();
         let dir = reserve(root.path(), "Local").unwrap();
         let id = "550e8400-e29b-41d4-a716-446655440000";
         fs::write(dir.join("workspace-id"), id).unwrap();
@@ -926,7 +926,7 @@ mod tests {
     }
     #[test]
     fn new_profiles_never_reuse_an_existing_workspace() {
-        let root = tempfile::tempdir().unwrap();
+        let root = hyperidle_domain::temp::TempDir::new().unwrap();
         let a = reserve(root.path(), "Local").unwrap();
         let b = reserve(root.path(), "Local").unwrap();
         assert_eq!(a, root.path().join("Local"));
@@ -936,7 +936,7 @@ mod tests {
 
 #[test]
 fn finder_resumes_only_the_last_known_workspace() {
-    let home = tempfile::tempdir().unwrap();
+    let home = hyperidle_domain::temp::TempDir::new().unwrap();
     let root = home.path();
     let dir = root.join("Local");
     fs::create_dir(&dir).unwrap();
@@ -963,7 +963,7 @@ fn finder_resumes_only_the_last_known_workspace() {
 #[test]
 fn only_running_profiles_have_a_stop_action() {
     use rune::{Env, Runtime};
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir = reserve(root.path(), "Local").unwrap();
     fs::write(
         dir.join("workspace-id"),
@@ -991,7 +991,7 @@ fn only_running_profiles_have_a_stop_action() {
 #[test]
 fn keep_awake_is_off_until_chosen_and_applies_to_every_workspace() {
     use rune::{Env, Runtime};
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let choice = root.path().join("keep-awake");
     let open = || {
         let mut state = crate::initial(root.path().to_owned());
@@ -1034,7 +1034,7 @@ fn keep_awake_is_off_until_chosen_and_applies_to_every_workspace() {
 
 #[test]
 fn login_keeps_trying_only_the_workspaces_that_did_not_start() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let add = |name: &str| {
         let dir = reserve(root.path(), name).unwrap();
         fs::write(
@@ -1102,7 +1102,7 @@ fn login_keeps_trying_only_the_workspaces_that_did_not_start() {
 #[test]
 fn login_switch_shows_what_macos_allows() {
     use rune::{Env, Runtime};
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir = reserve(root.path(), "Local").unwrap();
     fs::write(
         dir.join("workspace-id"),

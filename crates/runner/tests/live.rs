@@ -27,7 +27,7 @@ impl Probe {
 }
 async fn exercise(program: Program) {
     assert!(std::env::var_os("CI").is_none());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let cancel = CancellationToken::new();
     let bridge = Bridge::start(Probe {

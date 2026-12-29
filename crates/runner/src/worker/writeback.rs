@@ -493,7 +493,7 @@ mod read_tests {
 
     #[test]
     fn only_a_plain_file_reached_without_a_link_is_read() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let root = temp.path().join("root");
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::write(root.join("a/b/file"), "text").unwrap();

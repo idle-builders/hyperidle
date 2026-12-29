@@ -122,7 +122,7 @@ async fn exercise_basic(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let (addr, server) = spawn_server(db.clone(), tmp.path(), false).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
@@ -208,7 +208,7 @@ fn bundled_skills_come_back_the_same_after_removal() {
         .await
         .unwrap();
         let db = Arc::new(tokio::sync::RwLock::new(db));
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let (addr, server) = spawn_server(db.clone(), tmp.path(), false).await;
         let edit =
             async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
@@ -276,8 +276,8 @@ async fn exercise_reinstall(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = tempfile::tempdir().unwrap();
-    let src = tempfile::tempdir().unwrap();
+    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
+    let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let plugin_dir = src.path().join("pkg");
 
     let v1 = json!({
@@ -731,8 +731,8 @@ async fn exercise_restore(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = tempfile::tempdir().unwrap();
-    let src = tempfile::tempdir().unwrap();
+    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
+    let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let plugin_dir = src.path().join("restorable");
 
     write_plugin(
@@ -1039,7 +1039,7 @@ async fn exercise_lifecycle(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = tempfile::tempdir().unwrap();
+    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
     let (addr, server) = spawn_server(db.clone(), storage.path(), false).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
@@ -1241,8 +1241,8 @@ async fn exercise_rollback(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = tempfile::tempdir().unwrap();
-    let src = tempfile::tempdir().unwrap();
+    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
+    let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let bad_dir = src.path().join("bad");
 
     // Valid agent + valid first workflow + valid skill, followed by a workflow with an invalid cron schedule.
@@ -1397,8 +1397,8 @@ async fn exercise_concurrent(url: &str, schema: &str) {
     let db2 = connect(url, schema).await;
     db2.batch_execute("SET search_path=public").await.unwrap();
 
-    let storage = tempfile::tempdir().unwrap();
-    let src = tempfile::tempdir().unwrap();
+    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
+    let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir_a = src.path().join("a");
     let dir_b = src.path().join("b");
     for (dir, version, skill_body) in [(&dir_a, "1.0.0", "Skill A"), (&dir_b, "2.0.0", "Skill B")] {

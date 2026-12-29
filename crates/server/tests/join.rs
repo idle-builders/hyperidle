@@ -38,7 +38,7 @@ async fn post(addr: SocketAddr, token: &str, body: Value) -> (u16, Value) {
 }
 
 struct Idp {
-    _dir: tempfile::TempDir,
+    _dir: hyperidle_domain::temp::TempDir,
     key: std::path::PathBuf,
     issuer: String,
     fail_discovery: Arc<AtomicBool>,
@@ -50,7 +50,7 @@ impl Idp {
         Self::with_suffix("").await
     }
     async fn with_suffix(suffix: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let key = dir.path().join("private.pem");
         assert!(
             Command::new("openssl")

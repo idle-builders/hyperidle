@@ -70,7 +70,7 @@ fn cases() -> Vec<Case> {
 
 /// The demo company loaded at one moment, with its files under a folder of its own.
 struct Demo {
-    folder: tempfile::TempDir,
+    folder: hyperidle_domain::temp::TempDir,
     root: PathBuf,
     loaded: OffsetDateTime,
     world: Value,
@@ -78,10 +78,7 @@ struct Demo {
 
 impl Demo {
     fn new() -> Self {
-        let folder = tempfile::Builder::new()
-            .prefix("hiw.")
-            .tempdir_in("/tmp")
-            .unwrap();
+        let folder = hyperidle_domain::temp::TempDir::with_prefix("/tmp", "hiw.").unwrap();
         let root = folder.path().canonicalize().unwrap();
         // Keep demo timestamps well outside `<now>` (±1s around each case),
         // and aligned to whole milliseconds like the old server.
@@ -1053,10 +1050,7 @@ fn compare_worker(
 #[ignore = "requires disposable PostgreSQL"]
 fn the_rust_server_answers_as_the_old_one_did() {
     let url = env::var("HYPERIDLE_TEST_PG").unwrap();
-    let home = tempfile::Builder::new()
-        .prefix("hihome.")
-        .tempdir_in("/tmp")
-        .unwrap();
+    let home = hyperidle_domain::temp::TempDir::with_prefix("/tmp", "hihome.").unwrap();
     // Git run by the server must not read this computer's own settings.
     // SAFETY: before any worker thread is spawned.
     unsafe {

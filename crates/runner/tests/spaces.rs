@@ -37,7 +37,7 @@ fn prepare_db(name: &str) -> (support::Databases, Client) {
 #[ignore = "requires disposable PostgreSQL"]
 fn persistent_working_folders() {
     let (_temp, mut db) = prepare_db("spaces");
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let mut request = json!({"defaultAgentId":"bot","taskId":"abc","sourceId":"abc","sourceKind":"task","sourceCorrelation":{"taskId":"abc"},"streamId":"task:abc","agentConfig":{"name":"Eve / Test"}});
     queue::enqueue(&mut db, &request, "test", at).unwrap();
@@ -81,7 +81,7 @@ fn persistent_working_folders() {
 #[ignore = "requires disposable PostgreSQL"]
 fn config_persistence_and_program_selection() {
     let (_temp, mut db) = prepare_db("spaces_config");
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
 
     // Regular agent without pinned harness defaults to claude-code in memory,
     // persists space_path, and leaves harness_type NULL in agent_run_config.
@@ -251,7 +251,7 @@ fn config_persistence_and_program_selection() {
 #[ignore = "requires disposable PostgreSQL"]
 fn working_folder_routing_resume_and_cleanup() {
     let (_temp, mut db) = prepare_db("spaces_routing");
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
 
     // TS-baked thread run shape (contextBundle.kind == "thread" without agentConfig.run)
     // gets a per-agent subfolder under conversations/<callingThreadId>/<agentId>.
@@ -515,7 +515,7 @@ fn slug_edge_cases_match_agent_space_name() {
     ];
 
     for (idx, (name, run, expected)) in cases.into_iter().enumerate() {
-        let root = tempfile::tempdir().unwrap();
+        let root = hyperidle_domain::temp::TempDir::new().unwrap();
         let agent = format!("slug-{idx}");
         let l = lease(
             &agent,

@@ -1,6 +1,7 @@
 //! Own a local profile independently of any open window.
 mod log_file;
 
+use hyperidle_domain::temp::TempFile;
 use hyperidle_domain::uuid::{self, is_uuid};
 use hyperidle_domain::{log, startup::StartFailure};
 use hyperidle_storage::{
@@ -146,12 +147,10 @@ fn private_file(path: &Path, make: impl FnOnce() -> Result<String>) -> Result<St
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let parent = path.parent().ok_or("Missing profile directory")?;
             let content = make()?;
-            let mut file = tempfile::Builder::new()
-                .permissions(fs::Permissions::from_mode(0o600))
-                .tempfile_in(parent)?;
-            file.write_all(content.as_bytes())?;
-            file.as_file().sync_all()?;
-            file.persist_noclobber(path)?;
+            let mut temp = TempFile::new_in(parent)?;
+            temp.file.write_all(content.as_bytes())?;
+            temp.file.sync_all()?;
+            temp.persist_new(path)?;
         }
         Ok(_) => {}
         Err(e) => return Err(e.into()),
@@ -351,17 +350,15 @@ impl Profile {
     }
 
     fn publish(&self, addr: Option<SocketAddr>, boot: &str) -> Result<()> {
-        let mut out = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o600))
-            .tempfile_in(&self.path)?;
+        let mut out = TempFile::new_in(&self.path)?;
         let mut data = serde_json::json!({"workspaceId":self.id,"bootId":boot,"protocol":1});
         if let Some(remote) = &self.remote {
             data["address"] = remote.address.clone().into();
         } else {
             data["port"] = addr.ok_or("Missing local server")?.port().into();
         }
-        serde_json::to_writer(&mut out, &data)?;
-        out.as_file().sync_all()?;
+        serde_json::to_writer(&mut out.file, &data)?;
+        out.file.sync_all()?;
         out.persist(self.path.join("connection.json"))?;
         Ok(())
     }
@@ -1618,7 +1615,7 @@ mod tests {
 
     #[test]
     fn service_kills_hung_process_group_and_errors_on_dirty_stop() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let state = tmp.path().join("pids");
         let mut cmd = Command::new("/bin/sh");
         cmd.args([
@@ -1939,7 +1936,7 @@ mod tests {
     #[test]
     #[ignore = "packaged PostgreSQL and Rust binaries"]
     fn gives_up_on_a_runner_that_keeps_ending() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let profile = temp.path().join("profile");
         let starts = temp.path().join("starts");
         let bin = fake_bin(
@@ -1991,7 +1988,7 @@ mod tests {
 
     #[test]
     fn a_dropped_profile_can_be_opened_again_even_with_a_copy_of_its_lock_open() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let path = temp.path().join("profile");
         let profile = Profile::open_with(path.clone(), |_| Ok(None)).unwrap();
         // A program another thread is starting has every open file until it runs.
@@ -2003,7 +2000,7 @@ mod tests {
     #[test]
     #[ignore = "packaged PostgreSQL and Rust binaries"]
     fn a_first_start_that_ends_signed_out_retires_the_sign_in() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let path = temp.path().join("joined");
         let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
@@ -2058,7 +2055,7 @@ mod tests {
 
     #[test]
     fn joined_profile_open_isolates_local_artifacts_and_checks_canonical_address() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
         let id = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
         let write_private = |p: &Path, text: &str| {
             fs::write(p, text).unwrap();

@@ -9,6 +9,8 @@ pub mod needs;
 #[cfg(unix)]
 pub mod random;
 pub mod startup;
+#[cfg(unix)]
+pub mod temp;
 pub mod transitions;
 #[cfg(unix)]
 pub mod uuid;

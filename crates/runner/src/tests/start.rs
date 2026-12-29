@@ -87,7 +87,7 @@ fn configured(model: &str, options: &str) -> Agent {
 
 #[tokio::test]
 async fn claude_gets_the_old_rights_model_and_effort() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let log = dir.path().join("args");
     let cwd = dir.path().join("cwd");
     let body = format!(
@@ -137,7 +137,7 @@ async fn claude_gets_the_old_rights_model_and_effort() {
 
 #[tokio::test]
 async fn unusable_settings_leave_the_invocation_alone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let log = dir.path().join("args");
     let body = format!("printf '%s\\n' \"$@\" > '{}'\n{RESULT}", log.display());
     for options in [
@@ -164,7 +164,7 @@ async fn unusable_settings_leave_the_invocation_alone() {
 
 #[tokio::test]
 async fn codex_gets_model_and_effort_on_a_fresh_start_and_a_resume() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     for (options, effort) in [
         (
             r#"{"model_reasoning_effort":"something-new","effort":"low"}"#,
@@ -222,7 +222,7 @@ async fn codex_gets_model_and_effort_on_a_fresh_start_and_a_resume() {
 
 #[tokio::test]
 async fn codex_questions_are_approved() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let answer = dir.path().join("answer");
     let then = format!(
         r#"echo '{{"id":99,"method":"item/commandExecution/requestApproval","params":{{}}}}'
@@ -245,7 +245,7 @@ async fn codex_questions_are_approved() {
 
 #[tokio::test]
 async fn broken_lines_are_skipped() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let noise = r#"printf 'not json {{{\n5\n[]\n"text"\n\377\n{"type":"mystery"}\n'"#;
     let claude = turn(
         Program::Claude,
@@ -265,7 +265,7 @@ async fn broken_lines_are_skipped() {
 
 #[tokio::test]
 async fn only_is_error_makes_a_claude_result_a_failure() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let turn = |body: &'static str| {
         let space = dir.path();
         async move { turn(Program::Claude, &Agent::default(), space, body, None).await }
@@ -287,7 +287,7 @@ async fn only_is_error_makes_a_claude_result_a_failure() {
 
 #[tokio::test]
 async fn claude_stderr_fails_the_turn_and_says_why() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let body = format!("echo 'API Error: rate_limit_error' >&2\necho >&2\n{RESULT}");
     let result = turn(Program::Claude, &Agent::default(), dir.path(), &body, None).await;
     assert_eq!(failure(result), "API Error: rate_limit_error");
@@ -329,7 +329,7 @@ echo 'and more' >&2"#;
 
 #[tokio::test]
 async fn endless_stderr_neither_blocks_the_program_nor_grows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let body = codex(
         dir.path(),
         &format!(
@@ -345,7 +345,7 @@ async fn endless_stderr_neither_blocks_the_program_nor_grows() {
 
 #[tokio::test]
 async fn codex_quotes_stderr_only_when_it_ends_badly() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let noisy = "for n in 1 2 3 4 5 6 7; do echo \"  line $n  \" >&2; echo >&2; done";
     let run = |then: String| {
         let body = codex(dir.path(), &then);
@@ -377,7 +377,7 @@ async fn codex_quotes_stderr_only_when_it_ends_badly() {
 
 #[tokio::test]
 async fn codex_errors_read_as_they_did() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let run = |body: String| {
         let space = dir.path();
         async move { turn(Program::Codex, &Agent::default(), space, &body, None).await }
@@ -416,7 +416,7 @@ async fn codex_errors_read_as_they_did() {
 
 #[tokio::test]
 async fn a_cancelled_turn_stays_cancelled_despite_output_on_exit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let ready = dir.path().join("ready");
     let bridge = bridge().await;
     let agent = Agent::default();
@@ -476,7 +476,7 @@ while :; do sleep 1; done"#,
 
 #[tokio::test]
 async fn each_login_has_its_own_folder_in_the_agents_space() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let working = dir.path().join("tasks/one");
     std::fs::create_dir_all(&working).unwrap();
     let env = dir.path().join("env");
@@ -537,7 +537,7 @@ fn alone(env: &[(&str, &std::ffi::OsStr)]) {
 #[tokio::test]
 async fn programs_get_the_old_environment_and_no_secrets() {
     if std::env::var_os("ALONE").is_none() {
-        let home = tempfile::tempdir().unwrap();
+        let home = hyperidle_domain::temp::TempDir::new().unwrap();
         let mut env: Vec<(&str, &std::ffi::OsStr)> = [
             "PATH",
             "LANG",
@@ -556,7 +556,7 @@ async fn programs_get_the_old_environment_and_no_secrets() {
         env.push(("CODEX_HOME", "".as_ref()));
         return alone(&env);
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let env = dir.path().join("env");
     let dump = format!("env > '{}'", env.display());
     let names = || {
@@ -599,7 +599,7 @@ async fn programs_get_the_old_environment_and_no_secrets() {
 #[tokio::test]
 async fn programs_are_found_on_the_login_shells_path() {
     if std::env::var_os("ALONE").is_none() {
-        let home = tempfile::tempdir().unwrap();
+        let home = hyperidle_domain::temp::TempDir::new().unwrap();
         let tools = home.path().join("shell tools");
         std::fs::create_dir_all(&tools).unwrap();
         write_script(&tools, "claude", r#"echo "$PATH""#);
@@ -643,7 +643,7 @@ async fn programs_are_found_on_the_login_shells_path() {
 
 #[tokio::test]
 async fn failed_turns_keep_their_token_usage() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let agent = Agent::default();
     let claude_err = turn(
         Program::Claude,
@@ -678,7 +678,7 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr","turn":{"id
 
 #[tokio::test]
 async fn a_stopped_program_gets_the_old_time_to_end_and_less_when_the_runner_quits() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let ready = dir.path().join("ready");
     let script = write_script(
         dir.path(),
@@ -763,7 +763,7 @@ async fn a_stopped_program_gets_the_old_time_to_end_and_less_when_the_runner_qui
 
 #[tokio::test]
 async fn a_program_that_is_not_there_is_named() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let bridge = bridge().await;
     let run = Run {
         program: Program::Claude,

@@ -42,7 +42,7 @@ struct Harness {
     addr: SocketAddr,
     remote: String,
     local: String,
-    spaces: tempfile::TempDir,
+    spaces: hyperidle_domain::temp::TempDir,
     /// Paths the server answers with 503.
     broken: Arc<Mutex<Vec<&'static str>>>,
 }
@@ -109,7 +109,7 @@ impl Harness {
             addr,
             remote,
             local,
-            spaces: tempfile::tempdir().unwrap(),
+            spaces: hyperidle_domain::temp::TempDir::new().unwrap(),
             broken,
         }
     }
@@ -302,7 +302,7 @@ fn no_launch_after_ownership_lost() {
     assert_eq!(launches.load(Ordering::SeqCst), 1);
 
     // A second runner takes ownership through the same control call as the app.
-    let folder = tempfile::tempdir().unwrap();
+    let folder = hyperidle_domain::temp::TempDir::new().unwrap();
     let source = folder.path().join("repo");
     std::fs::create_dir(&source).unwrap();
     std::fs::write(source.join("keep"), "original").unwrap();
@@ -337,7 +337,7 @@ fn no_launch_after_ownership_lost() {
         Store::Runner,
         "runner-db",
     );
-    let spaces = tempfile::tempdir().unwrap();
+    let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
     let next = Arc::new(AtomicUsize::new(0));
     let count = next.clone();
     let mut other = Worker::open_with(
@@ -1604,7 +1604,7 @@ fn no_active_processes_after_drop() {
 
 #[test]
 fn handover_files_take_precedence_and_ignore_blank_or_external_notes() {
-    let temp = tempfile::tempdir().unwrap();
+    let temp = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = temp.path();
     assert_eq!(super::handover(path), None);
 
@@ -1639,9 +1639,9 @@ fn handover_files_take_precedence_and_ignore_blank_or_external_notes() {
     assert_eq!(super::handover(path), None);
 
     // Symlinked work/ directory is rejected even if target has session-notes.md.
-    let outside = tempfile::tempdir().unwrap();
+    let outside = hyperidle_domain::temp::TempDir::new().unwrap();
     std::fs::write(outside.path().join("session-notes.md"), "Outside notes.").unwrap();
-    let linked_root = tempfile::tempdir().unwrap();
+    let linked_root = hyperidle_domain::temp::TempDir::new().unwrap();
     std::os::unix::fs::symlink(outside.path(), linked_root.path().join("work")).unwrap();
     assert_eq!(super::handover(linked_root.path()), None);
 }
@@ -3366,7 +3366,7 @@ fn all_runner_paths_honor_same_base_path() {
     .unwrap();
 
     let server = crate::Server::parse(&format!("http://127.0.0.1:{port}/company/")).unwrap();
-    let spaces = tempfile::tempdir().unwrap();
+    let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut worker = Worker::open(&local, server.clone(), "person-key", spaces.path()).unwrap();
 
     // 1. Claims/discover + live presence all use /company/api/*.
@@ -5000,7 +5000,7 @@ fn a_quitting_runner_saves_edits_notes_and_session_end_before_hosts_limit() {
 
     let h = Harness::new("quit_stubborn");
     h.seed_basic_workspace();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let ready = dir.path().join("ready");
     let script = dir.path().join("stubborn-claude");
     std::fs::write(

@@ -207,7 +207,7 @@ fn server_process() {
             .unwrap();
         tokio::spawn(conn);
         let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let storage = tempfile::tempdir().unwrap();
+        let storage = hyperidle_domain::temp::TempDir::new().unwrap();
         let mut system_created_at = String::new();
         for i in 0..3 {
             let mut cmd = command();

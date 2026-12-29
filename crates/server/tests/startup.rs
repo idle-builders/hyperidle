@@ -165,7 +165,7 @@ async fn exercise(url: &str, schema: &str) {
 
     // Without plugin folders named, the checkout's plugins ship with the server
     // and installs are kept where it was started.
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut server = start(command(&database).current_dir(cwd.path()));
     let addr = server.local();
     let (status, _) = action(addr, "start", None, json!({})).await;
@@ -403,7 +403,7 @@ async fn tls(url: &str, schema: &str) {
         format!("postgres://{user}{password}@{host}:{port}/{schema}{query}")
     };
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     // A path as it is written in a URL.
     let file = |name: &str, pem: &str| {
         let path = dir.path().join(name);
@@ -557,7 +557,7 @@ fn migrates_the_schema_the_role_works_in() {
     };
 
     // A failure says which migration and why, but not the row PostgreSQL adds to it.
-    let broken = tempfile::tempdir().unwrap();
+    let broken = hyperidle_domain::temp::TempDir::new().unwrap();
     std::fs::create_dir(broken.path().join("meta")).unwrap();
     std::fs::write(
         broken.path().join("meta/_journal.json"),

@@ -1,5 +1,6 @@
 //! Hourly copies of a local workspace's database, beside its folder. Each copy is a folder
 //! PostgreSQL starts from, made with its low-level base backup, so nobody waits for it.
+use hyperidle_domain::temp::TempDir;
 use postgres::{Config, NoTls};
 use std::{
     collections::HashMap,
@@ -7,7 +8,7 @@ use std::{
     ffi::OsStr,
     fs::{self, DirBuilder, OpenOptions},
     io::{self, ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -359,15 +360,8 @@ fn back_up(
 ) -> Result<PathBuf> {
     go_on(stop)?;
     let parent = data.parent().ok_or("No folder beside the database")?;
-    let staging = tempfile::Builder::new()
-        .prefix(&format!(
-            ".{}{}-",
-            prefix(data),
-            stamp(OffsetDateTime::now_utc())
-        ))
-        .rand_bytes(6)
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(parent)?;
+    let named = format!(".{}{}-", prefix(data), stamp(OffsetDateTime::now_utc()));
+    let staging = TempDir::with_prefix(parent, &named)?;
     let finished = parent.join(
         staging
             .path()

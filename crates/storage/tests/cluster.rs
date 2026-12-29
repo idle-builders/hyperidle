@@ -20,7 +20,7 @@ fn write_executable(path: &Path, body: &str) {
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn local_and_joined_cluster_lifecycle() {
     let bin = pg_bin();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     // Exceed macOS 104-byte Unix socket path limit to prove sockets stay short under /tmp.
     let profile = tmp
         .path()
@@ -143,7 +143,7 @@ fn local_and_joined_cluster_lifecycle() {
 #[ignore = "requires PostgreSQL 18 binaries"]
 fn failed_startup_cleans_up_child_and_leaves_incompatible_data_untouched() {
     let bin = pg_bin();
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let profile = tmp.path().join("profile");
     let cluster = Cluster::start(&bin, &profile, Mode::Joined).unwrap();
     cluster.stop().unwrap();
@@ -196,7 +196,7 @@ fn failed_startup_cleans_up_child_and_leaves_incompatible_data_untouched() {
 
 #[test]
 fn non_18_initdb_and_broken_symlink_leave_profile_clean() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let fake_bin = tmp.path().join("bin");
     fs::create_dir_all(&fake_bin).unwrap();
     let invoked = tmp.path().join("initdb-invoked");

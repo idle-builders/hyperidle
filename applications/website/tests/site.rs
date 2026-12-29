@@ -48,7 +48,7 @@ fn extract_attr_values(html: &str, attr: &str) -> Vec<String> {
 
 #[test]
 fn published_site() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let out = dir.path().join("dist");
 
     let expected_pages: BTreeSet<String> = [

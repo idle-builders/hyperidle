@@ -9,4 +9,4 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 time = "0.3"
 
 [dev-dependencies]
-tempfile = "3"
+hyperidle-domain = { path = "../../crates/domain" }

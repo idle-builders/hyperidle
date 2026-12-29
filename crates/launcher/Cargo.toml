@@ -13,4 +13,3 @@ serde_json="1"
 ureq={version="3.6", default-features=false}
 
 [dev-dependencies]
-tempfile="3"

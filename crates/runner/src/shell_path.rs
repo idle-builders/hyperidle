@@ -125,7 +125,7 @@ mod tests {
     }
 
     fn run(script: &str, fallbacks: &[PathBuf]) -> Option<String> {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         resolve(
             shell(dir.path(), script),
             Duration::from_secs(5),
@@ -169,7 +169,7 @@ echo "Leaving shell""#
 
     #[test]
     fn gives_up_on_a_shell_that_hangs_and_ignores_sigterm() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let started = std::time::Instant::now();
         let found = resolve(
             shell(dir.path(), "trap '' TERM; exec /bin/sleep 30"),
@@ -183,7 +183,7 @@ echo "Leaving shell""#
 
     #[test]
     fn appends_the_existing_fallback_folders_it_does_not_have() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         let [a, b, missing, file] = ["a tools", "b", "missing", "file"].map(|n| dir.path().join(n));
         std::fs::create_dir(&a).unwrap();
         std::fs::create_dir(&b).unwrap();

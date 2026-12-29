@@ -51,7 +51,7 @@ fn member(address: &str) -> Identity {
 }
 #[test]
 fn isolated_rejoin() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = dir.path().join("a");
     let b = dir.path().join("b");
@@ -115,7 +115,7 @@ fn isolated_rejoin() {
 }
 #[test]
 fn refuse_local_and_incomplete() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let a = dir.path();
     let vault = Memory::default();
     let who = member("https://example.org");
@@ -130,7 +130,7 @@ fn refuse_local_and_incomplete() {
 
 #[test]
 fn rejoin_preserves_vault_on_tampered_metadata_and_recovers_after_failed_put() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = dir.path().join("a");
     let first = member("https://one.example");
@@ -176,7 +176,7 @@ fn rejoin_preserves_vault_on_tampered_metadata_and_recovers_after_failed_put() {
 
 #[test]
 fn rejects_mixed_profiles_and_dangling_key_symlink() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = dir.path().join("a");
     let who = member("https://one.example");
@@ -205,7 +205,7 @@ fn rejects_mixed_profiles_and_dangling_key_symlink() {
 
 #[test]
 fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = dir.path().join("a");
     let who = member("https://one.example");
@@ -261,7 +261,7 @@ fn rejects_unsafe_paths_and_leaves_no_artifacts_on_rejected_bind() {
 
 #[test]
 fn rejects_corrupt_vault_key_and_malformed_metadata() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = dir.path().join("a");
     let who = member("https://one.example");
@@ -305,7 +305,7 @@ fn rejects_corrupt_vault_key_and_malformed_metadata() {
 #[test]
 #[ignore = "writes a temporary Mac Keychain item"]
 fn disposable_keychain() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = dir.path().join("shared");
     let who = member("https://demo.invalid");
     save(&path, &who, "temporary-one").unwrap();
@@ -326,7 +326,7 @@ fn disposable_keychain() {
 
 #[test]
 fn sign_out_preserves_drafts_and_isolated_credentials() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = root.path().join("a");
     let b = root.path().join("b");
@@ -364,7 +364,7 @@ fn sign_out_preserves_drafts_and_isolated_credentials() {
 
 #[test]
 fn sign_out_retries_cleanly_after_vault_or_marker_failures_and_handles_missing_lock() {
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let vault = Memory::default();
     let a = root.path().join("a");
     let who = member("https://one.example");
@@ -421,7 +421,7 @@ fn sign_out_retries_cleanly_after_vault_or_marker_failures_and_handles_missing_l
 
 #[test]
 fn a_dropped_lock_is_free_even_with_a_copy_open() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
     let path = tmp.path().join("host.lock");
     let file = std::fs::File::create(&path).unwrap();
     file.try_lock().unwrap();

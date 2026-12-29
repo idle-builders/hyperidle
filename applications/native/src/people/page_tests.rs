@@ -1439,7 +1439,7 @@ fn report_a_problem_opens_the_old_address() {
 #[test]
 fn pressing_a_look_repaints_at_once_and_is_kept_for_this_workspace() {
     use crate::design::{Look, theme};
-    let support = tempfile::tempdir().unwrap();
+    let support = hyperidle_domain::temp::TempDir::new().unwrap();
     let mut live = app(&mine(FOLLOWS));
     live.rt.state.profile = support.path().join("Local");
     std::fs::create_dir(&live.rt.state.profile).unwrap();
@@ -1511,7 +1511,7 @@ fn what_waits_for_you_leads_to_the_thread_it_is_answered_in() {
 #[test]
 fn the_splash_follows_the_computer_even_with_a_saved_look() {
     use crate::design::{Look, Theme, theme};
-    let profile = tempfile::tempdir().unwrap();
+    let profile = hyperidle_domain::temp::TempDir::new().unwrap();
     for (look, dark, expected) in [
         (Look::Dark, false, Theme::light()),
         (Look::Light, true, Theme::dark()),
@@ -1584,7 +1584,7 @@ fn switching_off_mentions_keeps_existing_notifications_in_the_bell() {
 #[test]
 fn your_own_page_alone_offers_the_other_workspaces() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir = root.path().join("Local");
     std::fs::create_dir(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

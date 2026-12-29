@@ -37,7 +37,7 @@ fn ids(rows: &Value) -> BTreeSet<String> {
 #[ignore = "requires disposable PostgreSQL"]
 fn the_real_server_reads_what_the_old_database_holds() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let root = tempfile::tempdir().unwrap();
+    let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let now = OffsetDateTime::now_utc() + time::Duration::days(40);
     let world = world(now, root.path()).unwrap();
     let (_, mut runner) = fresh(

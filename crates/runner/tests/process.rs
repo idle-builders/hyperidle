@@ -26,7 +26,7 @@ fn runner() -> Command {
 #[test]
 fn a_starting_runner_asks_the_login_shell_once_and_tells_it_no_secrets() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let shell = dir.path().join("login-shell");
     let log = dir.path().join("env");
     std::fs::write(
@@ -137,7 +137,7 @@ let app=hyperidle_server::router(hyperidle_server::Inbox::new(Arc::new(tokio::sy
 let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 let addr=listener.local_addr().unwrap();tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});addr
 });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     for sig in [0, libc::SIGTERM, libc::SIGINT] {
         let (parent, child) = UnixStream::pair().unwrap();
         let fd = child.as_raw_fd();
@@ -234,7 +234,7 @@ fn live_presence_wake_and_clean_stop() {
     .unwrap();
     let mut ws_db = Client::connect(&remote, NoTls).unwrap();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let (parent, child) = UnixStream::pair().unwrap();
     let fd = child.as_raw_fd();
     let mut cmd = runner();
@@ -347,7 +347,7 @@ fn live_presence_wake_and_clean_stop() {
         let n = control.recv(&mut buf).unwrap();
         serde_json::from_slice::<serde_json::Value>(&buf[..n]).unwrap()
     };
-    let source = tempfile::tempdir().unwrap();
+    let source = hyperidle_domain::temp::TempDir::new().unwrap();
     let folder = |kind: &str| {
         let v = send_control(
             serde_json::json!({"type":kind,"reqId":"link","agentId":"bot","path":source.path(),"name":"Project"}),
@@ -543,11 +543,11 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
     )
     .unwrap();
     // An agent program that never answers.
-    let bin = tempfile::tempdir().unwrap();
+    let bin = hyperidle_domain::temp::TempDir::new().unwrap();
     let claude = bin.path().join("claude");
     std::fs::write(&claude, "#!/bin/sh\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
 
     for lost in [true, false] {
         db.batch_execute("DELETE FROM sessions; DELETE FROM agent_session_requests")
@@ -649,7 +649,7 @@ fn an_outdated_runner_ends_before_any_work() {
         "2026-01-01T00:00:00.000Z",
     )
     .unwrap();
-    let bin = tempfile::tempdir().unwrap();
+    let bin = hyperidle_domain::temp::TempDir::new().unwrap();
     let ran = bin.path().join("ran");
     let claude = bin.path().join("claude");
     std::fs::write(
@@ -661,7 +661,7 @@ fn an_outdated_runner_ends_before_any_work() {
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
 
     // 0 = mismatched 2.0.0 reply, 1 = SIGTERM, 2 = closed parent pipe, 3 = SIGUSR1.
     for case in 0..4 {
@@ -844,7 +844,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
         "2026-01-01T00:00:00.000Z",
     )
     .unwrap();
-    let bin = tempfile::tempdir().unwrap();
+    let bin = hyperidle_domain::temp::TempDir::new().unwrap();
     let ran = bin.path().join("ran");
     let claude = bin.path().join("claude");
     std::fs::write(
@@ -856,7 +856,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
 
     let (parent, child) = UnixStream::pair().unwrap();
     let fd = child.as_raw_fd();
