@@ -28,10 +28,10 @@ impl State {
     fn cancel(&self) {
         // Held to the end: whoever cancels second returns only when the children know.
         let mut children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
-        self.cancelled.send_replace(true);
         for child in children.drain(..).filter_map(|child| child.upgrade()) {
             child.cancel();
         }
+        self.cancelled.send_replace(true);
     }
 }
 
@@ -70,7 +70,9 @@ impl CancellationToken {
     pub async fn cancelled(&self) {
         // `wait_for` looks at the value first, so a cancel before this wait is not lost. It fails
         // only without a sender, and `self` holds it.
-        let _ = self.0.cancelled.subscribe().wait_for(|done| *done).await;
+        // A stop must be ready even when the task has spent its cooperative budget.
+        let mut receiver = self.0.cancelled.subscribe();
+        let _ = tokio::task::coop::unconstrained(receiver.wait_for(|done| *done)).await;
     }
 
     pub async fn cancelled_owned(self) {
@@ -84,6 +86,42 @@ mod tests {
     use std::time::Duration;
     use tokio::time::timeout;
 
+    #[tokio::test]
+    async fn a_stop_is_ready_even_after_the_task_spends_its_budget() {
+        let token = CancellationToken::new();
+        let waiting = token.cancelled();
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        token.cancel();
+        while tokio::task::coop::has_budget_remaining() {
+            tokio::task::consume_budget().await;
+        }
+        assert!(futures_util::poll!(waiting).is_ready());
+    }
+
+    #[test]
+    fn waking_an_owner_finds_its_turn_already_cancelled() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Owner(CancellationToken);
+        impl Wake for Owner {
+            fn wake(self: Arc<Self>) {
+                assert!(self.0.is_cancelled());
+            }
+        }
+
+        let token = CancellationToken::new();
+        let waker = Waker::from(Arc::new(Owner(token.child_token())));
+        let mut waiting = std::pin::pin!(token.cancelled());
+        assert!(
+            waiting
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        token.cancel();
+    }
+
     async fn hears(token: CancellationToken) {
         timeout(Duration::from_secs(5), token.cancelled_owned())
             .await
@@ -95,7 +133,6 @@ mod tests {
         let token = CancellationToken::default();
         let (clone, child) = (token.clone(), token.child_token());
         let (grandchild, other) = (child.child_token(), token.child_token());
-        drop(child.clone());
         assert!(!clone.is_cancelled() && !grandchild.is_cancelled());
         assert!(
             timeout(Duration::from_millis(20), grandchild.cancelled())
