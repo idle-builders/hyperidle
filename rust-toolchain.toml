@@ -1,0 +1,5 @@
+# The version CI and the server image use; a cloned build is only reused by the same compiler.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt"]

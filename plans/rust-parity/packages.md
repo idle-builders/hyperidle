@@ -27,7 +27,7 @@ If the old app does something that looks wrong, copy the result and say so in yo
 
 A script of your own that needs a browser takes it from `launch` in `tools/parity/programs.mjs`, also a throwaway one. It is Playwright's own headless browser, and only one runs at a time: open more pages in it, never a second browser, and never start the installed Chrome. Create temporary folders with `temporaryFolder` and start programs with `startWatched` or `runWatched` from the same file.
 
-`tools/prune-builds.sh <build folder>` removes our builds older than a day. Run it after merging a package.
+Make each worktree with `tools/worktree.sh`; it trims build folders over the limit.
 
 Both apps are as of 7 January 2030 and nothing marks anything read, so the same screen gives the same pixels on every run. A screen you build gets its native steps in `screens.json`: `click`, `hover` and `wait` take an element's key, `type` a text, `press` a key, `scroll` `[x, y, dy]`. A `wait` must name something that is only there once the screen is loaded.
 

@@ -15,6 +15,8 @@ The PostgreSQL build downloads pinned source and verifies the checksum. Both pac
 
 To run agents, install Claude Code or Codex and sign in to it. The [user guide](../user/getting-started.md) covers the first start. A development build keeps its workspaces in `~/Library/Application Support/HyperIdle Development`, apart from a released app's (see [Laptop](../../deployment/laptop.md)).
 
+On macOS, run `tools/worktree.sh .worktrees/fix -b fix/name origin/main` to create a worktree and copy cached libraries from an idle worktree with the same `Cargo.lock`. For an existing worktree without a `target` folder, run `tools/worktree.sh <folder>`. `rust-toolchain.toml` pins Rust and requests rustfmt.
+
 ## Project layout
 
 | Folder | What lives there |
