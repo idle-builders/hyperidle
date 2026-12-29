@@ -1,5 +1,5 @@
 use crate::local::{Connection, json};
-use rune_http::{Client, Request};
+use crate::transport::{Client, Request};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -72,7 +72,6 @@ pub fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_http::{ClientConfig, ProxyConfig};
     use std::{
         io::{Read, Write},
         net::TcpListener,
@@ -219,7 +218,7 @@ mod tests {
     fn find_gets_the_hits_with_the_workspace_key() {
         use crate::reader::Failure;
 
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let client = crate::transport::client();
         let search = |port| crate::find::load(&client, &link(port), "Day 7 & %!*");
         let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","team":null,"at":"2030-01-07T09:00:00Z"}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
@@ -235,7 +234,7 @@ mod tests {
 
     #[test]
     fn decodes_health_and_start_and_refuses_bad_responses() {
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let client = crate::transport::client();
         for (status, headers, body, start, expected) in [
             (
                 "200 OK",

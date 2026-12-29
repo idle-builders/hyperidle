@@ -306,13 +306,13 @@ impl Shown {
         };
         if let Some(bytes) = data_bytes(url) {
             picture.load(&self.images, bytes);
-        } else if is_http_url(url) {
+        } else if is_http_url(url) && crate::transport::address(url).is_some() {
             let (send, receive) = mpsc::channel();
             picture.fetch = Some(receive);
             let (url, wake) = (url.to_owned(), self.wake.clone());
             thread::spawn(move || {
                 // No X-API-Key or cookies: sign-in never leaves for image hosts.
-                let request = rune_http::Request::get(url).timeout(IMAGE_TIMEOUT);
+                let request = crate::transport::Request::get(url).timeout(IMAGE_TIMEOUT);
                 let bytes = crate::transport::client()
                     .send(&request)
                     .ok()

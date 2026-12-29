@@ -1,10 +1,10 @@
+use crate::transport::Client;
 use crate::{
     api,
     draft::{Record, Scope},
     local::{Connection, connection},
     send::{Receipt, deliver},
 };
-use rune_http::Client;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},

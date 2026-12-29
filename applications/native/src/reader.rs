@@ -8,6 +8,7 @@ use crate::design::{
     controls::{self, button, button_in_words},
     marks, page, surfaces, theme,
 };
+use crate::transport::{Client, Request};
 use crate::{
     State,
     load::{Load, NO_REASON},
@@ -18,7 +19,6 @@ use crate::{
     timeline::{self, Entry},
 };
 use rune::{El, ScrollSpec, Tx, col, row};
-use rune_http::{Client, Request};
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},

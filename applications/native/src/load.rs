@@ -1,12 +1,12 @@
 //! One way to load and to fail, the equal of the old `useAction` and `call`: the last good
 //! answer, the server's reason beside it, and `reload`.
+use crate::transport::{Client, Request};
 use crate::{
     app::Session,
     local::{Connection, json},
     navigation,
 };
 use rune::Waker;
-use rune_http::{Client, Request};
 use serde_json::Value;
 use std::{
     sync::{

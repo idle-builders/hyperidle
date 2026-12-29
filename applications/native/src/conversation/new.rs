@@ -1,6 +1,7 @@
 //! Thread.tsx `NewConversation`: empty until you say what it is about and who is in it. Its box
 //! is the composer; Return makes the conversation and sends the first message in one job.
 
+use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
     composer::{self, Place, mention},
@@ -15,7 +16,6 @@ use crate::{
     transport::WriteKey,
 };
 use rune::{El, ScrollSpec, Tx, col, text};
-use rune_http::{Client, Request as HttpRequest};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 

@@ -651,7 +651,6 @@ dependencies = [
  "native-tls",
  "rune",
  "rune-codecs",
- "rune-http",
  "security-framework",
  "serde_json",
  "tokio",
@@ -1647,11 +1646,6 @@ dependencies = [
  "rune-window",
  "web-sys",
 ]
-
-[[package]]
-name = "rune-http"
-version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 
 [[package]]
 name = "rune-image"

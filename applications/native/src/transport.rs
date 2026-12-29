@@ -1,17 +1,49 @@
-use rune_http::{Client, ClientConfig, IoStream, ProxyConfig, Request, TlsConnector};
+use hyperidle_http::{Address, Blocking, Config};
+use std::{cell::Cell, time::Duration};
+#[cfg(test)]
 use std::{
-    cell::Cell,
-    io::{self, Read, Write},
+    io::{Read, Write},
     sync::Arc,
-    time::Duration,
 };
 
-pub fn client() -> Client {
-    let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
-    match native_tls::TlsConnector::new() {
-        Ok(tls) => client.with_tls(Arc::new(SystemTls(tls))),
-        Err(_) => client,
+pub use hyperidle_http::ClientRequest as Request;
+
+/// The most any screen reads: a picture.
+const MOST: usize = 32 * 1024 * 1024;
+
+/// Straight to the server: no proxy, no redirect followed, a connection for each request.
+#[derive(Clone)]
+pub struct Client(Blocking);
+
+impl Client {
+    fn new(tls: Option<native_tls::TlsConnector>) -> Self {
+        Self(Blocking::new(Config {
+            timeout: Some(Duration::from_secs(60)),
+            connect_timeout: Some(Duration::from_secs(30)),
+            tls,
+            ..Config::default()
+        }))
     }
+
+    pub fn send(&self, request: &Request) -> std::result::Result<Reply, ()> {
+        let reply = self.0.send(request, MOST).map_err(drop)?;
+        Ok(Reply {
+            status: reply.status,
+            reason: reply.reason,
+            body: reply.body,
+        })
+    }
+}
+
+pub fn client() -> Client {
+    Client::new(None)
+}
+
+/// Reads a URL that is already in the form it is sent in: no blank, nothing outside ASCII.
+pub fn address(url: &str) -> Option<Address> {
+    Address::parse(url).filter(|address| {
+        url.bytes().all(|b| b.is_ascii_graphic()) && !address.credentials && address.port != Some(0)
+    })
 }
 
 /// One form keeps one key, so pressing its button again after a lost reply is the same write.
@@ -70,15 +102,8 @@ impl Reply {
 }
 
 fn exchange(client: &Client, request: &Request) -> Option<Reply> {
-    let response = client.send(request).ok()?;
-    let status = response.status();
-    let reason = response.reason().to_owned();
-    let body = response.read_to_end_limited(8 * 1024 * 1024).ok()?;
-    Some(Reply {
-        status,
-        reason,
-        body,
-    })
+    let reply = client.send(request).ok()?;
+    (reply.body.len() <= 8 * 1024 * 1024).then_some(reply)
 }
 
 /// Sends a request. A write whose reply is lost is sent again under the same key. The server
@@ -110,43 +135,6 @@ pub fn send(client: &Client, request: &Request) -> std::result::Result<Reply, ()
     reply.ok_or(())
 }
 
-struct SystemTls(native_tls::TlsConnector);
-struct Stream(native_tls::TlsStream<Box<dyn IoStream>>);
-impl TlsConnector for SystemTls {
-    fn connect(
-        &self,
-        host: &str,
-        stream: Box<dyn IoStream>,
-    ) -> rune_http::Result<Box<dyn IoStream>> {
-        let stream = self
-            .0
-            .connect(host, stream)
-            .map_err(|_| rune_http::Error::Tls("Workspace TLS handshake failed".into()))?;
-        Ok(Box::new(Stream(stream)))
-    }
-}
-impl Read for Stream {
-    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-        self.0.read(b)
-    }
-}
-impl Write for Stream {
-    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.0.write(b)
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
-    }
-}
-impl IoStream for Stream {
-    fn set_read_timeout(&mut self, t: Option<Duration>) -> io::Result<()> {
-        self.0.get_mut().set_read_timeout(t)
-    }
-    fn set_write_timeout(&mut self, t: Option<Duration>) -> io::Result<()> {
-        self.0.get_mut().set_write_timeout(t)
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn tls_server() -> (&'static [u8], Arc<native_tls::TlsAcceptor>) {
     macro_rules! file {
@@ -165,8 +153,7 @@ pub(crate) fn client_with_root(pem: &[u8]) -> Client {
         .add_root_certificate(native_tls::Certificate::from_pem(pem).unwrap())
         .build()
         .unwrap();
-    Client::with_config(ClientConfig::new().proxy(ProxyConfig::None))
-        .with_tls(Arc::new(SystemTls(tls)))
+    Client::new(Some(tls))
 }
 
 #[test]

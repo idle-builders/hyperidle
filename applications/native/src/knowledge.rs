@@ -8,6 +8,7 @@ mod writing;
 use crate::design::controls::Css;
 use crate::design::{controls, doc, marks, page, surfaces, theme};
 use crate::load::Load;
+use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
     app::Session,
@@ -17,7 +18,6 @@ use crate::{
 };
 use hyperidle_domain::sort;
 use rune::{El, Tx, col, el, row, text};
-use rune_http::{Client, Request as HttpRequest};
 use serde_json::Value;
 use std::{
     sync::{
@@ -960,8 +960,9 @@ fn leaves(workspace: &str, href: &str) -> bool {
             .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
     });
     let origin = |url| {
-        let url = rune_http::Url::parse(url).ok()?;
-        Some((url.scheme(), url.host().to_owned(), url.port()))
+        let url = crate::transport::address(url)?;
+        let port = url.port_or_default();
+        Some((url.secure, url.host, port))
     };
     web && origin(href).is_none_or(|to| origin(workspace) != Some(to))
 }

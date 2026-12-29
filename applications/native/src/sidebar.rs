@@ -6,6 +6,7 @@ mod conversations;
 mod knowledge;
 mod work;
 
+use crate::transport::Client;
 use crate::{
     State,
     app::Session,
@@ -20,7 +21,6 @@ use crate::{
     },
 };
 use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
-use rune_http::Client;
 use serde_json::Value;
 use std::{
     borrow::Cow,
