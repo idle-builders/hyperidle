@@ -26,10 +26,10 @@ macro_rules! sha {
                 // SAFETY: the context is checked before use and freed by `drop`. A digest
                 // that failed must never look like one that worked.
                 unsafe {
-                    let context = EVP_MD_CTX_new();
-                    assert!(!context.is_null());
-                    assert_eq!(EVP_DigestInit_ex(context, $kind(), ptr::null_mut()), 1);
-                    Self(context)
+                    let context = Self(EVP_MD_CTX_new());
+                    assert!(!context.0.is_null());
+                    assert_eq!(EVP_DigestInit_ex(context.0, $kind(), ptr::null_mut()), 1);
+                    context
                 }
             }
 

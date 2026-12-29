@@ -162,13 +162,12 @@ impl<'a> Token<'a> {
     /// The claims, when they are in order now. A logout token needs no `exp` and no `sub`.
     pub(crate) fn claims(&self, issuer: &str, audience: &str, logout: bool) -> Option<Value> {
         let claims = object(self.claims, &["exp", "nbf", "sub", "iss", "aud"])?;
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-        // Times are whole seconds written as plain integers.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as f64;
         let time = |name| match claims.get(name) {
             None => Some(None),
-            Some(value) => value.as_u64().map(Some),
+            Some(value) => value.as_f64().map(Some),
         };
-        let (expires, starts): (Option<u64>, Option<u64>) = (time("exp")?, time("nbf")?);
+        let (expires, starts) = (time("exp")?, time("nbf")?);
         let for_us = match &claims["aud"] {
             Value::String(one) => one == audience,
             Value::Array(all) => {
@@ -228,6 +227,7 @@ mod tests {
             read.claims("https://idp", "app", logout).is_some()
         };
         assert!(claims(&format!("{{{base}}}"), false));
+        assert!(claims(&format!("{{{base}.5,\"nbf\":1.5}}"), false));
         assert!(claims(r#"{"iss":"https://idp","aud":["x","app"]}"#, true));
         assert!(!claims(
             r#"{"iss":"https://idp","aud":"app","sub":{}}"#,
@@ -237,7 +237,6 @@ mod tests {
         for more in [
             r#""nbf":99999999999"#,
             r#""nbf":null"#,
-            r#""nbf":1.0"#,
             r#""exp":99999999999"#,
         ] {
             assert!(!claims(&format!("{{{base},{more}}}"), false), "{more}");
@@ -247,7 +246,6 @@ mod tests {
             (r#""aud":"app""#, r#""aud":[]"#),
             (r#""iss":"https://idp""#, r#""iss":["https://idp"]"#),
             (r#""sub":"1""#, r#""sub":1"#),
-            ("99999999999", "99999999999.5"),
             ("99999999999", r#""99999999999""#),
             ("99999999999", "1"),
         ] {

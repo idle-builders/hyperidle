@@ -1,4 +1,5 @@
-//! Published vectors: Project Wycheproof (C2SP, testvectors_v1) and RFC 7515 appendix A.
+//! vectors.json adapts the named cases from https://github.com/C2SP/wycheproof/tree/main/testvectors_v1
+//! (Apache-2.0). rfc7515.json contains the public keys and tokens from RFC 7515 A.2 and A.3.
 use super::*;
 use crate::login_token::Token;
 use serde_json::Value;
