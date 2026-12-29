@@ -45,7 +45,7 @@ impl Bridge {
         gate: Option<returns::Gate>,
     ) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes)
+        hyperidle_domain::random::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
         let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -806,7 +806,8 @@ impl Run<'_> {
 
 fn new_session_id() -> io::Result<String> {
     let mut b = [0u8; 16];
-    getrandom::fill(&mut b).map_err(|_| io::Error::other("session randomness unavailable"))?;
+    hyperidle_domain::random::fill(&mut b)
+        .map_err(|_| io::Error::other("session randomness unavailable"))?;
     b[6] = b[6] & 0x0f | 0x40;
     b[8] = b[8] & 0x3f | 0x80;
     let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();

@@ -5,6 +5,8 @@ pub mod app_page;
 pub mod dependencies;
 pub mod log;
 pub mod needs;
+#[cfg(unix)]
+pub mod random;
 pub mod startup;
 pub mod transitions;
 

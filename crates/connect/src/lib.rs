@@ -156,7 +156,7 @@ fn provider_config<'a>(base: &str, provider: &'a Value) -> Result<(&'a str, Url,
 
 fn random<const N: usize>() -> Result<String, Error> {
     let mut data = [0; N];
-    getrandom::fill(&mut data).map_err(|_| Error::Unavailable)?;
+    hyperidle_domain::random::fill(&mut data).map_err(|_| Error::Unavailable)?;
     Ok(URL.encode(data))
 }
 

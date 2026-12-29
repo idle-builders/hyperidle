@@ -13,7 +13,9 @@ impl Drop for Service {
 
 /// Pick distinct ports below the automatic range (macOS from 49152, Linux from 32768).
 fn ports() -> (u16, u16) {
-    let start = (getrandom::u32().unwrap() % 12000) as u16;
+    let mut seed = [0; 4];
+    hyperidle_domain::random::fill(&mut seed).unwrap();
+    let start = (u32::from_ne_bytes(seed) % 12000) as u16;
     let mut free = (0..12000)
         .map(|offset| 20000 + (start + offset) % 12000)
         .filter(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok());

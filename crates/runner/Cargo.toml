@@ -17,7 +17,6 @@ tokio-postgres = "0.7"
 ureq = { version = "3.6", default-features = false, features=["native-tls-no-default"] }
 reqwest = { version = "0.13", default-features = false, features=["native-tls"] }
 axum = "0.8"
-getrandom = "0.4"
 libc = "0.2"
 rmcp = { version = "3.17", default-features = false, features = ["server","transport-streamable-http-server","macros"] }
 serde_json = "1"

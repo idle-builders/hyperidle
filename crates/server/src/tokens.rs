@@ -29,15 +29,11 @@ impl Tokens {
         }
     }
 
-    pub fn issue(
-        &mut self,
-        identity: String,
-        now_ms: u64,
-    ) -> Result<(String, u64), getrandom::Error> {
+    pub fn issue(&mut self, identity: String, now_ms: u64) -> std::io::Result<(String, u64)> {
         self.purge_expired(now_ms);
 
         let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes)?;
+        hyperidle_domain::random::fill(&mut bytes)?;
         let token = URL_SAFE_NO_PAD.encode(bytes);
         let expires_at = now_ms.saturating_add(self.ttl_ms);
 

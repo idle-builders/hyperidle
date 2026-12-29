@@ -321,7 +321,8 @@ impl Profile {
                     None,
                     private_file(&key_path, || {
                         let mut secret = [0u8; 32];
-                        getrandom::fill(&mut secret).map_err(|_| "Randomness unavailable")?;
+                        hyperidle_domain::random::fill(&mut secret)
+                            .map_err(|_| "Randomness unavailable")?;
                         Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
                     })?,
                 )
