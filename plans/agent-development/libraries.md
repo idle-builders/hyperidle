@@ -2,18 +2,35 @@
 
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
-Start 296 (254 not Rune). After the web group 132. After the database client 82. The security packages stay (below), so the end state is about 85.
+Start 296 (254 not Rune). After the web group 132. After the database client 82. The security packages stay (below), so the end state is 83 to 85.
 
 ## Security work: small verified packages, not our own code
 
 The owner's decision, and it overrules the Codex review below where they differ. It covers encryption, signature checks and the Keychain. Random ids and small helpers are not security work.
 
 - **Stay:** `native-tls` (the system's own encryption; step 17 of the review is dropped) and `security-framework` (Keychain; `native-tls` brings it anyway; step 7 is dropped).
-- **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by one verified package. Two candidates, each adding about 3 to what remains: `ring` and `aws-lc-rs`. `jsonwebtoken` on `aws-lc-rs` would add 8.
-- **`sha2` goes with it:** either candidate also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain. One package for all of it.
-- To choose between the two: supported signature kinds (RS, PS, ES 256 and 384, EdDSA), present upkeep and advisories, size, build time and build tools on both systems.
+- **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by the system's library, or by one verified package if that cannot do every kind (next section).
+- **`sha2` goes with it:** whatever checks the signatures also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain.
+- To settle in that step: supported signature kinds (RS and PS, ES 256 and 384, EdDSA), and the same answers on both systems.
 
-With this the end state is about 85 packages in place of the review's 70.
+## Picks for the big jobs
+
+The owner's measure: a light library with few packages, chosen because it is proven in heavy use or efficient. Its lines count as our code and every package is a risk. "Adds" is packages on top of the 82 that remain on the Mac; lines are code lines of what is added, without comments and tests, all systems' files included.
+
+| Job | Candidate | Adds | Lines | |
+|---|---|---:|---:|---|
+| Web server and client | today's `axum` alone | 48 | 177,000 | goes |
+| | `hyper`, server and client | 10 | 33,000 | fallback, if our own layer does not hold up |
+| | `tiny_http` | 5 | 11,000 | blocking, server only, no fit for `tokio` |
+| | **`httparse`** and our own layer on `tokio` | **1** | **3,100** | first choice: it is the parser inside `hyper`, the part that reads hostile input |
+| Live connections | `tungstenite` | 18 | 71,000 | goes; `fastwebsockets` adds 9 |
+| | **our own frames** on the same layer | **0** | | first choice; a short, fixed standard |
+| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security on the Mac, OpenSSL on Linux) | **0** | | first choice, if both check every signature kind we accept today, EdDSA too |
+| | `ring` | 2 | 184,000 | fallback; last release March 2025 |
+| | `aws-lc-rs` | 3 | 1,757,000 | too big |
+| Database | **`libpq`**, its few functions declared by us | **0** | | first choice, below |
+
+With the first choices about 83 packages remain, with `ring` about 85.
 
 ## Database client: scouted before writing one
 
