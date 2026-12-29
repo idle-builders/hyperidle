@@ -498,7 +498,7 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
                 |_: &mut S, _| {},
             )
         } else {
-            el().absolute(950., 120.)
+            el().absolute(1300., 120.)
                 .w(240.)
                 .h(40.)
                 .child(surfaces::menu(
@@ -523,7 +523,7 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
     let glass = super::glass(&rt, &rt.native_views()[0]);
     assert_eq!(glass.len(), 1, "{:?}", rt.native_views()[0].occluders);
     let [x, y, w, _, r] = glass[0];
-    assert_eq!([x, y, w, r], [55., 111., 240., crate::design::theme().r]);
+    assert_eq!([x, y, w, r], [405., 111., 240., crate::design::theme().r]);
     rt.update(|s, _| {
         s.dialog = true;
         s.dark = true;

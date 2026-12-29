@@ -1121,6 +1121,7 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
 
     // Preview coordinates (`point`, `watch`, `Height`) stay in CSS/view points when the host
     // NSView is sized to `view_size * zoom` (as Rune sizes a NativeView under Cx::zoom).
+    preview.glass(vec![[50., 40., 100., 30., 4.]], (16., 1.4));
     preview.watch(&["#btn".into()]);
     let view_w = 400.0;
     let view_h = 300.0;
@@ -1147,6 +1148,21 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
             (r.left - 50.).abs() < 2. && (r.top - 40.).abs() < 2. && (r.width - 100.).abs() < 2.,
             "watch rect drifted at zoom {factor}: {r:?}"
         );
+        assert_eq!(
+            ask_shell(
+                &preview.web,
+                r#"
+                const el=document.querySelector(".glass");
+                if(!el)return false;
+                const r=el.getBoundingClientRect();
+                return r.left===50 && r.top===40 && r.width===100 && r.height===30
+                    && getComputedStyle(el).webkitBackdropFilter.includes("blur(")
+                    && document.elementFromPoint(70,50).tagName==="IFRAME";
+            "#
+            ),
+            "true",
+            "glass at zoom {factor}"
+        );
         preview.point(Pointing::Click, 70., 50.);
         let hit = core::cell::RefCell::new(None);
         wait(&format!("point at zoom {factor}"), || {
@@ -1166,6 +1182,14 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
         );
     }
 
+    preview.glass(vec![], (16., 1.4));
+    assert_eq!(
+        ask_shell(
+            &preview.web,
+            "return document.querySelectorAll('.glass').length"
+        ),
+        "0"
+    );
     drop(preview);
     drop(embedded);
     host.setFrameSize(NSSize::new(880., 620.));

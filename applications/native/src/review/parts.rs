@@ -525,8 +525,8 @@ impl Shown {
                         .w_full()
                         .selection_group(true)
                         .on_pointer_move_local(|s: &mut State, e, tx| {
-                            if e.pressing && tx.text_selection().is_some() {
-                                s.selecting_words();
+                            if e.pressing {
+                                s.selecting_words(tx.text_selection().is_some());
                             }
                         })
                         .on_selection_change(

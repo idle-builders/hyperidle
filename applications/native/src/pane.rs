@@ -356,21 +356,30 @@ fn pane_app(_: &Pane) -> El {
 #[cfg(target_os = "macos")]
 fn glass<S: 'static>(rt: &rune::Runtime<S>, view: &rune::NativeViewDraw) -> Vec<[f32; 5]> {
     let scale = rt.input_scale();
-    view.occluders
+    let (width, height) = rt.viewport();
+    rt.backdrop_filters()
         .iter()
-        .filter(|o| {
-            // Paint snaps edges to pixels, while the occluder keeps fractional coordinates.
-            rt.backdrop_filters().iter().any(|b| {
-                rt.instances()[b.instance as usize]
-                    .rect
+        .map(|b| &rt.instances()[b.instance as usize])
+        .filter(|paint| {
+            // Rune clips occluders to the window and rounds painted edges to pixels.
+            let [x, y, w, h] = paint.rect;
+            let edges = [
+                x.max(0.),
+                y.max(0.),
+                (x + w).min(width * scale),
+                (y + h).min(height * scale),
+            ];
+            view.occluders.iter().any(|o| {
+                let [x, y, w, h] = o.rect;
+                edges
                     .into_iter()
-                    .zip(o.rect)
+                    .zip([x, y, x + w, y + h])
                     .all(|(a, b)| (a - b).abs() <= 1.)
             })
         })
-        .map(|o| {
-            let [x, y, w, h] = o.rect;
-            [x - view.rect[0], y - view.rect[1], w, h, o.radii[0]].map(|n| n / scale)
+        .map(|paint| {
+            let [x, y, w, h] = paint.rect;
+            [x - view.rect[0], y - view.rect[1], w, h, paint.radii[0]].map(|n| n / scale)
         })
         .collect()
 }

@@ -1309,6 +1309,18 @@ fn plain_click_keyboard_selection_cross_part_drag_and_link_click() {
     let [x1, y1, _, h1] = rect(live, "review-text-t1-t0");
     let [x2, y2, w2, h2] = rect(live, "review-text-t2-t0");
 
+    live.rt.pointer_down(x2 + 1., y2 + h2 / 2.);
+    live.rt.pointer_move(x2 + w2 / 2., y2 + h2 / 2.);
+    live.rt.frame(0.02);
+    live.rt.pointer_move(x2 + 1., y2 + h2 / 2.);
+    live.rt.frame(0.04);
+    live.rt.pointer_up(x2 + 1., y2 + h2 / 2.);
+    live.poll();
+    live.rt
+        .update(|_, tx| tx.select_text("review-text-t2-t0", 0..6));
+    live.poll();
+    assert!(!has(live, "pop") && !has(live, "pin-draft"));
+
     // 1. Plain click without dragging points at nothing.
     live.rt.pointer_down(x2 + 10., y2 + h2 / 2.);
     live.rt.pointer_up(x2 + 10., y2 + h2 / 2.);

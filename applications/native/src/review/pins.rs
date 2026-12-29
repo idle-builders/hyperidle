@@ -336,9 +336,9 @@ impl State {
     }
 
     /// A quick drag can finish between frames. Rune then reports only the final selection.
-    pub(super) fn selecting_words(&mut self) {
+    pub(super) fn selecting_words(&mut self, selecting: bool) {
         if let Some(open) = self.open_review() {
-            open.point.selecting = true;
+            open.point.selecting = selecting;
         }
     }
 
@@ -354,7 +354,7 @@ impl State {
             return;
         };
         if change.dragging() {
-            open.point.selecting = true;
+            open.point.selecting = !change.cleared();
             return;
         }
         // The old page hears the letting go only over the words and who they are for.
