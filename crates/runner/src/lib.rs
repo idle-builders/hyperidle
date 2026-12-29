@@ -25,7 +25,6 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_util::sync::CancellationToken;
 
 static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -33,6 +32,7 @@ pub struct Bridge {
     url: String,
     token: String,
     cancel: CancellationToken,
+    end_sessions: Box<dyn Fn() + Send + Sync>,
     server: JoinHandle<io::Result<()>>,
 }
 impl Bridge {
@@ -52,8 +52,10 @@ impl Bridge {
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        let config =
-            StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
+        // The sessions stop by a token of the MCP library's own kind.
+        let config = StreamableHttpServerConfig::default();
+        let sessions = config.cancellation_token.clone();
+        let end_sessions = Box::new(move || sessions.cancel());
         let svc = StreamableHttpService::<H, LocalSessionManager>::new(
             move || Ok(handler.clone()),
             Default::default(),
@@ -85,10 +87,12 @@ impl Bridge {
             url,
             token,
             cancel,
+            end_sessions,
             server,
         })
     }
     pub async fn stop(mut self) {
+        (self.end_sessions)();
         self.cancel.cancel();
         if tokio::time::timeout(Duration::from_secs(3), &mut self.server)
             .await
@@ -101,6 +105,7 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
+        (self.end_sessions)();
         self.cancel.cancel();
         self.server.abort();
     }
@@ -1321,6 +1326,8 @@ pub mod shell_path;
 mod tests;
 
 pub mod actions;
+mod cancel;
+pub use cancel::CancellationToken;
 #[cfg(target_os = "macos")]
 mod awake;
 pub mod delivery;

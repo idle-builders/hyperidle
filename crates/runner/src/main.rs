@@ -123,7 +123,7 @@ fn main() -> Result<(), &'static str> {
             Some(tokio::net::UnixDatagram::from_std(socket).map_err(|_| "Control unavailable")?)
         }
     };
-    let stop = tokio_util::sync::CancellationToken::new();
+    let stop = hyperidle_runner::CancellationToken::new();
     if let Some(mut pipe) = parent {
         let done = stop.clone();
         std::thread::spawn(move || {

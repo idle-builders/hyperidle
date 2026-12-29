@@ -1,10 +1,10 @@
+use crate::CancellationToken;
 use crate::Server;
 use crate::report_queue::{self, Delivery};
 use hyperidle_storage::reports::*;
 use postgres::{Client, Error};
 use serde_json::Value;
 use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 /// Matches the TS `reportDoor` request timeout (`AbortSignal.timeout(5_000)`).
 const REPORT_TIMEOUT: Duration = Duration::from_secs(5);

@@ -1120,7 +1120,6 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-tungstenite",
- "tokio-util",
  "ureq",
 ]
 

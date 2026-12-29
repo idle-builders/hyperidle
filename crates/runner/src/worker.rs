@@ -1,4 +1,5 @@
 //! The profile lock lives on the same connection as recovery and admission.
+use crate::CancellationToken;
 use crate::Server;
 use crate::{
     Agent, Bridge, Input, Run, Steer, Turn,
@@ -25,7 +26,6 @@ use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
 };
-use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
 struct TurnRequest {

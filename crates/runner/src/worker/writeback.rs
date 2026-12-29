@@ -1,5 +1,6 @@
 //! Saves what an agent writes under `knowledge/`, and its notes, while it runs and once after.
 //! What the run was given is kept in memory: a program can change the manifest on disk.
+use crate::CancellationToken;
 use crate::actions::Actions;
 use serde_json::{Value, json};
 use std::{
@@ -17,7 +18,6 @@ use std::{
     path::{Component, Path, PathBuf},
     time::{Duration, Instant},
 };
-use tokio_util::sync::CancellationToken;
 
 /// How long nothing may change before what did is saved.
 const QUIET: Duration = Duration::from_millis(500);
