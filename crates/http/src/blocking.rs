@@ -1,6 +1,6 @@
 //! The client for code that waits: the same one, run on the calling thread. No thread of its
 //! own; only looking up a name uses one of Tokio's.
-use crate::client::{Client, Config, Error, Request};
+use crate::client::{Client, Config, Error, Request, Response};
 use std::{io, sync::Arc};
 use tokio::runtime::Runtime;
 
@@ -42,22 +42,41 @@ impl Blocking {
         }))
     }
 
-    /// Sends and reads the whole answer, if its body is at most `limit` bytes. Not for a thread
-    /// that is running a Tokio task.
-    pub fn send(&self, request: &Request, limit: usize) -> Result<Reply, Error> {
+    /// Waits only for the head. A refusal can settle the request even if the body never arrives.
+    /// Call from a blocking thread, outside a Tokio task.
+    pub fn open(&self, request: &Request) -> Result<BlockingResponse<'_>, Error> {
         let Some(runtime) = &self.0.runtime else {
             return Err(Error::Connect(io::Error::other("no runtime")));
         };
-        runtime.block_on(async {
-            let response = self.0.client.send(request).await?;
-            let status = response.status();
-            let reason = response.reason().to_owned();
-            let body = response.bytes(limit).await?;
-            Ok(Reply {
-                status,
-                reason,
-                body,
-            })
+        let response = runtime.block_on(self.0.client.send(request))?;
+        Ok(BlockingResponse { runtime, response })
+    }
+
+    pub fn send(&self, request: &Request, limit: usize) -> Result<Reply, Error> {
+        let response = self.open(request)?;
+        Ok(Reply {
+            status: response.status(),
+            reason: response.reason().to_owned(),
+            body: response.read_to_end_limited(limit)?,
         })
+    }
+}
+
+pub struct BlockingResponse<'a> {
+    runtime: &'a Runtime,
+    response: Response,
+}
+
+impl BlockingResponse<'_> {
+    pub fn status(&self) -> u16 {
+        self.response.status()
+    }
+
+    pub fn reason(&self) -> &str {
+        self.response.reason()
+    }
+
+    pub fn read_to_end_limited(self, limit: usize) -> Result<Vec<u8>, Error> {
+        self.runtime.block_on(self.response.bytes(limit))
     }
 }

@@ -8,7 +8,7 @@ mod proxy;
 mod server;
 
 pub use address::{Address, form_decode, form_encode, percent_decode};
-pub use blocking::{Blocking, Reply};
+pub use blocking::{Blocking, BlockingResponse, Reply};
 pub use client::{Client, Config, Error, Request as ClientRequest, Response as ClientResponse};
 pub use message::{
     Answer, Bad, Decoder, Framing, Head, Headers, MAX_HEAD, answer_head, request_head,

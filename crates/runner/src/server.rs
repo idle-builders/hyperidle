@@ -276,6 +276,35 @@ mod tests {
     }
 
     #[test]
+    fn a_revoked_key_stays_revoked_when_the_body_breaks() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::from(listener.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let mut incoming = BufReader::new(listener.accept().unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(incoming.read_line(&mut head).unwrap() > 0);
+            }
+            incoming
+                .get_mut()
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 8\r\n\r\nx")
+                .unwrap();
+        });
+        let result = crate::ownership::post(
+            &http(Duration::from_secs(2)),
+            &server,
+            "key",
+            "runner/claim",
+            json!({}),
+        );
+        task.join().unwrap();
+        assert!(
+            matches!(result, Err(crate::ownership::Error::Revoked)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn ownership_post_rejects_unallowed_server_and_redirects() {
         let agent = http(Duration::from_secs(2));
         let remote: Server = SocketAddr::from(([192, 0, 2, 1], 3001)).into();

@@ -24,7 +24,7 @@ fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value
     let request = ClientRequest::post(addr.api("actions/edit_session"))
         .header("X-API-Key", key)
         .json(body);
-    let response = match http.send(&request, MAX_REPLY_BYTES) {
+    let response = match http.open(&request) {
         Ok(response) => response,
         Err(err) => {
             hyperidle_domain::log::error(
@@ -39,7 +39,7 @@ fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value
             return false;
         }
     };
-    let status = response.status;
+    let status = response.status();
     if !matches!(status, 200 | 403 | 422) {
         hyperidle_domain::log::error(
             "runner",
@@ -52,7 +52,10 @@ fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value
         );
         return false;
     }
-    let Ok(reply) = serde_json::from_slice::<Value>(&response.body) else {
+    let Ok(bytes) = response.read_to_end_limited(MAX_REPLY_BYTES) else {
+        return false;
+    };
+    let Ok(reply) = serde_json::from_slice::<Value>(&bytes) else {
         return false;
     };
     match (status, reply["ok"].as_bool()) {

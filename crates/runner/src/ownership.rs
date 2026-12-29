@@ -198,20 +198,16 @@ impl Owner {
             }
             let request = ClientRequest::get(self.addr.api("health/auth"))
                 .header("X-API-Key", &row.agent_key);
-            let res = self
-                .http
-                .send(&request, 1 << 20)
-                .map_err(|_| Error::Unavailable)?;
-            match res.status {
+            let res = self.http.open(&request).map_err(|_| Error::Unavailable)?;
+            match res.status() {
                 401 => {
                     self.rejected(&row.agent_id, &row.agent_key)?;
                 }
                 200 => {
-                    if res.body.len() > 4096 {
-                        return Err(Error::Unavailable);
-                    }
-                    let v: Value =
-                        serde_json::from_slice(&res.body).map_err(|_| Error::Unavailable)?;
+                    let body = res
+                        .read_to_end_limited(4096)
+                        .map_err(|_| Error::Unavailable)?;
+                    let v: Value = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
                     if v["userId"].as_str() != Some(row.agent_id.as_str()) {
                         return Err(Error::Refused);
                     }
@@ -263,10 +259,8 @@ pub(crate) fn post(
     let request = ClientRequest::post(addr.api(path))
         .header("X-API-Key", key)
         .json(&body);
-    let res = http
-        .send(&request, 16 * 1024 * 1024)
-        .map_err(|_| Error::Unavailable)?;
-    let status = res.status;
+    let res = http.open(&request).map_err(|_| Error::Unavailable)?;
+    let status = res.status();
     match status {
         200 | 422 => {}
         401 => return Err(Error::Revoked),
@@ -274,9 +268,12 @@ pub(crate) fn post(
         403 => return Err(Error::Refused),
         _ => return Err(Error::Unavailable),
     }
+    let body = res
+        .read_to_end_limited(16 * 1024 * 1024)
+        .map_err(|_| Error::Unavailable)?;
     decode(
         status,
-        serde_json::from_slice(&res.body).map_err(|_| Error::Unavailable)?,
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?,
     )
 }
 fn decode(status: u16, mut reply: Value) -> Result<Value> {

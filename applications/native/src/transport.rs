@@ -8,9 +8,6 @@ use std::{
 
 pub use hyperidle_http::ClientRequest as Request;
 
-/// The most any screen reads: a picture.
-const MOST: usize = 32 * 1024 * 1024;
-
 /// Straight to the server: no proxy, no redirect followed, a connection for each request.
 #[derive(Clone)]
 pub struct Client(Blocking);
@@ -25,13 +22,8 @@ impl Client {
         }))
     }
 
-    pub fn send(&self, request: &Request) -> std::result::Result<Reply, ()> {
-        let reply = self.0.send(request, MOST).map_err(drop)?;
-        Ok(Reply {
-            status: reply.status,
-            reason: reply.reason,
-            body: reply.body,
-        })
+    pub fn send(&self, request: &Request) -> Result<hyperidle_http::BlockingResponse<'_>, ()> {
+        self.0.open(request).map_err(drop)
     }
 }
 
@@ -102,8 +94,12 @@ impl Reply {
 }
 
 fn exchange(client: &Client, request: &Request) -> Option<Reply> {
-    let reply = client.send(request).ok()?;
-    (reply.body.len() <= 8 * 1024 * 1024).then_some(reply)
+    let reply = client.0.send(request, 8 * 1024 * 1024).ok()?;
+    Some(Reply {
+        status: reply.status,
+        reason: reply.reason,
+        body: reply.body,
+    })
 }
 
 /// Sends a request. A write whose reply is lost is sent again under the same key. The server

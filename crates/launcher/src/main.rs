@@ -230,12 +230,13 @@ fn probe(path: &Path) -> Result<String> {
     let request = ClientRequest::get(format!("http://127.0.0.1:{port}/api/health/auth"))
         .header("X-API-Key", key);
     let res = http
-        .send(&request, 4096)
+        .open(&request)
         .ok()
-        .filter(|res| res.status < 400)
+        .filter(|res| res.status() < 400)
         .ok_or("Workspace authentication failed")?;
-    let body: Value = serde_json::from_slice(&res.body)?;
-    if res.status != 200 || !body["userId"].is_string() {
+    let status = res.status();
+    let body: Value = serde_json::from_slice(&res.read_to_end_limited(4096)?)?;
+    if status != 200 || !body["userId"].is_string() {
         return Err("Workspace unavailable".into());
     }
     Ok(id)
