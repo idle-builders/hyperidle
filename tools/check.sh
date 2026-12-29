@@ -11,6 +11,8 @@ case "$#:$mode" in
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
+# Below everything else on the Mac, which costs nothing while it has nothing else to do.
+renice 10 -p $$ >/dev/null
 . tools/env.sh
 fail() { echo "FAIL: $1" >&2; exit 1; }
 

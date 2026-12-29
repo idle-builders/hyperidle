@@ -4,6 +4,7 @@
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
+renice 10 -p $$ >/dev/null # as check.sh does
 
 database=
 output=

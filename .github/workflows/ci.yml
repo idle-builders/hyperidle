@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# .cargo/config.toml holds builds back for a shared Mac; a CI machine has nothing to share.
+env:
+  CARGO_BUILD_JOBS: default
+
 jobs:
   native:
     name: Native macOS
@@ -26,6 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+      - run: echo "RUST_TEST_THREADS=$(getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
       - name: Limit native checks to Cargo and macOS tools
         run: |
           cargo=$(command -v cargo)
