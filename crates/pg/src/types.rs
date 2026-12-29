@@ -1,0 +1,350 @@
+//! The types our queries pass and read, in PostgreSQL's binary form.
+use crate::{
+    Error,
+    error::{DbError, Kind, SqlState},
+    ffi::{self, Libpq, PGresult},
+};
+use std::{error::Error as StdError, sync::Arc};
+
+type Failed = Box<dyn StdError + Sync + Send>;
+
+/// A column's or parameter's PostgreSQL type, by its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Type(u32);
+
+impl Type {
+    pub const BOOL: Type = Type(16);
+    pub const BYTEA: Type = Type(17);
+    pub const NAME: Type = Type(19);
+    pub const INT8: Type = Type(20);
+    pub const INT4: Type = Type(23);
+    pub const TEXT: Type = Type(25);
+    pub const FLOAT8: Type = Type(701);
+    pub const UNKNOWN: Type = Type(705);
+    pub const INT4_ARRAY: Type = Type(1007);
+    pub const TEXT_ARRAY: Type = Type(1009);
+    pub const VARCHAR_ARRAY: Type = Type(1015);
+    pub const BPCHAR: Type = Type(1042);
+    pub const VARCHAR: Type = Type(1043);
+}
+
+/// One parameter on its way to the server.
+pub struct Param {
+    pub(crate) oid: u32,
+    pub(crate) value: Option<Vec<u8>>,
+}
+
+fn param(oid: Type, value: Vec<u8>) -> Param {
+    Param {
+        oid: oid.0,
+        value: Some(value),
+    }
+}
+
+pub trait ToSql {
+    /// The type the server is told, for a null as well.
+    fn oid() -> Type
+    where
+        Self: Sized;
+    fn to_sql(&self) -> Param;
+}
+
+impl<T: ToSql> ToSql for &T {
+    fn oid() -> Type {
+        T::oid()
+    }
+    fn to_sql(&self) -> Param {
+        (**self).to_sql()
+    }
+}
+
+impl<T: ToSql> ToSql for Option<T> {
+    fn oid() -> Type {
+        T::oid()
+    }
+    fn to_sql(&self) -> Param {
+        match self {
+            Some(value) => value.to_sql(),
+            None => Param {
+                oid: T::oid().0,
+                value: None,
+            },
+        }
+    }
+}
+
+macro_rules! to_sql {
+    ($rust:ty, $oid:ident, |$value:ident| $bytes:expr) => {
+        impl ToSql for $rust {
+            fn oid() -> Type {
+                Type::$oid
+            }
+            fn to_sql(&self) -> Param {
+                let $value = self;
+                param(Type::$oid, $bytes)
+            }
+        }
+    };
+}
+
+fn array<'a>(items: impl ExactSizeIterator<Item = &'a str>) -> Vec<u8> {
+    let count = items.len() as i32;
+    let mut out = Vec::new();
+    // One dimension, no nulls, of text, counted from 1; an empty array has no dimension.
+    for number in [i32::from(count > 0), 0, Type::TEXT.0 as i32] {
+        out.extend(number.to_be_bytes());
+    }
+    if count > 0 {
+        out.extend(count.to_be_bytes());
+        out.extend(1_i32.to_be_bytes());
+    }
+    for item in items {
+        out.extend((item.len() as i32).to_be_bytes());
+        out.extend(item.as_bytes());
+    }
+    out
+}
+
+to_sql!(bool, BOOL, |v| vec![u8::from(*v)]);
+to_sql!(i32, INT4, |v| v.to_be_bytes().to_vec());
+to_sql!(i64, INT8, |v| v.to_be_bytes().to_vec());
+to_sql!(f64, FLOAT8, |v| v.to_be_bytes().to_vec());
+to_sql!(&str, TEXT, |v| v.as_bytes().to_vec());
+to_sql!(String, TEXT, |v| v.as_bytes().to_vec());
+to_sql!(&[u8], BYTEA, |v| v.to_vec());
+to_sql!(Vec<u8>, BYTEA, |v| v.clone());
+to_sql!(&[String], TEXT_ARRAY, |v| array(
+    v.iter().map(String::as_str)
+));
+to_sql!(Vec<String>, TEXT_ARRAY, |v| array(
+    v.iter().map(String::as_str)
+));
+to_sql!(&[&str], TEXT_ARRAY, |v| array(v.iter().copied()));
+to_sql!(Vec<&str>, TEXT_ARRAY, |v| array(v.iter().copied()));
+
+pub trait FromSql<'a>: Sized {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Failed>;
+    fn from_sql_null(_: &Type) -> Result<Self, Failed> {
+        Err("a column was null".into())
+    }
+    fn accepts(ty: &Type) -> bool;
+}
+
+impl<'a, T: FromSql<'a>> FromSql<'a> for Option<T> {
+    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Failed> {
+        T::from_sql(ty, raw).map(Some)
+    }
+    fn from_sql_null(_: &Type) -> Result<Self, Failed> {
+        Ok(None)
+    }
+    fn accepts(ty: &Type) -> bool {
+        T::accepts(ty)
+    }
+}
+
+macro_rules! from_sql {
+    ($rust:ty, $($oid:ident)|+, |$raw:ident| $value:expr) => {
+        impl<'a> FromSql<'a> for $rust {
+            fn from_sql(_: &Type, $raw: &'a [u8]) -> Result<Self, Failed> {
+                Ok($value)
+            }
+            fn accepts(ty: &Type) -> bool {
+                matches!(*ty, $(Type::$oid)|+)
+            }
+        }
+    };
+}
+
+from_sql!(bool, BOOL, |raw| raw != [0]);
+from_sql!(i32, INT4, |raw| i32::from_be_bytes(raw.try_into()?));
+from_sql!(i64, INT8, |raw| i64::from_be_bytes(raw.try_into()?));
+from_sql!(f64, FLOAT8, |raw| f64::from_be_bytes(raw.try_into()?));
+from_sql!(&'a str, TEXT | VARCHAR | BPCHAR | NAME | UNKNOWN, |raw| {
+    std::str::from_utf8(raw)?
+});
+from_sql!(String, TEXT | VARCHAR | BPCHAR | NAME | UNKNOWN, |raw| {
+    std::str::from_utf8(raw)?.to_owned()
+});
+from_sql!(&'a [u8], BYTEA, |raw| raw);
+from_sql!(Vec<u8>, BYTEA, |raw| raw.to_vec());
+from_sql!(Vec<String>, TEXT_ARRAY | VARCHAR_ARRAY, |raw| elements(
+    raw
+)?
+.map(|item| Ok(std::str::from_utf8(item?)?.to_owned()))
+.collect::<Result<_, Failed>>()?);
+from_sql!(Vec<i32>, INT4_ARRAY, |raw| elements(raw)?
+    .map(|item| Ok(i32::from_be_bytes(item?.try_into()?)))
+    .collect::<Result<_, Failed>>()?);
+
+/// The elements of a one-dimensional array without nulls.
+fn elements(mut raw: &[u8]) -> Result<impl Iterator<Item = Result<&[u8], Failed>>, Failed> {
+    fn number(raw: &mut &[u8]) -> Result<i32, Failed> {
+        let (first, rest) = raw.split_first_chunk::<4>().ok_or("short array")?;
+        *raw = rest;
+        Ok(i32::from_be_bytes(*first))
+    }
+    let dimensions = number(&mut raw)?;
+    number(&mut raw)?;
+    number(&mut raw)?;
+    if dimensions > 1 {
+        return Err("array has more than one dimension".into());
+    }
+    let count = if dimensions == 1 {
+        let count = number(&mut raw)?;
+        number(&mut raw)?;
+        count
+    } else {
+        0
+    };
+    Ok((0..count).map(move |_| {
+        let length = usize::try_from(number(&mut raw)?).map_err(|_| "a column was null")?;
+        let (item, rest) = raw.split_at_checked(length).ok_or("short array")?;
+        raw = rest;
+        Ok(item)
+    }))
+}
+
+/// One `PGresult`.
+pub(crate) struct Reply {
+    libpq: &'static Libpq,
+    raw: *mut PGresult,
+}
+
+// SAFETY: libpq does not change a result after it is returned, and any thread may read or free it.
+unsafe impl Send for Reply {}
+unsafe impl Sync for Reply {}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        unsafe { (self.libpq.PQclear)(self.raw) }
+    }
+}
+
+impl Reply {
+    pub fn new(libpq: &'static Libpq, raw: *mut PGresult) -> Self {
+        Self { libpq, raw }
+    }
+
+    pub fn status(&self) -> i32 {
+        unsafe { (self.libpq.PQresultStatus)(self.raw) }
+    }
+
+    pub fn affected(&self) -> u64 {
+        unsafe { ffi::text((self.libpq.PQcmdTuples)(self.raw)) }
+            .parse()
+            .unwrap_or(0)
+    }
+
+    pub fn rows(self) -> Vec<Row> {
+        let count = unsafe { (self.libpq.PQntuples)(self.raw) };
+        let reply = Arc::new(self);
+        (0..count)
+            .map(|row| Row {
+                reply: reply.clone(),
+                row,
+            })
+            .collect()
+    }
+
+    pub fn error(&self) -> Error {
+        // Field codes: postgres_ext.h.
+        let field = |code: u8| {
+            let value = unsafe { (self.libpq.PQresultErrorField)(self.raw, i32::from(code)) };
+            (!value.is_null()).then(|| unsafe { ffi::text(value) })
+        };
+        match field(b'C') {
+            Some(code) => Error::db(DbError {
+                severity: field(b'S').unwrap_or_default(),
+                code: SqlState::new(&code),
+                message: field(b'M').unwrap_or_default(),
+                detail: field(b'D'),
+                hint: field(b'H'),
+                constraint: field(b'n'),
+            }),
+            // libpq's own, such as a connection that ended.
+            None => Error::with(Kind::Closed, unsafe {
+                ffi::text((self.libpq.PQresultErrorMessage)(self.raw))
+            }),
+        }
+    }
+}
+
+/// One row of a result, which the rows share.
+pub struct Row {
+    reply: Arc<Reply>,
+    row: i32,
+}
+
+pub trait RowIndex: std::fmt::Display {
+    fn column(&self, row: &Row) -> Option<usize>;
+}
+
+impl RowIndex for usize {
+    fn column(&self, row: &Row) -> Option<usize> {
+        (*self < row.len()).then_some(*self)
+    }
+}
+
+impl RowIndex for &str {
+    fn column(&self, row: &Row) -> Option<usize> {
+        // By the exact name; `PQfnumber` would fold an unquoted one to lower case.
+        let Reply { libpq, raw } = *row.reply;
+        (0..row.len()).find(|&column| unsafe {
+            let name = (libpq.PQfname)(raw, column as i32);
+            !name.is_null() && std::ffi::CStr::from_ptr(name).to_bytes() == self.as_bytes()
+        })
+    }
+}
+
+impl Row {
+    pub fn len(&self) -> usize {
+        unsafe { (self.reply.libpq.PQnfields)(self.reply.raw) as usize }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn try_get<'a, I: RowIndex, T: FromSql<'a>>(&'a self, index: I) -> Result<T, Error> {
+        let column = index
+            .column(self)
+            .ok_or_else(|| Error::new(Kind::Column(index.to_string()), None))?;
+        let Reply { libpq, raw } = *self.reply;
+        let (row, at) = (self.row, column as i32);
+        let failed = |e| Error::new(Kind::FromSql(column), Some(e));
+        let ty = Type(unsafe { (libpq.PQftype)(raw, at) });
+        if !T::accepts(&ty) {
+            return Err(failed(
+                format!(
+                    "cannot convert PostgreSQL type {} to {}",
+                    ty.0,
+                    std::any::type_name::<T>()
+                )
+                .into(),
+            ));
+        }
+        if unsafe { (libpq.PQgetisnull)(raw, row, at) } == 1 {
+            return T::from_sql_null(&ty).map_err(failed);
+        }
+        // SAFETY: the value lives as long as the result, which this row holds.
+        let value = unsafe {
+            std::slice::from_raw_parts(
+                (libpq.PQgetvalue)(raw, row, at).cast::<u8>(),
+                (libpq.PQgetlength)(raw, row, at) as usize,
+            )
+        };
+        T::from_sql(&ty, value).map_err(failed)
+    }
+
+    pub fn get<'a, I: RowIndex, T: FromSql<'a>>(&'a self, index: I) -> T {
+        match self.try_get(index) {
+            Ok(value) => value,
+            Err(error) => panic!(
+                "error retrieving column: {error}: {}",
+                std::error::Error::source(&error)
+                    .map(ToString::to_string)
+                    .unwrap_or_default()
+            ),
+        }
+    }
+}

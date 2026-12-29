@@ -63,6 +63,7 @@ tests() {
 	cat "$output"
 	{ [ "$ok" = 1 ] && grep -q '^test result: ok\. [1-9]' "$output"; } || { echo "error: failed or empty test run: $package $*"; status=1; }
 }
+tests hyperidle-pg --test postgres -- --ignored
 tests hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
 tests hyperidle-server --lib --bins --tests -- --include-ignored
 tests hyperidle-runner --lib worker:: -- --ignored

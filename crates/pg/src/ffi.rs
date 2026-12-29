@@ -1,0 +1,143 @@
+//! The functions of libpq we call, looked up when first needed, so that no build needs its
+//! headers or files. Signatures and values: libpq-fe.h and postgres_ext.h of PostgreSQL.
+use std::{
+    ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
+    sync::OnceLock,
+};
+
+pub enum PGconn {}
+pub enum PGresult {}
+
+#[repr(C)]
+pub struct ConninfoOption {
+    pub keyword: *const c_char,
+    pub envvar: *const c_char,
+    pub compiled: *const c_char,
+    pub val: *const c_char,
+    label: *const c_char,
+    dispchar: *const c_char,
+    dispsize: c_int,
+}
+
+pub const CONNECTION_BAD: c_int = 1;
+pub const POLLING_FAILED: c_int = 0;
+pub const POLLING_READING: c_int = 1;
+pub const POLLING_OK: c_int = 3;
+pub const EMPTY_QUERY: c_int = 0;
+pub const COMMAND_OK: c_int = 1;
+pub const TUPLES_OK: c_int = 2;
+pub const COPY_OUT: c_int = 3;
+pub const COPY_IN: c_int = 4;
+pub const COPY_BOTH: c_int = 8;
+pub const PIPELINE_SYNC: c_int = 10;
+pub const ERRORS_VERBOSE: c_int = 2;
+
+macro_rules! libpq {
+    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        #[allow(non_snake_case)]
+        pub struct Libpq {
+            $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
+        }
+
+        fn load(library: *mut c_void) -> Result<Libpq, String> {
+            Ok(Libpq {
+                $($name: {
+                    let name = concat!(stringify!($name), "\0");
+                    let found = unsafe { libc::dlsym(library, name.as_ptr().cast()) };
+                    if found.is_null() {
+                        return Err(format!("libpq has no {}", stringify!($name)));
+                    }
+                    unsafe {
+                        std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(found)
+                    }
+                },)*
+            })
+        }
+    };
+}
+
+libpq! {
+    PQconnectStart(*const c_char) -> *mut PGconn;
+    PQconnectPoll(*mut PGconn) -> c_int;
+    PQfinish(*mut PGconn);
+    PQstatus(*const PGconn) -> c_int;
+    PQerrorMessage(*const PGconn) -> *const c_char;
+    PQsetErrorVerbosity(*mut PGconn, c_int) -> c_int;
+    PQsetNoticeReceiver(*mut PGconn, extern "C" fn(*mut c_void, *const PGresult), *mut c_void) -> *mut c_void;
+    PQsocket(*const PGconn) -> c_int;
+    PQsetnonblocking(*mut PGconn, c_int) -> c_int;
+    PQenterPipelineMode(*mut PGconn) -> c_int;
+    PQexitPipelineMode(*mut PGconn) -> c_int;
+    PQpipelineSync(*mut PGconn) -> c_int;
+    PQsendQuery(*mut PGconn, *const c_char) -> c_int;
+    PQsendQueryParams(*mut PGconn, *const c_char, c_int, *const c_uint, *const *const c_char, *const c_int, *const c_int, c_int) -> c_int;
+    PQflush(*mut PGconn) -> c_int;
+    PQconsumeInput(*mut PGconn) -> c_int;
+    PQisBusy(*mut PGconn) -> c_int;
+    PQgetResult(*mut PGconn) -> *mut PGresult;
+    PQresultStatus(*const PGresult) -> c_int;
+    PQresultErrorField(*const PGresult, c_int) -> *const c_char;
+    PQresultErrorMessage(*const PGresult) -> *const c_char;
+    PQntuples(*const PGresult) -> c_int;
+    PQnfields(*const PGresult) -> c_int;
+    PQfname(*const PGresult, c_int) -> *const c_char;
+    PQftype(*const PGresult, c_int) -> c_uint;
+    PQgetvalue(*const PGresult, c_int, c_int) -> *const c_char;
+    PQgetlength(*const PGresult, c_int, c_int) -> c_int;
+    PQgetisnull(*const PGresult, c_int, c_int) -> c_int;
+    PQcmdTuples(*mut PGresult) -> *const c_char;
+    PQclear(*mut PGresult);
+    PQconninfoParse(*const c_char, *mut *mut c_char) -> *mut ConninfoOption;
+    PQconndefaults() -> *mut ConninfoOption;
+    PQconninfoFree(*mut ConninfoOption);
+    PQfreemem(*mut c_void);
+}
+
+/// The library of the PostgreSQL we run: beside `HYPERIDLE_PG_BIN` in tests, inside the app on
+/// the Mac, the system's own on Linux.
+fn open() -> Result<Libpq, String> {
+    let name = if cfg!(target_os = "macos") {
+        "libpq.5.dylib"
+    } else {
+        "libpq.so.5"
+    };
+    let mut places = Vec::new();
+    if cfg!(target_os = "macos") {
+        if let Some(bin) = std::env::var_os("HYPERIDLE_PG_BIN") {
+            places.push(std::path::Path::new(&bin).join("../lib").join(name));
+        }
+        if let Ok(program) = std::env::current_exe()
+            && let Some(folder) = program.parent()
+        {
+            places.push(folder.join("../Resources/postgres/lib").join(name));
+        }
+    } else {
+        places.push(name.into());
+    }
+    for place in places {
+        let Ok(path) = CString::new(place.into_os_string().into_encoded_bytes()) else {
+            continue;
+        };
+        let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
+        if !library.is_null() {
+            return load(library);
+        }
+    }
+    Err(format!("cannot load {name}"))
+}
+
+pub fn libpq() -> Result<&'static Libpq, String> {
+    static LIBPQ: OnceLock<Result<Libpq, String>> = OnceLock::new();
+    LIBPQ.get_or_init(open).as_ref().map_err(Clone::clone)
+}
+
+/// A C string from libpq; null is empty.
+pub unsafe fn text(pointer: *const c_char) -> String {
+    if pointer.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(pointer) }
+            .to_string_lossy()
+            .into_owned()
+    }
+}

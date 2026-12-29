@@ -894,6 +894,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperidle-pg"
+version = "0.1.0-rc.1"
+dependencies = [
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "hyperidle-profile"
 version = "0.1.0-rc.1"
 dependencies = [
