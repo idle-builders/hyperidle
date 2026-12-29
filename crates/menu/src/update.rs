@@ -27,6 +27,7 @@ const RELEASES: &str = match option_env!("HYPERIDLE_UPDATE_URL") {
 /// The file `tools/app-mac/release.sh` puts next to the ZIP.
 const FEED: &str = "native-mac.json";
 const MAX_ANSWER: u64 = 4 * 1024 * 1024;
+const MAX_DOWNLOAD: u64 = 512 * 1024 * 1024;
 /// A line that says nothing for this long is dead.
 const STALL_SECONDS: u32 = 60;
 
@@ -375,7 +376,8 @@ impl<'a> Updater<'a> {
             url: asset(&release, text("zipName")?)?.to_owned(),
             size: feed["size"]
                 .as_u64()
-                .ok_or_else(|| format!("{FEED} has no size"))?,
+                .filter(|&size| (1..=MAX_DOWNLOAD).contains(&size))
+                .ok_or_else(|| format!("{FEED} has an invalid size"))?,
             sha512: text("sha512")?.to_ascii_lowercase(),
         })
     }
@@ -503,17 +505,22 @@ impl<'a> Updater<'a> {
         let (Some(parent), Some(name)) = (self.app.parent(), self.app.file_name()) else {
             return;
         };
-        // Beside the app, so that the exchange stays on one disk. Not an app to macOS by its name.
-        let beside = parent.join(format!(".{}.update", name.to_string_lossy()));
-        // A part of an app, or the old one, from an install that was cut short.
-        let _ = fs::remove_dir_all(&beside);
+        // A part of an app, or the old one, from an earlier install that was cut short.
+        let left = format!(".{}.update", name.to_string_lossy());
+        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+            let found = entry.file_name();
+            let suffix = found.to_str().and_then(|found| found.strip_prefix(&left));
+            // As `TempDir` names it below, or without an ending as before.
+            if suffix.is_some_and(|s| s.is_empty() || s.len() == 7 && s.starts_with('.')) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
         while let Some((staged, version, _)) = self.staged() {
             if let Some(&pid) = running_from(&self.app).first() {
                 (self.wait)(pid);
                 continue;
             }
-            let done = self.replace(&staged, &beside, &version);
-            let _ = fs::remove_dir_all(&beside);
+            let done = self.replace(&staged, parent, name, &version);
             match done {
                 Ok(false) => continue,
                 Ok(true) => self.forget(),
@@ -524,7 +531,13 @@ impl<'a> Updater<'a> {
     }
 
     /// `false` when something of the app started meanwhile.
-    fn replace(&self, staged: &Path, beside: &Path, version: &Version) -> Result<bool> {
+    fn replace(
+        &self,
+        staged: &Path,
+        parent: &Path,
+        name: &OsStr,
+        version: &Version,
+    ) -> Result<bool> {
         // Moved, renamed or another app in its place: leave it as it is.
         let installed = version_of(&self.app)?;
         if inode(&self.app)? != self.inode
@@ -539,20 +552,28 @@ impl<'a> Updater<'a> {
         if !self.app.parent().is_some_and(writable) || !writable(&self.app) {
             return Err(format!("{} cannot be written", self.app.display()));
         }
+        // Beside the app, so that the exchange stays on one disk, and in a new folder only this
+        // user can enter: nobody else can change the copy between its check and the exchange.
+        let stage = hyperidle_domain::temp::TempDir::with_prefix(
+            parent,
+            &format!(".{}.update.", name.to_string_lossy()),
+        )
+        .map_err(|e| e.to_string())?;
+        let beside = stage.path().join(name);
         let args = [staged.as_os_str(), beside.as_os_str()];
         run("/usr/bin/ditto", &args)?;
-        let copy = inode(beside)?;
-        if let Err(why) = self.verify(beside, version) {
+        let copy = inode(&beside)?;
+        if let Err(why) = self.verify(&beside, version) {
             self.forget();
             return Err(why);
         }
         if !running_from(&self.app).is_empty() {
             return Ok(false);
         }
-        if inode(beside)? != copy || inode(&self.app)? != self.inode {
+        if inode(&beside)? != copy || inode(&self.app)? != self.inode {
             return Err("The app moved during installation".into());
         }
-        exchange(beside, &self.app)?;
+        exchange(&beside, &self.app)?;
         Ok(true)
     }
 }

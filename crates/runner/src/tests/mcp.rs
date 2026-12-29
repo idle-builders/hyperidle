@@ -160,7 +160,12 @@ async fn only_this_computers_names_are_served() {
         ("127.0.0.1.evil.test", None, 403),
         ("localhost.", None, 403),
         ("::1", None, 403),
+        ("localhost:+80", None, 403),
+        ("localhost:0", None, 403),
+        ("127.0.0.1:+1", None, 403),
         ("localhost", Some("http://evil.test"), 403),
+        ("localhost", Some("http://localhost:+80"), 403),
+        ("localhost", Some("http://localhost:0"), 403),
         ("localhost", Some("null"), 403),
     ] {
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
@@ -179,6 +184,45 @@ async fn only_this_computers_names_are_served() {
             "{host} {origin}: {answer}"
         );
     }
+
+    // Two origins, and a foreign host, which must not learn which path is the right one.
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let send = async |raw: String| {
+        let mut stream = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let dup_origin = send(format!(
+        "POST {} HTTP/1.1\r\nHost: localhost\r\nOrigin: http://localhost\r\nOrigin: https://evil.test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{ping}",
+        server.path,
+        ping.len()
+    ))
+    .await;
+    assert!(dup_origin.starts_with("HTTP/1.1 403"), "{dup_origin}");
+
+    let evil_get_valid = send(format!(
+        "GET {} HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n",
+        server.path
+    ))
+    .await;
+    let evil_get_wrong =
+        send("GET /api/mcp/wrong HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n".into())
+            .await;
+    assert!(
+        evil_get_valid.starts_with("HTTP/1.1 403"),
+        "{evil_get_valid}"
+    );
+    assert!(
+        !evil_get_valid.to_ascii_lowercase().contains("allow:"),
+        "{evil_get_valid}"
+    );
+    assert!(
+        evil_get_wrong.starts_with("HTTP/1.1 403"),
+        "{evil_get_wrong}"
+    );
+
     server.bridge.stop().await;
 }
 

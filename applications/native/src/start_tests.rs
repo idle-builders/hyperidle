@@ -397,7 +397,7 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
             let mut callback = TcpStream::connect(listens_on).unwrap();
             write!(
                 callback,
-                "GET /callback?code=c&state={state} HTTP/1.1\r\nHost: l\r\nConnection: close\r\n\r\n"
+                "GET /callback?code=c&state={state} HTTP/1.1\r\nHost: {listens_on}\r\nConnection: close\r\n\r\n"
             )
             .unwrap();
             let _ = callback.read_to_end(&mut Vec::new());

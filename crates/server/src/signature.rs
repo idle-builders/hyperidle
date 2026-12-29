@@ -7,8 +7,15 @@ mod system;
 
 /// The numbers of a public key, big endian.
 pub(crate) enum PublicKey {
-    Rsa { n: Vec<u8>, e: Vec<u8> },
-    Ec { x: Vec<u8>, y: Vec<u8> },
+    Rsa {
+        n: Vec<u8>,
+        e: Vec<u8>,
+    },
+    Ec {
+        curve: &'static str,
+        x: Vec<u8>,
+        y: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -47,7 +54,7 @@ fn integer(number: &[u8]) -> Vec<u8> {
     der(0x02, &[sign, number].concat())
 }
 
-/// An RSA key as PKCS#1 writes it, when its numbers are ones we accept: a modulus of at most
+/// An RSA key as PKCS#1 writes it, when its numbers are ones we accept: a modulus of 2048 to
 /// 4096 bits, both numbers odd, an exponent from 3 to 2^33-1 below the modulus. The signature
 /// must be as long as the modulus and below it; Security.framework does not ask for the latter.
 /// Nor does it check PSS with a modulus of 8k+1 bits, so neither system does.
@@ -57,7 +64,8 @@ fn pkcs1(scheme: Scheme, n: &[u8], e: &[u8], signature: &[u8]) -> Option<Vec<u8>
     let exponent = e.iter().try_fold(0u64, |all, &b| {
         all.checked_mul(256).map(|all| all + u64::from(b))
     })?;
-    if n.len() > 512
+    if !(256..=512).contains(&n.len())
+        || n.len() == 256 && n[0] < 0x80
         || signature.len() != n.len()
         || signature >= n
         || matches!(scheme, Scheme::Pss) && n[0] == 1
@@ -87,8 +95,14 @@ pub(crate) fn verify(alg: &str, key: &PublicKey, message: &[u8], signature: &[u8
     let key = match (scheme, key) {
         (Scheme::Pkcs1 | Scheme::Pss, PublicKey::Rsa { n, e }) => pkcs1(scheme, n, e, signature),
         // X9.63: 04 || x || y, held to the curve the algorithm names.
-        (Scheme::Ecdsa, PublicKey::Ec { x, y }) => Some([&[4], &x[..], y].concat())
-            .filter(|point| point.len() == bits / 4 + 1 && signature.len() == bits / 4),
+        (Scheme::Ecdsa, PublicKey::Ec { curve, x, y })
+            if *curve == (if bits == 256 { "P-256" } else { "P-384" })
+                && x.len() == bits / 8
+                && y.len() == bits / 8
+                && signature.len() == bits / 4 =>
+        {
+            Some([&[4], &x[..], y].concat())
+        }
         _ => None,
     };
     key.is_some_and(|key| system::verify(scheme, bits, &key, message, signature))

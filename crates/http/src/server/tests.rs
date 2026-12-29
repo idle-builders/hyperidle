@@ -161,6 +161,7 @@ async fn what_is_not_a_request_is_answered_and_closed() {
     let server = start().await;
     for (sent, status) in [
         ("hello\r\n\r\n".to_owned(), 400),
+        ("GET /\r\n".to_owned(), 400),
         ("GET / HTTP/1.1\r\n\r\n".to_owned(), 400),
         (
             format!("GET / HTTP/1.1\r\n{}\r\n", "A: b\r\n".repeat(101)),
@@ -311,4 +312,137 @@ async fn an_early_answer_finishes_before_the_upload_ends() {
     );
     stream.write_all(&vec![0; 4194304]).await.unwrap();
     stream.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_content_length_is_refused_before_100_continue() {
+    let server = start().await;
+    let head =
+        "POST /big HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\nExpect: 100-continue\r\n\r\n";
+    let mut stream = server.connect(head).await;
+    let out = rest(&mut stream).await;
+    assert!(!out.contains("100 Continue"), "{out}");
+    assert_eq!(answers(&out), [(200, "/big TooLarge".to_owned())]);
+}
+
+#[tokio::test]
+async fn slow_and_trickle_bodies_time_out() {
+    let server = start().await;
+    let head = |path| format!("POST {path} HTTP/1.1\r\nHost: a\r\nContent-Length: 60\r\n\r\na");
+    let stalled = async {
+        let mut stream = server.connect(&head("/s")).await;
+        assert_eq!(
+            answers(&rest(&mut stream).await),
+            [(200, "/s Broken".to_owned())]
+        );
+    };
+    // Never quiet for long, but the whole body would take a minute.
+    let trickle = async {
+        let mut stream = server.connect(&head("/t")).await;
+        let (mut reader, mut writer) = stream.split();
+        let mut out = String::new();
+        tokio::select! {
+            read = reader.read_to_string(&mut out) => { read.unwrap(); }
+            () = async {
+                while writer.write_all(b"a").await.is_ok() {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                std::future::pending().await
+            } => {}
+        }
+        assert_eq!(answers(&out), [(200, "/t Broken".to_owned())]);
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(stalled, trickle)
+    })
+    .await
+    .expect("a slow body was waited for");
+}
+
+#[tokio::test]
+async fn a_non_reading_client_does_not_hang_stop_or_leak_tasks() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let held = Arc::new(());
+    let holds = held.clone();
+    let payload = Arc::new(vec![b'X'; 512 * 1024]);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let ended = tokio::spawn(serve(
+        listener,
+        async move {
+            let _ = stopped.await;
+        },
+        move |_| {
+            let _ = &holds;
+            let payload = payload.clone();
+            Box::pin(async move {
+                Response::new(200).body("application/octet-stream", (*payload).clone())
+            })
+        },
+    ));
+    let mut client = TcpStream::connect(address).await.unwrap();
+    // Fill TCP send buffer and refuse to read.
+    let reqs = "GET /big HTTP/1.1\r\nHost: a\r\n\r\n".repeat(40);
+    client.write_all(reqs.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), ended)
+        .await
+        .expect("non-reading client hung serve() stop")
+        .unwrap();
+    assert_eq!(Arc::strong_count(&held), 1);
+    drop(client);
+}
+
+#[tokio::test]
+async fn status_204_sends_neither_content_length_nor_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let ended = tokio::spawn(serve(
+        listener,
+        async move {
+            let _ = stopped.await;
+        },
+        |_| Box::pin(async { Response::text(204, "must-not-be-sent") }),
+    ));
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let out = rest(&mut stream).await;
+    assert!(out.starts_with("HTTP/1.1 204 "), "{out}");
+    assert!(
+        !out.to_ascii_lowercase().contains("content-length:"),
+        "{out}"
+    );
+    assert!(!out.contains("must-not-be-sent"), "{out}");
+    stop.send(()).unwrap();
+    ended.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_client_gets_a_large_answer_whole() {
+    const SIZE: usize = 32 * 1024 * 1024;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, std::future::pending(), |_| {
+        Box::pin(async { Response::new(200).body("application/octet-stream", vec![b'X'; SIZE]) })
+    }));
+    let mut client = TcpStream::connect(address).await.unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    // Longer than IO_TIME in all, but never that long without taking anything.
+    let mut piece = vec![0; 2 * 1024 * 1024];
+    let mut got = 0;
+    for _ in 0..5 {
+        got += client.read_exact(&mut piece).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+    let mut left = Vec::new();
+    got += client.read_to_end(&mut left).await.unwrap();
+    assert!(got > SIZE, "{got}");
 }

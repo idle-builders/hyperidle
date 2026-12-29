@@ -1186,3 +1186,86 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
     );
     drop(blocker);
 }
+
+#[tokio::test]
+async fn callback_rejects_dns_rebinding_host_and_head_method() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let fields = json!({
+        "clientId": "desktop",
+        "authorizationEndpoint": format!("{base}/authorize"),
+        "tokenEndpoint": format!("{base}/token"),
+    });
+    ok_health("1.0")
+        .says("GET /api/join", 200, fields)
+        .says("POST /token", 200, json!({"id_token": "signed"}))
+        .serve(listener);
+
+    let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let slot = task.clone();
+    let login = sign_in(&base, move |url| {
+        let cb = callback(&url);
+        let addr = listens_on(&cb).to_owned();
+        let state = url
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        *slot.lock().unwrap() = Some(tokio::spawn(async move {
+            let send = async |raw: String| {
+                let mut s = TcpStream::connect(&addr).await.unwrap();
+                s.write_all(raw.as_bytes()).await.unwrap();
+                let mut out = String::new();
+                s.read_to_string(&mut out).await.unwrap();
+                out
+            };
+            // DNS rebinding Host must be refused without consuming the callback.
+            let evil = send(format!(
+                "GET /callback?state={state}&code=evil HTTP/1.1\r\nHost: evil.test\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(evil.starts_with("HTTP/1.1 403"), "{evil}");
+
+            // HEAD must be refused with 405 without consuming the callback.
+            let head = send(format!(
+                "HEAD /callback?state={state}&code=head HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(head.starts_with("HTTP/1.1 405"), "{head}");
+
+            // Real GET with matching loopback Host still succeeds afterwards.
+            let ok = send(format!(
+                "GET /callback?state={state}&code=good HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            ))
+            .await;
+            assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        }));
+        Ok(())
+    })
+    .await;
+    task.lock().unwrap().take().unwrap().await.unwrap();
+    assert!(login.is_ok(), "got {:?}", login.err());
+}
+
+#[tokio::test]
+async fn oversized_remote_json_response_is_refused() {
+    let huge = format!(
+        "{{\"status\":\"ok\",\"pad\":\"{}\"}}",
+        "a".repeat(5 * 1024 * 1024)
+    );
+    let base = Service::default()
+        .on("GET /api/health", move |_, _| {
+            Response::new(200).body("application/json", huge.clone())
+        })
+        .says("POST /api/auth/sign-out", 200, json!({"ok": true}))
+        .spawn()
+        .await;
+    assert_eq!(
+        sign_out(&base, "1.0", "person-key").await,
+        Err(Error::Unavailable)
+    );
+}

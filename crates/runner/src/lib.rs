@@ -101,52 +101,63 @@ struct Routes<T> {
 
 impl<T: Tools> Routes<T> {
     async fn answer(&self, request: &mut Request) -> Response {
-        let path = request.head.path();
-        if path == self.path {
-            let response = self.guard(request).await;
-            return allow_post(&request.head.method, response);
+        // Keeps a web page out, also one whose domain resolves here, before revealing any route.
+        if !self.from_this_computer(request) {
+            return Response::new(403);
         }
-        let Some((_, gate)) = self.returns.as_ref().filter(|(route, _)| route == path) else {
+        let path = request.head.path().as_bytes();
+        if hyperidle_domain::same_bytes(path, self.path.as_bytes()) {
+            if request.head.method != "POST" {
+                return Response::new(405).with("allow", "POST");
+            }
+            // Stop even while the program is still sending its body.
+            return tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => Response::new(500),
+                response = self.post(request) => response,
+            };
+        }
+        let Some((_, gate)) = self
+            .returns
+            .as_ref()
+            .filter(|(route, _)| hyperidle_domain::same_bytes(route.as_bytes(), path))
+        else {
             return Response::new(404);
         };
         if request.head.method != "POST" {
-            return allow_post(&request.head.method, Response::new(405));
+            return Response::new(405).with("allow", "POST");
         }
-        let sent = request.head.headers.get("authorization");
-        if sent != Some(self.bearer.as_bytes()) {
+        let mut auths = request.head.headers.all("authorization");
+        let valid = match (auths.next(), auths.next()) {
+            (Some(sent), None) => hyperidle_domain::same_bytes(sent, self.bearer.as_bytes()),
+            _ => false,
+        };
+        if !valid {
             return Response::text(401, "Unauthorized");
         }
         Response::text(200, gate.push(returns::TOOL_PREFIX).unwrap_or_default())
     }
 
-    /// Lets only this computer's programs reach the tools, and ends what is open when the bridge
-    /// stops.
-    async fn guard(&self, request: &mut Request) -> Response {
+    fn from_this_computer(&self, request: &Request) -> bool {
         let headers = &request.head.headers;
-        let text = |name| {
-            headers
-                .get(name)
-                .map(|v| str::from_utf8(v).unwrap_or_default())
+        let host_ok = headers
+            .get("host")
+            .and_then(|v| str::from_utf8(v).ok())
+            .is_some_and(mcp::own_host);
+        let mut origins = headers.all("origin");
+        let origin_ok = match (origins.next(), origins.next()) {
+            (None, _) => true,
+            (Some(origin), None) => str::from_utf8(origin)
+                .ok()
+                .and_then(|o| o.strip_prefix("http://"))
+                .is_some_and(mcp::own_host),
+            (Some(_), Some(_)) => false,
         };
-        // Keeps a web page out, also one whose domain resolves here.
-        if !text("host").is_some_and(mcp::own_host)
-            || text("origin").is_some_and(|o| !o.strip_prefix("http://").is_some_and(mcp::own_host))
-        {
-            return Response::new(403);
-        }
-        // Stop even while the program is still sending its body.
-        tokio::select! {
-            biased;
-            _ = self.stop.cancelled() => Response::new(500),
-            response = self.post(request) => response,
-        }
+        host_ok && origin_ok
     }
 
     /// Hands a POST to the MCP server.
     async fn post(&self, request: &mut Request) -> Response {
-        if request.head.method != "POST" {
-            return Response::new(405);
-        }
         let body = match request.body(mcp::MAX_BODY).await {
             Ok(body) => body,
             Err(BodyError::TooLarge) => {
@@ -178,15 +189,6 @@ impl<T: Tools> Routes<T> {
             Ok((status, None)) => Response::new(status),
             Err(_) => Response::new(500),
         }
-    }
-}
-
-/// Every answer to another method than POST names the one that is served.
-fn allow_post(method: &str, response: Response) -> Response {
-    if method == "POST" {
-        response
-    } else {
-        response.with("allow", "POST")
     }
 }
 

@@ -185,14 +185,21 @@ pub(crate) fn install_hook(space: &Path, url: &str, token: &str) -> io::Result<(
         "fi",
     ]
     .join("\n");
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
-        .open(dir.join("return-check.sh"))?;
-    file.write_all(script.as_bytes())?;
-    file.set_permissions(Permissions::from_mode(0o755))?;
+    let write_private = |path: &Path, bytes: &[u8], mode: u32| -> io::Result<()> {
+        if let Err(err) = std::fs::remove_file(path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(path)?;
+        file.write_all(bytes)?;
+        file.set_permissions(Permissions::from_mode(mode))
+    };
+    write_private(&dir.join("return-check.sh"), script.as_bytes(), 0o700)?;
     let settings = serde_json::to_string_pretty(&json!({
         "enableAllProjectMcpServers": true,
         "enabledMcpjsonServers": ["hyperidle"],
@@ -206,7 +213,7 @@ pub(crate) fn install_hook(space: &Path, url: &str, token: &str) -> io::Result<(
             }]
         }
     }))?;
-    std::fs::write(dir.join("settings.json"), settings)
+    write_private(&dir.join("settings.json"), settings.as_bytes(), 0o600)
 }
 
 #[derive(Debug)]
@@ -496,13 +503,35 @@ mod tests {
             })
         );
         let script = space.path().join(".claude/return-check.sh");
-        assert_ne!(
-            std::fs::metadata(&script).unwrap().permissions().mode() & 0o100,
-            0
+        assert_eq!(
+            std::fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(space.path().join(".claude/settings.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
         );
         assert_eq!(
             std::fs::read_to_string(script).unwrap(),
             "#!/bin/sh\n# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.\nresponse=$(curl -s -X POST 'http://127.0.0.1:1/api/mcp/abc/return-status' \\\n  -H 'Authorization: Bearer abc' \\\n  -H 'Content-Type: application/json' -d '{}' 2>&1)\nif [ -n \"$response\" ]; then\n  printf \"%s\\n\" \"$response\" >&2\n  exit 2\nfi"
+        );
+        // Pre-existing symlinks must be replaced, never followed.
+        let outside = space.path().join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        let link = space.path().join(".claude/return-check.sh");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        install_hook(space.path(), "http://127.0.0.1:1/api/mcp/def", "def").unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(
+            !std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
         );
     }
 }
