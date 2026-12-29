@@ -52,6 +52,8 @@ for manifest in "$(dirname "$0")"/../../plugins/*/plugin.json; do
 done
 cd /
 codesign --verify --deep --strict "$moved"
+# "Add a folder": without its Rune option the built app has no folder window and only says it cannot.
+grep -aFq NSOpenPanel "$moved/Contents/MacOS/hyperidle-native" || fail "The app cannot open the Mac's folder window"
 program=$moved/$(plutil -extract BundleProgram raw "$moved/Contents/Library/LaunchAgents/login.plist")
 [[ -f $program && -x $program ]] || fail "Login item starts nothing"
 menu="$moved/Contents/Helpers/HyperIdle Menu.app"
