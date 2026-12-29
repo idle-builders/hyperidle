@@ -2,7 +2,25 @@
 
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
-Start 296 (254 not Rune). After the web group 132. After the database client 82. The security packages stay (below), so the end state is 83 to 85.
+Start 296 (254 not Rune). After the first round 261 (220 not Rune). With all of the big jobs below 83, or 85 with `ring`.
+
+## First round, done
+
+Our own code or the system's now does what these did: `uuid`, `semver`, `subtle`, `sha1`, `percent-encoding`, `base64`, `getrandom`, `socket2`, `rustix`, `tokio-util`, `serde` with its derive, `rune-json`, `rune-notify`, `objc2-service-management`, `rmcp`, `tempfile`, `time`; in tests `rcgen` and `rustls`. Some stay in the tree because a package below still brings them.
+
+## Left, for the joint session with the owner
+
+"Left after" adds up from row to row.
+
+| Job | Packages of ours | Left after |
+|---|---|---:|
+| Web server and client | `axum`, `reqwest`, `ureq`, `rune-http` | 225 |
+| Live connections | `tungstenite`, `tokio-tungstenite`, `futures-util` | 213 |
+| Login tokens and SHA-256 | `jsonwebtoken`, `sha2` | 161 |
+| Name sorting | `icu_collator` | 132 |
+| Database client | `postgres`, `tokio-postgres`, `postgres-native-tls` | 83 |
+
+The last 83: Rune 40, Tokio and what it needs, the Mac bindings (`objc2` and its family), `serde_json`, `pulldown-cmark`, `native-tls`, `security-framework`, `libc`.
 
 ## Security work: small verified packages, not our own code
 
