@@ -1,4 +1,5 @@
 //! A joined profile has one permanent workspace and person, independent of key rotation.
+use hyperidle_domain::uuid;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -6,7 +7,6 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
 };
-use uuid::Uuid;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Identity {
@@ -164,8 +164,7 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     private(&path.join("workspace-id"), false)?
         .take(64)
         .read_to_string(&mut id)?;
-    if id.len() != 36
-        || Uuid::parse_str(&id).is_err()
+    if !uuid::is_uuid(&id)
         || metadata.as_object().is_none_or(|o| o.len() != 4)
         || metadata["id"] != id
     {
@@ -265,7 +264,7 @@ fn bind(
                     return Err(io::Error::other("Choose a new profile for this workspace"));
                 }
             }
-            Uuid::new_v4().to_string()
+            uuid::v4()?
         }
     };
     let data =

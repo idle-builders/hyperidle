@@ -1,8 +1,8 @@
 //! What only the real programs can say: they take the settings an agent has chosen.
+use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{Agent, Bridge, Program, Run, Turn};
 use rmcp::{tool, tool_router};
 use std::{io, path::Path, time::Duration};
-use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct Probe;

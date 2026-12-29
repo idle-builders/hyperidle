@@ -1,5 +1,4 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use percent_encoding::percent_decode_str;
+use hyperidle_domain::base64;
 
 fn valid_param_name(name: &str) -> bool {
     !name.is_empty()
@@ -72,13 +71,13 @@ pub fn page(kind: &str, url: &str) -> Option<String> {
             return None;
         }
     }
-    let decoded: Vec<u8> = percent_decode_str(payload).collect();
+    let decoded = crate::percent::decode(payload);
     let bytes = if is_base64 {
         let compact: Vec<u8> = decoded
             .into_iter()
             .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
             .collect();
-        STANDARD.decode(compact).ok()?
+        base64::decode(compact)?
     } else {
         decoded
     };

@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderValue, StatusCode},
     routing::get,
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as URL};
+use hyperidle_domain::base64;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -156,8 +156,8 @@ fn provider_config<'a>(base: &str, provider: &'a Value) -> Result<(&'a str, Url,
 
 fn random<const N: usize>() -> Result<String, Error> {
     let mut data = [0; N];
-    getrandom::fill(&mut data).map_err(|_| Error::Unavailable)?;
-    Ok(URL.encode(data))
+    hyperidle_domain::random::fill(&mut data).map_err(|_| Error::Unavailable)?;
+    Ok(base64::encode_url(data))
 }
 
 async fn credential_read(request: reqwest::RequestBuilder) -> Result<Value, Error> {
@@ -205,7 +205,10 @@ async fn authorize(
         ("redirect_uri", redirect.as_str()),
         ("scope", "openid profile"),
         ("prompt", "select_account"),
-        ("code_challenge", &URL.encode(Sha256::digest(verifier))),
+        (
+            "code_challenge",
+            &base64::encode_url(Sha256::digest(verifier)),
+        ),
         ("code_challenge_method", "S256"),
         ("state", &state),
     ]);

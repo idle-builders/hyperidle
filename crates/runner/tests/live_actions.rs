@@ -1,7 +1,7 @@
+use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{Bridge, Program, Run, actions::Actions};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::NoTls;
-use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
 #[ignore = "local only, requires both signed-in programs and disposable PostgreSQL"]

@@ -1,5 +1,6 @@
 mod support;
 use axum::{body::Body, extract::Request, http::StatusCode, middleware, response::Response};
+use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{delivery::flush, inbox::pickup, ownership::Error};
 use hyperidle_storage::{Store, keys::*, reports::load_pending_reports};
 use postgres::{Client, NoTls};
@@ -11,7 +12,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio_util::sync::CancellationToken;
 
 const NOW: &str = "2026-01-01T00:00:00.000Z";
 
