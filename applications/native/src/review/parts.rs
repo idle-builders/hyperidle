@@ -524,6 +524,11 @@ impl Shown {
                         .key(format!("review-words-{slot}"))
                         .w_full()
                         .selection_group(true)
+                        .on_pointer_move_local(|s: &mut State, e, tx| {
+                            if e.pressing && tx.text_selection().is_some() {
+                                s.selecting_words();
+                            }
+                        })
                         .on_selection_change(
                             move |s: &mut State, change: &SelectionChange, tx: &mut Tx| {
                                 s.selected(index, &mail, change, tx)

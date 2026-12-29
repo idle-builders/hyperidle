@@ -335,6 +335,13 @@ impl State {
         }
     }
 
+    /// A quick drag can finish between frames. Rune then reports only the final selection.
+    pub(super) fn selecting_words(&mut self) {
+        if let Some(open) = self.open_review() {
+            open.point.selecting = true;
+        }
+    }
+
     /// ReviewPart.tsx `Text`: letting go of a selection points at the words.
     pub(super) fn selected(
         &mut self,

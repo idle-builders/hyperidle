@@ -723,6 +723,21 @@ fn letting_go_of_a_selection_outside_the_words_points_at_nothing() {
 }
 
 #[test]
+fn dragging_between_frames_points_at_the_words() {
+    let (_, mut page) = pointed("", &[]);
+    let live = &mut page.live;
+    live.rt
+        .update(|_, tx| tx.scroll_center("review-text-text-t3"));
+    live.rt.frame(1.);
+    let [x, y, w, h] = rect(live, "review-text-text-t3");
+    live.rt.pointer_down(x + 1., y + h / 2.);
+    live.rt.pointer_move(x + w - 1., y + h / 2.);
+    live.rt.pointer_up(x + w - 1., y + h / 2.);
+    live.poll();
+    says(live, &["on “Meet your buddy”"]);
+}
+
+#[test]
 fn a_double_click_on_a_word_points_at_it() {
     let (_, mut page) = pointed("", &[]);
     let live = &mut page.live;
