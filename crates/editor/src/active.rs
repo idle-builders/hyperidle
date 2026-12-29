@@ -174,6 +174,7 @@ impl Editor {
         let (depth, node) = match self.sel.hold {
             Hold::Node(depth) => (depth + 1, depth == block.path.len()),
             Hold::Gap { depth, .. } => (depth, false),
+            Hold::Cells => (block.path.len(), false),
             Hold::Text => (0, false),
         };
         let kind = match block.kind {

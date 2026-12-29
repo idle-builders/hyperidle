@@ -212,7 +212,7 @@ impl Editor {
         });
     }
 
-    fn insert(&mut self, i: usize, block: Block) {
+    pub(crate) fn insert(&mut self, i: usize, block: Block) {
         self.blocks.insert(i, Rc::new(block));
         self.remap(|p, _| {
             if p.block >= i {
@@ -223,7 +223,7 @@ impl Editor {
         });
     }
 
-    fn remove(&mut self, i: usize) {
+    pub(crate) fn remove(&mut self, i: usize) {
         let end = if i > 0 { self.blocks[i - 1].len() } else { 0 };
         self.blocks.remove(i);
         self.remap(|p, _| {
@@ -253,6 +253,15 @@ impl Editor {
                 .push(Rc::new(Block::new(Vec::new(), Kind::Paragraph)));
         }
         self.seen = self.blocks.clone();
+        let (a, h) = (self.sel.anchor.block, self.sel.head.block);
+        if self.sel.hold == Hold::Cells
+            && let (Some(a), Some(h)) = (self.blocks.get(a), self.blocks.get(h))
+            && a.cell().is_some()
+            && h.cell().is_some()
+            && a.table() == h.table()
+        {
+            return;
+        }
         // Lifting a list can remove the container the gap stood in.
         if let Hold::Gap { depth, .. } | Hold::Node(depth) = self.sel.hold
             && self
@@ -336,6 +345,9 @@ impl Editor {
         }
         self.killing = false;
         self.browsed = true;
+        if self.sel.hold == Hold::Cells {
+            return self.type_cells(text);
+        }
         if self.sel.hold != Hold::Text {
             return self.type_held(text, Marks::default());
         }
@@ -733,6 +745,9 @@ impl Editor {
             return;
         }
         self.killing = false;
+        if self.sel.hold == Hold::Cells {
+            return self.enter_cells(true);
+        }
         if self.sel.hold != Hold::Text {
             return self.open_line();
         }
@@ -759,6 +774,9 @@ impl Editor {
 
     /// Shift+Enter: exits a code block, or inserts a hard line break.
     pub fn line_break(&mut self) {
+        if self.sel.hold == Hold::Cells {
+            return self.enter_cells(false);
+        }
         if self.sel.hold != Hold::Text {
             return self.break_held();
         }
@@ -797,6 +815,7 @@ impl Editor {
             Hold::Text => {}
             Hold::Node(_) => return self.delete_held(),
             Hold::Gap { .. } => return self.pick_beside(false),
+            Hold::Cells => return self.delete_cells(chord),
         }
         let Pos { block: i, offset } = self.sel.head;
         if self.all_selected || !self.sel.is_empty() && self.over_cells() {
@@ -829,6 +848,7 @@ impl Editor {
             Hold::Text => {}
             Hold::Node(_) => return self.delete_held(),
             Hold::Gap { .. } => return self.pick_beside(true),
+            Hold::Cells => return self.delete_cells(chord),
         }
         let Pos { block: i, offset } = self.sel.head;
         if self.all_selected || !self.sel.is_empty() && self.over_cells() {
@@ -895,15 +915,29 @@ impl Editor {
             self.caret(a);
             return true;
         }
-        if self.blocks[a.block..=b.block]
-            .iter()
-            .all(|x| x.table().is_none())
+        // A partial text selection ending in a table joins the two ends. The table
+        // plugin then fills the missing cells. A whole table keeps its original grid.
+        let into_table = self.blocks[b.block].table().is_some() && self.whole_table().is_none();
+        if into_table
+            || self.blocks[a.block..=b.block]
+                .iter()
+                .all(|x| x.table().is_none())
         {
             let (mut cmd, spots) = self.command();
             // What typing and the buttons do; the keys also take what is left empty.
             let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
             cmd.tr.replace(from, to, &Slice::default());
-            let at = near(&cmd.tr.doc, cmd.tr.map(from, false), false);
+            let mut at = near(&cmd.tr.doc, cmd.tr.map(from, false), false);
+            if into_table {
+                let mut padded = Vec::new();
+                fix_tables(&mut cmd.tr.doc, 0, &mut padded);
+                for (pos, n) in padded {
+                    if at >= pos {
+                        at += n;
+                    }
+                    cmd.tr.note_insert(pos, n);
+                }
+            }
             self.adopt(&cmd.tr, &spots, false, (at, at));
             return true;
         }
@@ -1005,28 +1039,12 @@ impl Editor {
     /// prosemirror-tables' Up and Down out of a cell: to the start of the cell under or over it,
     /// or to the text after or before the table. `None` when there is no such text.
     pub fn cell_step(&self, i: usize, down: bool) -> Option<Pos> {
-        let (cell, table) = (self.blocks[i].cell()?, self.blocks[i].table()?);
+        let table = self.blocks[i].table()?;
         let (from, to) = self.span(i, table);
-        // Each row's cells, by their first block.
-        let mut rows: Vec<(u32, Vec<(u32, usize)>)> = Vec::new();
-        for j in from..to {
-            let path = &self.blocks[j].path;
-            let depth = path.iter().position(|f| f.id() == table)?;
-            let (row, id) = (path.get(depth + 1)?.id(), path.get(depth + 2)?.id());
-            if rows.last().is_none_or(|r| r.0 != row) {
-                rows.push((row, Vec::new()));
-            }
-            let cells = &mut rows.last_mut()?.1;
-            if cells.last().is_none_or(|c| c.0 != id) {
-                cells.push((id, j));
-            }
-        }
-        let (r, c) = rows
-            .iter()
-            .enumerate()
-            .find_map(|(r, row)| Some((r, row.1.iter().position(|c| c.0 == cell)?)))?;
+        let rows = self.grid(i)?;
+        let (r, c) = self.cell_spot(&rows, i)?;
         let next = if down { Some(r + 1) } else { r.checked_sub(1) };
-        if let Some(&(_, j)) = next.and_then(|r| rows.get(r)?.1.get(c)) {
+        if let Some(&j) = next.and_then(|r| rows.get(r)?.get(c)) {
             return Some(Pos::new(j, 0));
         }
         let j = if down { to } else { from.checked_sub(1)? };
@@ -1037,9 +1055,18 @@ impl Editor {
     /// Tab and Shift+Tab: the next or previous cell, or an item one level in or out. False
     /// when there is nothing to do, and the key moves the focus on.
     pub fn tab(&mut self, back: bool) -> bool {
-        let i = self.sel.head.block;
+        // From picked cells it goes on from the later of the two.
+        let picked = self.sel.hold == Hold::Cells;
+        let i = if picked {
+            self.sel.anchor.block.max(self.sel.head.block)
+        } else {
+            self.sel.head.block
+        };
         // With no previous cell, Shift+Tab still reaches the enclosing list.
-        if self.blocks[i].table().is_some() && self.next_cell(back) {
+        if self.blocks[i].table().is_some() && self.next_cell(i, back) {
+            return true;
+        }
+        if picked {
             return true;
         }
         let (mut cmd, spots) = self.command();
@@ -1053,8 +1080,7 @@ impl Editor {
         true
     }
 
-    fn next_cell(&mut self, back: bool) -> bool {
-        let i = self.sel.head.block;
+    fn next_cell(&mut self, i: usize, back: bool) -> bool {
         let block = &self.blocks[i];
         let (Some(cell), Some(table)) = (block.cell(), block.table()) else {
             return false;
@@ -1160,6 +1186,9 @@ impl Editor {
             return self.toggle_mark(format);
         }
         let held = self.sel.hold;
+        if held == Hold::Cells {
+            return self.format_cells(format);
+        }
         if let Hold::Gap { .. } = held {
             match format {
                 Format::Table => self.open_line(),
@@ -1186,6 +1215,24 @@ impl Editor {
             self.sel = Selection::caret(Pos::new(i, 0));
         } else {
             self.sel = sel;
+        }
+    }
+
+    /// Over picked cells the table button empties them, lists and quotes reach the head's line
+    /// alone, and headings and code do nothing.
+    fn format_cells(&mut self, format: Format) {
+        match format {
+            Format::Table => self.table_over_cells(),
+            Format::Paragraph | Format::Heading(_) | Format::Code => {}
+            _ => {
+                let sel = self.sel;
+                self.record();
+                self.sel = Selection::caret(sel.head);
+                self.apply(format);
+                if self.blocks.get(sel.anchor.block).is_some() {
+                    self.pick_cells(sel.anchor.block, sel.head.block);
+                }
+            }
         }
     }
 
@@ -1283,14 +1330,7 @@ impl Editor {
         let whole = self.all_selected;
         let (mut cmd, spots) = self.command();
         let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
-        let row = |ty| {
-            let cell = Node::of(ty, vec![Node::new(Ty::Paragraph)]);
-            Node::of(Ty::Row, vec![cell.clone(), cell.clone(), cell])
-        };
-        let table = Node::of(
-            Ty::Table,
-            vec![row(Ty::Header), row(Ty::Cell), row(Ty::Cell)],
-        );
+        let table = new_table();
         replace_with(&mut cmd.tr, from, to, table);
         // The old editor's tables plugin then fills the rows left short; its history does not
         // count that as part of where the change stands.
@@ -1379,6 +1419,15 @@ impl Editor {
 
     /// The selected part of each block: block, from, to.
     pub(crate) fn selected_ranges(&self) -> Vec<(usize, usize, usize)> {
+        if let Some(cells) = self.picked_cells() {
+            let ids: Vec<u32> = (cells.iter().flatten())
+                .filter_map(|&i| self.blocks[i].cell())
+                .collect();
+            return (0..self.blocks.len())
+                .filter(|&i| self.blocks[i].cell().is_some_and(|c| ids.contains(&c)))
+                .map(|i| (i, 0, self.blocks[i].len()))
+                .collect();
+        }
         let (a, b) = (self.sel.start(), self.sel.end());
         (a.block..=b.block)
             .map(|i| {
@@ -1395,6 +1444,9 @@ impl Editor {
 
     /// The format bar's Mention: an `@`, with a space before it when it would touch a word.
     pub fn mention(&mut self) {
+        if self.sel.hold == Hold::Cells {
+            return self.mention_cells();
+        }
         if self.sel.hold != Hold::Text {
             return self.type_held("@", Marks::default());
         }
@@ -1479,4 +1531,16 @@ impl Editor {
                 .map_or(at, |i| Pos::new(i, self.blocks[i].len()))
         }
     }
+}
+
+/// TipTap's new table: three by three, with a header row.
+pub(crate) fn new_table() -> Node {
+    let row = |ty| {
+        let cell = Node::of(ty, vec![Node::new(Ty::Paragraph)]);
+        Node::of(Ty::Row, vec![cell.clone(), cell.clone(), cell])
+    };
+    Node::of(
+        Ty::Table,
+        vec![row(Ty::Header), row(Ty::Cell), row(Ty::Cell)],
+    )
 }

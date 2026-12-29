@@ -15,6 +15,8 @@ struct Page {
     field: Field,
     writing: Option<Target<Page>>,
     changes: u32,
+    /// The words the last release of a selection told of.
+    told: Option<(Pos, Pos)>,
 }
 
 impl Writes for Page {
@@ -26,6 +28,10 @@ impl Writes for Page {
     fn people(&self) -> Vec<Mentionable> {
         let row = rune_json::json!({ "id": "builder", "name": "Builder", "kind": "agent" });
         crate::composer::mention::mentionables([&row].into_iter(), "")
+    }
+
+    fn released(&mut self, places: Option<(Pos, Pos)>, _tx: &mut Tx) {
+        self.told = places;
     }
 }
 
@@ -67,6 +73,7 @@ fn app_of(field: Field) -> App<Page> {
         ..AppSpec::without_init("Field", (900., 600.), page_view)
     })
     .with_state(Page {
+        told: None,
         zoom: 1.,
         field,
         writing: None,
@@ -1010,7 +1017,8 @@ fn what_is_told_moves_with_scrolling_and_a_narrow_window() {
     w.letters_lie_on_their_letters(&told, 100);
     w.rt.set_viewport((420., 600.), 1.);
     let told = w.told(&mut link);
-    w.letters_lie_on_their_letters(&told, 50);
+    // The column is some 24px wide: words break between letters and spaces take lines.
+    w.letters_lie_on_their_letters(&told, 40);
 }
 
 #[test]
@@ -1240,6 +1248,11 @@ fn a_key_press_in_a_long_document() {
     let row = "| cell | another cell | and a third |\n";
     let table = format!("| A | B | C |\n|---|---|---|\n{}", row.repeat(200));
     for (name, document, reader) in [
+        (
+            "plain paragraphs",
+            "A plain paragraph with a few words.\n\n".repeat(2500),
+            false,
+        ),
         ("long document", long.clone(), false),
         ("200 row table", table.clone(), false),
         ("long document, read aloud", long, true),
@@ -1558,12 +1571,125 @@ fn spot(w: &Window, step: &[Value]) -> Option<(f32, f32)> {
     Some((x, y))
 }
 
+#[test]
+fn picked_cells_tell_of_the_words_of_the_cell_the_drag_ended_in() {
+    let mut w = Window::open("| Editor | Finn |\n|---|---|\n| Timeline | Maya |");
+    let (from, to) = (w.middle("Editor"), w.middle("Maya"));
+    w.drag(from, to);
+    assert_eq!(w.editor().selection().hold, Hold::Cells);
+    let maya = w.block("Maya");
+    assert_eq!(
+        w.rt.state.told,
+        Some((Pos::new(maya, 0), Pos::new(maya, 4)))
+    );
+}
+
+fn drop_line(w: &Window) -> bool {
+    w.rt.elements().iter().any(|e| {
+        e.key
+            .as_deref()
+            .is_some_and(|k| k.ends_with(doc::DROP_LINE))
+    })
+}
+
+#[test]
+fn a_dragged_rule_shows_where_it_would_land() {
+    let mut w = Window::open("ab\n\n---\n\ncd\n\nef");
+    let rule = w.rt.elements().into_iter().find(|e| {
+        e.key.as_deref().and_then(|k| k.rsplit('/').next()) == Some(format!("{PREFIX}r1").as_str())
+    });
+    let [x, y, width, height] = rule.expect("the rule").rect;
+    let on = (x + width / 2., y + height / 2.);
+    w.click(on);
+    w.rt.state.field.pressed.0 = -100.;
+    w.rt.pointer_down(on.0, on.1);
+    w.settle();
+    assert!(!drop_line(&w));
+    let to = w.middle("ef");
+    w.rt.pointer_move(to.0, to.1);
+    w.settle();
+    assert!(drop_line(&w));
+    w.rt.pointer_up(to.0, to.1);
+    w.settle();
+    assert!(!drop_line(&w));
+    assert_ne!(w.saved(), "ab\n\n---\n\ncd\n\nef");
+}
+
+#[test]
+fn a_rule_drag_stops_at_escape_replacement_or_release_outside() {
+    for reason in ["replace", "escape", "outside"] {
+        let doc = "ab\n\n---\n\ncd\n\nef";
+        let mut w = Window::open(doc);
+        let rule = spot(&w, &[json!("rule"), json!(0), json!("on")]).unwrap();
+        let to = spot(&w, &[json!("p"), json!(2), json!("on")]).unwrap();
+        w.click(rule);
+        w.rt.state.field.pressed.0 = -100.;
+        w.rt.pointer_down(rule.0, rule.1);
+        w.settle();
+        w.rt.pointer_move(to.0, to.1);
+        w.settle();
+        assert!(drop_line(&w));
+        if reason == "outside" {
+            w.rt.pointer_move(-20., to.1);
+            w.settle();
+            assert!(!drop_line(&w));
+            w.rt.pointer_up(-20., to.1);
+        } else {
+            if reason == "replace" {
+                w.rt.update(|s, _| s.field.replace("new"));
+            } else {
+                w.key(Key::Escape);
+            }
+            w.settle();
+            assert!(!drop_line(&w));
+            w.rt.pointer_up(to.0, to.1);
+        }
+        w.settle();
+        assert_eq!(w.saved(), if reason == "replace" { "new" } else { doc });
+    }
+}
+
+#[test]
+fn a_drag_from_the_handle_picks_text_from_the_blocks_start() {
+    let mut w = Window::open("alpha beta\n\ngamma");
+    let handle =
+        w.rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some("⠿"))
+            .expect("the handle");
+    let [x, y, width, height] = handle.rect;
+    let at = (x + width / 2., y + height / 2.);
+    w.click(w.middle("gamma"));
+    w.click(at);
+    assert_eq!(w.editor().selection().head, Pos::new(0, 0));
+    let to = w.middle("alpha beta");
+    w.drag(at, to);
+    let sel = w.editor().selection();
+    assert_eq!(sel.anchor, Pos::new(0, 0));
+    assert!(sel.head.offset > 0 && sel.head.block == 0, "{sel:?}");
+}
+
+/// Beside the text stand the margin's waiting comments: the old page takes a drag let go over
+/// one to the end of the line at that height, and tells of the words.
+#[test]
+fn a_drag_let_go_beside_the_text_ends_at_that_lines_end() {
+    let mut w = Window::open("alpha beta gamma\n\nlast line");
+    let from = w.left_of("alpha beta gamma");
+    let (_, y) = w.middle("last line");
+    w.drag(from, (890., y));
+    let sel = w.editor().selection();
+    assert_eq!(sel.head, Pos::new(1, 9));
+    assert_eq!(w.rt.state.told, Some((sel.anchor, sel.head)));
+}
+
 /// The selection as the recording writes it.
 fn picked(editor: &Editor) -> Value {
     let sel = editor.selection();
     let i = sel.head.block;
     let block = &editor.blocks()[i];
     match sel.hold {
+        // The runner compares picked cells by what they save.
+        Hold::Cells => json!(["cells"]),
         Hold::Gap { depth, after } => json!(["gap", i + usize::from(after), depth]),
         Hold::Node(depth) => {
             let name = match (block.path.get(depth), &block.kind) {
@@ -1627,16 +1753,14 @@ fn bar(button: &str) -> Format {
     }
 }
 
-fn hold_command(w: &mut Window, held: bool) {
-    let mods = if held { cmd() } else { Mods::default() };
+fn hold(w: &mut Window, mods: Mods) {
     w.rt.physical_key_input_with_modifier(rune::PhysicalInput::Modifiers(mods), None, None, None);
 }
 
-/// The cases that still differ. A drag that starts or ends between two pieces lands where the old
-/// browser's own drag does, which follows no rule; the rest are two rules touching in one quote,
-/// a press in the margin of a quote or list, and ⇧← from the first cell of a table.
-const DIFFER: [&str; 58] = [
-    "ruletable 0 Shift+Left",
+/// The cases that still differ, each with its reason.
+const DIFFER: &[&str] = &[
+    // A quote that holds only two rules: the old browser takes a press between them as one
+    // before the first.
     "quotetwo 1 Delete",
     "quotetwo 1 typed two",
     "quotetwo 1 a rule typed",
@@ -1644,30 +1768,17 @@ const DIFFER: [&str; 58] = [
     "quotetwo 1 Meta+Enter",
     "quotetwo 1 table",
     "quotetwo 1 mention",
-    "quote press before rule 0",
-    "quotetwo press before rule 0",
-    "list press before rule 0",
+    "quotetwo 1 slash",
+    "quotetwo 1 paste",
+    // A drag let go just under a paragraph that a rule or table follows: Chrome goes back to
+    // the line's start.
     "rule drag p 0 on to p 0 below",
-    "rule drag p 0 on to rule 0 on",
-    "rule drag p 0 on to rule 0 above",
-    "rule drag p 0 on to rule 0 below",
     "rule drag p 0 below to p 0 below",
-    "rule drag p 0 below to rule 0 on",
-    "rule drag p 0 below to rule 0 above",
-    "rule drag p 0 below to rule 0 below",
-    "rule drag p 0 below to p 1 on",
-    "rule drag rule 0 on to rule 0 above",
-    "rule drag rule 0 on to rule 0 below",
-    "rule drag rule 0 above to rule 0 above",
-    "rule drag rule 0 above to rule 0 below",
-    "rule drag rule 0 below to rule 0 above",
-    "rule drag rule 0 below to rule 0 below",
-    "rule drag p 1 on to rule 0 above",
-    "rule drag p 1 on to rule 0 below",
-    "ends drag p 0 on to rule 0 above",
-    "ends drag p 0 on to rule 0 below",
-    "ends drag p 0 below to rule 0 above",
-    "ends drag p 0 below to rule 0 below",
+    "table drag p 0 on to p 0 below",
+    "table drag p 0 below to p 0 below",
+    "table drag p 5 on to p 0 below",
+    // A document that begins and ends with a rule: where Chrome puts a drag's ends there
+    // follows from nothing here.
     "ends drag p 0 below to p 1 on",
     "ends drag rule 0 on to p 0 on",
     "ends drag rule 0 on to p 0 below",
@@ -1675,25 +1786,10 @@ const DIFFER: [&str; 58] = [
     "ends drag rule 0 on to p 1 on",
     "ends drag rule 0 above to p 0 below",
     "ends drag rule 0 above to p 1 on",
-    "ends drag rule 0 below to p 0 below",
     "ends drag rule 0 below to rule 0 on",
     "ends drag rule 0 below to p 1 on",
-    "ends drag p 1 on to rule 0 above",
-    "ends drag p 1 on to rule 0 below",
-    "table drag p 0 on to p 0 below",
-    "table drag p 0 on to table 0 below",
-    "table drag p 0 below to p 0 below",
-    "table drag p 0 below to table 0 below",
-    "table drag table 0 above to table 0 above",
-    "table drag table 0 above to table 0 below",
-    "table drag table 0 above to p 5 on",
-    "table drag table 0 below to p 0 below",
-    "table drag table 0 below to table 0 above",
-    "table drag table 0 below to table 0 below",
-    "table drag table 0 below to p 5 on",
-    "table drag p 5 on to p 0 on",
-    "table drag p 5 on to table 0 above",
-    "table drag p 5 on to table 0 below",
+    // Cells picked by keys: ⌘↑ moves nothing there, though it does after a drag.
+    "cells: by shift-right Meta+Up",
 ];
 
 /// Every recorded case that presses with the mouse, in the window: the same selection and the
@@ -1774,13 +1870,17 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                     let Some(at) = spot(&w, &step.as_array().unwrap()[1..]) else {
                         continue 'cases;
                     };
-                    let meta = step.get(4).is_some();
-                    if meta {
-                        hold_command(&mut w, true);
+                    let held = step.get(4).map(|m| Mods {
+                        cmd: m == "Meta",
+                        shift: m == "Shift",
+                        ..Default::default()
+                    });
+                    if let Some(mods) = held {
+                        hold(&mut w, mods);
                     }
                     w.click(at);
-                    if meta {
-                        hold_command(&mut w, false);
+                    if held.is_some() {
+                        hold(&mut w, Mods::default());
                     }
                 }
                 "drag" => {
@@ -1788,7 +1888,65 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
                     let [Some(from), Some(to)] = ends else {
                         continue 'cases;
                     };
-                    w.drag(from, (to.0 + 30., to.1));
+                    // In five moves, as the recorder's mouse.
+                    let to = (to.0 + 30., to.1);
+                    w.rt.state.field.pressed.0 = -100.;
+                    w.rt.pointer_down(from.0, from.1);
+                    w.settle();
+                    let moves = 5;
+                    for n in 1..=moves {
+                        let part = |a: f32, b: f32| a + (b - a) * n as f32 / moves as f32;
+                        w.rt.pointer_move(part(from.0, to.0), part(from.1, to.1));
+                        w.settle();
+                    }
+                    w.rt.pointer_up(to.0, to.1);
+                    w.settle();
+                }
+                "triple" => {
+                    let Some(at) = spot(&w, &step.as_array().unwrap()[1..]) else {
+                        continue 'cases;
+                    };
+                    w.click(at);
+                    w.press(at);
+                    w.press(at);
+                }
+                "select_all" => recorded_key(&mut w, "Meta+a"),
+                // The page's own buttons and rows, and a paste that brings its own data: none
+                // touches the Mac's clipboard.
+                "link" | "paste" | "pick" => {
+                    let (verb, value) = (step[0].as_str().unwrap(), step[1].as_str().unwrap());
+                    w.rt.update(|s, _| {
+                        let editor = &mut s.field.editor;
+                        match verb {
+                            "link" => editor.set_link(value),
+                            "paste" => editor.paste_clip(Clip {
+                                text: value,
+                                html: step[2].as_str(),
+                                ..Clip::default()
+                            }),
+                            _ if value.starts_with('@') => {
+                                let head = editor.selection().head;
+                                let text = editor.blocks()[head.block].text();
+                                let from = text[..head.offset].rfind('@').unwrap_or(0);
+                                editor.take_mention(from, &value[1..]);
+                            }
+                            _ => editor.take_block(bar(value)),
+                        }
+                    });
+                    w.rt.update(|_, tx| tx.focus(super::KEY, false));
+                    w.settle();
+                }
+                "clip" => {
+                    let letter = if step[1] == "cut" { "Meta+x" } else { "Meta+c" };
+                    recorded_key(&mut w, letter);
+                    if let Some(old) = case["copied"][0].as_str() {
+                        // Nothing copied is an empty record.
+                        let here = w.board.text().map_or_else(String::new, |t| t.to_string());
+                        if here != old {
+                            let name = &case["name"];
+                            wrong.push(format!("{name}: copied old {old:?} here {here:?}"));
+                        }
+                    }
                 }
                 "key" => recorded_key(&mut w, step[1].as_str().unwrap()),
                 "type" => w.write(step[1].as_str().unwrap()),
@@ -1837,6 +1995,23 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         // Cells picked together are the table's own selection, compared by what it does.
         let outside = case["sel"][1][0].as_i64() == Some(-1)
             || matches!(case["sel"][0].as_str(), Some("cells" | "all"));
+        // What the window alone runs: the copy's other form and the button shown pressed.
+        if case["name"].as_str().unwrap().starts_with("cells: ") {
+            if let Some(old) = case["copied"][1].as_str().filter(|h| !h.is_empty()) {
+                let content = w.board.content();
+                let here = content.as_ref().and_then(|c| c.html()).unwrap_or_default();
+                if here.strip_prefix("<meta charset='utf-8'>") != Some(old) {
+                    wrong.push(format!("{name}: copied old {old:?} here {here:?}"));
+                }
+            }
+            let here = w.editor().active().map(|a| format!("{a:?}").to_lowercase());
+            if let Some(pressed) = case.get("pressed")
+                && here.as_deref() != pressed.as_str()
+                && !DIFFER.contains(&name)
+            {
+                wrong.push(format!("{name}: pressed old {pressed} here {here:?}"));
+            }
+        }
         let saved = w.saved();
         let why = if saved != case["out"].as_str().unwrap() {
             Some(format!("old {:?} here {saved:?}", case["out"]))
@@ -1845,10 +2020,9 @@ fn presses_beside_rules_and_tables_do_what_the_old_editor_does() {
         } else {
             None
         };
-        let known = file.is_none()
-            && DIFFER
-                .iter()
-                .any(|d| name.strip_prefix("beside: ") == Some(d));
+        let known = std::env::var("NODIFFER").is_err()
+            && file.is_none()
+            && DIFFER.contains(&name.strip_prefix("beside: ").unwrap_or(name));
         let why = why.map(|why| match left && file.is_some() {
             true => format!("{why} (focus left the text)"),
             false => why,
@@ -1911,5 +2085,26 @@ fn composing_beside_a_rule_and_over_it() {
                 "é\n\nafter"
             }
         );
+    }
+}
+
+#[test]
+fn a_space_has_the_same_place_for_the_reader_pointer_and_copy() {
+    let mut w = Window::open("**one** [two three](https://example.com) four");
+    let mut link = w.reader();
+    let words = "one two three four";
+    w.start_of(words);
+    let told = w.told(&mut link);
+    assert_eq!(told.text, words);
+    for (at, _) in words.match_indices(' ') {
+        let [x, y, width, height] = told.letter(words, at);
+        assert!(width > 0.);
+        let point = (x + width / 4., y + height / 2.);
+        w.click(point);
+        assert_eq!(w.head().1, at);
+        w.press(point);
+        assert_eq!(w.selected(), (at, at + 1));
+        w.command('c');
+        assert_eq!(w.board.text().as_deref().map(String::as_str), Some(" "));
     }
 }

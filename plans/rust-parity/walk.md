@@ -16,15 +16,13 @@ Use `walk/<look>/<name>-{old,native}-<look>.png`. All 954 pairs exist. Only 186 
 
 | # | Where | What differs | How bad | Package |
 |---|---|---|---|---|
-| 23 | Document edits around rules, lists and code (DO51, DO75–77) | Different text can survive Delete or typing. Native cannot drag a selected rule to move it. See the 58 exceptions in field_tests.rs and the short examples below | medium | 14.11 |
+| 23 | Document edits around rules, tables, lists and code (DO26, DO51, DO76, DO77) | A few drags beside rules end elsewhere (the cases in `DIFFER`, field_tests.rs); ⇧ and an arrow that takes words out of or into a table ends elsewhere; some deletes at nested list and cell boundaries | low | open |
 | 24 | Document keyboard focus (DO78–79) | Tab reaches the empty line before the cards and skips unbuilt checkboxes. After redraw, typing can land in the text. Ctrl+Y cannot restore a kill from another field | medium | 14.7 |
 | 1 | Keyboard in a conversation (`thread-head-focus`) | In the ten-days thread with a focusable sender, Chromium goes Reply → Growth → Archive → Pin. New has one stop more: the message list itself, ringed as a line across the page. ⇧Tab from the reply box reaches Pin in 3 presses old, 4 new | medium | 14.7 |
-| 3 | Text in documents (`document-blocks`, narrow `comments-*`, `document-*`) | Old counts the space at a line’s end in the line’s width (ProseMirror `white-space: break-spaces`), new lets it hang: a line can hold one word more, a table cell breaks at another word, a very narrow cell loses old’s empty lines, menus stand a few px elsewhere | medium | 14.11 |
-| 4 | Tables while writing (`editor.md`) | Dragging, ⇧click or ⇧arrows across cells picks whole cells in old, running text in new, so typing can replace other words | medium | 14.11 |
+| 3 | Line breaks in documents (DO16) | Where an address or a dash may break differs; in a column narrower than a word the last letter moves down with its space | low | open |
 | 7 | Screen reader in a written document (row E55 of `e-documents.md`, not tried here) | Some letter boxes and labels differ | medium | 14.7 |
 | 11 | A focused link (row A82) | Ring is inside the link, old draws it outside | low | 14.7 |
 | 29 | A word wider than the pane, such as a long web address in a task title | Task title, brief, chip, summary and box let a long word overflow. The old pane scrolls to its end. Native clips it at the pane edge. Review text breaks the word in both. Rune scrolls only as far as the direct children of what scrolls reach (`scroll/x/overflow.rs`) and tells no one how far a wrapped word sticks out | low | 14.4 |
-| 30 | Drag from a block’s ⠿ handle (DO82) | Old selects text, new does nothing | low | 14.11 |
 | 31 | Time of a workflow step (WF19, `workflow-edit-new-time`) | Both have separate hour and minute parts and a clock button. The native picker has two scrolling lists and always uses 24 hours. | low | owner |
 
 Previously recorded exceptions (see the named rows for scope):
@@ -65,14 +63,14 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | Tasks | 62 | 60 | 2 | 0 |
 | Reviews | 45 | 41 | 3 | 1 |
 | Knowledge | 1 | 1 | 0 | 0 |
-| Documents and editor | 82 | 69 | 13 | 0 |
+| Documents and editor | 82 | 72 | 10 | 0 |
 | Apps in documents | 6 | 6 | 0 | 0 |
 | People and agents | 61 | 61 | 0 | 0 |
 | Teams | 22 | 22 | 0 | 0 |
 | Plugins | 21 | 21 | 0 | 0 |
 | Workflows | 35 | 34 | 1 | 0 |
 | Menus, windows and dialogs of the Mac | 33 | 26 | 6 | 1 |
-| **All** | 610 | 573 | 32 | 5 |
+| **All** | 610 | 576 | 29 | 5 |
 
 ## Shell and navigation
 
@@ -498,7 +496,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO13 | Title: Enter moves to the text | `Think.tsx:930` | test `writing_tests::a_new_document_waits_at_its_empty_title_and_enter_goes_on_into_the_text` | same |  | E12 |
 | DO14 | Page title with emoji icon | `Think.tsx:1006` | document-trials | same |  | E39 |
 | DO15 | Long title wraps | `app.css .page-title` | document-long-title | same |  | none |
-| DO16 | Markdown blocks: headings, lists, checklists, quotes, code, tables, links, bold, italic | `DocEditor.tsx` | document-blocks, document-blocks-end; test `knowledge_tests::every_kind_of_block_is_drawn` | differs | Finding 3: old counts the space at a line’s end in the line’s width, new does not, so new can hold one word more (table cell “that has / to” against “that / has to”; narrow body “to / 10 days” against “10 / days”). | E14 |
+| DO16 | Markdown blocks: headings, lists, checklists, quotes, code, tables, links, bold, italic | `DocEditor.tsx` | document-blocks, document-blocks-end; test `knowledge_tests::every_kind_of_block_is_drawn` | differs | Finding 3. A space takes room at a line’s end, as in the old editor. Left: where an address or a dash may break, and the last letter in a column narrower than a word. | E14 |
 | DO17 | Decision rule block / tiers | `Think.tsx` | document-tiers, document-deploy-rule | same |  | none |
 | DO18 | Saves itself 1.2 s after typing stops and on leaving | `Think.tsx:625` | test `writing_tests::what_is_typed_saves_itself_after_typing_stops_and_only_what_changed`; test `writing_tests::every_way_off_the_page_saves_what_was_typed` | same | Titles use JavaScript whitespace rules, including a pasted U+FEFF. | E23 |
 | DO19 | Someone else saved meanwhile: stale words, text kept | `Think.tsx:586` | document-stale; test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E25 |
@@ -508,7 +506,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO23 | @ picker in the text | `DocEditor.tsx` | document-mention-picker, document-mention-picker-filtered; test `writing_menu_tests::an_at_offers_everyone_but_the_programs_and_takes_a_name` | same | The document reads members without runs separately from the sidebar. The picker excludes the current user and programs. | E20 |
 | DO24 | Floating format bar, pressed piece | `Think.tsx:1106` | document-writing-pressed; test `writing_tools_tests::the_pressed_button_follows_the_caret_whether_or_not_the_text_has_the_focus` | same |  | E15 |
 | DO25 | Link box "Paste or type a link…" | `Think.tsx:1146` | document-writing-link; test `writing_tools_tests::return_in_the_link_box_links_the_words_with_what_was_typed_trimmed` | same |  | E19 |
-| DO26 | Typing shortcuts, keys, undo, paste, clipboard | `DocEditor.tsx` | test `field_tests::copy_cut_paste_undo_and_redo` | differs | Finding 4: dragging, ⇧click or ⇧arrows across table cells picks whole cells in old, running text in new (`editor.md`). Other known exceptions are in DO51 and DO75–80. | none |
+| DO26 | Typing shortcuts, keys, undo, paste, clipboard | `DocEditor.tsx` | test `field_tests::copy_cut_paste_undo_and_redo` | differs | Cells are picked as in the old editor. Left: ⇧ and an arrow across a table’s edge in words (`editor.md`), and the exceptions in DO51, DO76 and DO77. | none |
 | DO27 | Do block handles move blocks? | `DocEditor.tsx` | a drag from the ⠿ handle tried in both apps | same | Neither app moves a block. A drag from the handle is DO82. | none |
 | DO28 | Select words shows Comment button | `Think.tsx:1055` | comments-picked; test `margin_tests::picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered` | same |  | E30 |
 | DO29 | Hover a block shows comment bubble | `Think.tsx:1066` | comments-new; test `margin_tests::the_button_stands_level_with_the_block_under_the_pointer_and_stays_there` | same |  | E30 |
@@ -533,8 +531,8 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO48 | Applied / Dismissed by X | `Think.tsx:213` | comments-change-applied, comments-change-dismissed; test `margin_tests::applying_a_change_on_a_draft_writes_the_text_and_says_who` | same |  | E33 |
 | DO49 | Reply with change | `Think.tsx:352` | comments-change-reply; test `margin_tests::a_reply_keeps_its_change_when_it_does_not_go_and_drops_it_with_the_comment` | same |  | E32 |
 | DO50 | Apply when text changed: refusal words | `Think.tsx:687` | comments-change-refused; test `margin_tests::a_change_whose_text_is_gone_is_refused_and_nothing_is_written` | same |  | E34 |
-| DO51 | Rule blocks picked and caret | `DocEditor.tsx` | rules-picked, rules-caret-table, rules-caret-rule, `field_tests::presses_beside_rules_and_tables_do_what_the_old_editor_does` | differs | Finding 23. Pictured cases match. See DIFFER for quote/list margin presses, adjacent rules, boundary drags and ⇧← at the first cell. | none |
-| DO52 | Narrow window: margin comments | `app.css` | comments-* narrow | differs | Cards stand where old stands them. The text beside them wraps differently (finding 3). | none |
+| DO51 | Rule blocks picked and caret | `DocEditor.tsx` | rules-picked, rules-caret-table, rules-caret-rule, `field_tests::presses_beside_rules_and_tables_do_what_the_old_editor_does` | differs | Finding 23. Pictured cases match. `DIFFER` in `field_tests.rs` names what is left: presses between two rules alone in a quote, drags let go under a paragraph before a rule or table, drags in a document that begins and ends with a rule, ⌘↑ on cells picked by keys. | none |
+| DO52 | Narrow window: margin comments | `app.css` | comments-* narrow | same | Cards stand where old stands them and the text beside them breaks at the same words. | none |
 | DO53 | Live update when others edit | `Think.tsx:527` | test `writing_tests::a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on` | same |  | E8 |
 | DO54 | Stale document shows its state and Publish, hides Follow | `Think.tsx:810` | test `knowledge_tests::a_stale_or_archived_document_says_so_and_can_be_published` | same |  | none |
 | DO55 | For menu stays open on outside click and Esc | `Think.tsx:90` | test `knowledge_tests::for_menu_stays_open_on_outside_click_and_escape_and_matches_case_insensitively` | same |  | E38 |
@@ -557,14 +555,14 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | DO72 | Refused Resolve still shows a receipt and refreshes | `Think.tsx:704` | test `margin_tests::a_refused_resolve_still_shows_its_receipt_and_reads_again` | same | Tried in both apps. An empty problems list still gives the receipt and a refresh. With no body or a dropped connection neither happens. | E37 |
 | DO73 | Document still appears when people and tree reads fail | `Think.tsx:541` | test `knowledge_tests::page_still_renders_when_me_users_or_tree_fail_to_load` | same |  | none |
 | DO74 | Before the lazy editor module arrives the outlet is blank | `App.tsx:66` | cold start on a document URL | differs | The old app is blank only while its own script is read from disk. The new app has no script to read, so its first frame is already DO9. Nothing to copy. | none |
-| DO75 | Move a selected horizontal rule | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 23. Select the rule itself and drag between paragraphs. Native cannot move it. Separate from the decorative ⠿. | none |
-| DO76 | Replace a selection across blocks or delete at a boundary | `DocEditor.tsx` | editor.md, Ordinary edits, run D 976 | differs | Finding 23. Backspace twice after a final empty code block. Old also removes a letter. Replacing a selection starting in code can remove more in old. | none |
-| DO77 | Marked emoji and line movement | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 23. In a heading starting with a URL, press ⌘B at its start and type 😀. Old splits the character. Native keeps it. Vertical arrows may land one letter away where line layout differs. | none |
+| DO75 | Move a selected horizontal rule | `DocEditor.tsx` | editor.md, Gaps and spelling findings | same | A picked rule drags to another place, with the old drop line. | none |
+| DO76 | Replace a selection across blocks or delete at a boundary | `DocEditor.tsx` | editor.md, Ordinary edits, run D 976 | differs | Finding 23. Backspace after a final empty code block and the drags beside blocks now match. Left: some deletes at nested list and cell boundaries (`editor.md`, Ordinary edits). 24 short cases of replacing a selection that starts in code all match. | none |
+| DO77 | Marked emoji and line movement | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 23. In a heading starting with a URL, press ⌘B at its start and type 😀. The old editor splits the character in two and saves broken text; ours keeps the emoji, on purpose. Vertical arrows may land one letter away where line layout differs. | none |
 | DO78 | Tab order and typing after redraw | `DocEditor.tsx` | editor.md, Ordinary edits | differs | Finding 24. From the document text, native reaches the empty line before the waiting cards. Chromium reaches the cards first. Put a checklist below 72 short paragraphs on the test page. Native can skip it. Separately, start with a checklist item “a” and an empty line, then Tab, ⌘A and type “more”. Old keeps “m”, native “more”. | none |
 | DO79 | Kill and restore between fields | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 24. Kill text in the message box with Ctrl+K, then try Ctrl+Y in the document. Native does not bring it across. | none |
 | DO80 | Wrapped selection and spelling marks | `DocEditor.tsx` | editor.md, Gaps and spelling findings | differs | Finding 25. Chrome highlights one space width past the end of a wrapped line, and a few px past the end of a block the selection goes on from. The UI library’s highlight stops at the text’s end: its side padding is the same on both sides, and where a line wraps is not known when the page is built. Dots start at the same place in the pictures taken. | E54 |
 | DO81 | Screen reader letter positions and labels | `DocEditor.tsx` | `field_tests::a_reader_is_told_where_each_letter_is_drawn`, E55 | differs | Finding 7. Check joined letters, mixed direction text and a document over 64 KiB. Heading information can disappear. Native’s accessibility tree puts the empty line before the cards. The old markup puts it after them. VoiceOver itself was not exercised. | E55 |
-| DO82 | Dragging from the ⠿ handle or into the margin | `app.css:2172` | tried in both apps | differs | The old app selects text from the block’s start, as the handle is inside the block. Nothing happens here: the handle stands outside the box that takes presses. Dragging from the text into a waiting card selected text in both probes. Only native showed the labelled Comment button. The probes used different documents, so recheck the exact endpoint in 14.11. | none |
+| DO82 | Dragging from the ⠿ handle or into the margin | `app.css:2172` | tried in both apps | same | A drag from the handle picks text from the block’s start. Dragging from the text into a waiting card ends at the same place and shows the Comment button in both. | none |
 
 ## Apps in documents
 

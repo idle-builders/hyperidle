@@ -79,7 +79,7 @@ Debug build, a key press with its frame (no graphics card):
 | 200-row table | 5.8 to 5.9 ms / 6.9 ms | 21 ms / 6.5 ms / 10.2 ms |
 
 Only the pieces near the window are built (`virtual_rows`); building all of them took 28 ms. A
-table is one piece. Undo stores only the changed block slice.
+table is one piece. Rune reuses unchanged rows while writing. Undo stores only the changed block slice.
 
 ## Pick: our own surface
 
@@ -107,7 +107,8 @@ Tested against the real old editor in Chromium:
   (undo past your own edits empties the doc in old TipTap, ours stops; Quote over two table cells,
   which the old editor holds as a selection of cells). The cases named `bar: …` were recorded by pressing the bar, the
   link box and the line in the running old app, with which button then showed pressed. Across 1,050 generated multi-step sessions
-  (5,136 steps): 835/1,050 exact Markdown; leftovers are ProseMirror `CellSelection` / cross-cell Delete, 500 ms paste+Enter undo grouping, and nested
+  (5,136 steps): 835/1,050 exact Markdown; leftovers were ProseMirror `CellSelection` / cross-cell Delete (ported since, 14.11; these sessions
+  were not made again), 500 ms paste+Enter undo grouping, and nested
   blocks in table cells. Select-all + Delete/Backspace/Cut/Type now leaves a plain empty paragraph,
   matching old TipTap; Select-all + Enter is a no-op.
 - **No panics:** 3×60 s fuzzing (1.20M random byte docs, 1.24M random positions, 750k random edit
@@ -125,9 +126,14 @@ old window a picked piece looks as it did; the caret between pieces is a short b
 Control+T swaps the letters around the caret. Control+Y puts back what ⌥⌫, ⌥⌦ and ⌘⌫ took
 (Blink's kill ring); Control+K, +W and +U kill nothing there.
 
-- `steps.json`: 1,235 `beside:` cases from the running old editor, run by the model
-  (`tests/edit.rs`; presses that depend on where things are drawn and drags are left to the
-  window) and, for every case with the mouse, by the window (`field_tests.rs`).
+- `steps.json`: 1,247 `beside:` and 240 `cells:` cases from the running old editor, run by the
+  model (`tests/edit.rs`; presses that depend on where things are drawn, drags and `cells:` cases
+  are left to the window) and, for every case with the mouse, by the window (`field_tests.rs`).
+- A drag beside a rule or table ends where Chrome puts it. A picked rule is dragged to another
+  place, with the old drop line (`move_rule`).
+- Cells are picked as prosemirror-tables picks them: a drag or ⇧click across cells, three presses,
+  ⇧arrows at a cell's edge. Typing, deleting, formats, copy, cut and paste act on the cells. As in
+  the old editor nothing shows which are picked (`cells.rs`).
 - Random sessions (492 of 700 generated, the others named a missing piece): 426 match
   after focusing the old editor with a click. Of the 66 that differ, 15 start to differ
   at a press near a rule or table, 22 at an arrow, 20 at a delete or line boundary,
@@ -180,28 +186,41 @@ many of them native keeps words the old editor drops. What they are:
 | The old editor cuts an emoji in half when a mark lands on it | 2, 2, 2, 1 | `### http://x.com`, ⌘B at the start, type 😀 → two broken characters / 😀 | An old fault that loses the person's emoji; native keeps it |
 | Everything else, one or two sessions each | 4, 4, 9, 4 | See below | Not found to share a cause; fixing each is a rule of its own |
 
-The others in D, shortest steps: Backspace twice after an empty code block at the end takes a letter
-in the old editor and only the empty line in native (976). Typing `ab cd`, ⌥⌫, →, ⌥←, ⌥⌦ beside an
+Package 14.11 ran D, 991816 and the review seed again, on the same recordings:
+
+| Sessions | Same before → now | WORDS or PARTED before → now | MARKS | DEPTH | SELECTION |
+|---|---|---|---|---|---|
+| D (602214, 1,943 of 2,000) | 1,847 → 1,849 (95.2%) | 13 → 12 | 53 | 24 → 23 | 6 |
+| 991816 (492 of 500) | 464 → 464 (94.3%) | 3 | 15 | 8 | 2 |
+| Review (917312, 331 of 340) | 320 → 321 (97.0%) | 0 | 5 | 4 | 2 → 1 |
+
+The others in D, shortest steps: Backspace in an empty code block after a list now goes to the list's
+last item, as in the old editor (976). Typing `ab cd`, ⌥⌫, →, ⌥←, ⌥⌦ beside an
 emoji leaves different words (1214). A table made inside a list item, then ⇧Tab, a selection and `@`,
 ended the list only in the old editor (1807). This case now matches. One session (730) differs in the whole run
 and not when run alone. In A, B and C the same group also holds: typing over a selection that runs
 from a code block into other blocks, or over everything just made into code, where the old editor
-drops more than native; table cells chosen together (the old editor has a selection of cells, native
-does not); and two sessions that also differ only in the whole run.
+drops more than native (24 short cases tried in 14.11 all match, and those sessions cannot be made
+again); and two sessions that also differ only in the whole run.
 
 Review seed 991816 recorded 492 of 500 sessions. Eight named a place missing from the old
 document. Four differed in words before review, three after (176, 392, 469). None parted.
 Shift+Tab from the first cell now reaches the enclosing list, fixing 234 and D 1807. Typing from
 empty code through the end of a quote stays in code. The table above gives the original runs.
 
-Also not the same: ⇧→ from the end of a table's last cell leaves the old selection somewhere else
-(on the header, or before the table); native does not move. After six ⇧→ presses from the start
-of “Finn” in the field test, the old editor copies both headers and native copies “Finn”.
-Dragging or Shift-clicking across cells can replace different words for the same reason.
+Review seed 470225 recorded 290 of 300 sessions. 274 matched exactly, eight differed in undo
+depth, five in formatting and one in selection. In the two with different words, native kept
+extra text after Tab in a checklist (49) and the two demo rosters suggested different names (191).
+All 18 checks of ⇧↑ and ⇧↓ at the top and bottom rows of a three-column table matched.
+
+Still different: ⇧ and a horizontal arrow that takes a selection in words out of a table, or into one from
+outside. Chrome picks where it ends and the old editor's table plugin then pulls it back, so ⇧→
+from the end of the last cell leaves a caret before the table, and six ⇧→ from the start of “Finn”
+in the field test copy both headers where native copies “Finn”. Native stays where it is or runs
+on into the next cell.
 
 Tab reaches the first built box. On the test page, 71 short paragraphs before a checklist still
 let Tab reach it. With 72, Tab goes to the line under the text. The boundary depends on layout.
-Shift+↑/↓ from inside a table cell to the next can pick other cells.
 
 ## Gaps and spelling findings
 
@@ -227,22 +246,26 @@ Shift+↑/↓ from inside a table cell to the next can pick other cells.
   the field a focus flag but no indication whether the app or a click focused it. Words are
   the Mac checker's: `@name`, addresses and words in capitals are not marked, `/word`, `#word`
   and words in backticks are.
-- **Differs in reading and writing:** the old text counts the space at a line's end as room taken
-  (ProseMirror's `white-space: break-spaces`), so a line that is only just full breaks one word
-  earlier there. Rune's text layout has no such setting.
-- **Differs while writing (8.12 where it can be the same):** a rule or table pressed, picked and
-  stood beside as the old editor (T-zm2pmz), but for: drags that start or end between two pieces,
-  two rules touching in one quote, presses in the margin of a quote or list, ⇧← from a table's
-  first cell (the named cases in `field_tests.rs`, `DIFFER`); a picked rule cannot be dragged to
-  another place; some deletes at nested list and cell boundaries still differ (counted under Ordinary edits); Control+Y does not put back what was
-  killed in another field (the message box);
-  holding an arrow at the window's edge moves slower (a move that scrolls takes about 7 frames);
-  a selection stops at each line's last glyph, where Chrome goes one space further past a wrapped
-  line or block. Rune suppresses padding at interior breaks (`wrapped_edge_pads`). The
-  selection rectangles come after layout, without the byte ranges or break kind needed to
-  paint just those edges behind the glyphs. A drag that starts on the `⠿`
-  handle selects nothing (the old one selects from the block's start). The handle moves no block in
-  either app, and `Cmd+Y` redoes in both.
+- **Line breaks:** a space takes room at a line's end, as in the old text (`white-space:
+  break-spaces`): a 0.001-point box after each space, with a second between consecutive spaces
+  (`design/doc.rs`, `words`). Code blocks,
+  comment cards and messages break as before, as in the old app. Over 1,500 random lines the line
+  count matches Chrome in 1,471 (1,352 before); in the 650 without an address or a dash, in 646
+  both times. What is left: where an address or a dash may break differs, and in a column narrower
+  than a word the last letter moves down with its space. With row reuse, the debug test
+  `a_key_press_in_a_long_document` measured 4.8–4.9 ms per key in a 200-row table and
+  2.5–2.8 ms in 2,500 plain paragraphs (medians). With `RUNE_VERIFY_MEMO=panic` Rune
+  rebuilds reused rows to check them and the table still exceeds the 8 ms limit.
+- **Differs while writing:** the cases in `field_tests.rs`, `DIFFER`: a press between two rules
+  alone in a quote; a drag let go just under a paragraph that a rule or table follows;
+  drags in a document that begins and ends with a rule;
+  ⌘↑ on cells picked by keys. Beside them: some deletes at nested list and cell boundaries (counted under Ordinary
+  edits); Control+Y does not put back what was killed in another field (the message box); holding an
+  arrow at the window's edge moves slower (a move that scrolls takes about 7 frames); a selection
+  stops at each line's last glyph, where Chrome goes one space further past a wrapped line or block.
+  Rune suppresses padding at interior breaks (`wrapped_edge_pads`). The selection rectangles come
+  after layout, without the byte ranges or break kind needed to paint just those edges behind the
+  glyphs. The `⠿` handle moves no block in either app, and `Cmd+Y` redoes in both.
 
 ## Next packages, in order (each sized for one agent)
 

@@ -175,6 +175,7 @@ impl Field {
             Hold::Text => return (sel.anchor, sel.head),
             Hold::Node(depth) => (depth, None),
             Hold::Gap { depth, after } => (depth, Some(after)),
+            Hold::Cells => return (sel.head, self.editor.cell_end(sel.head.block)),
         };
         let blocks = self.editor.blocks();
         let (mut first, mut last) = (sel.head.block, sel.head.block);

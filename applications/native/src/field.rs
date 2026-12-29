@@ -9,7 +9,9 @@ use crate::State;
 use crate::composer::mention::Mentionable;
 use crate::design::{doc, page, theme};
 use crate::spelling::{Spelling, now};
-use hyperidle_editor::{Active, Chord, Clip, Editor, Format, Frame, Hold, Kind, Pos};
+use hyperidle_editor::{
+    Active, CellPlace, Chord, Clip, Editor, Format, Frame, Hold, Kind, Pos, Toward,
+};
 use rune::a11y::Action;
 use rune::clipboard::ClipboardContent;
 use rune::{
@@ -53,6 +55,10 @@ pub(crate) struct Field {
     drag: Option<[f32; 2]>,
     /// What the press that began a drag took: a place, a word or a paragraph.
     from: Option<(Pos, Pos)>,
+    /// The block the last press of a text landed on: a drag picks cells only from one.
+    pressed_on: Option<usize>,
+    /// The picked rule a press took hold of, to drag to another place.
+    moving: Option<Moving>,
     /// The last press: when, where, and how many in a row.
     pressed: (f64, [f32; 2], u32),
     focused: bool,
@@ -81,6 +87,8 @@ impl Default for Field {
             goal: None,
             drag: None,
             from: None,
+            pressed_on: None,
+            moving: None,
             pressed: (-1., [0.; 2], 0),
             focused: false,
             reader: doc::Reader::Off,
@@ -95,10 +103,18 @@ impl Default for Field {
 }
 
 impl Field {
+    fn end_drag(&mut self) {
+        self.moving = None;
+        self.drag = None;
+        self.from = None;
+        self.pressed_on = None;
+    }
+
     /// Takes `markdown` as the text, with the caret at its start.
     pub(crate) fn set_text(&mut self, markdown: &str) {
         self.pastes.clear();
         self.editor.open(markdown);
+        self.end_drag();
         self.drawn = Default::default();
         self.measure = true;
         self.spelling.borrow_mut().reset();
@@ -118,6 +134,7 @@ impl Field {
     /// Takes `markdown` as the text while it is written, as one step that can be undone.
     pub(crate) fn replace(&mut self, markdown: &str) {
         self.editor.replace_all(markdown);
+        self.end_drag();
         self.drawn = Default::default();
         self.measure = true;
         self.preedit.clear();
@@ -300,6 +317,32 @@ impl Field {
         cell(a) == cell(b)
     }
 
+    /// Takes the drag to the rule at block `i`, or to the room around the table that starts
+    /// there. False where the text under the pointer is what it goes to.
+    fn drag_over(&mut self, i: usize, beside: bool) -> bool {
+        let blocks = self.editor.blocks();
+        let rule = blocks[i].kind == Kind::Rule;
+        // A drag that began in the table is the table's own.
+        let table = blocks[i].table();
+        let own = table.is_some() && self.pressed_on.and_then(|p| blocks[p].table()) == table;
+        if own || self.editor.selection().hold == Hold::Cells {
+            return false;
+        }
+        let (to, from) = match rule {
+            true if i + 1 < self.editor.blocks().len() => (Pos::new(i + 1, 0), self.from),
+            false if beside => (Pos::new(i, 0), self.from),
+            _ => return false,
+        };
+        match from {
+            // A selection that began before a table stays where it began; before a rule it
+            // moves to the words after it.
+            Some((start, _)) if start < to && !rule => self.editor.select(start, start),
+            Some((start, _)) if start > to => self.editor.select(start, to),
+            _ => self.editor.select(to, to),
+        }
+        true
+    }
+
     fn move_to(&mut self, head: Pos, extend: bool) {
         let anchor = if extend {
             self.editor.selection().anchor
@@ -373,9 +416,26 @@ fn report<S: Writes>(state: &mut S, target: Target<S>, tx: &mut Tx) {
     };
     let sel = f.editor.selection();
     // A picked piece has no words a comment could be about.
-    let words = !sel.is_empty() && sel.hold == Hold::Text;
-    let places = (words && f.preedit.is_empty()).then(|| (sel.start(), sel.end()));
+    // Picked cells tell of the words of the head's.
+    let places = match sel.hold {
+        Hold::Text => (!sel.is_empty()).then(|| (sel.start(), sel.end())),
+        Hold::Cells => Some((sel.head, f.editor.cell_end(sel.head.block))).filter(|(a, b)| a < b),
+        _ => None,
+    }
+    .filter(|_| f.preedit.is_empty());
     state.released(places, tx);
+}
+
+/// A picked rule held by the pointer.
+#[derive(Clone, Copy)]
+struct Moving {
+    /// Where it was taken, and the block it is.
+    at: [f32; 2],
+    rule: usize,
+    /// The pointer has gone far enough to be a drag.
+    dragged: bool,
+    /// Where it would land: before or after this block.
+    to: Option<(usize, bool)>,
 }
 
 /// Where a field is in the app's state, and who hears its text change.
@@ -463,10 +523,17 @@ pub(crate) fn view<S: Writes>(
         preedit: of.preedit.clone(),
         preedit_at: of.preedit_at,
         reader: of.reader,
+        drop: of.moving.and_then(|m| m.to),
         comments,
         menu: of.typed_from(),
         tick: Box::new(tick),
         over: Box::new(S::block),
+        pointer: Box::new(move |area, grip| {
+            area.on_drag(move |s: &mut S, drag, tx| {
+                let left = drag.window_point()[0] - drag.x + doc::past_grip() + 1.;
+                pointer(s, target, drag, grip.then_some(left), tx);
+            })
+        }),
         spelling: Box::new(move |i, text| spelled.borrow_mut().block(i, text)),
         spelled: version,
     };
@@ -479,6 +546,7 @@ pub(crate) fn view<S: Writes>(
             .anchored_flip(false)
             .anchored_shift(false)
     });
+    // The drawn rows take drags above the transparent field used by the screen reader.
     let text = doc::region(KEY)
         .focusable(true)
         .no_focus_ring()
@@ -504,14 +572,11 @@ pub(crate) fn view<S: Writes>(
                 report(s, target, tx);
             });
         })
-        .on_drag(move |s: &mut S, drag, tx| pointer(s, target, drag, tx))
         .children((of.reader != doc::Reader::Off).then(|| assist::hidden(of, target)))
-        .child(doc::written::<S>(
-            ROWS,
-            blocks.to_vec(),
-            doc::piece_ranges(blocks),
-            write,
-        ))
+        .child(
+            doc::written::<S>(ROWS, blocks.to_vec(), doc::piece_ranges(blocks), write)
+                .on_drag(move |s: &mut S, drag, tx| pointer(s, target, drag, None, tx)),
+        )
         .children(input);
     // What scrolls or changes size moves the letters.
     let text = if of.reader == doc::Reader::Letters {
@@ -561,6 +626,7 @@ fn focus_changed<S: Writes>(state: &mut S, target: Target<S>, on: bool, tx: &mut
     if on {
         field.spelling.borrow_mut().focused(now());
     } else {
+        field.end_drag();
         field.spelling.borrow_mut().blurred();
     }
     field.blink = now();
@@ -834,6 +900,101 @@ fn browsers(f: &Field, event: &KeyEvent) -> bool {
     }
 }
 
+/// What the arrows and the Mac's Emacs keys do with picked cells, and ⇧ with an arrow at a
+/// cell's edge.
+fn cells_key(f: &mut Field, event: &KeyEvent) -> Option<Act> {
+    let Mods {
+        shift,
+        alt,
+        cmd,
+        ctrl,
+        ..
+    } = event.mods;
+    let side = match event.key {
+        Key::Left => Some(Toward::Left),
+        Key::Right => Some(Toward::Right),
+        Key::Up => Some(Toward::Up),
+        Key::Down => Some(Toward::Down),
+        _ => None,
+    };
+    if f.editor.selection().hold != Hold::Cells {
+        // Up and Down are looked up on the drawn lines first.
+        let side = side.filter(|s| {
+            shift && !alt && !cmd && !ctrl && !matches!(s, Toward::Up | Toward::Down)
+        })?;
+        let edge = f.editor.at_cell_edge(side == Toward::Right);
+        return (edge && f.editor.extend_cells(side)).then_some(Act::Done);
+    }
+    if let Key::Text(t) = &event.key
+        && ctrl
+        && !cmd
+    {
+        let place = match t.to_ascii_lowercase().as_str() {
+            "a" => CellPlace::Start,
+            "e" => CellPlace::End,
+            "f" | "n" => CellPlace::After,
+            "b" | "p" => CellPlace::Before,
+            "t" => return Some(Act::Done),
+            _ => return None,
+        };
+        f.editor.leave_cells(place);
+        return Some(Act::Done);
+    }
+    let side = side.filter(|_| !ctrl)?;
+    let forward = matches!(side, Toward::Right | Toward::Down);
+    if shift && !cmd {
+        f.editor.extend_cells(side);
+        return Some(Act::Done);
+    }
+    let place = match side {
+        Toward::Up | Toward::Down if cmd && !shift => {
+            let to = if forward {
+                f.last_place()
+            } else {
+                f.first_place()
+            };
+            return Some(go(f, to, false));
+        }
+        Toward::Up | Toward::Down if cmd => return None,
+        Toward::Left | Toward::Right if cmd || alt => match forward {
+            true => CellPlace::After,
+            false => CellPlace::Before,
+        },
+        _ if forward => CellPlace::Start,
+        _ => CellPlace::Before,
+    };
+    f.editor.leave_cells(place);
+    Some(Act::Done)
+}
+
+/// ⇧↑ or ⇧↓ that lands outside the head's cell picks cells instead. False where the text is
+/// stretched as usual.
+fn into_cells(f: &mut Field, to: Pos, extend: bool) -> bool {
+    let sel = f.editor.selection();
+    if !extend || sel.hold != Hold::Text || f.same_cell(sel.head.block, to.block) {
+        return false;
+    }
+    let down = to > sel.head;
+    if f.editor
+        .extend_cells(if down { Toward::Down } else { Toward::Up })
+    {
+        return true;
+    }
+    // At a table's top or bottom Chrome reaches the previous or next cell in
+    // reading order. ProseMirror then normalizes a selection ending at its start.
+    let i = sel.head.block;
+    let Some(table) = f.editor.blocks()[i].table() else {
+        return false;
+    };
+    let edge = Pos::new(i, if down { f.len(i) } else { 0 });
+    let next = f.editor.step(edge, down, false);
+    if next == edge || f.editor.blocks()[next.block].table() != Some(table) {
+        return false;
+    }
+    f.move_to(next, true);
+    true
+}
+
 /// The keys as the old window's: the Mac's text keys, TipTap's own shortcuts, and typing.
 fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut Tx) -> Act {
     let Mods {
@@ -844,11 +1005,19 @@ fn act<S: Writes>(f: &mut Field, target: Target<S>, event: &KeyEvent, tx: &mut T
         ..
     } = event.mods;
     let head = f.editor.selection().head;
+    if event.key == Key::Escape && f.moving.is_some() {
+        f.end_drag();
+        tx.cancel_pointer();
+        return Act::Done;
+    }
     if !f.focused && browsers(f, event) {
         return Act::Pass;
     }
     if !matches!(event.key, Key::Up | Key::Down) {
         f.goal = None;
+    }
+    if let Some(act) = cells_key(f, event) {
+        return act;
     }
     let letter = match &event.key {
         Key::Command(c) => Some(c.to_ascii_lowercase()),
@@ -1222,7 +1391,8 @@ fn sideways(f: &mut Field, forward: bool, word: bool, extend: bool) -> Act {
             return Act::Done;
         }
         if !forward && !word && at.offset == 0 && at.block > 0 && !cell(at.block - 1) {
-            return go(f, Pos::new(at.block - 1, f.len(at.block - 1)), false);
+            let before = f.editor.step(at, false, false);
+            return go(f, before, false);
         }
     }
     // ⇧⌥ at a block's edge only crosses to the next one.
@@ -1418,7 +1588,7 @@ fn probe<S: Writes>(
         } else if lines < 3 {
             probe(tx, target, block, down, extend, at, lines + 1);
         } else {
-            beyond(s, target, block, down, extend, x, tx);
+            beyond(s, target, block, down, extend, true, x, tx);
         }
     });
 }
@@ -1443,6 +1613,8 @@ fn beyond<S: Writes>(
     block: usize,
     down: bool,
     extend: bool,
+    // An arrow that may pick cells.
+    arrows: bool,
     x: f32,
     tx: &mut Tx,
 ) {
@@ -1450,6 +1622,10 @@ fn beyond<S: Writes>(
     let here = Pos::new(block, if down { f.len(block) } else { 0 });
     let next = f.editor.step(here, down, false);
     let sel = f.editor.selection();
+    // ⇧↑ and ⇧↓ pick cells; ⌥⇧ with them is the browser's own.
+    if arrows && into_cells(f, next, extend) {
+        return follow(tx, target, true);
+    }
     if next.block == block {
         f.move_to(vertical_target(sel, here, extend), extend);
         follow(tx, target, true);
@@ -1490,7 +1666,9 @@ fn arrive<S: Writes>(
 ) {
     let Some(f) = (target.field)(s) else { return };
     let to = vertical_target(f.editor.selection(), f.place(block, offset), extend);
-    f.move_to(to, extend);
+    if !into_cells(f, to, extend) {
+        f.move_to(to, extend);
+    }
     follow(tx, target, true);
 }
 
@@ -1508,7 +1686,7 @@ fn paragraph<S: Writes>(f: &mut Field, target: Target<S>, down: bool, tx: &mut T
     }
     with_caret(tx, target, move |s: &mut S, caret, tx| {
         let [x, ..] = caret.window;
-        beyond(s, target, block, down, true, x, tx);
+        beyond(s, target, block, down, true, false, x, tx);
     });
     Act::Later
 }
@@ -1629,10 +1807,22 @@ pub(crate) fn word_at(text: &str, at: usize) -> Range<usize> {
     chars[from].0..chars.get(to).map_or(text.len(), |c| c.0)
 }
 
-fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mut Tx) {
+/// A press or drag on the text, or on a handle, which is taken as at `left`, where its block's
+/// text begins.
+fn pointer<S: Writes>(
+    state: &mut S,
+    target: Target<S>,
+    drag: &mut Drag,
+    left: Option<f32>,
+    tx: &mut Tx,
+) {
+    let inside = (0. ..=drag.w).contains(&drag.x) && (0. ..=drag.h).contains(&drag.y);
     if drag.phase == Phase::Up {
+        if inside && !drag.cancelled && !drag.escaped {
+            drop_rule(state, target, tx);
+        }
         if let Some(f) = (target.field)(state) {
-            f.drag = None;
+            f.end_drag();
         }
         report(state, target, tx);
         return;
@@ -1640,9 +1830,19 @@ fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mu
     let down = drag.phase == Phase::Down;
     let shift = tx.mods().shift;
     let [x, y] = drag.window_point();
+    let x = left.map_or(x, |left| x.max(left));
+    if !down && (target.field)(state).is_none_or(|f| f.drag.is_none()) {
+        return;
+    }
+    if !down && drag_rule(state, target, [x, y], inside, tx) {
+        return;
+    }
     let Some(f) = (target.field)(state) else {
         return;
     };
+    if down {
+        f.end_drag();
+    }
     // Counted here: Rune's own count starts again after any frame between the presses.
     if down {
         let at = now();
@@ -1655,6 +1855,61 @@ fn pointer<S: Writes>(state: &mut S, target: Target<S>, drag: &mut Drag, tx: &mu
     select_to(tx, target, x, y, down.then_some(shift));
 }
 
+/// Takes the picked rule after the pointer. False when none is held.
+fn drag_rule<S: Writes>(
+    state: &mut S,
+    target: Target<S>,
+    [x, y]: [f32; 2],
+    inside: bool,
+    tx: &mut Tx,
+) -> bool {
+    let Some(f) = (target.field)(state) else {
+        return false;
+    };
+    let last = f.editor.blocks().len() - 1;
+    let Some(held) = &mut f.moving else {
+        return false;
+    };
+    held.dragged |= (x - held.at[0]).hypot(y - held.at[1]) >= 4.;
+    if !inside {
+        held.to = None;
+    } else if held.dragged {
+        tx.text_at_in(ROWS, x, y, true, move |s: &mut S, hit, _| {
+            let Some(f) = (target.field)(s) else { return };
+            let to = hit.and_then(|hit| {
+                let block = block_of(hit.key()?)?;
+                let [_, top, _, height] = hit.rect();
+                // Over the first line and under the last is outside the text, where nothing is
+                // dropped.
+                let out = block == last && y > top + height || block == 0 && y < top;
+                let after = hit.offset() * 2 > f.len(block);
+                (!out).then_some((block, after))
+            });
+            if let Some(held) = &mut f.moving {
+                held.to = to;
+            }
+        });
+    }
+    true
+}
+
+/// Lets go of a held rule: moved where it was dragged, or picked again where it was only
+/// pressed.
+fn drop_rule<S: Writes>(state: &mut S, target: Target<S>, tx: &mut Tx) {
+    let Some(held) = (target.field)(state).and_then(|f| f.moving.take()) else {
+        return;
+    };
+    edit(state, target, tx, |f, tx| {
+        f.editor.set_time(now());
+        match held.to {
+            _ if !held.dragged => f.editor.pick(held.rule),
+            Some((block, after)) => f.editor.move_rule(block, after),
+            None => {}
+        }
+        follow(tx, target, false);
+    });
+}
+
 /// A first press picks a rule or a gap. Further presses and drags extend the text selection.
 fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Option<bool>) {
     let cmd = tx.mods().cmd;
@@ -1662,6 +1917,7 @@ fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Op
         // Where the press is, and for the room beside a piece on which side of it.
         let spot = picked.and_then(|p| match *p.data::<doc::Spot>()? {
             doc::Spot::Rule(i) => Some((i, None)),
+            doc::Spot::Left(i) => Some((i, Some(true))),
             doc::Spot::Near(i) => {
                 let [_, top, _, height] = p.rect();
                 let out = y < top + doc::REACH || y >= top + height - doc::REACH;
@@ -1669,17 +1925,32 @@ fn select_to<S: Writes>(tx: &mut Tx, target: Target<S>, x: f32, y: f32, down: Op
             }
         });
         let Some(f) = (target.field)(s) else { return };
-        // A drag over a rule ends at the start of the words after it.
-        if let (None, Some((i, None))) = (down, spot)
-            && i + 1 < f.editor.blocks().len()
+        // A drag that ends on a rule, or in the room around it or a table, ends where the old
+        // browser's does: at the start of the words there.
+        if let (None, Some((i, side))) = (down, spot)
+            && f.drag_over(i, side.is_some())
         {
-            return extend(s, target, i + 1, 0, down, tx);
+            f.goal = None;
+            f.blink = now();
+            return follow(tx, target, false);
         }
         let first = down == Some(false) && f.pressed.2 == 1;
         if first && let Some((i, side)) = spot {
             let taken = match side {
                 None => {
-                    f.editor.pick(i);
+                    // A rule already picked may be dragged: it is picked again, what it is
+                    // in, only where the press is let go.
+                    let sel = f.editor.selection();
+                    if matches!(sel.hold, Hold::Node(_)) && sel.head.block == i {
+                        f.moving = Some(Moving {
+                            at: [x, y],
+                            rule: i,
+                            dragged: false,
+                            to: None,
+                        });
+                    } else {
+                        f.editor.pick(i);
+                    }
                     true
                 }
                 Some(below) => f.press_beside(i, below),
@@ -1729,12 +2000,21 @@ fn extend<S: Writes>(
         }
         _ => (Pos::new(block, 0), Pos::new(block, f.len(block))),
     };
+    if down.is_some() {
+        f.pressed_on = Some(block);
+    }
+    if cells_pointed(f, block, down) {
+        return follow(tx, target, false);
+    }
     if let Some(shift) = down {
         let anchor = f.editor.selection().anchor;
         f.from = Some(if shift { (anchor, anchor) } else { (from, to) });
     }
-    // A drag from a picked piece starts at the first text it reaches.
-    let (start, end) = *f.from.get_or_insert((from, to));
+    // A drag that was pressed beside the text, on a rule or at a gap, only puts the caret.
+    let Some((start, end)) = f.from else {
+        f.editor.select(to, to);
+        return follow(tx, target, false);
+    };
     let (anchor, head) = if from < start {
         (end, from)
     } else {
@@ -1742,6 +2022,35 @@ fn extend<S: Writes>(
     };
     f.editor.select(anchor, head);
     follow(tx, target, false);
+}
+
+/// The presses and drags that pick cells, as prosemirror-tables takes them: a drag from one
+/// cell into another, ⇧ with a press on another, and three presses in one.
+fn cells_pointed(f: &mut Field, block: usize, down: Option<bool>) -> bool {
+    let sel = f.editor.selection();
+    let anchor = sel.anchor.block;
+    let picked = sel.hold == Hold::Cells;
+    let taken = match down {
+        Some(true) if picked => {
+            f.editor.pick_cells(anchor, block) || f.editor.pick_cells(anchor, anchor)
+        }
+        Some(true) => !f.same_cell(anchor, block) && f.editor.pick_cells(anchor, block),
+        Some(false) => f.pressed.2 >= 3 && f.editor.pick_cells(block, block),
+        // Out of the table the last cell stays.
+        None if picked => {
+            f.editor.pick_cells(anchor, block);
+            true
+        }
+        // Only a drag that was pressed in a cell picks them.
+        None => f
+            .pressed_on
+            .is_some_and(|start| !f.same_cell(start, block) && f.editor.pick_cells(start, block)),
+    };
+    if taken && down.is_some() {
+        let anchor = f.editor.selection().anchor;
+        f.from = Some((anchor, anchor));
+    }
+    taken
 }
 
 /// A drag held past the page's top or foot scrolls it on: Rune only does inside the window.

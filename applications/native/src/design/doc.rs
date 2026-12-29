@@ -9,8 +9,8 @@ use hyperidle_editor::{
     Align as Column, Editor, Frame, Hold, Kind, ListKind, Pos, Selection, copy_between,
 };
 use rune::{
-    Align, Color, Cursor, El, GrowthSpec, Link, LinkPaint, Span, SpanBox, TextDecoration,
-    TextHighlight, TextSelection, TextStyle, Tx, col, el, row, text,
+    Align, Color, Cursor, El, GrowthSpec, InlineBox, Link, LinkPaint, Span, SpanBox,
+    TextDecoration, TextHighlight, TextSelection, TextStyle, Tx, col, el, row, text,
 };
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -34,6 +34,7 @@ pub fn parse(body: &str) -> Vec<Block> {
 pub(crate) enum Spot {
     Rule(usize),
     Near(usize),
+    Left(usize),
 }
 /// How far outside a rule or table a press is still beside it.
 pub(crate) const REACH: f32 = 4.;
@@ -64,10 +65,14 @@ pub(crate) struct Writing {
     /// Where a `/word` or `@name` being typed begins: the menu for it stands there.
     pub menu: Option<Pos>,
     pub reader: Reader,
+    /// Where a dragged rule would land: before or after this block.
+    pub drop: Option<(usize, bool)>,
     /// The comments' words, by block.
     pub comments: Rc<[Comment]>,
     /// Makes the `n`th checklist box one to tick.
     pub tick: Box<dyn Fn(El, usize) -> El>,
+    /// Takes presses and drags outside the field, starting at the text for a handle.
+    pub pointer: Box<dyn Fn(El, bool) -> El>,
     /// Hangs on the `n`th piece of the text what watches the pointer on it.
     pub over: Box<dyn Fn(El, usize) -> El>,
     /// The misspelled words of a block's text.
@@ -114,6 +119,7 @@ fn in_blocks(comments: &[Comment], from: usize, to: usize) -> &[Comment] {
 pub(crate) const CARET: &str = "caret";
 /// The key of the line that stands for the caret between two pieces.
 pub(crate) const CARET_GAP: &str = "caret-gap";
+pub(crate) const DROP_LINE: &str = "drop-line";
 /// The key of the highlight that stands where the menu belongs.
 pub(crate) const MENU_AT: &str = "menu-at";
 
@@ -193,6 +199,14 @@ fn selected(write: &Writing, block: &Block, i: usize, len: usize) -> Option<Rang
         len
     };
     Some(start..end.max(start))
+}
+
+/// The white space Rune lets hang.
+fn hangs(c: char) -> bool {
+    matches!(
+        c,
+        ' ' | '\t' | '\u{2000}'..='\u{200A}' | '\u{205F}' | '\u{3000}'
+    )
 }
 
 /// One block of text.
@@ -302,6 +316,20 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
         _ => {}
     }
     let len = content.len();
+    // `break-spaces`: Rune lets a space hang past a line's end. A box of no size behind it,
+    // never broken from it, makes the space take its room; a second one, between two spaces,
+    // is where their run may break. `pre` is `pre-wrap`, which hangs.
+    let spaces: Vec<(usize, bool)> = if code {
+        Vec::new()
+    } else {
+        content
+            .match_indices(hangs)
+            .map(|(at, space)| {
+                let after = at + space.len();
+                (after, content[after..].starts_with(hangs))
+            })
+            .collect()
+    };
 
     let sel_range = write
         .and_then(|w| selected(w, block, i, text_len))
@@ -375,6 +403,14 @@ fn words<S: 'static>(block: &Block, i: usize, look: Look<'_, S>) -> El {
     }
 
     let mut words = text(content).font(look.style).color(look.ink).wrap();
+    // Rune lays a box of no width as if it were not there.
+    let slot = InlineBox::new(0.001, 0.);
+    for (at, more) in spaces {
+        words = words.inline(at, slot.keep_with_prev(true), el());
+        if more {
+            words = words.inline(at, slot, el());
+        }
+    }
     if !spans.is_empty() {
         words = words.spans(spans);
     }
@@ -555,7 +591,7 @@ fn leaf<S: 'static, B: Borrow<Block>>(blocks: &[B], i: usize, at: At, look: Look
     let t = theme();
     let block: &Block = blocks[i].borrow();
     let top = at == At::Top;
-    match block.kind {
+    let drawn = match block.kind {
         Kind::Paragraph => line(block, i, look).role("paragraph").copy_breaks(1, 2),
         Kind::Heading(level) => {
             let words = line(block, i, heading(level, look))
@@ -583,13 +619,39 @@ fn leaf<S: 'static, B: Borrow<Block>>(blocks: &[B], i: usize, at: At, look: Look
                 col().px(t.sp_4).py(t.sp_3).fill(t.sunk).child(words)
             }
         }
-        Kind::Rule => beside(
-            rule(t, block.path.is_empty()),
-            i,
-            true,
-            reach(blocks, i, i + 1),
-            look,
-        ),
+        Kind::Rule => {
+            let mut line = rule(t, block.path.is_empty());
+            // The left edge of a nested rule can lie outside the field's hit area.
+            if let Mode::Write(write, _) = look.mode
+                && !block.path.is_empty()
+            {
+                let side = el()
+                    .absolute(-t.sp_2, 0.)
+                    .w(t.sp_2)
+                    .h_full()
+                    .data(Spot::Left(i));
+                line = line.child((write.pointer)(side, false));
+            }
+            beside(line, i, true, reach(blocks, i, i + 1), look)
+        }
+    };
+    // ProseMirror's drop cursor: a line across, where what is dragged would land.
+    let Mode::Write(write, _) = look.mode else {
+        return drawn;
+    };
+    match write.drop {
+        Some((block, after)) if block == i => {
+            let line = el().h(1.).fill(look.ink).key(DROP_LINE);
+            let (top, bottom) = if after {
+                (None, Some(-1.))
+            } else {
+                (Some(-1.), None)
+            };
+            col()
+                .child(drawn)
+                .child(line.pin(top, Some(0.), bottom, Some(0.)))
+        }
+        _ => drawn,
     }
 }
 
@@ -781,57 +843,67 @@ fn table<S: 'static, B: Borrow<Block>>(
     let t = theme();
     let columns = groups(blocks, from, end(blocks, from, to, depth + 1), depth + 2).count();
     let lines = groups(blocks, from, to, depth + 1).map(|(from, to)| {
-        let mut cells = groups(blocks, from, to, depth + 2);
-        let head = matches!(
-            blocks[from].borrow().path.get(depth + 2),
-            Some(Frame::Cell { header: true, .. })
-        );
-        let mut look = Look {
-            style: t.t_body,
-            ..look
+        let draw = || {
+            let mut cells = groups(blocks, from, to, depth + 2);
+            let head = matches!(
+                blocks[from].borrow().path.get(depth + 2),
+                Some(Frame::Cell { header: true, .. })
+            );
+            let mut look = Look {
+                style: t.t_body,
+                ..look
+            };
+            if head {
+                look.style.weight = 600.; // app.css .doc-text th
+                look.ink = t.ink_3;
+            }
+            row()
+                .role("row")
+                .items_stretch()
+                .children((0..columns).map(|_| {
+                    let inside = cells.next().map(|(from, to)| {
+                        let align = match blocks[from].borrow().path.get(depth + 2) {
+                            Some(Frame::Cell { align, .. }) => match align {
+                                Column::Start => Align::Start,
+                                Column::Center => Align::Center,
+                                Column::End => Align::End,
+                            },
+                            _ => Align::Start,
+                        };
+                        (from..to).map(move |i| {
+                            let block: &Block = blocks[i].borrow();
+                            let inside =
+                                if block.path.len() == depth + 3 && block.kind == Kind::Paragraph {
+                                    line(block, i, look).align(align)
+                                } else {
+                                    piece(blocks, i, i + 1, depth + 3, At::In(0), look)
+                                };
+                            gapped(inside, i, i + 1, depth + 3, look)
+                        })
+                    });
+                    let cell = col()
+                        .role(if head { "columnheader" } else { "cell" })
+                        .grow(1.)
+                        .shrink()
+                        .min_w(0.)
+                        .flex_basis(0.)
+                        .justify_center()
+                        .min_h(38.) // app.css .doc-text td
+                        .px(t.sp_3)
+                        .border_sides([0., t.line_w, t.line_w, 0.], t.line_strong)
+                        .border_layout()
+                        .children(inside.into_iter().flatten());
+                    if head { cell.fill(t.sunk) } else { cell }
+                }))
         };
-        if head {
-            look.style.weight = 600.; // app.css .doc-text th
-            look.ink = t.ink_3;
+        match look.mode {
+            Mode::Read(..) => draw(),
+            Mode::Write(write, boxes) => rune::memo(
+                format!("table-{depth}-{from}"),
+                (columns, written_version(blocks, from, to, write, boxes)),
+                draw,
+            ),
         }
-        row()
-            .role("row")
-            .items_stretch()
-            .children((0..columns).map(|_| {
-                let inside = cells.next().map(|(from, to)| {
-                    let align = match blocks[from].borrow().path.get(depth + 2) {
-                        Some(Frame::Cell { align, .. }) => match align {
-                            Column::Start => Align::Start,
-                            Column::Center => Align::Center,
-                            Column::End => Align::End,
-                        },
-                        _ => Align::Start,
-                    };
-                    (from..to).map(move |i| {
-                        let block: &Block = blocks[i].borrow();
-                        let inside =
-                            if block.path.len() == depth + 3 && block.kind == Kind::Paragraph {
-                                line(block, i, look).align(align)
-                            } else {
-                                piece(blocks, i, i + 1, depth + 3, At::In(0), look)
-                            };
-                        gapped(inside, i, i + 1, depth + 3, look)
-                    })
-                });
-                let cell = col()
-                    .role(if head { "columnheader" } else { "cell" })
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.)
-                    .flex_basis(0.)
-                    .justify_center()
-                    .min_h(38.) // app.css .doc-text td
-                    .px(t.sp_3)
-                    .border_sides([0., t.line_w, t.line_w, 0.], t.line_strong)
-                    .border_layout()
-                    .children(inside.into_iter().flatten());
-                if head { cell.fill(t.sunk) } else { cell }
-            }))
     });
     let table = col()
         .role("table")
@@ -955,10 +1027,10 @@ fn top<S: 'static, B: Borrow<Block>>(
         _ => holder,
     };
     let holder = holder.child(piece(blocks, from, to, 0, At::Top, look));
-    let Mode::Write(..) = look.mode else {
+    let Mode::Write(write, _) = look.mode else {
         return holder.hover_group_shared(wash(from));
     };
-    handled(holder, t).hover_group_shared(wash(from))
+    handled(holder, t, &*write.pointer).hover_group_shared(wash(from))
 }
 
 /// What the piece starting at block `from` is hovered as, with a grip drawn over it: the old
@@ -977,19 +1049,30 @@ fn holder(t: Theme) -> El {
         .hover_motion(super::controls::tap(t), super::controls::tap(t))
 }
 
-/// In edit mode, the piece's handle.
-fn handled(holder: El, t: Theme) -> El {
-    holder.hover_group().child(
-        text("⠿")
-            .font(t.t_body) // app.css .doc-body--edit .tiptap > *::before, 15px/1.6
-            .color(t.ink_3)
-            .align(Align::Center)
-            .absolute(-22., 2.) // app.css .doc-body--edit .tiptap > *::before
-            .w(18.) // app.css .doc-body--edit .tiptap > *::before
-            .cursor(Cursor::Grab)
-            .group_opacity(0., 1.)
-            .a11y_hidden(),
-    )
+/// app.css `.doc-body--edit .tiptap > *::before`: how far left of its block the handle stands.
+const GRIP_LEFT: f32 = 22.;
+
+/// How far the text begins to the right of a handle's left edge.
+pub(crate) fn past_grip() -> f32 {
+    GRIP_LEFT + theme().sp_2
+}
+
+/// In edit mode, the piece's handle. It is part of its block: the pointer finds it before it
+/// shows, and a press there is one at the block's start.
+fn handled(holder: El, t: Theme, pointer: &dyn Fn(El, bool) -> El) -> El {
+    let shown = text("⠿")
+        .font(t.t_body) // app.css .doc-body--edit .tiptap > *::before, 15px/1.6
+        .color(t.ink_3)
+        .align(Align::Center)
+        .w_full()
+        .group_opacity(0., 1.)
+        .a11y_hidden();
+    let handle = col()
+        .absolute(-GRIP_LEFT, 2.) // app.css .doc-body--edit .tiptap > *::before
+        .w(18.) // app.css .doc-body--edit .tiptap > *::before
+        .cursor(Cursor::Grab)
+        .child(shown);
+    holder.hover_group().child(pointer(handle, true))
 }
 
 /// The pieces at the top of the document.
@@ -1122,8 +1205,42 @@ fn numbered(blocks: &[Rc<Block>]) -> HashMap<u32, usize> {
     seen
 }
 
-fn first_task(blocks: &[Rc<Block>]) -> Option<u32> {
-    blocks.iter().find_map(|b| tasks(b).next())
+/// A table row can keep its layout when another row in the same piece changes.
+fn written_version<B: Borrow<Block>>(
+    blocks: &[B],
+    from: usize,
+    to: usize,
+    write: &Writing,
+    boxes: &HashMap<u32, usize>,
+) -> impl Hash {
+    let sel = write.selection;
+    let mut hasher = DefaultHasher::new();
+    from.hash(&mut hasher);
+    for b in &blocks[from..to] {
+        b.borrow().hash(&mut hasher);
+    }
+    write.spelled.hash(&mut hasher);
+    // What a box is counted as depends on the blocks above.
+    in_blocks(&write.comments, from, to).hash(&mut hasher);
+    blocks[from..to]
+        .iter()
+        .find_map(|b| tasks(b.borrow()).next())
+        .map(|id| boxes[&id])
+        .hash(&mut hasher);
+    if write.focused && !sel.is_empty() && sel.start().block < to && sel.end().block >= from {
+        let (start, end) = (sel.start(), sel.end());
+        (start.block, start.offset, end.block, end.offset).hash(&mut hasher);
+    }
+    if (from..to).contains(&sel.head.block) {
+        (sel.head.block, sel.head.offset, sel.is_empty(), sel.hold).hash(&mut hasher);
+        (write.focused, write.caret, &write.preedit, write.preedit_at).hash(&mut hasher);
+        write.menu.map(|at| at.offset).hash(&mut hasher);
+    }
+    write
+        .drop
+        .filter(|(block, _)| (from..to).contains(block))
+        .hash(&mut hasher);
+    (hasher.finish(), theme().ink.r.to_bits(), write.reader)
 }
 
 /// [`body`] while it is written: only the top blocks near the window are built, each drawn again
@@ -1149,31 +1266,8 @@ pub(crate) fn written<S: 'static>(
             move |_: &S, n| {
                 let mode = Mode::<S>::Write(&write, &boxes);
                 let look = look(&mode);
-                let sel = write.selection;
                 let (from, to) = pieces[n];
-                let mut hasher = DefaultHasher::new();
-                (from, &blocks[from..to]).hash(&mut hasher);
-                write.spelled.hash(&mut hasher);
-                // What a box is counted as depends on the blocks above.
-                in_blocks(&write.comments, from, to).hash(&mut hasher);
-                first_task(&blocks[from..to])
-                    .map(|id| boxes[&id])
-                    .hash(&mut hasher);
-                if write.focused
-                    && !sel.is_empty()
-                    && sel.start().block < to
-                    && sel.end().block >= from
-                {
-                    let (start, end) = (sel.start(), sel.end());
-                    (start.block, start.offset, end.block, end.offset).hash(&mut hasher);
-                }
-                if (from..to).contains(&sel.head.block) {
-                    (sel.head.block, sel.head.offset, sel.is_empty(), sel.hold).hash(&mut hasher);
-                    (write.focused, write.caret, &write.preedit, write.preedit_at)
-                        .hash(&mut hasher);
-                    write.menu.map(|at| at.offset).hash(&mut hasher);
-                }
-                let version = (hasher.finish(), look.ink.r.to_bits(), write.reader);
+                let version = written_version(&blocks, from, to, &write, &boxes);
                 let id = row_key("written", n);
                 rune::memo(id, version, || {
                     let piece = (write.over)(top(&blocks, from, to, look), n);
@@ -1182,7 +1276,11 @@ pub(crate) fn written<S: 'static>(
                     };
                     // At the top it is a piece of its own, with a piece's room.
                     let t = theme();
-                    let line = handled(holder(t).child(line.absolute(t.sp_2, -2.)), t);
+                    let line = handled(
+                        holder(t).child(line.absolute(t.sp_2, -2.)),
+                        t,
+                        &*write.pointer,
+                    );
                     let pair = col().gap(t.sp_2);
                     if after {
                         pair.child(piece).child(line)

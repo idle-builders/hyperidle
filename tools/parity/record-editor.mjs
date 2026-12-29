@@ -1,8 +1,8 @@
 // Records in the real old editor what the format bar, the link box and the line under the text do
 // to a document, and which button then shows pressed, into crates/editor/tests/data/steps.json:
 //   node tools/parity/record-editor.mjs <old checkout>
-// Cases named "bar: …", "menu: …", "beside: …" and "text: …" are made anew; the rest of the file is left as it
-// is. "beside: …" cases (rules, tables, the gap caret, Control+T and Control+Y) also record where
+// Cases named "bar: …", "menu: …", "beside: …", "text: …" and "cells: …" are made anew; the rest of
+// the file is left as it is. "beside: …" cases (rules, tables, the gap caret, Control+T and Control+Y) also record where
 // the selection is after them, with a rule counted as a block, as do the "text: …" ones. CASES=<file> records only the cases
 // in that file into <file>.out, each only up to where the focus leaves the text.
 import * as fs from "node:fs";
@@ -397,6 +397,14 @@ for (const [name, md, ...steps] of [
 // Ordinary edits that once differed, one short case for each cause. "keys …" move the caret as the
 // Mac does, which only the window can run.
 const text = (name, md, ...steps) => cases.push({ name: `text: ${name}`, in: md, steps });
+
+// Backspace in an empty code block: the list before it takes it before the block itself does.
+const emptyCode = "- ab\n- see now\n\n```\n\n```\n\n- v2\n- x";
+const back = ["key", "Backspace"];
+text("back in empty code after a list", emptyCode, ["at", 2, 99], back);
+text("back twice in empty code after a list", emptyCode, ["at", 2, 99], back, back);
+text("back and type in empty code after a list", emptyCode, ["at", 2, 99], back, ["type", "q"]);
+text("back in a last empty code after a list", "- ab\n\n```\n\n```", ["at", 1, 99], back, back);
 const UP = "ArrowUp", LEFT = "Meta+Shift+ArrowLeft";
 const LINES = "one two three\n\nfour five six";
 text("Return twice leaves a nested list one level up", "- a\n  - b", ["at", 1, 1], key("Enter"), key("Enter"), ["type", "x"]);
@@ -534,6 +542,143 @@ text("keys a word back behind a box drops the selection", "- [ ] hello world", [
 
 text("keys a letter stretched back out of a table takes no words", "beta\n\n| A | B |\n|---|---|\n| c | d |", ["sel", 1, 0, 1, 0], key("Shift+ArrowLeft"), ["type", "y"]);
 
+// Cells picked together (prosemirror-tables), and what every key and button then does.
+// A rule picked and dragged to another place.
+{
+	const take = ["press", "rule", 0, "on"];
+	const to = (n, where = "on") => ["drag", ["rule", 0, "on"], ["p", n, where]];
+	const TEXT = "ab\n\n---\n\ncd\n\nef";
+	for (const [name, md, ...steps] of [
+		["after the last", TEXT, take, to(2)],
+		["after a middle one", TEXT, take, to(1)],
+		["where it was", TEXT, take, to(0)],
+		["above the first", TEXT, take, to(0, "above")],
+		["under the text", TEXT, take, to(2, "below")],
+		["then typed", TEXT, take, to(2), ["type", "x"]],
+		["then undone", TEXT, take, to(2), ["key", "Meta+z"]],
+		["not picked first", TEXT, to(2)],
+		["out of a quote", "> a\n>\n> ---\n>\n> b\n\ncd", take, to(2)],
+		["into a list", "ab\n\n---\n\n- x\n- y\n\nz", take, to(2)],
+		["above a line", TEXT, take, to(2, "above")],
+	])
+		beside(`move ${name}`, md, [...steps]);
+}
+
+const CELLDOC = "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega";
+const drag = (a, b) => ["drag", ["p", a, "on"], ["p", b, "on"]];
+const CELLHOLDS = {
+	"down and right": [drag(4, 8)],
+	"a row": [drag(4, 6)],
+	"a column": [drag(2, 8)],
+	"up and left": [drag(8, 4)],
+	"the whole": [drag(1, 9)],
+	"one by three clicks": [["triple", "p", 4, "on"]],
+	"by shift-click": [["at", 4, 2], press("p", 8, "on", "Shift")],
+	"by shift-click again": [drag(4, 5), press("p", 8, "on", "Shift")],
+	"by shift-right": [["at", 4, 99], key("Shift+ArrowRight")],
+	"by shift-down": [["at", 4, 1], key("Shift+ArrowDown")],
+};
+const CELLACTIONS = {
+	held: [],
+	typed: [["type", "x"]],
+	"typed two": [["type", "xy z"]],
+	"a list typed": [["type", "- x"]],
+	Backspace: [key("Backspace")],
+	Delete: [key("Delete")],
+	"Alt+Backspace": [key("Alt+Backspace")],
+	"Meta+Backspace": [key("Meta+Backspace")],
+	"Control+h": [key("Control+h")],
+	"Control+d": [key("Control+d")],
+	"Control+t": [key("Control+t")],
+	Enter: [key("Enter"), ["type", "x"]],
+	"Shift+Enter": [key("Shift+Enter"), ["type", "x"]],
+	"Meta+Enter": [key("Meta+Enter"), ["type", "x"]],
+	Tab: [key("Tab"), ["type", "x"]],
+	"Shift+Tab": [key("Shift+Tab"), ["type", "x"]],
+	Left: [key("ArrowLeft"), ["type", "x"]],
+	Right: [key("ArrowRight"), ["type", "x"]],
+	Up: [key("ArrowUp"), ["type", "x"]],
+	Down: [key("ArrowDown"), ["type", "x"]],
+	"Shift+Left": [key("Shift+ArrowLeft"), ["type", "x"]],
+	"Shift+Right": [key("Shift+ArrowRight"), ["type", "x"]],
+	"Shift+Up": [key("Shift+ArrowUp"), ["type", "x"]],
+	"Shift+Down": [key("Shift+ArrowDown"), ["type", "x"]],
+	"Alt+Left": [key("Alt+ArrowLeft"), ["type", "x"]],
+	"Meta+Right": [key("Meta+ArrowRight"), ["type", "x"]],
+	Escape: [key("Escape"), ["type", "x"]],
+	"Meta+Left": [key("Meta+ArrowLeft"), ["type", "x"]],
+	"Alt+Right": [key("Alt+ArrowRight"), ["type", "x"]],
+	"Meta+Up": [key("Meta+ArrowUp"), ["type", "x"]],
+	"Meta+Down": [key("Meta+ArrowDown"), ["type", "x"]],
+	"Control+a": [key("Control+a"), ["type", "x"]],
+	"Control+e": [key("Control+e"), ["type", "x"]],
+	"Control+f": [key("Control+f"), ["type", "x"]],
+	"Control+b": [key("Control+b"), ["type", "x"]],
+	"Control+n": [key("Control+n"), ["type", "x"]],
+	"Control+p": [key("Control+p"), ["type", "x"]],
+	"Meta+Shift+Left": [key("Meta+Shift+ArrowLeft"), ["type", "x"]],
+	"Meta+Shift+Right": [key("Meta+Shift+ArrowRight"), ["type", "x"]],
+	all: [key("Meta+a"), ["type", "x"]],
+	undone: [key("Backspace"), key("Meta+z")],
+	"typed undone": [["type", "x"], key("Meta+z")],
+	"undone then typed": [key("Backspace"), key("Meta+z"), ["type", "x"]],
+	"undone redone": [key("Backspace"), key("Meta+z"), key("Meta+Shift+z")],
+	"Meta+b": [key("Meta+b")],
+	"Meta+b twice": [key("Meta+b"), key("Meta+b")],
+	"Meta+b then typed": [key("Meta+b"), ["type", "x"]],
+	heading: [["format", "heading"]],
+	list: [["format", "list"]],
+	checklist: [["format", "checklist"]],
+	table: [["format", "table"]],
+	quote: [["format", "quote"]],
+	code: [["format", "code"]],
+	bold: [["format", "bold"]],
+	italic: [["format", "italic"]],
+	mention: [["format", "mention"]],
+	link: [["link", "https://a.com"]],
+	slash: [["type", "/he"], ["pick", "heading"]],
+	at: [["type", "@bu"], ["pick", "@Builder"]],
+	copy: [["clip", "copy"]],
+	cut: [["clip", "cut"]],
+	"cut undone": [["clip", "cut"], key("Meta+z")],
+	paste: [["paste", "p\n\nq"]],
+	"paste a line": [["paste", "p"]],
+	"paste cells": [["paste", "", "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"]],
+	"paste a column": [["paste", "", "<table><tbody><tr><td><p>p</p></td></tr><tr><td><p>q</p></td></tr></tbody></table>"]],
+};
+const cells = (name, md, ...steps) => cases.push({ name: `cells: ${name}`, in: md, steps });
+const CELLEVERY = ["down and right", "by shift-right"];
+const CELLCOMMON = ["held", "typed", "Backspace", "Enter", "Tab", "Right", "copy", "paste a line", "paste cells", "bold", "undone"];
+for (const [hold, pre] of Object.entries(CELLHOLDS)) {
+	for (const [action, steps] of Object.entries(CELLACTIONS)) {
+		if (CELLEVERY.includes(hold) || CELLCOMMON.includes(action)) cells(`${hold} ${action}`, CELLDOC, ...pre, ...steps);
+	}
+}
+for (const [name, ...steps] of [
+	["drag out of the table", drag(4, 10), ["type", "x"]],
+	["drag out of the table backwards", drag(8, 0), ["type", "x"]],
+	["drag into the table", drag(0, 4), ["type", "x"]],
+	["drag up into the table", drag(10, 8), ["type", "x"]],
+	["shift-click outside", drag(4, 5), press("p", 10, "on", "Shift"), ["type", "x"]],
+	["shift-click into cells from before", ["at", 0, 2], press("p", 8, "on", "Shift"), ["type", "x"]],
+	["shift-click its own cell", ["at", 4, 1], press("p", 4, "on", "Shift"), ["type", "x"]],
+	["click after", drag(4, 8), press("p", 5, "on"), ["type", "x"]],
+	["shift-right twice", ["at", 4, 99], key("Shift+ArrowRight"), key("Shift+ArrowRight"), key("Backspace")],
+	["shift-right then down", ["at", 4, 99], key("Shift+ArrowRight"), key("Shift+ArrowDown"), key("Backspace")],
+	["shift-right past the row", ["at", 6, 99], key("Shift+ArrowRight"), ["type", "x"]],
+	["shift-right back", ["at", 4, 99], key("Shift+ArrowRight"), key("Shift+ArrowLeft"), key("Backspace")],
+	["shift-left at a start", ["at", 5, 0], key("Shift+ArrowLeft"), key("Backspace")],
+	["shift-left within", ["at", 5, 1], key("Shift+ArrowLeft"), key("Backspace")],
+	["shift-up", ["at", 7, 1], key("Shift+ArrowUp"), key("Backspace")],
+	["shift-up from the head row", ["at", 2, 1], key("Shift+ArrowUp"), ["type", "x"]],
+	["shift-down from the last row", ["at", 8, 1], key("Shift+ArrowDown"), ["type", "x"]],
+	["a selection in a cell stretched out", ["sel", 4, 1, 4, 3], key("Shift+ArrowDown"), ["type", "x"]],
+	["triple click outside a table", ["triple", "p", 0, "on"], ["type", "x"]],
+	["all deleted", ["at", 4, 1], key("Meta+a"), key("Backspace")],
+]) {
+	cells(name, CELLDOC, ...steps);
+}
+
 /** Where on the page a step's `[kind, n, where]` is. */
 async function spot(page, [kind, n, where]) {
 	const tag = { rule: "hr", table: "table", quote: "blockquote", p: ".tiptap :is(p, h1, h2, h3, pre)" }[kind];
@@ -657,27 +802,40 @@ async function run(page, [verb, ...args], one) {
 		await page.mouse.click(at[0], at[1]);
 		for (const m of mods) await page.keyboard.up(m);
 		pressed = Date.now();
+	} else if (verb === "triple") {
+		const at = await spot(page, args);
+		if (!at) return false;
+		await page.waitForTimeout(Math.max(0, pressed + 550 - Date.now()));
+		await page.mouse.click(at[0], at[1], { clickCount: 3, delay: 20 });
+		pressed = Date.now();
 	} else if (verb === "drag") {
 		const from = await spot(page, args[0]);
 		const to = await spot(page, args[1]);
 		if (!from || !to) return false;
 		await page.waitForTimeout(Math.max(0, pressed + 550 - Date.now()));
 		await page.mouse.move(...from);
+		// A hand's drag: the page sees each move before the next, and the editor its selection.
 		await page.mouse.down();
-		await page.mouse.move(to[0] + 30, to[1], { steps: 5 });
+		await frames(page);
+		for (let i = 1; i <= 5; i++) {
+			const part = (a, b) => a + ((b - a) * i) / 5;
+			await page.mouse.move(part(from[0], to[0] + 30), part(from[1], to[1]));
+			await frames(page);
+		}
 		await page.mouse.up();
 		pressed = Date.now();
 	} else if (verb === "clip" || verb === "paste") {
 		// Never the Mac's clipboard: an event of its own with its own data.
 		const copied = await page.evaluate(
-			([type, text]) => {
+			([type, text, html]) => {
 				const data = new DataTransfer();
 				if (text !== null) data.setData("text/plain", text);
+				if (html) data.setData("text/html", html);
 				const view = document.querySelector(".doc-text .tiptap");
 				view.dispatchEvent(new ClipboardEvent(type, { clipboardData: data, bubbles: true, cancelable: true }));
 				return [data.getData("text/plain"), data.getData("text/html")];
 			},
-			verb === "paste" ? ["paste", args[0]] : [args[0], null],
+			verb === "paste" ? ["paste", args[0], args[1]] : [args[0], null],
 		);
 		if (verb === "clip") one.copied = copied;
 	} else throw new Error(verb);
@@ -693,7 +851,9 @@ const history = (page) =>
 	});
 
 const own = process.env.CASES;
-const list = own ? JSON.parse(fs.readFileSync(own, "utf-8")) : cases;
+// ONLY=<prefix> records only the cases named so, and keeps the rest of the file.
+const only = process.env.ONLY ?? "";
+const list = own ? JSON.parse(fs.readFileSync(own, "utf-8")) : cases.filter((c) => c.name.startsWith(only));
 const dropped = new Set();
 await withOldEditor(old, async (page) => {
 	for (const [n, one] of list.entries()) {
@@ -731,7 +891,7 @@ await withOldEditor(old, async (page) => {
 		await page.waitForTimeout(20);
 		if (dropped.has(one)) continue;
 		if (own) one.depth = (await history(page)).slice(1);
-		if (own || /^(beside: |text: |bar: table in (cells|outofquote)$)/.test(one.name)) one.sel = await selected(page);
+		if (own || /^(beside: |text: |cells: |bar: table in (cells|outofquote)$)/.test(one.name)) one.sel = await selected(page);
 		const read = await page.evaluate(() => ({
 			out: document.querySelector(".doc-text .tiptap").editor.storage.markdown.getMarkdown(),
 			pressed:
@@ -743,7 +903,8 @@ await withOldEditor(old, async (page) => {
 });
 
 const made = list.filter((c) => !dropped.has(c));
-const kept = own ? [] : JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !/^(bar|menu|beside|text): /.test(c.name));
+const anew = (c) => (only ? c.name.startsWith(only) : /^(bar|menu|beside|text|cells): /.test(c.name));
+const kept = own ? [] : JSON.parse(fs.readFileSync(file, "utf-8")).filter((c) => !anew(c));
 // The old editor can split an emoji in two, which the native tests cannot read.
 const whole = (_, v) => (typeof v === "string" ? v.toWellFormed() : v);
 fs.writeFileSync(own ? `${own}.out` : file, `${JSON.stringify([...kept, ...made], own ? whole : null, 1)}\n`);

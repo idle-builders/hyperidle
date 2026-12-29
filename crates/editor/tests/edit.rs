@@ -325,6 +325,7 @@ fn selected(editor: &Editor) -> Value {
             };
             json!(["node", name, i])
         }
+        Hold::Cells => json!(["cells"]),
         Hold::Text => {
             let at = |p: Pos| {
                 let text = editor.blocks()[p.block].text();
@@ -349,7 +350,8 @@ fn editing_saves_what_the_old_editor_saves() {
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         // The Mac's caret keys are the window's, which runs these (`field_tests.rs`).
-        if name.starts_with("text: keys ") {
+        // Picked cells are made with the mouse and the window's arrows, so they are too.
+        if name.starts_with("text: keys ") || name.starts_with("cells: ") {
             continue;
         }
         let mut editor = Editor::load(if file.is_some() { "zz" } else { "" });

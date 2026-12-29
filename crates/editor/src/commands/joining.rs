@@ -337,6 +337,14 @@ impl Cmd {
     }
 
     pub fn backspace(&mut self, chord: Chord) -> bool {
+        if chord != Chord::Other {
+            // Both kinds of item have their turn.
+            let item = self.list_backspace(Ty::Item);
+            let task = self.list_backspace(Ty::TaskItem);
+            if item || task {
+                return true;
+            }
+        }
         if chord == Chord::Plain {
             let code = self.cursor().filter(|&p| {
                 let at = self.at(p);
@@ -344,14 +352,6 @@ impl Cmd {
             });
             if code.is_some() {
                 return self.clear_nodes();
-            }
-        }
-        if chord != Chord::Other {
-            // Both kinds of item have their turn.
-            let item = self.list_backspace(Ty::Item);
-            let task = self.list_backspace(Ty::TaskItem);
-            if item || task {
-                return true;
             }
         }
         if chord == Chord::Plain && self.quote_backspace() {

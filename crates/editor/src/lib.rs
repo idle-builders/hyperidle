@@ -6,6 +6,7 @@
 
 mod active;
 mod beside;
+mod cells;
 mod commands;
 mod dom;
 mod edit;
@@ -22,6 +23,7 @@ mod write;
 use std::rc::Rc;
 
 pub use active::Active;
+pub use cells::{CellPlace, Toward};
 pub use commands::Chord;
 pub use edit::Format;
 pub use paste::{Clip, copy_between};
@@ -175,6 +177,8 @@ pub enum Hold {
     /// The caret where no line of text is: before the head's block, or after it, inside this many
     /// of its containers.
     Gap { depth: usize, after: bool },
+    /// A rectangle of table cells, from the anchor's to the head's.
+    Cells,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -543,7 +547,7 @@ impl Editor {
     }
 
     /// The start of the first block at or after `from` that holds text.
-    fn first_text(&self, from: usize) -> Pos {
+    pub(crate) fn first_text(&self, from: usize) -> Pos {
         let block = (from..self.blocks.len())
             .chain((0..from).rev())
             .find(|&i| self.blocks[i].kind != Kind::Rule)

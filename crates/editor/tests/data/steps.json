@@ -45649,7 +45649,7 @@
   "sel": [
    "text",
    [
-    2,
+    0,
     2
    ],
    [
@@ -46449,12 +46449,12 @@
   "sel": [
    "text",
    [
-    -1,
-    1
+    1,
+    2
    ],
    [
-    -1,
-    1
+    1,
+    2
    ]
   ],
   "out": "---\n\nab\n\n---",
@@ -47244,7 +47244,7 @@
    "text",
    [
     1,
-    0
+    2
    ],
    [
     1,
@@ -48037,8 +48037,8 @@
   "sel": [
    "text",
    [
-    1,
-    0
+    5,
+    2
    ],
    [
     5,
@@ -48102,7 +48102,7 @@
    "text",
    [
     0,
-    0
+    2
    ],
    [
     0,
@@ -48197,8 +48197,8 @@
   "sel": [
    "text",
    [
-    1,
-    0
+    5,
+    2
    ],
    [
     5,
@@ -48229,7 +48229,7 @@
   "sel": [
    "text",
    [
-    0,
+    5,
     2
    ],
    [
@@ -48261,7 +48261,7 @@
   "sel": [
    "text",
    [
-    5,
+    0,
     2
    ],
    [
@@ -48293,8 +48293,8 @@
   "sel": [
    "text",
    [
-    1,
-    0
+    5,
+    2
    ],
    [
     1,
@@ -48302,7 +48302,7 @@
    ]
   ],
   "out": "ab\n\n| A | B |\n| --- | --- |\n| c | d |\n\ncd",
-  "pressed": "table"
+  "pressed": null
  },
  {
   "name": "beside: table drag p 5 on to table 0 below",
@@ -55437,5 +55437,8618 @@
   ],
   "out": "xone\\\ntwo",
   "pressed": null
+ },
+ {
+  "name": "cells: down and right held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right typed two",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "xy z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    4
+   ],
+   [
+    8,
+    4
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | xy z | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right a list typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "- x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x\n\n | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Delete",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Delete"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Alt+Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Alt+Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    0
+   ],
+   [
+    8,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+h",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+h"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    0
+   ],
+   [
+    8,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+d",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+d"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    0
+   ],
+   [
+    8,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+t",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+t"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  |  |\n|  |  | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Shift+Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Alt+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Escape",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Escape"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Alt+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Alt+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "xintro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": null
+ },
+ {
+  "name": "cells: down and right Meta+Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    10,
+    6
+   ],
+   [
+    10,
+    6
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomegax",
+  "pressed": null
+ },
+ {
+  "name": "cells: down and right Control+a",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+a"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+e",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+e"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    5
+   ],
+   [
+    8,
+    5
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Mayax | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+f",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+f"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+b",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+b"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+n",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+n"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Control+p",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Control+p"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Shift+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    9
+   ],
+   [
+    7,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timelinex | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+Shift+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right all",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+a"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "x",
+  "pressed": null
+ },
+ {
+  "name": "cells: down and right undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right typed undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right undone then typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right undone redone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+Shift+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+b",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+b"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| **Timeline** | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+b twice",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+b"
+   ],
+   [
+    "key",
+    "Meta+b"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right Meta+b then typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+b"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right heading",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right list",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya\n\n | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right checklist",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | [ ] Maya\n\n | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    12,
+    0
+   ],
+   [
+    12,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right quote",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya\n\n | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right code",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| **Timeline** | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right italic",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| *Editor* | *Finn* | May |\n| *Timeline* | *Maya* | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right mention",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | @ | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right link",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| [Editor](https://a.com) | [Finn](https://a.com) | May |\n| [Timeline](https://a.com) | [Maya](https://a.com) | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right slash",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    0
+   ],
+   [
+    8,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right at",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "@bu"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    9
+   ],
+   [
+    8,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | @Builder  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right cut",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "cut"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    0
+   ],
+   [
+    8,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right cut undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "cut"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right paste",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p\n\nq"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   11
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| p | p | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | May |\n| p | **q** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: down and right paste a column",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td></tr><tr><td><p>q</p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| q | q | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | x |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  |  |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | **May** |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nMay",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td><td><p>May</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | p |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a row paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     6,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | p |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name |  | Due |\n| --- | --- | --- |\n| Editor |  | May |\n| Timeline | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n| Name |  | Due |\n| --- | --- | --- |\n| Editor |  | May |\n| Timeline |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n| Name | **Owner** | Due |\n| --- | --- | --- |\n| Editor | **Finn** | May |\n| Timeline | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Owner\n\nFinn\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><th><p>Owner</p></th></tr><tr><td><p>Finn</p></td></tr><tr><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a column paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     2,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   2,
+   8
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "cells",
+   8,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| x |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   8,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| xEditor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   8,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   8,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| **Timeline** | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   8,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| p | p | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: up and left paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | May |\n| p | **q** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    0
+   ],
+   [
+    1,
+    0
+   ]
+  ],
+  "out": "intro\n\nomega",
+  "pressed": null
+ },
+ {
+  "name": "cells: the whole Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    10,
+    1
+   ],
+   [
+    10,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    10,
+    1
+   ],
+   [
+    10,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n| x |  |  |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | xJune |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n| **Name** | **Owner** | **Due** |\n| --- | --- | --- |\n| **Editor** | **Finn** | **May** |\n| **Timeline** | **Maya** | **June** |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Name\n\nOwner\n\nDue\n\nEditor\n\nFinn\n\nMay\n\nTimeline\n\nMaya\n\nJune",
+   "<table data-pm-slice=\"1 1 []\" style=\"min-width: 75px;\"><colgroup><col style=\"min-width: 25px;\"><col style=\"min-width: 25px;\"><col style=\"min-width: 25px;\"></colgroup><tbody><tr><th><p>Name</p></th><th><p>Owner</p></th><th><p>Due</p></th></tr><tr><td><p>Editor</p></td><td><p>Finn</p></td><td><p>May</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td><td><p>June</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: the whole paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     1,
+     "on"
+    ],
+    [
+     "p",
+     9,
+     "on"
+    ]
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   1,
+   9
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| x | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| xEditor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: one by three clicks paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    4,
+    "on"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| **Timeline** | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| p | p | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | May |\n| p | **q** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    9,
+    1
+   ],
+   [
+    9,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | x |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | xMaya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| **Timeline** | **Maya** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn\n\nTimeline\n\nMaya",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr><tr><td><p>Timeline</p></td><td><p>Maya</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| p | p | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-click again paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | May |\n| p | **q** | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right typed two",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "xy z"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    4
+   ],
+   [
+    5,
+    4
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | xy z | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right a list typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "- x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x\n\n | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Delete",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Delete"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Alt+Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Alt+Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+h",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+h"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+d",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+d"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+t",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+t"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | x |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| x | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | xFinn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | xFinn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| x | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | x |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    2,
+    1
+   ],
+   [
+    2,
+    1
+   ]
+  ],
+  "out": "intro\n\n|  | x | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Shift+Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Alt+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Alt+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Escape",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Escape"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Alt+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Alt+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    10,
+    6
+   ],
+   [
+    10,
+    6
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomegax",
+  "pressed": null
+ },
+ {
+  "name": "cells: by shift-right Control+a",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+a"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | xFinn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+e",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+e"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    5
+   ],
+   [
+    5,
+    5
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finnx | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+f",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+f"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+b",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+b"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+n",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+n"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Control+p",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Control+p"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Shift+Left",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowLeft"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    7
+   ],
+   [
+    4,
+    7
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editorx | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+Shift+Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    1
+   ],
+   [
+    6,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | xMay |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right all",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+a"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "x",
+  "pressed": null
+ },
+ {
+  "name": "cells: by shift-right undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right typed undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right undone then typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right undone redone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ],
+   [
+    "key",
+    "Meta+Shift+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+b",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+b"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+b twice",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+b"
+   ],
+   [
+    "key",
+    "Meta+b"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right Meta+b then typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Meta+b"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | x | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right heading",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "heading"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right list",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "list"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn\n\n | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right checklist",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "checklist"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | [ ] Finn\n\n | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "table"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    0
+   ],
+   [
+    6,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right quote",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "quote"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn\n\n | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right code",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "code"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | **Finn** | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right italic",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "italic"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| *Editor* | *Finn* | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right mention",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "format",
+    "mention"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    1
+   ],
+   [
+    5,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | @ | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right link",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "link",
+    "https://a.com"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| [Editor](https://a.com) | [Finn](https://a.com) | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right slash",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "/he"
+   ],
+   [
+    "pick",
+    "heading"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right at",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "@bu"
+   ],
+   [
+    "pick",
+    "@Builder"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    9
+   ],
+   [
+    5,
+    9
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | @Builder  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right cut",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "clip",
+    "cut"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right cut undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "clip",
+    "cut"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nFinn",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td><td><p>Finn</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right paste",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "paste",
+    "p\n\nq"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | **q** | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-right paste a column",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td></tr><tr><td><p>q</p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   5
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | p | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down held",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down typed",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down Backspace",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n|  | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down Enter",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "Enter"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n[table]\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down Tab",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "Tab"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down Right",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| xTimeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down undone",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down bold",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "format",
+    "bold"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| **Editor** | Finn | May |\n| **Timeline** | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down copy",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "clip",
+    "copy"
+   ]
+  ],
+  "copied": [
+   "Editor\n\nTimeline",
+   "<table data-pm-slice=\"1 1 -2 []\"><tbody><tr><td><p>Editor</p></td></tr><tr><td><p>Timeline</p></td></tr></tbody></table>"
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down paste a line",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "paste",
+    "p"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | Finn | May |\n| p | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: by shift-down paste cells",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "paste",
+    "",
+    "<table><tbody><tr><td><p>p</p></td><td><p><strong>q</strong></p></td></tr></tbody></table>"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   7
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| p | Finn | May |\n| p | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: drag out of the table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     10,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: drag out of the table backwards",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     8,
+     "on"
+    ],
+    [
+     "p",
+     0,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    1
+   ],
+   [
+    1,
+    1
+   ]
+  ],
+  "out": "intro\n\n| x |  | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: drag into the table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     4,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    6
+   ],
+   [
+    0,
+    6
+   ]
+  ],
+  "out": "introx\n\n[table]\n\nomega",
+  "pressed": null
+ },
+ {
+  "name": "cells: drag up into the table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     10,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    5
+   ],
+   [
+    8,
+    5
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Mayax |  |\n",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-click outside",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     5,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    10,
+    "on",
+    "Shift"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    1
+   ],
+   [
+    4,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| x | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-click into cells from before",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    0,
+    2
+   ],
+   [
+    "press",
+    "p",
+    8,
+    "on",
+    "Shift"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ]
+  ],
+  "out": "inx\n\n[table]\n\nomega",
+  "pressed": null
+ },
+ {
+  "name": "cells: shift-click its own cell",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "press",
+    "p",
+    4,
+    "on",
+    "Shift"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    4,
+    2
+   ],
+   [
+    4,
+    2
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Ex | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: click after",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "drag",
+    [
+     "p",
+     4,
+     "on"
+    ],
+    [
+     "p",
+     8,
+     "on"
+    ]
+   ],
+   [
+    "press",
+    "p",
+    5,
+    "on"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    5
+   ],
+   [
+    5,
+    5
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finnx | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-right twice",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   6
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  |  |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-right then down",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   8
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n|  |  | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-right past the row",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    6,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    6,
+    4
+   ],
+   [
+    6,
+    4
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | Mayx |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-right back",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    99
+   ],
+   [
+    "key",
+    "Shift+ArrowRight"
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   4,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-left at a start",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    5,
+    0
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   5,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  |  | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-left within",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    5,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowLeft"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    5,
+    0
+   ],
+   [
+    5,
+    0
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | inn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-up",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    7,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowUp"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "cells",
+   7,
+   4
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n|  | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-up from the head row",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    2,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowUp"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    2,
+    5
+   ],
+   [
+    2,
+    5
+   ]
+  ],
+  "out": "intro\n\n|  | Namexwner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: shift-down from the last row",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    8,
+    1
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    8,
+    1
+   ],
+   [
+    8,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | x | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: a selection in a cell stretched out",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "sel",
+    4,
+    1,
+    4,
+    3
+   ],
+   [
+    "key",
+    "Shift+ArrowDown"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    7,
+    1
+   ],
+   [
+    7,
+    1
+   ]
+  ],
+  "out": "intro\n\n| Name | Owner | Due |\n| --- | --- | --- |\n|  | Finn | May |\n| x | Maya | June |\n\nomega",
+  "pressed": "table"
+ },
+ {
+  "name": "cells: triple click outside a table",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "triple",
+    "p",
+    0,
+    "on"
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "x\n\n| Name | Owner | Due |\n| --- | --- | --- |\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "pressed": null
+ },
+ {
+  "name": "cells: all deleted",
+  "in": "intro\n\n| Name | Owner | Due |\n|---|---|---|\n| Editor | Finn | May |\n| Timeline | Maya | June |\n\nomega",
+  "steps": [
+   [
+    "at",
+    4,
+    1
+   ],
+   [
+    "key",
+    "Meta+a"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    0
+   ],
+   [
+    0,
+    0
+   ]
+  ],
+  "out": "",
+  "pressed": null
+ },
+ {
+  "name": "beside: move after the last",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   3
+  ],
+  "out": "ab\n\ncd\n\nef\n\n---",
+  "pressed": null
+ },
+ {
+  "name": "beside: move after a middle one",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     1,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   2
+  ],
+  "out": "ab\n\ncd\n\n---\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move where it was",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     0,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   1
+  ],
+  "out": "ab\n\n---\n\ncd\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move above the first",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     0,
+     "above"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   1
+  ],
+  "out": "ab\n\n---\n\ncd\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move under the text",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "below"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   1
+  ],
+  "out": "ab\n\n---\n\ncd\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move then typed",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ],
+   [
+    "type",
+    "x"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    3,
+    1
+   ],
+   [
+    3,
+    1
+   ]
+  ],
+  "out": "ab\n\ncd\n\nef\n\nx",
+  "pressed": null
+ },
+ {
+  "name": "beside: move then undone",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ],
+   [
+    "key",
+    "Meta+z"
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   1
+  ],
+  "out": "ab\n\n---\n\ncd\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move not picked first",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    3,
+    2
+   ],
+   [
+    3,
+    2
+   ]
+  ],
+  "out": "ab\n\n---\n\ncd\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "beside: move out of a quote",
+  "in": "> a\n>\n> ---\n>\n> b\n\ncd",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   3
+  ],
+  "out": "> a\n>\n> b\n\ncd\n\n---",
+  "pressed": null
+ },
+ {
+  "name": "beside: move into a list",
+  "in": "ab\n\n---\n\n- x\n- y\n\nz",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "on"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   3
+  ],
+  "out": "ab\n\n- x\n- y\n\n  ---\n\nz",
+  "pressed": "list"
+ },
+ {
+  "name": "beside: move above a line",
+  "in": "ab\n\n---\n\ncd\n\nef",
+  "steps": [
+   [
+    "press",
+    "rule",
+    0,
+    "on"
+   ],
+   [
+    "drag",
+    [
+     "rule",
+     0,
+     "on"
+    ],
+    [
+     "p",
+     2,
+     "above"
+    ]
+   ]
+  ],
+  "sel": [
+   "node",
+   "horizontalRule",
+   2
+  ],
+  "out": "ab\n\ncd\n\n---\n\nef",
+  "pressed": null
+ },
+ {
+  "name": "text: back in empty code after a list",
+  "in": "- ab\n- see now\n\n```\n\n```\n\n- v2\n- x",
+  "steps": [
+   [
+    "at",
+    2,
+    99
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    7
+   ],
+   [
+    1,
+    7
+   ]
+  ],
+  "out": "- ab\n- see now\n\n\n- v2\n- x",
+  "pressed": "list"
+ },
+ {
+  "name": "text: back twice in empty code after a list",
+  "in": "- ab\n- see now\n\n```\n\n```\n\n- v2\n- x",
+  "steps": [
+   [
+    "at",
+    2,
+    99
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    6
+   ],
+   [
+    1,
+    6
+   ]
+  ],
+  "out": "- ab\n- see no\n\n\n- v2\n- x",
+  "pressed": "list"
+ },
+ {
+  "name": "text: back and type in empty code after a list",
+  "in": "- ab\n- see now\n\n```\n\n```\n\n- v2\n- x",
+  "steps": [
+   [
+    "at",
+    2,
+    99
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "type",
+    "q"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    1,
+    8
+   ],
+   [
+    1,
+    8
+   ]
+  ],
+  "out": "- ab\n- see nowq\n\n\n- v2\n- x",
+  "pressed": "list"
+ },
+ {
+  "name": "text: back in a last empty code after a list",
+  "in": "- ab\n\n```\n\n```",
+  "steps": [
+   [
+    "at",
+    1,
+    99
+   ],
+   [
+    "key",
+    "Backspace"
+   ],
+   [
+    "key",
+    "Backspace"
+   ]
+  ],
+  "sel": [
+   "text",
+   [
+    0,
+    1
+   ],
+   [
+    0,
+    1
+   ]
+  ],
+  "out": "- a",
+  "pressed": "list"
  }
 ]

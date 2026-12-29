@@ -3,6 +3,9 @@
 //! list of blocks. A table picked whole is the text selection of all its cells.
 
 use crate::edit::{next, previous, run};
+use crate::paste::places;
+use crate::transform::{Resolved, Slice, Tr};
+use crate::tree::{Node, Ty};
 use crate::{Block, Editor, Frame, Hold, Kind, Marks, Pos, Selection};
 
 /// A place between two blocks: before or after block `block`, `depth` containers deep.
@@ -198,6 +201,47 @@ impl Editor {
         self.hold_block(i);
     }
 
+    /// A picked rule dragged to before or after the text of `block`, as ProseMirror drops a
+    /// node: out of whatever takes no rule there, and picked where it lands.
+    pub fn move_rule(&mut self, block: usize, after: bool) {
+        if !matches!(self.sel.hold, Hold::Node(_))
+            || self.blocks[self.sel.head.block].kind != Kind::Rule
+        {
+            return;
+        }
+        let (doc, spots, from, to) = self.selected();
+        let Some(spot) = spots.get(block) else { return };
+        let at = Resolved::new(&doc, spot.0);
+        let mut depth = at.depth();
+        let pos = loop {
+            let pos = if after {
+                at.after(depth)
+            } else {
+                at.before(depth)
+            };
+            let place = Resolved::new(&doc, pos);
+            if depth == 1
+                || place
+                    .parent()
+                    .ty
+                    .takes(place.index(place.depth()), Ty::Rule)
+            {
+                break pos;
+            }
+            depth -= 1;
+        };
+        if (from..=to).contains(&pos) {
+            return;
+        }
+        let mut tr = Tr::new(doc);
+        tr.replace_range(from, to, &Slice::default());
+        let pos = tr.map(pos, false);
+        tr.replace(pos, pos, &Slice::new(vec![Node::new(Ty::Rule)], 0, 0));
+        let landed = places(&tr.doc, true).partition_point(|s| s.0 < pos);
+        self.take_tree(tr, &spots, false, (pos, pos));
+        self.hold_block(landed.min(self.blocks.len() - 1));
+    }
+
     /// The blocks of the piece at `depth` that block `i` is in.
     pub(crate) fn node_span(&self, i: usize, depth: usize) -> (usize, usize) {
         match self.blocks[i].path.get(depth) {
@@ -269,6 +313,7 @@ impl Editor {
                 }
                 (i + usize::from(forward), None)
             }
+            Hold::Cells => return false,
             Hold::Node(depth) => {
                 let (from, to) = self.node_span(i, depth);
                 (if forward { to } else { from }, None)
@@ -472,6 +517,7 @@ impl Editor {
             }
             Hold::Node(_) => self.delete_held(),
             Hold::Gap { .. } => self.open_line(),
+            Hold::Cells => return,
         }
         let marks = self.pending.take();
         self.record();

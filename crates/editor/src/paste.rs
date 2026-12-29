@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use crate::commands::Chord;
 use crate::dom::{self, Dom, Element};
 use crate::transform::{Resolved, Slice, Step, Tr};
 use crate::tree::{Node, Ty, add, append, cut, from_blocks, size, to_blocks};
@@ -510,7 +511,7 @@ fn marker_is(first: &str, marker: &str, n: u64, is_roman: bool) -> bool {
 }
 
 /// The depth of the cell around the position.
-fn cell_depth(at: &Resolved) -> Option<usize> {
+pub(crate) fn cell_depth(at: &Resolved) -> Option<usize> {
     (1..=at.depth())
         .rev()
         .find(|&d| matches!(at.node(d).ty, Ty::Cell | Ty::Header))
@@ -1083,6 +1084,9 @@ impl Editor {
     }
 
     pub fn paste_clip(&mut self, clip: Clip) {
+        if self.sel.hold == Hold::Cells {
+            return self.paste_cells(clip);
+        }
         let whole = self.all_selected;
         let (doc, spots, from, to) = self.selected();
         let context = Resolved::new(&doc, from);
@@ -1206,8 +1210,70 @@ impl Editor {
         self.take_tree(tr, &spots, whole, select);
     }
 
+    /// prosemirror-tables' `handlePaste` over picked cells: the pasted ones, or anything else
+    /// as one, repeat or are cut to fill the rectangle.
+    fn paste_cells(&mut self, clip: Clip) {
+        let Some(picked) = self.picked_cells() else {
+            return;
+        };
+        let (rows, columns) = (picked.len(), picked[0].len());
+        let doc = from_blocks(&self.blocks);
+        let spots = places(&doc, true);
+        let start = spots[picked[0][0]].0;
+        let context = Resolved::new(&doc, start);
+        let Some(parsed) = parse(clip, &context, Marks::default()) else {
+            return;
+        };
+        let cells = pasted_cells(&parsed.slice).unwrap_or_else(|| {
+            let mut kids = parsed.slice.content.clone();
+            if kids.first().is_none_or(|n| n.ty.inline()) {
+                kids = vec![Node::of(Ty::Paragraph, kids)];
+            }
+            vec![vec![Node::of(Ty::Cell, kids)]]
+        });
+        let cells: Vec<Vec<Node>> = (0..rows)
+            .map(|r| {
+                let row = &cells[r % cells.len()];
+                (0..columns).map(|c| row[c % row.len()].clone()).collect()
+            })
+            .collect();
+        let ends = [self.sel.anchor.block, self.sel.head.block].map(|i| {
+            picked.iter().enumerate().find_map(|(r, row)| {
+                let cell = self.blocks[i].cell();
+                let c = row.iter().position(|&j| self.blocks[j].cell() == cell)?;
+                Some((r, c))
+            })
+        });
+        let mut tr = Tr::new(doc.clone());
+        if insert_cells(&mut tr.doc, start, cells).is_none() {
+            return;
+        }
+        tr.note_delete(0, 0);
+        fix_tables(&mut tr.doc, 0, &mut Vec::new());
+        let first = picked[0][0];
+        self.take_tree(tr, &spots, false, (start, start));
+        let Some(grid) = self.grid(first) else {
+            return;
+        };
+        let Some((top, left)) = self.cell_spot(&grid, first) else {
+            return;
+        };
+        if let [Some(a), Some(h)] = ends {
+            let at = |(r, c): (usize, usize)| grid.get(top + r)?.get(left + c).copied();
+            if let Some((a, h)) = at(a).zip(at(h)) {
+                self.pick_cells(a, h);
+            }
+        }
+    }
+
     /// The tree becomes the document as one step to undo.
-    fn take_tree(&mut self, tr: Tr, spots: &[(usize, usize)], whole: bool, select: (usize, usize)) {
+    pub(crate) fn take_tree(
+        &mut self,
+        tr: Tr,
+        spots: &[(usize, usize)],
+        whole: bool,
+        select: (usize, usize),
+    ) {
         self.record();
         self.adopt(&tr, spots, whole, select);
         self.clear_emptied();
@@ -1269,6 +1335,9 @@ impl Editor {
 
     /// The selection as the old editor puts it on the clipboard: plain text and HTML.
     pub fn copy(&self) -> Option<(String, String)> {
+        if self.sel.hold == Hold::Cells {
+            return self.copy_cells();
+        }
         if self.sel.hold != Hold::Text {
             // The picked node alone, with nothing of what it is in.
             let (doc, _, from, to) = self.selected();
@@ -1291,6 +1360,11 @@ impl Editor {
 
     /// `copy`, and takes the selection away.
     pub fn cut(&mut self) -> Option<(String, String)> {
+        if self.sel.hold == Hold::Cells {
+            let copied = self.copy_cells();
+            self.delete_cells(Chord::Other);
+            return copied;
+        }
         let (doc, spots, from, to) = self.selected();
         if from >= to {
             return None;
@@ -1351,7 +1425,7 @@ impl Editor {
             }
         };
         match self.sel.hold {
-            Hold::Text => (spots[i].0, spots[i].0),
+            Hold::Text | Hold::Cells => (spots[i].0, spots[i].0),
             Hold::Node(depth) => range(depth),
             Hold::Gap { depth, after } => {
                 let (from, to) = range(depth);
@@ -1425,6 +1499,24 @@ impl Editor {
 fn cut_node(doc: &Node, from: usize, to: usize) -> Option<Vec<Node>> {
     let at = Resolved::new(doc, from);
     (from < to).then(|| at.node_after().into_iter().collect())
+}
+
+/// The clipboard's HTML of the table that is all of `doc`, however deep it lies: the table
+/// itself when `whole`, else its rows, as prosemirror-tables' `content` gives them.
+pub(crate) fn picked_html(doc: &Node, whole: bool) -> Option<String> {
+    let mut table = doc.kids.first()?;
+    while table.ty != Ty::Table {
+        table = table.kids.first()?;
+    }
+    if whole {
+        let alone = Node::of(Ty::Doc, vec![table.clone()]);
+        return Some(serialize(&alone, 1, table.size() - 1).1);
+    }
+    let mut rows = String::new();
+    html::write(&table.kids, &mut rows);
+    Some(format!(
+        "<table data-pm-slice=\"1 1 -2 []\"><tbody>{rows}</tbody></table>"
+    ))
 }
 
 /// The plain text and HTML of `from..to` in a document that is only read.

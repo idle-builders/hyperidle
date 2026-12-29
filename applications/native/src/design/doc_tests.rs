@@ -152,3 +152,63 @@ fn a_reader_is_told_the_page_read_as_the_old_one_was() {
     assert_eq!(of(Role::Link)[0].label(), Some("site"));
     assert_eq!(of(Role::Region)[0].label(), Some("The document's text"));
 }
+
+/// The height of `markdown` read in a column `width` wide.
+fn height(markdown: &str, width: f32) -> f32 {
+    tall(parse(markdown), width)
+}
+
+fn tall(blocks: Vec<Block>, width: f32) -> f32 {
+    use rune::{App, AppSpec, Env};
+    struct Page(Vec<Block>, f32);
+    fn view(page: &Page, _: &mut rune::Cx<Page>) -> El {
+        col().child(
+            col()
+                .w(page.1)
+                .child(body::<Page>("doc", 0, &page.0, |_, _, _| {})),
+        )
+    }
+    let app = App::new(AppSpec {
+        fonts: crate::design::FONTS,
+        families: (crate::design::FONT_UI, crate::design::FONT_MONO),
+        ..AppSpec::without_init("Read", (900., 600.), view)
+    })
+    .with_state(Page(blocks, width));
+    let mut rt = app.headless_runtime((900., 600.), Env::new(false, 1.));
+    rt.frame(0.05);
+    let elements = rt.elements();
+    let region = elements.iter().find(|e| e.path.ends_with("doc"));
+    region.expect("the text").rect[3]
+}
+
+/// The narrowest column in which `markdown` stands no higher than in a wide one.
+fn narrowest(markdown: &str) -> f32 {
+    let low = height(markdown, 800.);
+    let mut widths = (30..400u16).map(f32::from);
+    widths.find(|w| height(markdown, *w) <= low).expect("fits")
+}
+
+#[test]
+fn a_space_at_a_lines_end_takes_room_but_not_in_code() {
+    let (one, line) = (height("x", 800.), crate::design::theme().t_lead.line_height);
+    // Just wide enough for the two words: the space after them has no room, so the second
+    // goes down too, and the long third word takes a line of its own.
+    let width = narrowest("aaaa bbbb");
+    let lines = one + 2. * line;
+    assert!((height("aaaa bbbb cccccccc", width) - lines).abs() < 0.5);
+    // Code hangs its spaces: both words stay.
+    let fence = |text: &str| format!("```\n{text}\n```");
+    let width = narrowest(&fence("aaaa bbbb"));
+    let one = height(&fence("aaaa bbbb"), width);
+    let two = height(&fence("aaaa bbbb cccccccc"), width);
+    assert!(two - one < 1.5 * line, "{one} then {two}");
+}
+
+#[test]
+fn a_run_of_spaces_wraps() {
+    let mut blocks = parse("ab");
+    // Markdown keeps one space of a run; typing keeps them all.
+    blocks[0].runs[0].text = format!("a{}b", " ".repeat(100));
+    let (one, line) = (height("x", 800.), crate::design::theme().t_lead.line_height);
+    assert!(tall(blocks, 100.) >= one + 2. * line);
+}
