@@ -1009,10 +1009,10 @@ version = "0.1.0-rc.1"
 dependencies = [
  "hyperidle-connect",
  "hyperidle-domain",
+ "hyperidle-notify",
  "hyperidle-profile",
  "hyperidle-storage",
  "libc",
- "rune-notify",
  "security-framework",
  "serde_json",
  "tempfile",
@@ -1026,7 +1026,6 @@ version = "0.1.0-rc.1"
 dependencies = [
  "objc2",
  "objc2-foundation",
- "objc2-service-management",
 ]
 
 [[package]]
@@ -1061,13 +1060,21 @@ dependencies = [
  "rune",
  "rune-codecs",
  "rune-http",
- "rune-json",
  "rustls",
  "security-framework",
  "serde_json",
  "tempfile",
  "tokio",
  "tungstenite",
+]
+
+[[package]]
+name = "hyperidle-notify"
+version = "0.1.0-rc.1"
+dependencies = [
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]
@@ -1105,6 +1112,7 @@ dependencies = [
  "axum",
  "futures-util",
  "hyperidle-domain",
+ "hyperidle-notify",
  "hyperidle-server",
  "hyperidle-storage",
  "libc",
@@ -1112,7 +1120,6 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rmcp",
- "rune-notify",
  "rustls",
  "serde_json",
  "sha2 0.10.9",
@@ -1693,29 +1700,6 @@ dependencies = [
  "bitflags",
  "objc2",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "objc2-security"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
-dependencies = [
- "bitflags",
- "objc2",
- "objc2-core-foundation",
-]
-
-[[package]]
-name = "objc2-service-management"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b213642d6959cc6023ceb1217aa595eaaf09b8094ce95127c103cab611fe65e8"
-dependencies = [
- "objc2",
- "objc2-core-foundation",
- "objc2-foundation",
- "objc2-security",
 ]
 
 [[package]]
@@ -2682,19 +2666,6 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
 dependencies = [
  "rune-alloc",
-]
-
-[[package]]
-name = "rune-notify"
-version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune.git?rev=307a983e84353e11f9beb8237f69fc23f77565a1#307a983e84353e11f9beb8237f69fc23f77565a1"
-dependencies = [
- "js-sys",
- "rune-core",
- "rune-dbus",
- "rune-objc",
- "rune-win32",
- "wasm-bindgen",
 ]
 
 [[package]]

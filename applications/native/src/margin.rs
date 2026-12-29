@@ -380,6 +380,7 @@ impl Margin {
                     .tasks
                     .data()
                     .and_then(Value::as_array)
+                    .map(Vec::as_slice)
                     .unwrap_or_default()
                     .iter()
                     .filter(|t| matches!(t.get("parentTaskId"), None | Some(Value::Null)))
@@ -392,6 +393,7 @@ impl Margin {
                     .page
                     .data()
                     .and_then(|d| d.get("messages")?.as_array())
+                    .map(Vec::as_slice)
                     .unwrap_or_default();
                 self.comments = comments::comments_of(messages, &self.document);
                 if self.front.as_deref() != Some(NEW)
@@ -989,6 +991,7 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
     fn rows(load: &Load) -> HashMap<&str, &Value> {
         load.data()
             .and_then(Value::as_array)
+            .map(Vec::as_slice)
             .unwrap_or_default()
             .iter()
             .filter_map(|u| Some((string(u, "id")?, u)))

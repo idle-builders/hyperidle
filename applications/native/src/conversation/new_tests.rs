@@ -188,11 +188,13 @@ fn a_new_conversation_starts_with_the_picker_and_its_first_message_makes_it_a_th
     let writes = d.writes();
     assert_eq!(
         writes[0],
-        format!(r#"adjust_thread {{"title":"{TITLE}","members":["maya"]}}"#)
+        format!(r#"adjust_thread {{"members":["maya"],"title":"{TITLE}"}}"#)
     );
     assert!(
-        writes[1].starts_with("send_message {\"threadId\":\"new\"")
-            && writes[1].ends_with(&format!(r#""text":"{TITLE} @Maya Chen"}}"#)),
+        writes[1].starts_with("send_message {\"clientKey\":")
+            && writes[1].ends_with(&format!(
+                r#""text":"{TITLE} @Maya Chen","threadId":"new"}}"#
+            )),
         "{writes:?}"
     );
     assert_eq!(writes.len(), 2);
@@ -250,7 +252,7 @@ fn a_teams_page_starts_it_in_that_team() {
     d.send();
     assert_eq!(
         d.writes()[0],
-        r#"adjust_thread {"title":"Hello","host":{"kind":"team","id":"design"}}"#
+        r#"adjust_thread {"host":{"id":"design","kind":"team"},"title":"Hello"}"#
     );
 }
 
@@ -303,7 +305,7 @@ fn a_refused_first_message_deletes_the_conversation_and_keeps_the_text() {
     assert_eq!(d.words(), "@Builder hi");
     assert_eq!(d.address(), "/conversations/new");
     let writes = d.writes();
-    assert_eq!(writes[2], r#"adjust_thread {"id":"new","deleted":true}"#);
+    assert_eq!(writes[2], r#"adjust_thread {"deleted":true,"id":"new"}"#);
     assert_eq!(writes.len(), 3);
     assert_eq!(d.saved("new"), None);
 }
@@ -339,7 +341,7 @@ fn changed_words_after_a_lost_answer_leave_one_conversation() {
     d.send();
     let writes = d.writes();
     assert_eq!(writes[1], writes[0], "the first one is asked for again");
-    assert_eq!(writes[2], r#"adjust_thread {"id":"new","deleted":true}"#);
+    assert_eq!(writes[2], r#"adjust_thread {"deleted":true,"id":"new"}"#);
     assert!(writes[3].contains(r#""title":"hi there""#), "{writes:?}");
     assert!(writes[4].starts_with("send_message "), "{writes:?}");
     let keys = d.live.keys();
@@ -739,7 +741,7 @@ fn http_errors_at_create_and_send_use_api_ts_words_and_keep_text_and_focus() {
         assert_eq!(d.address(), "/conversations/new");
         assert_eq!(d.live.focused().as_deref(), Some("message-draft"));
         let writes = d.writes();
-        assert_eq!(writes[2], r#"adjust_thread {"id":"new","deleted":true}"#);
+        assert_eq!(writes[2], r#"adjust_thread {"deleted":true,"id":"new"}"#);
         assert_eq!(d.saved("new"), None);
     }
 }

@@ -5,7 +5,7 @@ use super::*;
 use crate::design::doc;
 use crate::review::{parts::soft_breaks, spots};
 use rune::{Ime, Key, KeyEvent, Mods};
-use rune_json::Value;
+use serde_json::Value;
 
 fn fixture() -> String {
     include_str!("pointing_parts.json").replace('\n', "")
@@ -108,19 +108,19 @@ fn a_drag_over_an_image_gives_the_old_region() {
     let region =
         |from: [f64; 2], to: [f64; 2]| spots::region([from[0], from[1], to[0], to[1]]).to_string();
     let wanted =
-        r#"{"kind":"region","x":0.2518891687657431,"y":0.1965625,"w":0.4030226700251889,"h":0.4}"#;
+        r#"{"h":0.4,"kind":"region","w":0.4030226700251889,"x":0.2518891687657431,"y":0.1965625}"#;
     assert_eq!(region(at(200., 40.), at(520., 120.)), wanted);
     assert_eq!(region(at(520., 120.), at(200., 40.)), wanted);
-    let small = r#"{"kind":"region","x":0.10094458438287154,"y":0.2215625,"w":0.05,"h":0.05}"#;
+    let small = r#"{"h":0.05,"kind":"region","w":0.05,"x":0.10094458438287154,"y":0.2215625}"#;
     assert_eq!(region(at(100., 50.), at(100., 50.)), small);
     assert_eq!(region(at(100., 50.), at(400., 52.)), small);
     assert_eq!(
         region([0.002, 0.002], [0.002, 0.002]),
-        r#"{"kind":"region","x":0,"y":0,"w":0.05,"h":0.05}"#
+        r#"{"h":0.05,"kind":"region","w":0.05,"x":0,"y":0}"#
     );
     assert_eq!(
         region([0.99, 0.99], [0.99, 0.99]),
-        r#"{"kind":"region","x":0.95,"y":0.95,"w":0.05,"h":0.05}"#
+        r#"{"h":0.05,"kind":"region","w":0.05,"x":0.95,"y":0.95}"#
     );
 }
 
@@ -259,9 +259,9 @@ fn a_pressed_line_figure_and_item_each_send_their_own_spot() {
         let (body, _) = replied(live);
         assert_eq!(
             body,
-            format!(
+            crate::local::sorted(&format!(
                 r#"{{"threadId":"t","text":"Why this?","anchor":{{"id":"ID","part":"{part}","label":"{label}","review":"r1","spot":{spot}}}}}"#
-            )
+            ))
         );
     }
 }
@@ -462,7 +462,12 @@ fn replying_sends_the_pins_own_anchor() {
         });
         assert_eq!(
             sends(live).pop().unwrap(),
-            format!(r#"send_message {{"threadId":"t","text":"Fixed.","anchor":{wanted}}}"#)
+            format!(
+                "send_message {}",
+                crate::local::sorted(&format!(
+                    r#"{{"threadId":"t","text":"Fixed.","anchor":{wanted}}}"#
+                ))
+            )
         );
         until(live, |live| value(live, "Reply").is_empty());
     }
@@ -682,7 +687,7 @@ fn selected_words_keep_their_pin_after_a_reload() {
     let source = body_of_text();
     let start = source.find("Meet").unwrap();
     let end = source.find("buddy").unwrap() + 5;
-    let spot = format!(r#"{{"kind":"range","start":{start},"end":{end}}}"#);
+    let spot = format!(r#"{{"end":{end},"kind":"range","start":{start}}}"#);
     assert!(body.contains(&format!(r#""spot":{spot}"#)), "{body}");
     rows.push(comment(
         "q",
@@ -1271,9 +1276,9 @@ fn lines_without_numbers_equal_labels_and_corrupt_stored_pins_never_panic() {
         let (body, _) = replied(live);
         assert_eq!(
             body,
-            format!(
+            crate::local::sorted(&format!(
                 r#"{{"threadId":"t","text":"Check","anchor":{{"id":"ID","part":"code","label":"{label}","review":"r1","spot":{spot}}}}}"#
-            )
+            ))
         );
     }
 }

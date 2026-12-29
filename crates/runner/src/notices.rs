@@ -136,23 +136,15 @@ pub(crate) fn desktop(text: &str) {
 
 /// A notification on this Mac. Only the app's bundle can post one. Callers log what happened.
 fn notify(title: &str, text: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        // A notification with an id already shown replaces it.
-        let id = format!(
-            "hyperidle-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let note = rune_notify::Notification::new(id, title)
-            .body(text)
-            .sound(true);
-        rune_notify::post(&note);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (title, text);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A notification with an id already shown replaces it.
+    let id = format!(
+        "hyperidle-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    hyperidle_notify::post(&id, title, text);
 }
 
 /// The app is too old or too new for the server: a notification, and a warning that stays until
@@ -160,7 +152,7 @@ fn notify(title: &str, text: &str) {
 pub fn must_update(text: &str) {
     desktop(text);
     #[cfg(target_os = "macos")]
-    if rune_notify::available() {
+    if hyperidle_notify::available() {
         warn(text);
     }
 }

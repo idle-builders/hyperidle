@@ -21,7 +21,7 @@ use crate::route::Route;
 use crate::{State, timeline};
 use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, rounds_of};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_json::Value;
+use serde_json::Value;
 
 const NOT_THERE: &str = "It is not in this conversation.";
 const NOT_SENT: &str = "It did not send.";
@@ -127,6 +127,7 @@ fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
         .get(field)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -361,7 +362,7 @@ impl State {
         }
         let body = object([
             ("threadId", open.thread.as_str().into()),
-            ("verdict", Value::Object(verdict)),
+            ("verdict", Value::Object(verdict.into_iter().collect())),
         ]);
         let write = reader::Write::message(body, NOT_SENT);
         if let Some(pending) = dispatch(commands, session, write) {
@@ -855,7 +856,7 @@ fn names_of(open: &Open) -> Names<'_> {
     let people = open.people.data().and_then(Value::as_array);
     Names {
         you,
-        people: reader::people_of(people.unwrap_or_default()),
+        people: reader::people_of(people.map(Vec::as_slice).unwrap_or_default()),
     }
 }
 

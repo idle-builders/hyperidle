@@ -19,7 +19,7 @@ use crate::{
 };
 use rune::{El, ScrollSpec, Tx, col, row};
 use rune_http::{Client, Request};
-use rune_json::Value;
+use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
@@ -320,7 +320,7 @@ pub(crate) fn ask(
         return Err(UNSENT);
     }
     Ok(match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
-        Some(true) => Ok(body.remove("data").unwrap_or(Value::Null)),
+        Some(true) => Ok(body.get_mut("data").map(Value::take).unwrap_or(Value::Null)),
         Some(false) => Err(body
             .get("problems")
             .and_then(Value::as_array)
@@ -365,6 +365,7 @@ impl Page {
             people: data
                 .get("members")
                 .and_then(Value::as_array)
+                .map(Vec::as_slice)
                 .unwrap_or_default()
                 .iter()
                 .filter(|m| m.get("isAgent").and_then(Value::as_bool) == Some(false))
@@ -795,6 +796,7 @@ fn rows_of(load: &Option<Load>) -> &[Value] {
     load.as_ref()
         .and_then(Load::data)
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 
@@ -1157,6 +1159,7 @@ fn rich(payload: &Value, id: &str) -> El {
     let mentions: Vec<&str> = payload
         .get("refs")
         .and_then(Value::as_array)
+        .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .filter(|r| string(r, "kind") == Some("mention"))

@@ -2,7 +2,7 @@
 //! matching and URLSearchParams, run under Node; `written` are the forms its code builds.
 
 use super::*;
-use rune_json::Value;
+use serde_json::Value;
 
 fn fixture() -> Value {
     crate::local::json(include_str!("route_fixture.json")).unwrap()

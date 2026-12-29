@@ -12,7 +12,7 @@ use crate::{
 };
 use rune::Tx;
 use rune_http::Request;
-use rune_json::Value;
+use serde_json::Value;
 use std::time::Duration;
 
 /// The server may have to clone a plugin before it answers.

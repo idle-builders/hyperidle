@@ -4,7 +4,7 @@
 use crate::design::content::js_space;
 use crate::design::doc;
 use crate::reader::object;
-use rune_json::Value;
+use serde_json::Value;
 use std::ops::Range;
 
 /// A few words for what was pointed at, in quotes. The old page counts and cuts in UTF-16 units.
@@ -25,9 +25,9 @@ pub fn quote(words: &str) -> String {
 /// A number as the old page writes it: a whole one has no point.
 fn number(value: f64) -> Value {
     if value.fract() == 0. {
-        Value::Int(value as i64)
+        Value::from(value as i64)
     } else {
-        Value::Float(value)
+        Value::from(value)
     }
 }
 
@@ -39,7 +39,7 @@ pub fn line(file: &str, line: Option<&Value>, removed: bool) -> Value {
     if removed {
         spot.push(("removed".into(), Value::Bool(true)));
     }
-    Value::Object(spot)
+    Value::Object(spot.into_iter().collect())
 }
 
 pub fn figure(label: &str) -> Value {
@@ -53,8 +53,8 @@ pub fn item(item: &str) -> Value {
 pub fn range(start: usize, end: usize) -> Value {
     object([
         ("kind", "range".into()),
-        ("start", Value::Int(start as i64)),
-        ("end", Value::Int(end as i64)),
+        ("start", Value::from(start as i64)),
+        ("end", Value::from(end as i64)),
     ])
 }
 
