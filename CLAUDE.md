@@ -138,7 +138,7 @@ Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, Postgr
 1. It is a core library: we use a large share of what it does.
 2. What it does is incredibly hard to build ourselves.
 
-Popular, convenient or "saves some lines" is no reason. Judge the whole tree, not the one package: everything it pulls in is ours too (`cargo tree -e normal -p <package>`). Look in this order: Rust's standard library (`std`), what the system offers, our own code, the packages we already have; only then a new one. Never take two for one job. A commit that adds a package names its reason and how many packages come with it.
+Popular, convenient or "saves some lines" is no reason. Judge the whole tree, not the one package: everything it pulls in is ours too (`cargo tree -e normal,build -p <package>`). Look in this order: Rust's standard library (`std`), what the system offers, our own code, the packages we already have; only then a new one, the lightest that does the job. Never take two for one job. A commit that adds a package names its reason and how many packages come with it.
 
 Real security work (encryption, signature checks, the Keychain) is never our own code: use the system's library or one small package that is verified to work correctly. A random id or a hash that only names something is not security work. The decision on every present package: `plans/agent-development/libraries.md`.
 

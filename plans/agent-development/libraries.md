@@ -9,7 +9,7 @@ Start 296 (254 not Rune). After the web group 132. After the database client 82.
 The owner's decision, and it overrules the Codex review below where they differ. It covers encryption, signature checks and the Keychain. Random ids and small helpers are not security work.
 
 - **Stay:** `native-tls` (the system's own encryption; step 17 of the review is dropped) and `security-framework` (Keychain; `native-tls` brings it anyway; step 7 is dropped).
-- **`jsonwebtoken` goes**, it brings 40 packages of its own. The rules for a login token stay in `join.rs`; the signature itself is checked by one verified package. Two candidates, each adding 2: `ring` and `aws-lc-rs`. `jsonwebtoken` on `aws-lc-rs` would add 8.
+- **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by one verified package. Two candidates, each adding about 3 to what remains: `ring` and `aws-lc-rs`. `jsonwebtoken` on `aws-lc-rs` would add 8.
 - **`sha2` goes with it:** either candidate also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain. One package for all of it.
 - To choose between the two: supported signature kinds (RS, PS, ES 256 and 384, EdDSA), present upkeep and advisories, size, build time and build tools on both systems.
 
@@ -17,7 +17,7 @@ With this the end state is about 85 packages in place of the review's 70.
 
 ## Database client: scouted before writing one
 
-What we use: parameterised queries, batches, prepared statements, transactions with isolation levels, SQL error codes; both blocking and async callers. No LISTEN. TLS only where the server reaches a remote database (`crates/server/src/database.rs`); the runner and storage connect without it.
+What we use: parameterised queries, batches, prepared statements, transactions with isolation levels, SQL error codes; both blocking and async callers. No LISTEN. Only the server can use TLS to the database: `DATABASE_URL` decides, and without a word there it is off (`crates/server/src/database.rs`). The runner and storage connect without it.
 
 "Adds" is what the client brings on top of the 82 that remain.
 
