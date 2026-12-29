@@ -1,5 +1,7 @@
 # Outside packages: the joint decision (2026-12-29)
 
+**Choices are made for Macs with Apple silicon alone** (owner, 2026-12-29: "Currently we are building for Mac apple silicon only"). Where the review below asks for the same on Linux, that no longer counts.
+
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
 Start 296 (254 not Rune). After the first round 261 (220 not Rune). With all of the big jobs below 83, or 85 with `ring`.
@@ -29,7 +31,7 @@ The owner's decision, and it overrules the Codex review below where they differ.
 - **Stay:** `native-tls` (the system's own encryption; step 17 of the review is dropped) and `security-framework` (Keychain; `native-tls` brings it anyway; step 7 is dropped).
 - **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by the system's library, or by one verified package if that cannot do every kind (next section).
 - **`sha2` goes with it:** whatever checks the signatures also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain.
-- To settle in that step: supported signature kinds (RS and PS, ES 256 and 384, EdDSA), and the same answers on both systems.
+- To settle in that step: supported signature kinds (RS and PS, ES 256 and 384, EdDSA).
 
 ## Picks for the big jobs
 
@@ -43,7 +45,7 @@ The owner's measure: a light library with few packages, chosen because it is pro
 | | **`httparse`** and our own layer on `tokio` | **1** | **3,100** | first choice: it is the parser inside `hyper`, the part that reads hostile input |
 | Live connections | `tungstenite` | 18 | 71,000 | goes; `fastwebsockets` adds 9 |
 | | **our own frames** on the same layer | **0** | | first choice; a short, fixed standard |
-| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security on the Mac, OpenSSL on Linux) | **0** | | first choice, if both check every signature kind we accept today, EdDSA too |
+| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security) | **0** | | first choice, if it checks every signature kind we accept today, EdDSA too |
 | | `ring` | 2 | 184,000 | fallback; last release March 2025 |
 | | `aws-lc-rs` | 3 | 1,757,000 | too big |
 | Database | **`libpq`**, its few functions declared by us | **0** | | first choice, below |
@@ -72,7 +74,6 @@ What we use: parameterised queries, batches, prepared statements, transactions w
 
 To settle before the drivers go, in a small trial:
 - the libpq in the Mac app is built without TLS: does a Mac server ever reach a remote database, and what does building it with TLS cost in size;
-- the Linux image needs `libpq5`, which brings Kerberos and LDAP libraries from Debian: count them, or build a plain libpq ourselves;
 - speed and number of connections against today's driver, waiting without blocking a Tokio thread, transactions rolled back when dropped, the TLS modes of `database.rs`.
 
 If the trial fails, today's drivers stay until a better answer exists.
