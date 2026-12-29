@@ -9,6 +9,10 @@ Prove a change from its checkout on macOS. Both commands set their own variables
 
 It exits 0 only if every step ran and passed and the tree did not change meanwhile. A full pass is recorded in the worktree's git folder; `tools/merge.sh` asks for it. Merge requires a clean pass on the current base. Merge removes the worktree and `target/`. It refuses locked worktrees and ignored files outside `target/`.
 
+## Cores
+
+A build runs at most 3 compilers and a test program 3 tests at a time, set in [`.cargo/config.toml`](../../../.cargo/config.toml); `tools/check.sh` and `tools/db-tests.sh` also run at low priority. By hand, prefer `tools/check.sh quick` to `cargo test -p <package>`, which compiles the libraries again with that package's features.
+
 ## Database tests
 
 `tools/db-tests.sh` starts a throwaway PostgreSQL 18, runs the database tests and removes it. It takes the programs from `HYPERIDLE_PG_BIN`, or a built runtime in this or another worktree; [build one](../../../tools/postgres-mac/README.md) if there is none. With `HYPERIDLE_TEST_PG` set, as in CI, it uses that server instead. Never point it at a production cluster.
