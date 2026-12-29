@@ -74,17 +74,27 @@ impl TempFile {
     }
 
     /// Takes the place of what is at `to`.
-    pub fn persist(self, to: impl AsRef<Path>) -> io::Result<()> {
-        fs::rename(&self.path, to)
+    pub fn persist(mut self, to: impl AsRef<Path>) -> io::Result<()> {
+        fs::rename(&self.path, to)?;
+        self.path.clear();
+        Ok(())
+    }
+
+    fn rename_failed(self, to: &Path, error: io::Error) -> io::Result<()> {
+        // Some volumes support hard links but not exclusive rename. Drop removes the old link.
+        match error.raw_os_error() {
+            Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => fs::hard_link(&self.path, to),
+            _ => Err(error),
+        }
     }
 
     /// Refuses, with `AlreadyExists`, when something is at `to`.
-    pub fn persist_new(self, to: impl AsRef<Path>) -> io::Result<()> {
+    pub fn persist_new(mut self, to: impl AsRef<Path>) -> io::Result<()> {
         let c = |path: &Path| CString::new(path.as_os_str().as_bytes());
-        let (from, to) = (c(&self.path)?, c(to.as_ref())?);
+        let (from, dest) = (c(&self.path)?, c(to.as_ref())?);
         // SAFETY: both are NUL-terminated strings that live through the call.
         #[cfg(target_os = "macos")]
-        let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+        let status = unsafe { libc::renamex_np(from.as_ptr(), dest.as_ptr(), libc::RENAME_EXCL) };
         // SAFETY: both are NUL-terminated strings that live through the call.
         #[cfg(target_os = "linux")]
         let status = unsafe {
@@ -92,21 +102,24 @@ impl TempFile {
                 libc::AT_FDCWD,
                 from.as_ptr(),
                 libc::AT_FDCWD,
-                to.as_ptr(),
+                dest.as_ptr(),
                 libc::RENAME_NOREPLACE,
             )
         };
         if status != 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return self.rename_failed(to.as_ref(), error);
         }
+        self.path.clear();
         Ok(())
     }
 }
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        // After a move nothing is left under this name.
-        let _ = fs::remove_file(&self.path);
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -147,6 +160,26 @@ mod tests {
         assert_eq!(b.keep(), kept);
         assert!(kept.is_dir());
         assert!(TempDir::new_in(base.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn an_unsupported_exclusive_rename_still_places_the_file_once() {
+        let dir = TempDir::new().unwrap();
+        let to = dir.path().join("key");
+        let place = |text: &str, errno| {
+            let mut temp = TempFile::new_in(dir.path()).unwrap();
+            temp.file.write_all(text.as_bytes()).unwrap();
+            temp.rename_failed(&to, io::Error::from_raw_os_error(errno))
+        };
+        place("first", libc::EINVAL).unwrap();
+        for errno in [libc::ENOSYS, libc::ENOTSUP] {
+            assert_eq!(
+                place("second", errno).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+        }
+        assert_eq!(fs::read_to_string(to).unwrap(), "first");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
