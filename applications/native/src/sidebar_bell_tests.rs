@@ -1,6 +1,7 @@
 //! The bell's list, and opening something marking what you were told about it read.
 
 use super::*;
+use crate::work::tests::serve;
 
 /// A notification about `object` `id`, which Maya made at `at`.
 fn told(n: &str, object: &str, id: &str, at: &str, kind: &str, after: &str, read: bool) -> String {
@@ -583,32 +584,30 @@ fn gate_tasks(live: &mut Live) -> mpsc::Receiver<mpsc::Sender<String>> {
             sidebar.data.reconnect(&s.status.as_ref().unwrap().link);
         }
     });
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let arrived = arrived.clone();
-            thread::spawn(move || {
-                let mut stream = stream;
-                let request = read_http(&mut stream);
-                let (head, _) = request.split_once("\r\n\r\n").unwrap();
-                let path = head.split(' ').nth(1).unwrap();
-                if path.ends_with("/search_tasks") && !request.contains("threadId") {
-                    let (release_tx, release_rx) = mpsc::channel::<String>();
-                    let _ = arrived.lock().unwrap().send(release_tx);
-                    if let Ok(data) = release_rx.recv() {
-                        let body = format!(r#"{{"ok":true,"data":{data}}}"#);
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                    }
-                    return;
+    serve(listener, move |stream| {
+        let arrived = arrived.clone();
+        thread::spawn(move || {
+            let mut stream = stream;
+            let request = read_http(&mut stream);
+            let (head, _) = request.split_once("\r\n\r\n").unwrap();
+            let path = head.split(' ').nth(1).unwrap();
+            if path.ends_with("/search_tasks") && !request.contains("threadId") {
+                let (release_tx, release_rx) = mpsc::channel::<String>();
+                let _ = arrived.lock().unwrap().send(release_tx);
+                if let Ok(data) = release_rx.recv() {
+                    let body = format!(r#"{{"ok":true,"data":{data}}}"#);
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                 }
-                let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
-                on.write_all(request.as_bytes()).unwrap();
-                let _ = std::io::copy(&mut on, &mut stream);
-            });
-        }
+                return;
+            }
+            let mut on = TcpStream::connect(("127.0.0.1", server)).unwrap();
+            on.write_all(request.as_bytes()).unwrap();
+            let _ = std::io::copy(&mut on, &mut stream);
+        });
     });
     arrived_rx
 }

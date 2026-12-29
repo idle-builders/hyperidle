@@ -1060,9 +1060,15 @@ pub(crate) mod tests {
     };
     use rune::Runtime;
     use std::{
+        cell::RefCell,
         io::{Read, Write},
+        net::{SocketAddr, TcpListener, TcpStream},
         path::PathBuf,
-        sync::mpsc,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
 
@@ -1121,14 +1127,31 @@ pub(crate) mod tests {
         live.poll();
     }
 
-    /// A test server's connections, each once it has said something. One that says nothing, or
-    /// closes at once, is nobody's request and holds up nobody.
-    pub(crate) fn requests(
-        listener: std::net::TcpListener,
-    ) -> impl Iterator<Item = std::net::TcpStream> {
+    /// Ends a test server: its test's thread lets go of this as it ends.
+    struct Ends(Arc<AtomicBool>, SocketAddr);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+            // Wakes the server out of its wait for a connection.
+            let _ = TcpStream::connect(self.1);
+        }
+    }
+    thread_local! {
+        static SERVERS: RefCell<Vec<Ends>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// A test server that ends with the test that starts it. Each connection is answered once it
+    /// has said something: one that says nothing, or closes at once, holds up nobody.
+    pub(crate) fn serve(listener: TcpListener, answer: impl FnMut(TcpStream) + Send + 'static) {
+        let over = Arc::new(AtomicBool::new(false));
+        let ends = Ends(over.clone(), listener.local_addr().unwrap());
+        SERVERS.with_borrow_mut(|servers| servers.push(ends));
         let (ready, spoken) = mpsc::channel();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                if over.load(Ordering::SeqCst) {
+                    break;
+                }
                 let ready = ready.clone();
                 std::thread::spawn(move || {
                     if stream.peek(&mut [0]).is_ok_and(|n| n > 0) {
@@ -1137,7 +1160,7 @@ pub(crate) mod tests {
                 });
             }
         });
-        spoken.into_iter()
+        std::thread::spawn(move || spoken.into_iter().for_each(answer));
     }
 
     pub(crate) fn read_http(stream: &mut std::net::TcpStream) -> String {
