@@ -1660,6 +1660,14 @@ fn a_reply_grows_in_place_until_an_answer_arrives_and_reopens_short() {
 fn a_thread_refresh_needs_both_answers_but_a_refusal_keeps_only_its_own_list() {
     let mut live = open_with(&two());
     live.answer("open_thread", &thread(&[]));
+    // Both answers have arrived, but a newer change supersedes them before the window polls.
+    live.rt.update(|s, _| s.changed("thread:th"));
+    live.poll();
+    let start = std::time::Instant::now();
+    while !crate::load::quiet() {
+        assert!(start.elapsed().as_secs() < 5);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     live.answer("search_tasks", "@200 OK\n");
     live.rt
         .update(|s, _| s.navigation.knowledge.changed("thread:th"));

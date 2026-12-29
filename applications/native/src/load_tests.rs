@@ -289,7 +289,7 @@ fn reads_run_side_by_side_and_only_their_topics_reload_them() {
 fn changes_during_a_read_make_one_more_read_after_it_even_a_failed_one() {
     let (server, window) = (Server::new(), Window::new());
     let mut load = window.load(&server);
-    for (answer, left) in [(Some(ONE), "[1]"), (None, "[1]")] {
+    for answer in [Some(ONE), None] {
         let running = server.next().2;
         load.changed("tasks");
         load.changed("tasks");
@@ -300,8 +300,8 @@ fn changes_during_a_read_make_one_more_read_after_it_even_a_failed_one() {
             None => drop(running),
         }
         window.woken.recv_timeout(LIMIT).expect("woken");
-        assert_eq!(load.poll(), answer.is_some());
-        assert_eq!(data(&load).as_deref(), Some(left));
+        assert!(!load.poll());
+        assert_eq!(data(&load), None);
         assert!(load.pending());
     }
     reply(server.next().2, "200 OK", TWO);

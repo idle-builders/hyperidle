@@ -28,10 +28,6 @@ pub async fn add(db: &impl GenericClient, actor: &str, threads: &mut [Value]) ->
         if kind == "document" {
             document_ids.push(host.clone());
         }
-        if let Some(title) = thread["title"].as_str().filter(|title| has_title(title)) {
-            thread["computedTitle"] = json!(title);
-            continue;
-        }
         let participants: Vec<String> = thread["members"]
             .as_array()
             .into_iter()
@@ -39,12 +35,19 @@ pub async fn add(db: &impl GenericClient, actor: &str, threads: &mut [Value]) ->
             .filter_map(|part| part.as_str().map(str::to_owned))
             .collect();
         participant_ids.extend(participants.iter().cloned());
+        if let Some(title) = thread["title"].as_str().filter(|title| has_title(title)) {
+            thread["computedTitle"] = json!(title);
+            continue;
+        }
         if kind == "team" {
             team_ids.push(id.clone());
         }
         unresolved.push((thread, id, kind, host, participants));
     }
 
+    if unresolved.is_empty() {
+        return Ok(());
+    }
     let mut identities = HashMap::new();
     if !participant_ids.is_empty() {
         let participant_ids: Vec<_> = participant_ids.into_iter().collect();
@@ -169,7 +172,7 @@ mod tests {
             INSERT INTO users VALUES
                 ('me','Me',NULL,false,'active'), ('bot','Bot','me',false,'active'),
                 ('old','A retired run',NULL,true,'retired'), ('z','Zed',NULL,false,'retired'),
-                ('blank','','me',false,'active');
+                ('blank','','me',false,'active'), ('other','Other','me',false,'active');
             INSERT INTO documents VALUES
                 ('private','Secret',NULL,'user','z','ordinary'),
                 ('owned','Owned',NULL,'user','bot','ordinary'),
@@ -190,7 +193,7 @@ mod tests {
                 Some("  Saved  "),
                 "agent",
                 "bot",
-                &["me", "bot"],
+                &["me", "other"],
                 "  Saved  ",
             ),
             (
@@ -201,6 +204,7 @@ mod tests {
                 &["me", "bot"],
                 "Assistant",
             ),
+            ("left", None, "agent", "other", &["me", "z"], "Assistant"),
             ("dm", None, "user", "me", &["me", "old"], "A retired run"),
             ("blank", None, "user", "me", &["me", "blank"], "Assistant"),
             (

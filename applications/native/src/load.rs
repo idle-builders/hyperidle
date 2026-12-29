@@ -175,28 +175,25 @@ impl Load {
         });
     }
 
-    /// Takes an answer that has arrived and starts a read that is due. Returns whether there was
-    /// an answer.
+    /// Takes an answer that has arrived and says whether there was one. After a change it is out
+    /// of date: it is dropped, and the read that is due starts.
     pub fn poll(&mut self) -> bool {
-        let arrived = self.take();
-        if self.due && self.answer.is_none() {
-            self.reload();
-        }
-        arrived
-    }
-
-    fn take(&mut self) -> bool {
         let answer = match self.answer.as_ref().map(Receiver::try_recv) {
-            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
-            Some(answer) => answer,
+            Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(Ok(answer)) => answer,
+            _ => None,
         };
         self.answer = None;
+        if self.due {
+            self.reload();
+            return false;
+        }
         match answer {
-            Ok(Some(Ok(data))) => {
+            Some(Ok(data)) => {
                 self.data = Some(data);
                 self.problem = None;
             }
-            Ok(Some(Err(problem))) => self.problem = Some(problem),
+            Some(Err(problem)) => self.problem = Some(problem),
             // The server did not answer: what was read before stays.
             _ => return false,
         }
