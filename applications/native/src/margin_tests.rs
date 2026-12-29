@@ -745,6 +745,23 @@ fn picked_words_get_their_own_button_and_a_dragged_end_changes_what_is_covered()
 }
 
 #[test]
+fn a_press_beside_the_knob_does_not_drag_the_highlight() {
+    for key in ["comment-grip-start", "comment-grip-end"] {
+        let mut live = open_with(&two());
+        click(&mut live, "open-comment-c2");
+        let x = rect(&live, key)[0];
+        let [_, y, _, h] = line(&live, SECOND);
+        let beside = if key == "comment-grip-start" {
+            y - 1.
+        } else {
+            y + h + 2.
+        };
+        press(&mut live, x + 1., beside);
+        assert!(!has(&live, "comment-close"), "{key}");
+    }
+}
+
+#[test]
 fn a_dragged_end_never_passes_the_other_and_counts_from_the_next_reply() {
     let mut live = open_with(&two());
     click(&mut live, "open-comment-c2");
