@@ -32,54 +32,45 @@ If a change looks far bigger than the problem should need, assume you probably m
 **No code is written until the definition of done and validation setup exist.** This is non-negotiable. For every task:
 
 1. Take the goal and acceptance criteria from the task record (the idle task brief).
-2. For each criterion, decide how it's proven: an existing or new automated test (what earns one is in `.claude/rules/testing.md`), the type system or a lint rule, or looking at the running app.
+2. For each criterion, decide how it's proven: an existing or new automated test (what earns one is in `.claude/rules/testing.md`), the type system or a build check, or looking at the running app.
 3. Where a test is the right proof, write it failing first, then implement to green.
 
 What earns a test, what doesn't, and how a test is structured: `.claude/rules/testing.md`. Not restated here.
 
 ## Validation
 
-Before any work is complete: `npm run check` (zero type errors) + `npm run lint` (zero lint errors) + `npm run test` (all green). Tests live inside a package — under `layers/`, `framework/`, `applications/` or `tools/`, never at the repo root — and only test runtime behavior through imports. Only **new** lint/type errors you introduce block — don't drain a pre-existing baseline you didn't cause.
+Before any work is complete: `tools/check.sh` must end with `PASS` (`tools/check.sh quick` while working). Tests live inside a package — under `applications/` or `crates/`, never at the repo root — and only test runtime behavior. Only **new** errors and warnings you introduce block — don't drain a pre-existing baseline you didn't cause.
 
 ### Which command to use when
 
 | Scenario | Command | What it does |
 |---|---|---|
-| **Unit + component tests (affected)** | `npm run test` | Affected slice only (`vitest run --changed=origin/main`). Excludes integration. Passes if nothing changed. |
-| **Unit + component tests (full)** | `npm run test:full` | All fast unit + component tests (`vitest run`) — no `--changed` filter. |
-| **Integration tests** | `npm run test:integration` | All integration tests (`*.integration.test.ts`): service + harness projects. |
-| **Service integration** | `npm run test:integration:service` | DB/API integration tests only (the lane per-merge verify runs). |
-| **Harness integration** | `npm run test:integration:harness` | Real-binary + real-LLM harness tests. **Local only — no CI job, by design.** Part of the `verify:release` checklist you run before a version bump. |
-| **All tests** | `npm run test:all` | `test:full` + `test:integration` (unit + component + integration). |
-| **E2E tests** | `npm run test:e2e` | Playwright end-to-end tests (Chromium). |
-| **Typecheck** | `npm run check` | Per-package typecheck gate (`tools/repo-gates/src/typecheck-gate.ts`) — discovers all packages under `layers/`, `framework/`, `applications/`, `tools/`, runs `tsc --noEmit` per package, applies debt ratchet. |
-| **Lint** | `npm run lint` | Biome + ESLint + the token check + three governance-lint passes (fixtures, attacks, default). |
-| **Quick verify** | `npm run verify:quick` | check + lint + knip + knip:production + deps:check. No tests or builds. |
-| **Full verify** | `npm run verify` | check + lint + knip + knip:production + deps:check + mock-inventory:check + web build + desktop build. No tests — CI runs those. |
-| **Release checklist** | `npm run verify:release` | `verify` + `test:full` + `test:integration` (incl. the harness lane) + full e2e. Run locally before a version bump. |
+| **While working** | `tools/check.sh quick` | Format, check, and the tests of the changed crates and those that use them. |
+| **Before a merge** | `tools/check.sh` | Everything, the database tests included. Records the pass `tools/merge.sh` asks for. |
+| **Format** | `cargo fmt --all --check` | Format check; `cargo fmt --all` applies it. |
+| **Typecheck** | `cargo check --locked --workspace --all-targets` | Every package, tests included. |
+| **Tests (affected)** | `cargo test --locked -p <package>` | The packages you touched. |
+| **Tests (all)** | `cargo test --locked --workspace` | The default suite. `HYPERIDLE_TEST_WEBKIT=1` adds previews and synthetic audio. |
+| **Database tests** | `tools/db-tests.sh` | Starts and removes its own PostgreSQL 18. |
+| **Real agent programs** | ignored tests, run by name | Signed-in Claude Code or Codex and a real model. **Local only — no CI job, by design.** |
+| **Built app** | `tools/app-mac/test.sh <app>` | The packaged Mac app. |
+
+What CI runs: `docs/guides/developer/testing.md` § Where each lane runs.
 
 ### Test file naming
 
-| Pattern | Type | Speed |
-|---|---|---|
-| `*.test.ts` | Unit tests (pure logic, no DB/server) | <1s per file |
-| `*.test.tsx` | Component/UI tests (React rendering) | <1s per file |
-| `*.integration.test.ts` | Integration — a real integration point, no stub of it. See `.claude/rules/testing.md` §Integration tests: two archetypes. | 1-10s service / 30-90s harness |
-| `*.spec.ts` | E2E (Playwright, separate from vitest) | 5-30s per test |
+| Pattern | Type |
+|---|---|
+| `#[cfg(test)] mod`, `*_tests.rs`, `tests.rs` | Unit and screen tests beside the code |
+| `<package>/tests/*.rs` | Integration — a real integration point, no stub of it. See `.claude/rules/testing.md` §Integration tests: two archetypes. |
 
-### Production and development files
+### Production and development code
 
-The name that decides the test lane also decides the **world** a file is in, and the world decides what may import it.
+**A production file may never use test code.** One direction, no exceptions. Keep test helpers under `#[cfg(test)]` or in `tests/`.
 
-A file is **development** if its name declares it (`.test.ts(x)`, `.spec.ts(x)`, `.stories.tsx`), or any path segment starts with `__`, or it is a test-runner config (`vitest.config.ts`, `playwright*.config.ts`), or it sits outside the shipping roots `layers/` · `framework/` · `applications/`. Everything else is **production**.
+Harness-facing test rules (real program, both harnesses, no CI job): `.claude/rules/testing.md` § Harness.
 
-**A production file may never import a development file.** One direction, no exceptions — no allowlist, no suppression comment. So a fixture a shipping page reads cannot just move into `__fixtures__/`; the page has to stop needing it first.
-
-No production-path file is misplaced into the development world today — the shrink-only ledger that used to track exceptions here was deleted along with its lint rule once its last entry was fixed, rather than kept around empty.
-
-Harness-facing integration test rules (real binary, `requireHarness`, both harnesses, no CI job): `.claude/rules/testing.md` § Harness. Non-harness binaries (e.g. `gh`) use `requireBinary(<name>)` instead.
-
-`verify` is pure npm script chaining — no custom process orchestrator. The shell owns every child process. Every per-merge gate runs live in GitHub Actions (`.github/workflows/ci.yml`); nothing is trusted from a local machine, and no signed attestation exists.
+On `main`, every per-merge gate runs live in GitHub Actions (`.github/workflows/ci.yml`); nothing is trusted from a local machine, and no signed attestation exists.
 
 ## Proof & Definition of Done
 
@@ -106,11 +97,9 @@ What earns a `@lore` comment and how to write one: the `lore` skill. Comment rul
 
 ## Architecture
 
-Package boundaries — what may import what, and how packages talk across them — are **machine-enforced**. `npm run lint` is the source of truth, and [`tools/governance/README.md`](tools/governance/README.md) is where those rules are written down.
+The compiler checks dependencies declared in each `Cargo.toml`. Never infer a boundary from nearby imports. How the parts talk to each other: `docs/architecture/overview.md`.
 
-Never infer a boundary rule from the code around you: an existing import may be a violation nobody has caught yet. Never restate them here either — a second copy drifts from the enforced one, and then agents follow the wrong copy. Read them in `tools/governance/README.md` when the linter stops you.
-
-The one rule that is stated above rather than pointed at is which **world** a file is in — production or development — because you need it before you write the file, not after the linter rejects it.
+---
 
 ## Documentation
 
@@ -120,7 +109,7 @@ The one rule that is stated above rather than pointed at is which **world** a fi
 - `guides/user/` — end-user guide: the interface, conversations, work, knowledge, people and agents, folders and services, your page
 - `guides/developer/` — contributor guide: getting started, commands, testing, linting
 - `deployment/` — laptop, self-hosting, shared backend, releases
-- `architecture/` — layers, actions, events, security, connections, plugins
+- `architecture/` — layers, actions, events, security, plugins
 - `agent-layer/` — agent model, harnesses, return gate
 - `objects/` — task, thread, document, user, session, folders
 - `interface/` — navigation, messages, reviews, UI design
@@ -138,13 +127,13 @@ Each folder has an `index.md` with section links. The `refine` and `architecture
 
 ## Tech Stack
 
-Node.js, npm, TypeScript strict, Hono, Drizzle ORM (PGlite locally / PostgreSQL server), React + Vite, plain CSS with tokens (Paper skin — no Tailwind, no DaisyUI), Vitest, Playwright, Biome, in-process `setInterval` schedulers (distributed across `layers/core-api/*/src/`, `layers/agent-orchestration/*/src/` — e.g. `core-api/user/src/workflow-clock.ts`).
+Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, PostgreSQL through tokio-postgres, hand-written SQL migrations, plain token-based design (Paper skin), background clocks inside the server and runner (`crates/server/src/clock.rs`).
 
 ---
 
 ## Monorepo
 
-Run `ls layers/ framework/ applications/ tools/` — never work from a remembered list of package names.
+Run `ls applications/ crates/ framework/ tools/` — never work from a remembered list of package names.
 
 Never hardcode a package path in a script, guard, or config. Discover paths by scanning, and **hard-fail when a scan finds nothing** — a guard that silently matches zero files reads as passing forever.
 
@@ -152,9 +141,9 @@ Never hardcode a package path in a script, guard, or config. Discover paths by s
 
 ## Commands
 
-`npm install`, `npm run dev` (server 3001 + web 5173), `npm run verify` (check + lint + knip + knip:production + deps:check + mock-inventory:check + web + desktop build — no tests, CI runs those; preferred before shipping), `npm run verify:release` (verify + full tests + harness lane + full e2e; before a version bump), `npm run test` (affected slice via `--changed=origin/main`, excludes integration), `npm run test:full` (all fast unit + component tests), `npm run test:integration` (all integration tests), `npm run test:integration:service` (DB/API only), `npm run test:integration:harness` (real-harness lane, local-only — no CI job), `npm run test:all` (test:full + all integration), `npm run test:e2e` (Playwright E2E), `npm run check` (per-package typecheck gate), `npm run lint` (Biome + ESLint + three governance-lint passes), `npm run lint:biome`, `npm run lint:eslint`, `npm run lint:fix`, `npm run db:migrate`.
+`tools/worktree.sh`, `tools/check.sh [quick]`, `tools/merge.sh`, `cargo build --locked --workspace --release`, `tools/postgres-mac/build.sh <new folder>` + `tools/app-mac/build.sh <that folder>` (the development app). Full list: `docs/guides/developer/commands.md`.
 
-**Migrations are hand-written.** There is no generator — `npm run db:generate` does not exist. A new migration is a hand-authored `.sql` file in `framework/db/drizzle/` plus a matching entry in `framework/db/drizzle/meta/_journal.json`. See `framework/db/drizzle/README.md` for why (ordered backfills, row-by-row conversions, and `RAISE EXCEPTION` guards a diff-based generator can't express) and the exact steps.
+**Migrations are hand-written.** A new migration is a `.sql` file in `framework/db/drizzle/` (or `framework/runner-db/drizzle/`) plus a matching entry in its `meta/_journal.json`. See `framework/db/drizzle/README.md`. The app applies them when a workspace opens.
 
 ---
 
@@ -168,19 +157,13 @@ Grep can misreport files with control characters as binary and skip them — nev
 
 ## Git
 
-**Rust migration exception.** For native migration tasks use `origin/rust` as the base and `rust` as the PR target in the instructions below. Keep each task in its own feature worktree. Never develop directly on the integration branch. Run the full [rust checks](docs/guides/developer/testing.md#where-each-lane-runs) before merging. The existing release path stays on `main`.
+**Rust migration exception.** For native migration tasks this replaces the base, PR and merge rules below: make the worktree with `tools/worktree.sh .worktrees/<id> -b <type>/<id>-<desc> origin/rust`, prove it with `tools/check.sh`, have it reviewed, merge it into `rust` with `tools/merge.sh`. No pull request and no waiting for CI until a release. Never develop directly on `rust`. The existing release path stays on `main`.
 
 **Strict isolation — non-negotiable.** ALWAYS work in a dedicated git worktree on a feature branch cut from fresh `origin/main`. Never edit, commit, or build in the primary checkout; never work directly on `main`. `git fetch origin && git worktree add .worktrees/<id> -b <type>/<id>-<desc> origin/main`, then work there. One worktree+branch per unit of work — no sharing, no reuse across tasks.
 
-**Worktree hygiene.** Verify `pwd` before writing — artifacts belong in the worktree, never the primary checkout. Run lint/check from the host project root, not a worktree cwd. Before committing, reject stray build artifacts (`*.d.ts`/`*.js` in source dirs, native binaries, core dumps). Once the PR is merged or the work is dropped, run `git worktree remove` on it.
+**Worktree hygiene.** Verify `pwd` before writing — artifacts belong in the worktree, never the primary checkout. Before committing, reject stray build artifacts (build output, native binaries, core dumps). Once the PR is merged or the work is dropped, run `git worktree remove` on it.
 
-Branch naming: `<type>/<workpackage-id>-<description>`. Commit: imperative mood, reference workpackage ID. One logical change per commit. Main is protected and clean by default (npm run verify succeeds required for merge). Always use a pull request to add features to main. Always push your changes after commit. **Every feature branch must be based on `origin/main` and every PR must target `main`.** No stacked PRs — never target another feature branch. Also you are not an admin user and cannot bypass any branch protication.
-
----
-
-## Code Tracing — before you grep
-
-For "where is this used / what does a change to it affect" questions, use the `hyperidle-trace` MCP tools (`trace_uses`, `trace_door`, `trace_event`, `trace_doors`) instead of grep/read chains — the code graph follows connections grep cannot (cross-file calls, startup wiring, the core↔agent boundary, event chains). CLI fallback: `tools/trace/`. A "no matches" is not proof of unused — confirm an important negative with a targeted grep. Query patterns and caveats: the `trace` skill.
+Branch naming: `<type>/<workpackage-id>-<description>`. Commit: imperative mood, reference workpackage ID. One logical change per commit. Main is protected and clean by default (CI must pass for merge). Always use a pull request to add features to main. Always push your changes after commit. **Every feature branch must be based on `origin/main` and every PR must target `main`.** No stacked PRs — never target another feature branch. Also you are not an admin user and cannot bypass any branch protication.
 
 ---
 

@@ -18,8 +18,6 @@ rules:
   architecture: .pipeline/rules/architecture.md    # → architecture, architecture-critique, review
   security: .pipeline/rules/security.md            # → architecture, write-code, review
   design-system: .pipeline/rules/design-system.md  # → design, write-code, review
-  frontend: .pipeline/rules/frontend.md            # → design, write-code, review
   visual: .pipeline/rules/visual-regression.md     # → design, review
-  aesthetics: .pipeline/rules/aesthetic-quality.md # → design
   docs: .pipeline/rules/docs.md                    # → write-docs, review
   taste: .pipeline/rules/taste.md                  # → refine, program-design, pipeline

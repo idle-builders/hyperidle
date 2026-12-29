@@ -32,11 +32,8 @@ read the empty ledger as "nothing to find" either — it means the pass has not 
 
 ## The controls that do exist
 
-- **Artifacts are isolated, not sanitized.** Artifact content renders in an iframe with
-  `sandbox="allow-scripts"` and no `allow-same-origin`
-  (`layers/core-ui/src/ds/artifact-frame/build-srcdoc.ts`). Do not add an HTML scrubber. Isolation
+- **Apps are isolated, not sanitized.** App content renders in a sandboxed frame with scripts
+  allowed and no same-origin (`crates/domain/src/app_page.rs`). Do not add an HTML scrubber. Isolation
   alone does not stop exfiltration; that is a known, accepted limit, not a bug to patch with a filter.
 - **Secrets stay out of the repo and out of commands.** Never inline an API key into a script, a
   config or a verify invocation — provision `.env` by copying `.env.example`.
-- **Nothing logs through `console`** in production code; biome's `noConsole` is an error and the
-  observability adapter is the one path out.
