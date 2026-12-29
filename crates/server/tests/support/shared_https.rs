@@ -160,7 +160,7 @@ fn shared_https_restart() {
             .expect("HTTPS health check");
             let ask = async |request: ClientRequest| {
                 let response = client.send(&request).await.unwrap();
-                assert!((200..300).contains(&response.status()), "{request:?}");
+                assert!((200..300).contains(&response.status()), "{}", request.url);
                 let body = response.bytes(1 << 20).await.unwrap();
                 serde_json::from_slice::<Value>(&body).unwrap()
             };

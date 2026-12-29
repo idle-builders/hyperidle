@@ -203,8 +203,14 @@ impl Answer {
     /// Where the body of an answer to `method` ends; `None` when only closing the connection
     /// ends it. Refuses what two readers could take differently.
     pub fn framing(&self, method: &str) -> Result<Option<Framing>, Bad> {
-        if method == "HEAD" || matches!(self.status, 100..=199 | 204 | 304) {
+        if method == "HEAD" || matches!(self.status, 100..=199 | 304) {
             return Ok(Some(Framing::Length(0)));
+        }
+        if self.status == 204 {
+            return match body_fields(&self.headers, self.http11)? {
+                None | Some(Framing::Length(0)) => Ok(Some(Framing::Length(0))),
+                _ => Err(Bad::Syntax),
+            };
         }
         match body_fields(&self.headers, self.http11)? {
             Some(Framing::Chunked) => {
@@ -222,11 +228,24 @@ impl Answer {
 
 /// The answer's head at the start of `buf` and its length; `None` when more bytes are needed.
 pub fn answer_head(buf: &[u8]) -> Result<Option<(Answer, usize)>, Bad> {
+    if matches!(buf.first(), Some(b'\r' | b'\n')) {
+        return Err(Bad::Syntax);
+    }
     let mut fields = [httparse::EMPTY_HEADER; MAX_FIELDS];
     let mut answer = httparse::Response::new(&mut fields);
     let length = match answer.parse(buf) {
-        Ok(httparse::Status::Complete(length)) if length <= MAX_HEAD => length,
-        Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => return Ok(None),
+        Ok(httparse::Status::Complete(length)) if length <= MAX_HEAD => {
+            if has_lone_lf(&buf[..length]) {
+                return Err(Bad::Syntax);
+            }
+            length
+        }
+        Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {
+            if has_lone_lf(buf) {
+                return Err(Bad::Syntax);
+            }
+            return Ok(None);
+        }
         Ok(_) | Err(httparse::Error::TooManyHeaders) => return Err(Bad::TooLarge),
         Err(_) => return Err(Bad::Syntax),
     };

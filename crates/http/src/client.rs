@@ -23,6 +23,8 @@ use tokio::{
 const READ: usize = 16 * 1024;
 /// The most connections kept for reuse.
 const KEPT: usize = 10;
+/// The most `1xx` heads before the answer: a server could send them for ever.
+const MAX_INFO: usize = 16;
 
 #[derive(Debug)]
 pub enum Error {
@@ -54,7 +56,8 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Clone, Debug)]
+/// Not printable: it carries keys.
+#[derive(Clone)]
 pub struct Request {
     pub method: &'static str,
     pub url: String,
@@ -190,7 +193,9 @@ impl Client {
             && sent
             && head.status != 101
             && head.keeps_alive()
-            && framing.is_some();
+            && framing.is_some()
+            // A caller that names one means something else than our keeping it.
+            && !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("connection"));
         let mut response = Response {
             body: framing.map(Decoder::new),
             length: match framing {
@@ -220,7 +225,7 @@ impl Client {
         }
         let _ = write!(head, "{} HTTP/1.1\r\n", address.target());
         let _ = write!(head, "host: {}\r\n", address.host_port());
-        let mut accept = false;
+        let (mut accept, mut connection) = (false, false);
         for (name, value) in &request.headers {
             let token = |b: u8| b.is_ascii_alphanumeric() || b"-_.!#$%&'*+^`|~".contains(&b);
             if name.is_empty()
@@ -230,6 +235,7 @@ impl Client {
                 return Err(Error::Request);
             }
             accept |= name.eq_ignore_ascii_case("accept");
+            connection |= name.eq_ignore_ascii_case("connection");
             let _ = write!(head, "{name}: {value}\r\n");
         }
         if !accept {
@@ -238,7 +244,7 @@ impl Client {
         if let Some(auth) = proxy.and_then(|proxy| proxy.auth.as_deref()) {
             let _ = write!(head, "proxy-authorization: {auth}\r\n");
         }
-        if self.config.keep.is_none() {
+        if self.config.keep.is_none() && !connection {
             head.push_str("connection: close\r\n");
         }
         if !request.body.is_empty() || matches!(request.method, "POST" | "PUT" | "PATCH") {
@@ -346,6 +352,7 @@ async fn converse(stream: &mut Stream, message: &[u8]) -> Result<(Answer, Vec<u8
     let read = async {
         let mut buf = Vec::new();
         let mut seen = 0usize;
+        let mut info = 0usize;
         loop {
             // Parsing again after each of a long head's many pieces would cost its square.
             let ended = buf[seen.saturating_sub(3)..]
@@ -360,6 +367,10 @@ async fn converse(stream: &mut Stream, message: &[u8]) -> Result<(Answer, Vec<u8
                         // `100 Continue` and its like come before the answer.
                         if head.status >= 200 || head.status == 101 {
                             return Ok((head, buf));
+                        }
+                        info += 1;
+                        if info >= MAX_INFO {
+                            return Err(Error::Answer);
                         }
                         continue;
                     }

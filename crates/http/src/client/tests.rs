@@ -479,3 +479,55 @@ fn a_blocking_client_keeps_its_connection_and_may_be_dropped_anywhere() {
         .unwrap();
     runtime.block_on(async move { drop(client) });
 }
+
+#[tokio::test]
+async fn endless_1xx_is_refused_without_waiting_for_a_timeout() {
+    let (port, task) = server(1, |_, stream| {
+        read_request(stream);
+        let chunk = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(32);
+        let _ = stream.write_all(&chunk);
+    });
+    let client = Client::default();
+    let got = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.send(&Request::get(url(port))),
+    )
+    .await
+    .expect("endless 1xx must not hang");
+    assert_eq!(kind(got.map(|_| ())), "answer");
+    task.join().unwrap();
+}
+
+#[tokio::test]
+async fn status_204_with_a_body_never_poisons_a_kept_connection() {
+    let (port, task) = server(1, |_, stream| {
+        read_request(stream);
+        let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 43\r\n\r\n");
+        thread::sleep(Duration::from_millis(5));
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nEVIL");
+    });
+    let client = Client::new(keeping());
+    assert_eq!(kind(get(&client, url(port), "GET").await), "answer");
+    assert!(client.pool.lock().unwrap().is_empty());
+    task.join().unwrap();
+}
+
+#[tokio::test]
+async fn an_upgrade_does_not_also_ask_to_close() {
+    let client = Client::default();
+    let (port, task) = server(1, |_, stream| {
+        let req = read_request(stream);
+        stream
+            .write_all(b"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\n\r\n")
+            .unwrap();
+        req
+    });
+    let upgrade = Request::get(url(port))
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket");
+    let response = client.send(&upgrade).await.unwrap();
+    assert_eq!(response.status(), 101);
+    let sent = task.join().unwrap()[0].to_ascii_lowercase();
+    assert!(sent.contains("connection: upgrade\r\n"), "{sent}");
+    assert!(!sent.contains("connection: close\r\n"), "{sent}");
+}

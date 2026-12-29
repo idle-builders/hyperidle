@@ -43,7 +43,7 @@ pub async fn outdated(addr: &Server, runner: &str) -> Option<String> {
         if !(200..300).contains(&reply.status()) {
             return Ok::<_, hyperidle_http::Error>(None);
         }
-        reply.bytes(usize::MAX).await.map(Some)
+        reply.bytes(64 * 1024).await.map(Some)
     };
     let body = match health.await {
         Ok(Some(body)) => body,
@@ -204,6 +204,28 @@ mod tests {
         // Nobody answers.
         let gone = Server::parse("http://127.0.0.1:1").unwrap();
         assert_eq!(outdated(&gone, "1.0.0").await, None);
+
+        // Oversized health response is refused instead of buffering unboundedly.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = Server::from(listener.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let mut incoming = BufReader::new(listener.accept().unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(incoming.read_line(&mut head).unwrap() > 0);
+            }
+            let body = format!(
+                r#"{{"status":"ok","version":"2.0.0","pad":"{}"}}"#,
+                "a".repeat(70 * 1024)
+            );
+            let _ = write!(
+                incoming.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        assert_eq!(outdated(&addr, "1.0.0").await, None);
+        task.join().unwrap();
     }
 
     #[test]
