@@ -153,6 +153,10 @@ impl Owner {
     }
     pub fn discover(&mut self) -> Result<()> {
         let me = self.post("actions/open_user", json!({}))?;
+        // As the old app: before anybody has given a name there is nobody to run agents for.
+        if me.get("user") == Some(&Value::Null) {
+            return Ok(());
+        }
         let Some(person) = me["user"].as_object() else {
             return Err(Error::Refused);
         };
