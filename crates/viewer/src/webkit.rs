@@ -296,6 +296,26 @@ use objc2_web_kit::{WKMediaCaptureState, WKWebView};
 #[cfg(target_os = "macos")]
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
 
+/// A Mac without a trackpad, such as CI's, shows scroll bars that take width from the page. The
+/// widths below are those without; set for this program only.
+#[cfg(target_os = "macos")]
+fn overlay_scroll_bars() {
+    let (key, value) = (
+        NSString::from_str("AppleShowScrollBars"),
+        NSString::from_str("WhenScrolling"),
+    );
+    let domain = NSString::from_str("NSArgumentDomain");
+    // SAFETY: Foundation calls with the documented types, on the main thread.
+    unsafe {
+        let defaults: Retained<AnyObject> =
+            msg_send![objc2::class!(NSUserDefaults), standardUserDefaults];
+        let values: Retained<AnyObject> =
+            msg_send![objc2::class!(NSDictionary), dictionaryWithObject: &*value, forKey: &*key];
+        let _: () = msg_send![&*defaults, removeVolatileDomainForName: &*domain];
+        let _: () = msg_send![&*defaults, setVolatileDomain: &*values, forName: &*domain];
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub(super) fn verify() {
     if std::env::var_os("HYPERIDLE_TEST_WEBKIT").is_none() {
@@ -317,6 +337,7 @@ pub(super) fn verify() {
     );
 
     let mtm = MainThreadMarker::new().unwrap();
+    overlay_scroll_bars();
     let app = NSApplication::sharedApplication(mtm);
     app.finishLaunching();
     pictures_still();

@@ -74,6 +74,8 @@ jobs:
         image: postgres:18
         env:
           POSTGRES_PASSWORD: local-ci
+          # Sorts text as the app's own database does.
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
         ports:
           - 5432/tcp
         options: >-
