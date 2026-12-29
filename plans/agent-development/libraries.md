@@ -1,6 +1,6 @@
 # Outside packages: the joint decision (2026-12-29)
 
-**Choices are made for Macs with Apple silicon alone** (owner, 2026-12-29: "Currently we are building for Mac apple silicon only"). Where the review below asks for the same on Linux, that no longer counts.
+**Choices are made for Macs with Apple silicon, and for the company server on Linux** (owner, 2026-12-29: "Currently we are building for Mac apple silicon only", then "we need the server built for linux"). On Linux that is `crates/server` with `crates/storage` and `crates/domain`, and the image's own libraries count as the system's there.
 
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
@@ -45,7 +45,7 @@ The owner's measure: a light library with few packages, chosen because it is pro
 | | **`httparse`** and our own layer on `tokio` | **1** | **3,100** | first choice: it is the parser inside `hyper`, the part that reads hostile input |
 | Live connections | `tungstenite` | 18 | 71,000 | goes; `fastwebsockets` adds 9 |
 | | **our own frames** on the same layer | **0** | | first choice; a short, fixed standard |
-| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security) | **0** | | first choice, if it checks every signature kind we accept today, EdDSA too |
+| Signatures and SHA-256 | **the system's library** through what `native-tls` already brings (Security on the Mac, OpenSSL on Linux) | **0** | | first choice, if both check every signature kind we accept today, EdDSA too |
 | | `ring` | 2 | 184,000 | fallback; last release March 2025 |
 | | `aws-lc-rs` | 3 | 1,757,000 | too big |
 | Database | **`libpq`**, its few functions declared by us | **0** | | first choice, below |
