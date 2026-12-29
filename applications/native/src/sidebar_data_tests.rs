@@ -74,8 +74,7 @@ pub(crate) fn answering(replies: HashMap<&'static str, String>) -> Connection {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
-        for socket in listener.incoming() {
-            let mut socket = socket.unwrap();
+        for mut socket in crate::work::tests::requests(listener) {
             socket.set_read_timeout(Some(LIMIT)).unwrap();
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {

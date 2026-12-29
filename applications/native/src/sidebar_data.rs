@@ -219,14 +219,13 @@ impl SidebarData {
 
     /// Takes what has arrived. Returns whether anything did.
     pub fn poll(&mut self) -> bool {
-        let docs = self.docs.poll();
-        if docs && self.docs.problem().is_none() {
+        let [me, users, threads, tasks, docs] = self.loads();
+        // Each load is asked once: asked twice, an answer arriving in between would not be counted.
+        let listed = docs.poll();
+        let changed = me.poll() | users.poll() | threads.poll() | tasks.poll() | listed;
+        if listed && self.docs.problem().is_none() {
             self.docs_reads += 1;
         }
-        let changed = self
-            .loads()
-            .into_iter()
-            .fold(docs, |changed, load| load.poll() | changed);
         if changed {
             self.revision = self.revision.wrapping_add(1);
         }

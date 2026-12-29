@@ -581,6 +581,14 @@ impl State {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_millis() as i64)
         });
+        // Fixed test dates use UTC so the same rows fall on the same days on every Mac.
+        #[cfg(test)]
+        if self.moment.is_some() {
+            return Clock {
+                now_ms,
+                utc_offset_secs: &|_| 0,
+            };
+        }
         Clock {
             now_ms,
             utc_offset_secs: &utc_offset_secs,

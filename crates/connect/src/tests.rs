@@ -10,10 +10,27 @@ use std::{
     },
     task::{Context, Poll, Waker},
 };
-use tokio::sync::Mutex as AsyncMutex;
 
-// Serialize tests that bind or interact with the fixed loopback callback port 52817.
-static PORT_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+/// Where the sign-in page is told to send the browser back to.
+fn callback(url: &Url) -> String {
+    let found = url.query_pairs().find(|(k, _)| k == "redirect_uri");
+    found.unwrap().1.into_owned()
+}
+
+/// The host and port a callback address is served on.
+fn listens_on(callback: &str) -> &str {
+    callback
+        .trim_start_matches("http://")
+        .trim_end_matches("/callback")
+}
+
+/// `Login::start` on a free callback port: the app's own one may be taken.
+async fn sign_in(
+    base: &str,
+    browser: impl FnOnce(Url) -> Result<(), Error>,
+) -> Result<Login, Error> {
+    Login::start_at(base, 0, browser).await
+}
 
 async fn spawn_router(router: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -78,7 +95,6 @@ fn address_normalizes_and_rejects_invalid_inputs() {
 
 #[tokio::test]
 async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() {
-    let _guard = PORT_LOCK.lock().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let fields = json!({
@@ -88,6 +104,8 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
     });
     let expected = Arc::new(Mutex::new(String::new()));
     let challenge = expected.clone();
+    let asked = Arc::new(Mutex::new(String::new()));
+    let redirect = asked.clone();
     let service = Router::new()
         .route(
             "/api/health",
@@ -123,7 +141,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
                 assert_eq!(f["code"], "code+here");
                 assert_eq!(f["client_id"], "desktop");
                 assert_eq!(f["grant_type"], "authorization_code");
-                assert_eq!(f["redirect_uri"], CALLBACK);
+                assert_eq!(f["redirect_uri"], *redirect.lock().unwrap());
                 assert_eq!(f["code_verifier"].len(), 43);
                 assert_eq!(
                     URL.encode(Sha256::digest(&f["code_verifier"])),
@@ -166,15 +184,24 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         server: server.into(),
     };
     assert_eq!(
-        Login::start(&base, |_| Err(Error::Busy)).await.err(),
+        sign_in(&base, |_| Err(Error::Busy)).await.err(),
         Some(Error::Busy)
     );
+    // `start` wants the one address the identity provider knows. Busy says the same when the
+    // running app, or another test run, has it just now.
+    let refused = Login::start(&base, |url| {
+        assert_eq!(callback(&url), "http://127.0.0.1:52817/callback");
+        Err(Error::Unavailable)
+    })
+    .await
+    .err();
+    assert!(matches!(refused, Some(Error::Unavailable | Error::Busy)));
 
     // Direct future drop (not just task abort) immediately frees the fixed callback port.
     let stale = {
         let seen = Arc::new(Mutex::new(None));
         let capture = seen.clone();
-        let mut fut = pin!(Login::start(&base, move |url| {
+        let mut fut = pin!(sign_in(&base, move |url| {
             *capture.lock().unwrap() = Some(url);
             Ok(())
         }));
@@ -193,7 +220,11 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         }
     };
     // Immediately bindable right after dropping fut, without awaiting anything else.
-    drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+    drop(
+        TcpListener::bind(listens_on(&callback(&stale)))
+            .await
+            .unwrap(),
+    );
 
     let stale_state = stale
         .query_pairs()
@@ -203,14 +234,17 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         .into_owned();
     let callback_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     let task_slot = callback_task.clone();
-    let login = Login::start(&base, move |url| {
+    let used = asked.clone();
+    let login = sign_in(&base, move |url| {
+        let callback = callback(&url);
+        *used.lock().unwrap() = callback.clone();
         let q = url.query_pairs().into_owned().collect::<HashMap<_, _>>();
         assert_eq!(q["response_type"], "code");
         assert_eq!(q["client_id"], "desktop");
         assert_eq!(q["scope"], "openid profile");
         assert_eq!(q["prompt"], "select_account");
         assert_eq!(q["code_challenge_method"], "S256");
-        assert_eq!(q["redirect_uri"], CALLBACK);
+        assert_eq!(q["redirect_uri"], callback);
         assert!(!q.contains_key("ignored"));
         *expected.lock().unwrap() = q["code_challenge"].clone();
         assert_ne!(q["state"], stale_state);
@@ -218,7 +252,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             let http = Client::builder().no_proxy().build().unwrap();
             // Non-callback path returns 404 and keeps waiting.
             assert_eq!(
-                http.get("http://127.0.0.1:52817/")
+                http.get(callback.trim_end_matches("callback"))
                     .send()
                     .await
                     .unwrap()
@@ -227,7 +261,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             );
             // Stale code callback returns 400 and keeps waiting.
             assert_eq!(
-                http.get(format!("{CALLBACK}?state={stale_state}&code=old"))
+                http.get(format!("{callback}?state={stale_state}&code=old"))
                     .send()
                     .await
                     .unwrap()
@@ -237,7 +271,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             // Stale error callback returns 400 and keeps waiting.
             assert_eq!(
                 http.get(format!(
-                    "{CALLBACK}?state={stale_state}&error=access_denied"
+                    "{callback}?state={stale_state}&error=access_denied"
                 ))
                 .send()
                 .await
@@ -248,16 +282,16 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
             // Duplicate state (stale + current, or current + extra) must be rejected as 400 without consuming login.
             for dup in [
                 format!(
-                    "{CALLBACK}?state={stale_state}&state={}&code=hijack",
+                    "{callback}?state={stale_state}&state={}&code=hijack",
                     q["state"]
                 ),
-                format!("{CALLBACK}?state={}&state=extra&code=hijack", q["state"]),
+                format!("{callback}?state={}&state=extra&code=hijack", q["state"]),
             ] {
                 assert_eq!(http.get(dup).send().await.unwrap().status(), 400);
             }
             // Valid callback finishes the login with 200.
             let ok = http
-                .get(format!("{CALLBACK}?state={}&code=code%2Bhere", q["state"]))
+                .get(format!("{callback}?state={}&code=code%2Bhere", q["state"]))
                 .send()
                 .await
                 .unwrap();
@@ -299,7 +333,8 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
         (account.address, account.team, account.person, account.key),
         (base, "global".into(), "ada".into(), "person-key".into())
     );
-    TcpListener::bind("127.0.0.1:52817").await.unwrap();
+    let used = asked.lock().unwrap().clone();
+    TcpListener::bind(listens_on(&used)).await.unwrap();
 }
 
 #[tokio::test]
@@ -458,7 +493,6 @@ async fn malformed_provider_fails_before_opening_browser() {
 
 #[tokio::test]
 async fn callback_failures_busy_port_and_bad_token_exchange() {
-    let _guard = PORT_LOCK.lock().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let token_reply: Arc<Mutex<(StatusCode, Value)>> =
@@ -481,9 +515,13 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
 
     // Busy fixed callback port fails with Busy and does not open browser.
-    let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
+    let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = blocker.local_addr().unwrap().port();
     assert!(matches!(
-        Login::start(&base, |_| panic!("browser must not open when port is busy")).await,
+        Login::start_at(&base, taken, |_| panic!(
+            "browser must not open when port is busy"
+        ))
+        .await,
         Err(Error::Busy)
     ));
     drop(blocker);
@@ -493,11 +531,16 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     );
 
     // Browser launch error frees the callback port immediately.
+    let mut used = String::new();
     assert!(matches!(
-        Login::start(&base, |_| Err(Error::Unavailable)).await,
+        sign_in(&base, |url| {
+            used = callback(&url);
+            Err(Error::Unavailable)
+        })
+        .await,
         Err(Error::Unavailable)
     ));
-    drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+    drop(TcpListener::bind(listens_on(&used)).await.unwrap());
 
     // Valid-state denial cases: provider error, missing code, whitespace code, code+error, duplicate code.
     let denied = || Error::Refused("Sign-in denied: access_denied".into());
@@ -510,7 +553,11 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
     ] {
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let slot = task.clone();
-        let res = Login::start(&base, move |url| {
+        let used = Arc::new(Mutex::new(String::new()));
+        let seen = used.clone();
+        let res = sign_in(&base, move |url| {
+            let callback = callback(&url);
+            *seen.lock().unwrap() = callback.clone();
             let state = url
                 .query_pairs()
                 .find(|(k, _)| k == "state")
@@ -525,7 +572,7 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
             *slot.lock().unwrap() = Some(tokio::spawn(async move {
                 let http = Client::builder().no_proxy().build().unwrap();
                 let resp = http
-                    .get(format!("{CALLBACK}?{query}"))
+                    .get(format!("{callback}?{query}"))
                     .send()
                     .await
                     .unwrap();
@@ -540,7 +587,8 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
             "suffix={suffix} got {:?}",
             res.err()
         );
-        drop(TcpListener::bind("127.0.0.1:52817").await.unwrap());
+        let used = used.lock().unwrap().clone();
+        drop(TcpListener::bind(listens_on(&used)).await.unwrap());
     }
 
     // Token endpoint replies without a usable ID token.
@@ -555,7 +603,11 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
         *token_reply.lock().unwrap() = (status, body);
         let task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
         let slot = task.clone();
-        let res = Login::start(&base, move |url| {
+        let used = Arc::new(Mutex::new(String::new()));
+        let seen = used.clone();
+        let res = sign_in(&base, move |url| {
+            let callback = callback(&url);
+            *seen.lock().unwrap() = callback.clone();
             let state = url
                 .query_pairs()
                 .find(|(k, _)| k == "state")
@@ -565,7 +617,7 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
             *slot.lock().unwrap() = Some(tokio::spawn(async move {
                 let http = Client::builder().no_proxy().build().unwrap();
                 let resp = http
-                    .get(format!("{CALLBACK}?state={state}&code=ok"))
+                    .get(format!("{callback}?state={state}&code=ok"))
                     .send()
                     .await
                     .unwrap();
@@ -581,8 +633,6 @@ async fn callback_failures_busy_port_and_bad_token_exchange() {
 
 #[tokio::test]
 async fn signed_in_identity_checks_reject_invalid_accounts() {
-    let _guard = PORT_LOCK.lock().await;
-
     struct Scenario {
         name: &'static str,
         auth: (StatusCode, Value),
@@ -1083,10 +1133,11 @@ async fn a_server_that_cannot_be_joined_is_told_in_the_old_words() {
 }
 
 /// Signs in against a service whose sign-in page answers with `callback`.
-async fn signed_in(base: &str, callback: &'static str) -> Result<Login, Error> {
-    Login::start(base, move |url| {
+async fn signed_in(base: &str, answer: &'static str) -> Result<Login, Error> {
+    sign_in(base, move |url| {
+        let callback = callback(&url);
         let state = url.query_pairs().find(|(k, _)| k == "state").unwrap().1;
-        let url = format!("{CALLBACK}?state={state}{callback}");
+        let url = format!("{callback}?state={state}{answer}");
         tokio::spawn(async move {
             let http = Client::builder().no_proxy().build().unwrap();
             let _ = http.get(url).send().await;
@@ -1098,7 +1149,6 @@ async fn signed_in(base: &str, callback: &'static str) -> Result<Login, Error> {
 
 #[tokio::test]
 async fn a_refused_sign_in_is_told_in_the_old_words() {
-    let _guard = PORT_LOCK.lock().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let fields = json!({
@@ -1183,9 +1233,11 @@ async fn a_refused_sign_in_is_told_in_the_old_words() {
         assert_eq!(said, sentence, "{status}");
     }
 
-    let blocker = TcpListener::bind("127.0.0.1:52817").await.unwrap();
+    let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let taken = blocker.local_addr().unwrap().port();
+    let busy = Login::start_at(&base, taken, |_| panic!("browser must not open")).await;
     assert_eq!(
-        words(&base).await,
+        busy.err().expect("join must fail").to_string(),
         "Another program is using the port HyperIdle needs to sign you in. Close it and try again."
     );
     drop(blocker);

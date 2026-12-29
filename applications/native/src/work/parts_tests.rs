@@ -1,7 +1,7 @@
 //! The parts graph through the real screen: opening, picking, unfolding and changing parts, what
 //! hangs on them, the keyboard, the names and a very long task.
 use super::page_tests::{address, app, go, says, task, view};
-use super::tests::until;
+use super::tests::{until, until_held};
 use crate::navigation::refresh_tests::Live;
 use rune::{Key, KeyEvent, Mods};
 
@@ -420,7 +420,7 @@ fn around_deduplicates_shared_threads_degrades_on_refusal_holds_previous_and_nev
     // Previous counts (`1 doc · 1 review`) MUST stay visible until `open_thread` finishes too.
     round.store(1, std::sync::atomic::Ordering::Release);
     gated.rt.update(|s, _| s.changed("task:first"));
-    until(&mut gated, |_| {
+    until_held(&mut gated, |_| {
         in_flight.load(std::sync::atomic::Ordering::Acquire)
     });
     assert!(
@@ -461,6 +461,7 @@ fn five_hundred_parts_show_with_their_arrows_and_rest() {
     live.poll();
     assert_eq!(address(&live), "/work/root?part=p1");
     live.settle();
+    until(&mut live, |_| true);
     // What a pick starts moving has ended, and the page rests without repainting.
     let mut at = 2.;
     while live.rt.frame(at) {

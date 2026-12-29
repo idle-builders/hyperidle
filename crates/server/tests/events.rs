@@ -1,4 +1,6 @@
 mod support;
+#[path = "support/terminate.rs"]
+mod terminate;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 #[test]
@@ -569,12 +571,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     let drop_run = tokio::spawn(async move { drop_inbox.process_events().await });
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    db.read()
-        .await
-        .execute("SELECT pg_terminate_backend($1)", &[&drop_pid])
-        .await
-        .unwrap();
+    terminate::when_blocked(&lock_tx, drop_pid).await;
     lock_tx.rollback().await.unwrap();
     assert!(
         drop_run.await.unwrap().is_err(),

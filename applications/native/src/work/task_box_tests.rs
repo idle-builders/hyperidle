@@ -795,8 +795,7 @@ fn before_people_runs_me_and_thread_arrive_no_wrong_button_or_name_flashes() {
     let sent = Arc::new(Mutex::new(Vec::<String>::new()));
     let sent_srv = sent.clone();
     thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut s = stream;
+        for mut s in crate::work::tests::requests(listener) {
             let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
             let mut head = Vec::new();
             while !head.ends_with(b"\r\n\r\n") {

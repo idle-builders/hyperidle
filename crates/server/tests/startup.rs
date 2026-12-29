@@ -27,6 +27,11 @@ impl Drop for Server {
 impl Server {
     /// Where to reach it: a server listening everywhere is reached on loopback.
     fn local(&self) -> SocketAddr {
+        // Listening on every interface, the port can also be held for 127.0.0.1 alone, by another
+        // test, and that one gets what is sent there. Nothing here holds one for ::1.
+        if self.addr.is_ipv6() && self.addr.ip().is_unspecified() {
+            return SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, self.addr.port()));
+        }
         SocketAddr::from(([127, 0, 0, 1], self.addr.port()))
     }
 }
@@ -50,7 +55,7 @@ fn start(cmd: &mut Command) -> Server {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let Ok(addr) = line.trim().parse() else {
+    let Ok(addr) = line.trim().parse::<SocketAddr>() else {
         let out = child.wait_with_output().unwrap();
         panic!("no address: {}", String::from_utf8_lossy(&out.stderr));
     };
@@ -127,7 +132,7 @@ async fn exercise(url: &str, schema: &str) {
         let (status, root) = get(server.local(), "/health").await;
         assert_eq!((status, &root["status"]), (200, &json!("ok")));
         if server.addr.is_ipv6() {
-            assert!(TcpStream::connect(("::1", server.addr.port())).is_ok());
+            assert!(TcpStream::connect(("127.0.0.1", server.addr.port())).is_ok());
         }
     }
     // Asked to stay on this computer, it does.
@@ -143,9 +148,11 @@ async fn exercise(url: &str, schema: &str) {
         let server = start(command(&database).env(name, value));
         let ticket = async || {
             let headers = [("X-API-Key", "key")];
-            let (_, body) =
+            let (status, body) =
                 raw_path(server.local(), "POST", "/api/auth/ws-token", &headers, "").await;
-            format!("/api/ws?token={}", body["token"].as_str().unwrap())
+            let token = body["token"].as_str();
+            let token = token.unwrap_or_else(|| panic!("no ticket, {name}: {status} {body}"));
+            format!("/api/ws?token={token}")
         };
         let first = ticket().await;
         let second = ticket().await;
@@ -209,7 +216,22 @@ async fn exercise(url: &str, schema: &str) {
         )
         .await
     });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Told to stop only once the request is inside, held up by the lock.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let waiting =
+            "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='users'::regclass";
+        while lock_tx
+            .query_one(waiting, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the request never reached the lock");
     signal(&server.child, "-TERM");
     tokio::time::sleep(Duration::from_millis(100)).await;
     lock_tx.commit().await.unwrap();

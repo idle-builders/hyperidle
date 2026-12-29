@@ -22,7 +22,8 @@ fn open(steps: &[String]) -> Live {
     live.answer("search_workflows", &wf);
     live.answer("edit_workflow", &wf);
     go(&mut live, "/workflows/w");
-    says(&mut live, &["Plan"]);
+    // The team is named once its people are read, whom the editor offers.
+    says(&mut live, &["Plan", "Product"]);
     until(&mut live, |live| has(live, "wf-step-0"));
     live
 }

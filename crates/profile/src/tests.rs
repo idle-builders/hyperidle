@@ -90,7 +90,7 @@ fn isolated_rejoin() {
     let lock = fs::File::open(a.join("host.lock")).unwrap();
     lock.try_lock().unwrap();
     assert!(bind(&a, &first, "wrong", &vault).is_err());
-    drop(lock);
+    lock.unlock().unwrap();
     assert_eq!(read(&a, &vault).unwrap().unwrap().key, "first-key");
     let draft = a.join("thread-drafts/sample/record.json");
     fs::create_dir_all(draft.parent().unwrap()).unwrap();
@@ -338,7 +338,7 @@ fn sign_out_preserves_drafts_and_isolated_credentials() {
     let lock = File::open(a.join("host.lock")).unwrap();
     lock.lock().unwrap();
     assert!(revoke(&a, &id, &who, &vault, |_| panic!()).is_err());
-    drop(lock);
+    lock.unlock().unwrap();
     assert!(revoke(&a, "other", &who, &vault, |_| panic!()).is_err());
     assert!(
         revoke(
@@ -417,4 +417,16 @@ fn sign_out_retries_cleanly_after_vault_or_marker_failures_and_handles_missing_l
     assert!(bind(&a, &who, "replacement-key", &vault).is_err());
     fs::remove_dir(a.join("signed-out")).unwrap();
     assert_eq!(read(&a, &vault).unwrap().unwrap().key, "active-key");
+}
+
+#[test]
+fn a_dropped_lock_is_free_even_with_a_copy_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("host.lock");
+    let file = std::fs::File::create(&path).unwrap();
+    file.try_lock().unwrap();
+    // A program another thread is starting has every open file until it runs.
+    let _copy = file.try_clone().unwrap();
+    drop(Lock(file));
+    std::fs::File::open(&path).unwrap().try_lock().unwrap();
 }

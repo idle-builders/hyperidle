@@ -18,7 +18,16 @@ if [ -z "${HYPERIDLE_TEST_PG-}" ]; then
 	}
 	stop_database # left by a run that was killed
 	rm -rf "$database" "$database.log"
-	trap 'trap "" HUP INT TERM; rm -f "${output-}"; stop_database || exit 1; rm -rf "$database" "$database.log"' EXIT
+	cleanup() {
+		result=$?
+		trap "" HUP INT TERM
+		rm -f "$output"
+		stop_database || exit 1
+		rm -rf "$database"
+		# Kept after a failure, until the next run: tests cause errors on purpose, so its end says little.
+		if [ "$result" -eq 0 ]; then rm -f "$database.log"; else echo "PostgreSQL's log: $database.log"; fi
+	}
+	trap cleanup EXIT
 	trap 'exit 130' HUP INT TERM
 	"$HYPERIDLE_PG_BIN/initdb" -D "$database" -U hyperidle -A trust -E UTF8 --locale=C >/dev/null
 	# A random port; if something else holds it the server does not start, so try another.
@@ -30,7 +39,7 @@ if [ -z "${HYPERIDLE_TEST_PG-}" ]; then
 			break
 		fi
 	done
-	[ -n "${HYPERIDLE_TEST_PG-}" ] || { cat "$database.log"; echo "PostgreSQL did not start"; exit 1; }
+	[ -n "${HYPERIDLE_TEST_PG-}" ] || { tail -n 10 "$database.log"; echo "PostgreSQL did not start"; exit 1; }
 fi
 
 # Each integration test migrates an independent database. Bound concurrent DDL locks.

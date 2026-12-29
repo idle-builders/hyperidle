@@ -699,7 +699,8 @@ fn the_first_user_answer_shows_the_page_before_any_list_answers() {
     live.rt.update(|s, tx| {
         s.go(Route::person("bot"), tx);
     });
-    until(&mut live, |l| {
+    // Looked at as the answer arrives, whatever else is still on its way.
+    crate::work::tests::until_held(&mut live, |l| {
         if l.rt
             .state
             .navigation

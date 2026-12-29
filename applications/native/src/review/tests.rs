@@ -835,6 +835,8 @@ fn parts_handle_formats_web_image_no_auth_and_malformed_data() {
             && has(live, "review-image-svg")
             && has(live, "review-image-up")
             && has(live, "review-image-web")
+            // The missing picture too is asked for on its own, and may be the later one.
+            && headers_seen.lock().unwrap().len() == 2
     });
     // Broken data URL and 404 web URL fall back to alt text and never render as images.
     assert!(!has(live, "review-image-bad"));

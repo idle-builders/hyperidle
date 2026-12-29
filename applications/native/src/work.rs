@@ -1084,20 +1084,57 @@ pub(crate) mod tests {
         )
     }
 
-    /// Polls until `done`; the page's reads run on their own threads. However long they take,
+    /// Polls until `done` and no read is under way, so nothing still on its way can change the page
+    /// under the next step. The reads run on their own threads; however long they take,
     /// one second passes in the window, for what moves to come to rest.
     pub(crate) fn until(live: &mut Live, done: impl Fn(&Live) -> bool) {
+        wait(live, true, done);
+    }
+
+    /// [`until`] for a test that holds an answer back: reads may still be under way.
+    pub(crate) fn until_held(live: &mut Live, done: impl Fn(&Live) -> bool) {
+        wait(live, false, done);
+    }
+
+    fn wait(live: &mut Live, all: bool, done: impl Fn(&Live) -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
         loop {
+            // Asked before the poll, which then takes every answer that had arrived by now.
+            let quiet = crate::load::quiet();
             live.work();
             live.poll_after(0.);
-            if done(live) {
+            let settled = !all || (quiet && crate::load::quiet());
+            if settled && done(live) {
                 break;
             }
-            assert!(Instant::now() < end, "never happened: {:?}", live.shown());
+            assert!(
+                Instant::now() < end,
+                "never happened at {}: {:?}",
+                live.rt.state.navigation.places.history.current(),
+                live.shown()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         live.poll();
+    }
+
+    /// A test server's connections, each once it has said something. One that says nothing, or
+    /// closes at once, is nobody's request and holds up nobody.
+    pub(crate) fn requests(
+        listener: std::net::TcpListener,
+    ) -> impl Iterator<Item = std::net::TcpStream> {
+        let (ready, spoken) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let ready = ready.clone();
+                std::thread::spawn(move || {
+                    if stream.peek(&mut [0]).is_ok_and(|n| n > 0) {
+                        let _ = ready.send(stream);
+                    }
+                });
+            }
+        });
+        spoken.into_iter()
     }
 
     pub(crate) fn read_http(stream: &mut std::net::TcpStream) -> String {

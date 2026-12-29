@@ -226,14 +226,14 @@ sleep 1"#,
     // A child that exits early (closing stdin before emitting a result) refuses deliver cleanly.
     let gate = conversation();
     hand_in(&gate);
-    let gone = start(Program::Claude, gate, "IFS= read -r _\n: > exited\nexit 0").await;
+    let gone = start(Program::Claude, gate, "IFS= read -r _\nexit 0").await;
+    // The run has to see that the program left, however long leaving takes.
     for _ in 0..500 {
-        if gone.dir.path().join("exited").exists() {
+        if gone.turn.is_finished() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!gone.say("after exit", false).await);
     gone.end().await.unwrap();
 }

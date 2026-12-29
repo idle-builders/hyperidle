@@ -7,6 +7,8 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
 mod support;
+#[path = "support/terminate.rs"]
+mod terminate;
 use support::action;
 #[path = "support/sockets.rs"]
 mod sockets;
@@ -867,28 +869,7 @@ async fn exercise(url: &str, schema: &str) {
         "secret",
         json!({"id":drop_id,"status":"retired"}),
     ));
-    // Wait until drop_pid is waiting on the advisory lock, then terminate its backend.
-    for _ in 0..50 {
-        let waiting: bool = db
-            .read()
-            .await
-            .query_one(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')",
-                &[&drop_pid],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if waiting {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    db.read()
-        .await
-        .execute("SELECT pg_terminate_backend($1)", &[&drop_pid])
-        .await
-        .unwrap();
+    terminate::when_blocked(&lock_db, drop_pid).await;
     lock_db.batch_execute("ROLLBACK").await.unwrap();
     let (drop_st, _) = req.await.unwrap();
     assert_eq!(

@@ -114,6 +114,14 @@ fn going(name: &str) -> (Harness, Program, Worker) {
     (h, program, worker)
 }
 
+/// Ticks until `done`. One pass waits only so long for a program to take a row; the next looks again.
+fn tick_until(worker: &mut Worker, mut done: impl FnMut() -> bool) {
+    wait_until(Duration::from_secs(10), || {
+        worker.tick().unwrap();
+        done()
+    });
+}
+
 fn finish(program: &Program, worker: &mut Worker) {
     program.release.store(true, Ordering::SeqCst);
     wait_until(Duration::from_secs(10), || {
@@ -127,7 +135,7 @@ fn finish(program: &Program, worker: &mut Worker) {
 fn a_message_goes_into_the_running_run_and_is_then_read() {
     let (h, program, mut worker) = going("steer_message");
     say(&h, "person-key", json!({"text":"also this"}));
-    worker.tick().unwrap();
+    tick_until(&mut worker, || unread(&h) == 0);
     assert_eq!(
         program.heard(),
         [(
@@ -267,7 +275,7 @@ fn an_answer_goes_into_the_run_that_asked() {
         "person-key",
         json!({"answer":{"resolvesMessageId":asked,"option":"Yes"}}),
     );
-    worker.tick().unwrap();
+    tick_until(&mut worker, || unread(&h) == 0);
     let heard = program.heard();
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert!(heard[0].1, "as an answer");
@@ -289,8 +297,7 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
              VALUES ('task-a','t','First','bot','accepted','th','2025','2025'),
                     ('task-b','t','Second','bot','accepted','th','2025','2025');
              INSERT INTO inbox(id,user_id,reason,key,object_id,created_at)
-             VALUES ('i-a','bot','task_run','req-a','task-a','2025'),
-                    ('i-b','bot','task_run','req-b','task-b','2025')",
+             VALUES ('i-a','bot','task_run','req-a','task-a','2025')",
         )
         .unwrap();
     let seen = Arc::new(Mutex::new(Vec::<(usize, String)>::new()));
@@ -335,10 +342,25 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
         )
         .unwrap()
     };
-    wait_until(Duration::from_secs(10), || {
-        worker.tick().unwrap();
-        worker.active.len() == 2 && worker.active.iter().all(|a| a.open.load(Ordering::Acquire))
-    });
+    // One run at a time: two rows waiting together are started in either order, and so number
+    // the runs either way.
+    let going = |worker: &mut Worker, n| {
+        wait_until(Duration::from_secs(10), || {
+            worker.tick().unwrap();
+            count_started.load(Ordering::SeqCst) == n
+                && worker.active.len() == n
+                && worker.active.iter().all(|a| a.open.load(Ordering::Acquire))
+        });
+    };
+    going(&mut worker, 1);
+    h.ws()
+        .execute(
+            "INSERT INTO inbox(id,user_id,reason,key,object_id,created_at)
+             VALUES ('i-b','bot','task_run','req-b','task-b','2025')",
+            &[],
+        )
+        .unwrap();
+    going(&mut worker, 2);
     // Both runs share callingThreadId = "th": message goes to the newest (index 1).
     let mut body = json!({"text": "@bot to newest", "threadId": "th"});
     let _ = ureq::post(format!("http://{}/api/actions/send_message", h.addr))
@@ -346,7 +368,7 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
         .header("Content-Type", "application/json")
         .send(body.to_string().as_str())
         .unwrap();
-    worker.tick().unwrap();
+    tick_until(&mut worker, || !seen.lock().unwrap().is_empty());
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert_eq!(seen.lock().unwrap()[0].0, 1);
 
@@ -361,7 +383,7 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
         .header("Content-Type", "application/json")
         .send(body.to_string().as_str())
         .unwrap();
-    worker.tick().unwrap();
+    tick_until(&mut worker, || seen.lock().unwrap().len() > 1);
     let got = seen.lock().unwrap().clone();
     assert_eq!(got.len(), 2);
     assert_eq!(got[1].0, 0);

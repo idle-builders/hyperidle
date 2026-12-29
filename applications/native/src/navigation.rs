@@ -603,7 +603,7 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
 #[cfg(test)]
 pub(crate) mod refresh_tests {
     use super::*;
-    use crate::work::tests::{read_http, write_http};
+    use crate::work::tests::{read_http, requests, write_http};
     use std::{collections::HashMap, net::TcpListener, sync::Mutex, thread};
 
     // One screen against a real HTTP server whose answers a test can change.
@@ -629,8 +629,7 @@ pub(crate) mod refresh_tests {
             let (replies, log, bodies) = (answers.clone(), asked.clone(), sent.clone());
             let written = keys.clone();
             thread::spawn(move || {
-                for stream in listener.incoming() {
-                    let mut stream = stream.unwrap();
+                for mut stream in requests(listener) {
                     let request = read_http(&mut stream);
                     let path = request.split(' ').nth(1).unwrap();
                     let name = path.rsplit('/').next().unwrap().to_owned();

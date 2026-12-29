@@ -35,7 +35,7 @@ fn server() -> Server {
     let asked = Arc::new(AtomicUsize::new(0));
     let (answers, refuse, count) = (tokens.clone(), refuse_ws.clone(), asked.clone());
     thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for stream in crate::work::tests::requests(listener) {
             let mut start = [0; 4];
             if stream.peek(&mut start).is_err() {
                 continue;

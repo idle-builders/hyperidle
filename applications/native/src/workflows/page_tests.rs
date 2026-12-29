@@ -283,7 +283,11 @@ fn the_examples_open_and_close_and_each_adds_what_it_says() {
     .enumerate()
     {
         go(&mut live, "/teams/Product");
-        says(&mut live, &["or start from an example"]);
+        // "for you" is there once the page knows who reads it, whom an example's last step asks.
+        says(
+            &mut live,
+            &["or start from an example", "Nothing waits for you."],
+        );
         if !has(&live, "wf-example-0") {
             press(&mut live, "wf-or");
         }
@@ -413,7 +417,8 @@ fn a_page_shows_its_team_state_and_steps() {
     );
     live.answer("search_workflows", &listed(&[&ship(false)]));
     go(&mut live, "/workflows/ship");
-    says(&mut live, &["Ship a change"]);
+    // The team is named once its people are read; before that the way up leads to Work.
+    says(&mut live, &["Product", "Ship a change"]);
     press(&mut live, "wf-team");
     there(&mut live, "/teams/Product");
 }
@@ -544,7 +549,8 @@ fn a_refusal_and_no_answer_say_the_words_of_the_page() {
 fn removing_leads_to_the_team_even_after_the_page_was_left() {
     let mut live = app();
     go(&mut live, "/workflows/ship");
-    says(&mut live, &["Remove this workflow"]);
+    // Removing leads to the team the page knows when pressed.
+    says(&mut live, &["Product", "Remove this workflow"]);
     live.answer("edit_workflow", "[]");
     press(&mut live, "wf-remove");
     go(&mut live, "/knowledge");

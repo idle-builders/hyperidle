@@ -8,12 +8,12 @@ use std::sync::{
 const SOON: Duration = Duration::from_secs(20);
 
 /// A workspace whose "host" holds its lock until the file returned is dropped.
-fn host(root: &Path, name: &str) -> (PathBuf, File) {
+fn host(root: &Path, name: &str) -> (PathBuf, Lock) {
     let profile = root.join(name);
     fs::create_dir_all(&profile).unwrap();
     let lock = File::create(profile.join("host.lock")).unwrap();
     lock.lock().unwrap();
-    (profile, lock)
+    (profile, Lock(lock))
 }
 
 fn until(mut done: impl FnMut() -> bool) {
@@ -193,6 +193,7 @@ fn looking_and_watching_never_block_starting() {
             f.try_lock().is_ok(),
             "host try_lock failed on iteration {i} while icon watched"
         );
+        let f = Lock(f);
         if i % 250 == 0 {
             let _ = UnixStream::connect(socket(&root));
         }
@@ -299,4 +300,14 @@ fn a_line_about_the_app_goes_to_the_log_written_last_a_running_workspace_first()
         fs::read_to_string(first.join("logs/server.log")).unwrap(),
         "two\n"
     );
+}
+
+#[test]
+fn a_dropped_icon_can_be_claimed_again_even_with_a_copy_of_its_lock_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let icon = Icon::claim(dir.path()).unwrap();
+    // A program another thread is starting has every open file until it runs.
+    let _copy = icon.lock.0.try_clone().unwrap();
+    drop(icon);
+    assert!(Icon::claim(dir.path()).is_some());
 }

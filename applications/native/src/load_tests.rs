@@ -41,8 +41,7 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let (send, requests) = mpsc::channel();
         thread::spawn(move || {
-            for socket in listener.incoming() {
-                let socket = socket.unwrap();
+            for socket in crate::work::tests::requests(listener) {
                 socket.set_read_timeout(Some(LIMIT)).unwrap();
                 let (head, body) = read_request(&socket);
                 if send.send((head, body, socket)).is_err() {

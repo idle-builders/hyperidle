@@ -304,8 +304,7 @@ mod tests {
         let folder = profile.clone();
         let (u_srv, m_srv, h_srv) = (user.clone(), start_mode.clone(), start_hits.clone());
         thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let mut stream = stream;
+            for mut stream in crate::work::tests::requests(listener) {
                 let req = crate::people::tests::read_http_request(&mut stream);
                 if req.starts_with("GET /api/health/auth") {
                     let body =

@@ -690,7 +690,7 @@ fn stale_in_flight_title_reads_never_overwrite_after_reopen_change_or_empty() {
     let before_empty = next_gated(&mut live, &gated);
     live.answer("open_user", &me(&[]));
     live.rt.update(|s, _| s.changed("user:u"));
-    wait(&mut live, |s| {
+    wait_held(&mut live, |s| {
         s.sidebar.as_ref().unwrap().cache.notes.is_empty()
     });
     before_empty

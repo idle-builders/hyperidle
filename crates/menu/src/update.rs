@@ -495,7 +495,8 @@ impl<'a> Updater<'a> {
             .mode(0o600)
             .open(self.folder.join("install.lock"));
         let Ok(lock) = lock else { return };
-        if lock.try_lock().is_err() {
+        let lock = crate::Lock(lock);
+        if lock.0.try_lock().is_err() {
             return;
         }
         let (Some(parent), Some(name)) = (self.app.parent(), self.app.file_name()) else {

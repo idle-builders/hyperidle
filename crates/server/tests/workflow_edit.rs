@@ -1,4 +1,6 @@
 mod support;
+#[path = "support/terminate.rs"]
+mod terminate;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 #[test]
@@ -737,12 +739,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
             .await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-    db.read()
-        .await
-        .execute("SELECT pg_terminate_backend($1)", &[&kill_pid])
-        .await
-        .unwrap();
+    terminate::when_blocked(&lock_tx, kill_pid).await;
     lock_tx.rollback().await.unwrap();
     let (lost_st, lost_body) = lost_call.await.unwrap();
     assert_ne!(lost_st, 200, "lost DB must not report saved: {lost_body}");

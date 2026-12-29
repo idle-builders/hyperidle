@@ -463,6 +463,12 @@ mod mac {
         pub fn end(&self) {
             self.send(json!({"op": "end"}))
         }
+
+        /// Whether the page has loaded, so that it is told things at once and in order.
+        #[cfg(test)]
+        pub(super) fn loaded(&self) -> bool {
+            self.delegate.ivars().loaded.get()
+        }
     }
 
     impl Drop for Call {

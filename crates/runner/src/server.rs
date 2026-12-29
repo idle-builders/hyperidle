@@ -156,6 +156,11 @@ mod tests {
             }
             assert!(head.starts_with("POST /company/api/actions/open_user HTTP/1.1"));
             assert!(head.to_ascii_lowercase().contains("x-api-key: test-person"));
+            // The body too: closed with any of it unread, the connection is reset and the answer lost.
+            let length = head.to_ascii_lowercase();
+            let length = length.split("content-length: ").nth(1).unwrap();
+            let length = length.lines().next().unwrap().parse().unwrap();
+            std::io::Read::read_exact(&mut incoming, &mut vec![0; length]).unwrap();
             let response = r#"{"ok":true,"data":{"id":"ada"}}"#;
             write!(
                 incoming.get_mut(),

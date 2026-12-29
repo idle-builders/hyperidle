@@ -120,6 +120,15 @@ fn exists_lstat(path: &Path) -> io::Result<bool> {
         Err(e) => Err(e),
     }
 }
+/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
+/// starting right now still has a copy of it, and the lock with it.
+pub struct Lock(pub File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn private(path: &Path, create: bool) -> io::Result<File> {
     let file = File::options()
         .read(true)
@@ -243,8 +252,9 @@ fn bind(
         }
         Err(e) => return Err(e),
     }
-    let lock = private(&path.join("host.lock"), true)?;
-    lock.try_lock()
+    let lock = Lock(private(&path.join("host.lock"), true)?);
+    lock.0
+        .try_lock()
         .map_err(|_| io::Error::other("Stop this profile before signing in again"))?;
     let prior = marker(path)?;
     let id = match &prior {
@@ -336,8 +346,9 @@ fn revoke(
     {
         return Err(invalid());
     }
-    let lock = private(&path.join("host.lock"), true)?;
-    lock.try_lock()
+    let lock = Lock(private(&path.join("host.lock"), true)?);
+    lock.0
+        .try_lock()
         .map_err(|_| io::Error::other("Workspace busy"))?;
     let Some(data) = open_marker(path)? else {
         return Err(invalid());

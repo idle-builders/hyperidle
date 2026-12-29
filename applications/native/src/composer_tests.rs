@@ -371,9 +371,11 @@ mod box_and_picker {
         fn until(&mut self, what: &str, done: impl Fn(&Live) -> bool) {
             let asked = Instant::now();
             loop {
+                // No read is under way at the end, so none can arrive under the next key.
+                let quiet = crate::load::quiet();
                 self.live.work();
                 self.live.poll();
-                if done(&self.live) {
+                if quiet && crate::load::quiet() && done(&self.live) {
                     break;
                 }
                 assert!(asked.elapsed().as_secs() < 10, "never: {what}");

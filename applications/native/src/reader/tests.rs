@@ -43,9 +43,10 @@ fn thread(rows: &[String]) -> String {
 fn wait(live: &mut Live, what: &str, done: impl Fn(&Live) -> bool) {
     let asked = Instant::now();
     loop {
+        let quiet = crate::load::quiet();
         live.work();
         live.poll();
-        if done(live) {
+        if quiet && crate::load::quiet() && done(live) {
             break;
         }
         assert!(
@@ -195,6 +196,38 @@ fn last_in_view(live: &Live, key: &str) -> bool {
     message.rect[1] >= list.rect[1] - 1.
         && bottom(&message) <= bottom(&list) + 1.
         && message.rect[3] > 0.
+}
+
+#[test]
+fn your_own_row_arriving_last_still_opens_the_conversation_at_its_newest_message() {
+    let rows: Vec<String> = (0..60)
+        .map(|n| row(&format!("m{n}"), "maya", "10:00", "Words"))
+        .collect();
+    let mut live = Live::new();
+    live.answer("search_users", USERS);
+    live.answer("open_thread", &thread(&rows));
+    // An answer nobody can read: nothing is drawn until your row arrives.
+    live.answer("open_user", "@502 Bad Gateway\n<html>Bad Gateway</html>");
+    live.rt.update(|s, tx| {
+        s.moment = parse_iso_ms(NOW);
+        s.sync_sidebar();
+        s.go(Route::conversation("t"), tx);
+    });
+    wait(&mut live, "all but your row", |live| {
+        let state = &live.rt.state;
+        state.reader.page.is_some()
+            && state
+                .sidebar
+                .as_ref()
+                .is_some_and(|s| s.data.users().count() > 0)
+    });
+    assert!(keyed(&live, "messages").is_none());
+    live.answer("open_user", r#"{"user":{"id":"u"}}"#);
+    live.rt.update(|s, _| s.changed("user:u"));
+    wait(&mut live, "the page", |live| {
+        keyed(live, "message-m59").is_some()
+    });
+    assert!(last_in_view(&live, "message-m59"), "opens at the newest");
 }
 
 #[test]
@@ -1002,20 +1035,11 @@ fn a_change_reads_the_conversation_again_and_its_own_topic_the_people_too() {
         ("thread:x", false),
     ] {
         // Let what the last change asked for arrive.
-        for _ in 0..20 {
-            live.work();
-            live.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait(&mut live, "the last change", |_| true);
         live.asked();
         live.rt.update(|s, _| s.changed(topic));
-        let mut asked = Vec::new();
-        for _ in 0..40 {
-            live.work();
-            live.poll();
-            std::thread::sleep(Duration::from_millis(5));
-            asked.extend(live.asked());
-        }
+        wait(&mut live, "this change", |_| true);
+        let asked = live.asked();
         let read = |action: &str| asked.iter().any(|a| a == action);
         assert_eq!(read("open_thread"), topic != "thread:x", "{topic}");
         assert_eq!(read("search_users"), people, "{topic}");
@@ -1178,7 +1202,7 @@ fn changing_person_clears_reader_and_changing_address_reconnects() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let new_port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
+        for mut stream in crate::work::tests::requests(listener) {
             let req = crate::work::tests::read_http(&mut stream);
             let path = req.split(' ').nth(1).unwrap_or("");
             let body = if path.ends_with("/open_thread") {

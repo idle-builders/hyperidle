@@ -39,6 +39,18 @@ impl navigation::Request for Call {
 
 static CLIENT: LazyLock<Client> = LazyLock::new(crate::transport::client);
 
+// Every read under way holds a copy, so a test can tell when those it started have ended.
+#[cfg(test)]
+thread_local! {
+    static UNDER_WAY: std::sync::Arc<()> = std::sync::Arc::new(());
+}
+
+/// Whether every read this test started has been answered, or given up.
+#[cfg(test)]
+pub(crate) fn quiet() -> bool {
+    UNDER_WAY.with(|reads| std::sync::Arc::strong_count(reads) == 1)
+}
+
 pub struct Load {
     link: Connection,
     action: &'static str,
@@ -140,7 +152,11 @@ impl Load {
         .header("Content-Type", "application/json")
         .body(self.input.as_bytes().to_vec());
         let wake = self.wake.clone();
+        #[cfg(test)]
+        let under_way = UNDER_WAY.with(std::sync::Arc::clone);
         thread::spawn(move || {
+            #[cfg(test)]
+            let _under_way = under_way;
             if let Some(answer) = call(&request)
                 && send.send(answer).is_ok()
             {

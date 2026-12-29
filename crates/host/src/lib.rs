@@ -207,7 +207,7 @@ fn remove_discovery_file(path: &Path) -> Result<()> {
 
 struct Profile {
     path: PathBuf,
-    _lock: File,
+    _lock: hyperidle_profile::Lock,
     socket: UnixListener,
     id: String,
     key: String,
@@ -263,7 +263,8 @@ impl Profile {
         {
             return Err("Unsafe host lock".into());
         }
-        lock.try_lock().map_err(|_| StartFailure::Locked)?;
+        let lock = hyperidle_profile::Lock(lock);
+        lock.0.try_lock().map_err(|_| StartFailure::Locked)?;
         check_profile_contents(&path)?;
 
         let sock = path.join("host.sock");
@@ -947,7 +948,9 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
         if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
             return Err("Unsafe host lock".into());
         }
-        lock.try_lock()
+        let lock = hyperidle_profile::Lock(lock);
+        lock.0
+            .try_lock()
             .map_err(|_| "Stop this profile before signing in again")?;
     }
     if exists_lstat(&path.join("joined.json"))? {
@@ -1959,6 +1962,17 @@ mod tests {
         assert!(host.try_wait().unwrap().is_none());
         signal_pid(host.id() as _, libc::SIGTERM).unwrap();
         assert!(host.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_dropped_profile_can_be_opened_again_even_with_a_copy_of_its_lock_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("profile");
+        let profile = Profile::open_with(path.clone(), |_| Ok(None)).unwrap();
+        // A program another thread is starting has every open file until it runs.
+        let _copy = profile._lock.0.try_clone().unwrap();
+        drop(profile);
+        Profile::open_with(path, |_| Ok(None)).unwrap();
     }
 
     #[test]

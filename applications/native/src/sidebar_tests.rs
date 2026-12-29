@@ -93,13 +93,24 @@ fn app() -> Live {
     app_with(&demo_threads(), TASKS)
 }
 
-/// Polls until the condition holds; the sidebar's reads run on their own threads.
+/// Polls until the condition holds and no read is under way, so none can change the page under the
+/// next step. The sidebar's reads run on their own threads.
 fn wait(live: &mut Live, done: impl Fn(&State) -> bool) {
+    wait_while(live, true, done);
+}
+
+/// [`wait`] for a test that holds an answer back: reads may still be under way.
+fn wait_held(live: &mut Live, done: impl Fn(&State) -> bool) {
+    wait_while(live, false, done);
+}
+
+fn wait_while(live: &mut Live, all: bool, done: impl Fn(&State) -> bool) {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
+        let quiet = crate::load::quiet();
         live.poll();
         live.work();
-        if done(&live.rt.state) {
+        if (!all || (quiet && crate::load::quiet())) && done(&live.rt.state) {
             break;
         }
         assert!(Instant::now() < until, "never happened: {:?}", live.shown());
@@ -2429,5 +2440,28 @@ fn nothing_is_drawn_until_your_own_row_or_a_refusal_arrives() {
         });
         live.poll();
         assert!(live.rt.find("open-find").is_some(), "refused: {refused}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_live_clock_uses_the_macs_offset_at_the_date_shown() {
+    let clock = crate::work::tests::state().0.clock();
+    for day in ["2026-01-01T00:00:00Z", "2026-07-01T00:00:00Z"] {
+        let at = parse_iso_ms(day).unwrap();
+        let date = std::process::Command::new("/bin/date")
+            .env_remove("TZ")
+            .args(["-r", &(at / 1000).to_string(), "+%z"])
+            .output()
+            .unwrap();
+        let zone: i64 = std::str::from_utf8(&date.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            (clock.utc_offset_secs)(at),
+            (zone / 100 * 60 + zone % 100) * 60
+        );
     }
 }

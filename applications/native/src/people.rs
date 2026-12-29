@@ -241,7 +241,7 @@ pub(crate) mod tests {
         let search_hits = Arc::new(AtomicUsize::new(0));
         let (u_srv, hits_srv) = (user.clone(), search_hits.clone());
         thread::spawn(move || {
-            for mut stream in listener.incoming().flatten() {
+            for mut stream in crate::work::tests::requests(listener) {
                 let req = read_http_request(&mut stream);
                 if req.starts_with("GET /api/health/auth") {
                     let body =

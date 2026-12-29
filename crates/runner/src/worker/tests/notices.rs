@@ -181,8 +181,7 @@ fn a_network_away_for_two_minutes_is_shown_once_even_with_the_server_gone() {
         l.tick(&mut worker);
         l.settle(&mut worker);
         assert_eq!(take(&seen), Vec::<String>::new());
-        l.h.server_stop.cancel();
-        std::thread::sleep(Duration::from_millis(100));
+        l.h.stop_server();
         l.pass_time(30);
         let now = *l.clock.lock().unwrap();
         assert!(worker.tick_at(now).is_err());
@@ -474,11 +473,10 @@ fn a_retired_program_run_stops_its_work_and_gives_its_key_back() {
         let keys = load_held_agent_runner_keys(&mut h.local()).unwrap();
         keys.iter().any(|k| k.agent_id == "bot")
     };
-    for _ in 0..4 {
+    wait_until(Duration::from_secs(10), || {
         let _ = worker.tick();
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(unread(&h), Vec::<String>::new());
+        unread(&h).is_empty()
+    });
     assert!(held(), "its report has not gone out");
     let queued: i64 = h
         .local()

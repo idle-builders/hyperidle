@@ -768,7 +768,8 @@ impl State {
 
     /// Thread.tsx: goes to the newest message when entries or people arrive.
     pub(crate) fn follow_newest(&mut self, tx: &mut Tx) -> bool {
-        let listed = self.navigation.is_home();
+        // Not before your own row: until then nothing is drawn, so there is no list to move.
+        let listed = self.navigation.is_home() && !self.awaiting_you();
         let filled = match &self.reader.page {
             Some(_) if listed && self.reader.failure().is_none() => {
                 // The system is one of the people.

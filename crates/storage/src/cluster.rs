@@ -46,10 +46,19 @@ impl Default for Timeouts {
     }
 }
 
+/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
+/// starting right now still has a copy of it, and the lock with it.
+struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Cluster {
     child: Child,
     _socket: TempDir,
-    owner: File,
+    _owner: Lock,
     data: PathBuf,
     pub(crate) config: Config,
     mode: Mode,
@@ -128,7 +137,9 @@ impl Cluster {
             .mode(0o600)
             .read(true)
             .open(profile.join("postgres.lock"))?;
-        owner.try_lock().map_err(|e| match e {
+        // Made before the socket folder, so it is freed after it, however the start ends.
+        let owner = Lock(owner);
+        owner.0.try_lock().map_err(|e| match e {
             fs::TryLockError::WouldBlock => Box::<dyn Error>::from(crate::Refused::Held),
             fs::TryLockError::Error(e) => e.into(),
         })?;
@@ -149,7 +160,7 @@ impl Cluster {
             .port(5432)
             .user("hyperidle")
             .connect_timeout(Duration::from_secs(1));
-        recovery::prepare(&data, &owner, socket.path())?;
+        recovery::prepare(&data, &owner.0, socket.path())?;
         let child = Command::new(bin.join("postgres"))
             .arg("-D")
             .arg(&data)
@@ -179,7 +190,7 @@ impl Cluster {
         let mut cluster = Self {
             child,
             _socket: socket,
-            owner,
+            _owner: owner,
             data,
             config,
             mode,
@@ -302,9 +313,6 @@ impl Cluster {
 impl Drop for Cluster {
     fn drop(&mut self) {
         let _ = self.shutdown();
-        // Closing the file is not enough: a program another thread is starting right now still
-        // has a copy of it, and the lock with it.
-        let _ = self.owner.unlock();
     }
 }
 
@@ -378,6 +386,17 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_lock_is_free_even_with_a_copy_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = File::create(tmp.path().join("postgres.lock")).unwrap();
+        file.try_lock().unwrap();
+        let _copy = file.try_clone().unwrap();
+        drop(Lock(file));
+        let again = File::open(tmp.path().join("postgres.lock")).unwrap();
+        again.try_lock().unwrap();
+    }
+
+    #[test]
     fn stop_reports_an_abnormal_exit_and_frees_the_lock_even_with_a_copy_open() {
         let tmp = tempfile::tempdir().unwrap();
         let owner = File::options()
@@ -404,7 +423,7 @@ mod tests {
         let cluster = Cluster {
             child,
             _socket: socket,
-            owner,
+            _owner: Lock(owner),
             data: tmp.path().join("postgres"),
             config: Config::new(),
             mode: Mode::Joined,

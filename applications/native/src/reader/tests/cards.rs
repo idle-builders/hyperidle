@@ -31,12 +31,11 @@ fn opened(rows: &[String], reads: &[(&str, &str)]) -> Live {
     live
 }
 
-/// Lets every read under way arrive.
+/// Lets every read under way arrive, and what moves for it come to rest.
 fn settle(live: &mut Live) {
+    crate::work::tests::until(live, |_| true);
     for _ in 0..20 {
-        live.work();
         live.poll();
-        std::thread::sleep(Duration::from_millis(3));
     }
 }
 

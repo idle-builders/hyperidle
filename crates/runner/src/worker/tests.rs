@@ -48,6 +48,14 @@ struct Harness {
 }
 
 impl Harness {
+    /// Stops the workspace server, which goes on answering for a moment after it is told to.
+    fn stop_server(&self) {
+        self.server_stop.cancel();
+        wait_until(Duration::from_secs(10), || {
+            std::net::TcpStream::connect(self.addr).is_err()
+        });
+    }
+
     fn new(name: &str) -> Self {
         let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
         let mut temp = support::Databases {
@@ -1110,9 +1118,11 @@ fn genuine_errors_do_not_strand_turns() {
     )
     .unwrap();
     let _ = worker.tick();
-    // Wait briefly for the instant turn future to complete, then shut down the workspace server.
-    std::thread::sleep(Duration::from_millis(50));
-    h.server_stop.cancel();
+    // Once the instant turn has ended, shut down the workspace server.
+    wait_until(Duration::from_secs(10), || {
+        worker.active.iter().all(|a| a.turn.is_finished())
+    });
+    h.stop_server();
     wait_until(Duration::from_secs(3), || {
         matches!(worker.tick(), Err(Error::Unavailable))
             && db
@@ -1352,8 +1362,10 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
         entered.load(Ordering::SeqCst) == 2
     });
     finish_now.store(true, Ordering::SeqCst);
-    // Give the turn future a moment to complete before handoff arrives in DB.
-    std::thread::sleep(Duration::from_millis(40));
+    // The turn has ended before the handoff arrives in the database.
+    wait_until(Duration::from_secs(10), || {
+        worker.active.iter().all(|a| a.turn.is_finished())
+    });
     db.execute(
         "UPDATE agent_session_requests SET termination_reason='handoff' WHERE id=$1",
         &[&handoff_req],

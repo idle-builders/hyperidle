@@ -14,7 +14,8 @@ use std::{
 };
 use tokio::{net::TcpListener, sync::oneshot};
 
-const CALLBACK: &str = "http://127.0.0.1:52817/callback";
+// The identity provider knows this one address.
+const CALLBACK_PORT: u16 = 52817;
 
 #[derive(Clone)]
 pub struct Login {
@@ -186,25 +187,28 @@ async fn authorize(
     mut url: Url,
     client: &str,
     verifier: &str,
+    port: u16,
     browser: impl FnOnce(Url) -> Result<(), Error>,
-) -> Result<String, Error> {
+) -> Result<(String, String), Error> {
     let state = random::<16>()?;
+    let listener = TcpListener::bind(("127.0.0.1", port))
+        .await
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AddrInUse => Error::Busy,
+            _ => Error::Listen,
+        })?;
+    let port = listener.local_addr().map_err(|_| Error::Listen)?.port();
+    let redirect = format!("http://127.0.0.1:{port}/callback");
     url.query_pairs_mut().clear().extend_pairs([
         ("response_type", "code"),
         ("client_id", client),
-        ("redirect_uri", CALLBACK),
+        ("redirect_uri", redirect.as_str()),
         ("scope", "openid profile"),
         ("prompt", "select_account"),
         ("code_challenge", &URL.encode(Sha256::digest(verifier))),
         ("code_challenge_method", "S256"),
         ("state", &state),
     ]);
-    let listener = TcpListener::bind("127.0.0.1:52817")
-        .await
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::AddrInUse => Error::Busy,
-            _ => Error::Listen,
-        })?;
     let (tx, rx) = oneshot::channel();
     let tx = Arc::new(Mutex::new(Some(tx)));
     let handler = Router::new().route(
@@ -248,13 +252,24 @@ async fn authorize(
     tokio::select! {
         _ = axum::serve(listener, handler) => Err(Error::Listen),
         _ = tokio::time::sleep(Duration::from_secs(300)) => Err(Error::Timeout),
-        result = rx => result.unwrap_or(Err(Error::Unfinished)),
+        result = rx => Ok((result.unwrap_or(Err(Error::Unfinished))?, redirect)),
     }
 }
 
 impl Login {
     pub async fn start(
         server: &str,
+        browser: impl FnOnce(Url) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
+        Self::start_at(server, CALLBACK_PORT, browser).await
+    }
+
+    /// `start` with the callback on another port; 0 takes a free one. For tests, which must not
+    /// meet each other or a running app on the one port.
+    #[doc(hidden)]
+    pub async fn start_at(
+        server: &str,
+        port: u16,
         browser: impl FnOnce(Url) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let (http, mut base) = client(server)?;
@@ -269,13 +284,13 @@ impl Login {
         // The desktop checks the version on opening the signed-in workspace.
         let (client, auth, token_url) = provider_config(&base, &provider)?;
         let verifier = random::<32>()?;
-        let code = authorize(auth, client, &verifier, browser).await?;
+        let (code, redirect) = authorize(auth, client, &verifier, port, browser).await?;
         let reply: Value = http
             .post(token_url)
             .form(&[
                 ("grant_type", "authorization_code"),
                 ("code", &code),
-                ("redirect_uri", CALLBACK),
+                ("redirect_uri", &redirect),
                 ("client_id", client),
                 ("code_verifier", &verifier),
             ])

@@ -199,10 +199,19 @@ pub fn log(root: &Path, line: &str) {
     }
 }
 
+/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
+/// starting right now still has a copy of it, and the lock with it.
+struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The one icon of a support folder.
 pub struct Icon {
     root: PathBuf,
-    lock: File,
+    lock: Lock,
     socket: UnixListener,
 }
 
@@ -320,7 +329,8 @@ impl Icon {
         if !meta.is_file() || meta.uid() != euid() {
             return None;
         }
-        if lock.try_lock().is_err() {
+        let lock = Lock(lock);
+        if lock.0.try_lock().is_err() {
             let _ = UnixStream::connect(socket(root));
             return None;
         }
@@ -511,7 +521,8 @@ impl Stop {
                         let Ok(window) = opts.open(profile.join("window.lock")) else {
                             return false;
                         };
-                        while window.try_lock().is_err() {
+                        let window = Lock(window);
+                        while window.0.try_lock().is_err() {
                             if Instant::now() >= deadline {
                                 return false;
                             }

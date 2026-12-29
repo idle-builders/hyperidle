@@ -215,7 +215,8 @@ fn concurrent_open_reopen_and_stop() {
     }
     let lock = File::open(p.join("host.lock")).unwrap();
     lock.try_lock().unwrap();
-    drop(lock);
+    // Not only closed: a program being started meanwhile would keep it locked.
+    lock.unlock().unwrap();
     // Login leaves it stopped until the person starts it again.
     assert!(p.join("stopped").exists());
 

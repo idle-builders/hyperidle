@@ -286,7 +286,7 @@ fn server(status: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
+        for mut stream in crate::work::tests::requests(listener) {
             crate::people::tests::read_http_request(&mut stream);
             respond(&mut stream, status, "{}");
         }
@@ -354,7 +354,7 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
     let base = address.clone();
     thread::spawn(move || {
         let mut joins = joins.into_iter();
-        for mut stream in listener.incoming().flatten() {
+        for mut stream in crate::work::tests::requests(listener) {
             let request = crate::people::tests::read_http_request(&mut stream);
             if request.starts_with("GET /api/join") {
                 respond(
@@ -386,36 +386,32 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
         .enable_all()
         .build()
         .unwrap();
-    let login = runtime.block_on(hyperidle_connect::Login::start(
-        &address,
-        |url| {
-            let state = url
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1
-                .into_owned();
-            thread::spawn(move || {
-                let mut callback = TcpStream::connect("127.0.0.1:52817").unwrap();
-                write!(
-                    callback,
-                    "GET /callback?code=c&state={state} HTTP/1.1\r\nHost: l\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
-                let _ = callback.read_to_end(&mut Vec::new());
-            });
-            Ok(())
-        },
-    ));
+    // A free callback port: the app's own one may be taken, by it or by another test run.
+    let login = runtime.block_on(hyperidle_connect::Login::start_at(&address, 0, |url| {
+        let asked = |name| {
+            let found = url.query_pairs().find(|(k, _)| k == name);
+            found.unwrap().1.into_owned()
+        };
+        let (state, redirect) = (asked("state"), asked("redirect_uri"));
+        thread::spawn(move || {
+            let listens_on = redirect
+                .trim_start_matches("http://")
+                .trim_end_matches("/callback");
+            let mut callback = TcpStream::connect(listens_on).unwrap();
+            write!(
+                callback,
+                "GET /callback?code=c&state={state} HTTP/1.1\r\nHost: l\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let _ = callback.read_to_end(&mut Vec::new());
+        });
+        Ok(())
+    }));
     (address, login.ok().unwrap())
 }
 
-// Both tests use the desktop sign-in port.
-static PORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn a_successful_sign_in_keeps_the_key_for_the_matching_person_and_team() {
-    let _port = PORT.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
     let (address, login) = signed_in(vec![("200 OK", r#"{"key":"test-key"}"#)]);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -440,7 +436,6 @@ fn a_successful_sign_in_keeps_the_key_for_the_matching_person_and_team() {
 
 #[test]
 fn a_new_server_asks_for_the_company_on_the_same_sign_in() {
-    let _port = PORT.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
     let (address, login) = signed_in(vec![
         (

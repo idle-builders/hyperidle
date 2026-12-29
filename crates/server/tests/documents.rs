@@ -14,7 +14,11 @@ async fn exercise(url: &str, schema: &str) {
         .connect(tokio_postgres::NoTls)
         .await
         .unwrap();
-    let driver = tokio::spawn(conn);
+    let driver = tokio::spawn(async move {
+        if let Err(error) = conn.await {
+            eprintln!("document database connection ended: {error:?}");
+        }
+    });
     let schema_cols: i64 = db
         .query_one(
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='documents' AND column_name<>'fts_vector'",
@@ -541,9 +545,12 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
     )
     .await
     .unwrap();
-    assert_eq!(open("orphan_team").await.1["data"]["scopeName"], "Team");
-    assert_eq!(open("orphan_user").await.1["data"]["scopeName"], "Private");
-    assert_eq!(open("root").await.1["data"]["scopeName"], "Factory");
+    let (status, answer) = open("orphan_team").await;
+    assert_eq!(answer["data"]["scopeName"], "Team", "{status} {answer}");
+    let (status, answer) = open("orphan_user").await;
+    assert_eq!(answer["data"]["scopeName"], "Private", "{status} {answer}");
+    let (status, answer) = open("root").await;
+    assert_eq!(answer["data"]["scopeName"], "Factory", "{status} {answer}");
 
     // A copy put into a conversation stays as it was when its source is rewritten.
     let write = async |input: Value| {

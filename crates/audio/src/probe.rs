@@ -588,6 +588,13 @@ fn asking_page() -> String {
 }
 
 fn run(call: &Call, script: &str) {
+    // A page can speak before it has loaded. Until then what the call is told waits its turn, and a
+    // script run past it would get there first.
+    let start = Instant::now();
+    while !call.loaded() {
+        pump(0.02);
+        assert!(start.elapsed() < Duration::from_secs(20), "never loaded");
+    }
     let script = NSString::from_str(script);
     unsafe {
         let _: () = msg_send![
