@@ -22,6 +22,15 @@ pub enum Bad {
 pub struct Headers(Vec<(String, Vec<u8>)>);
 
 impl Headers {
+    fn of(fields: &[httparse::Header]) -> Self {
+        Self(
+            fields
+                .iter()
+                .map(|field| (field.name.to_ascii_lowercase(), field.value.to_vec()))
+                .collect(),
+        )
+    }
+
     /// Every value sent under `name`, which is in lower case.
     pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
         self.0
@@ -95,31 +104,7 @@ impl Head {
                 return Err(Bad::Syntax);
             }
         }
-        let mut lengths = self.headers.all("content-length");
-        let length = lengths.next();
-        if lengths.next().is_some() {
-            return Err(Bad::Syntax);
-        }
-        let mut codings = self.headers.all("transfer-encoding");
-        if let Some(coding) = codings.next() {
-            let chunked = coding.trim_ascii().eq_ignore_ascii_case(b"chunked");
-            if !self.http11 || length.is_some() || codings.next().is_some() || !chunked {
-                return Err(Bad::Syntax);
-            }
-            return Ok(Framing::Chunked);
-        }
-        let Some(length) = length else {
-            return Ok(Framing::Length(0));
-        };
-        // Digits only: `parse` alone would take a sign.
-        if !length.iter().all(u8::is_ascii_digit) {
-            return Err(Bad::Syntax);
-        }
-        str::from_utf8(length)
-            .ok()
-            .and_then(|digits| digits.parse().ok())
-            .map(Framing::Length)
-            .ok_or(Bad::Syntax)
+        Ok(body_fields(&self.headers, self.http11)?.unwrap_or(Framing::Length(0)))
     }
 }
 
@@ -189,18 +174,101 @@ pub fn request_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Bad> {
     {
         return Err(Bad::Syntax);
     }
-    let headers = request
-        .headers
-        .iter()
-        .map(|field| (field.name.to_ascii_lowercase(), field.value.to_vec()))
-        .collect();
     let head = Head {
         method: method.to_owned(),
         target: target.to_owned(),
         http11: version == 1,
-        headers: Headers(headers),
+        headers: Headers::of(request.headers),
     };
     Ok(Some((head, length)))
+}
+
+/// The head of an answer.
+#[derive(Debug, Default, PartialEq)]
+pub struct Answer {
+    pub status: u16,
+    pub reason: String,
+    /// HTTP/1.1, not 1.0.
+    pub http11: bool,
+    pub headers: Headers,
+}
+
+impl Answer {
+    /// Whether the connection serves another request once this answer is read.
+    pub fn keeps_alive(&self) -> bool {
+        !self.headers.has("connection", "close")
+            && (self.http11 || self.headers.has("connection", "keep-alive"))
+    }
+
+    /// Where the body of an answer to `method` ends; `None` when only closing the connection
+    /// ends it. Refuses what two readers could take differently.
+    pub fn framing(&self, method: &str) -> Result<Option<Framing>, Bad> {
+        if method == "HEAD" || matches!(self.status, 100..=199 | 204 | 304) {
+            return Ok(Some(Framing::Length(0)));
+        }
+        match body_fields(&self.headers, self.http11)? {
+            Some(Framing::Chunked) => {
+                let coding = self.headers.get("transfer-encoding").unwrap_or_default();
+                // Another coding would have to be undone, and none is asked for.
+                if !coding.eq_ignore_ascii_case(b"chunked") {
+                    return Err(Bad::Syntax);
+                }
+                Ok(Some(Framing::Chunked))
+            }
+            framing => Ok(framing),
+        }
+    }
+}
+
+/// The answer's head at the start of `buf` and its length; `None` when more bytes are needed.
+pub fn answer_head(buf: &[u8]) -> Result<Option<(Answer, usize)>, Bad> {
+    let mut fields = [httparse::EMPTY_HEADER; MAX_FIELDS];
+    let mut answer = httparse::Response::new(&mut fields);
+    let length = match answer.parse(buf) {
+        Ok(httparse::Status::Complete(length)) if length <= MAX_HEAD => length,
+        Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => return Ok(None),
+        Ok(_) | Err(httparse::Error::TooManyHeaders) => return Err(Bad::TooLarge),
+        Err(_) => return Err(Bad::Syntax),
+    };
+    let (Some(status @ 100..=599), Some(version)) = (answer.code, answer.version) else {
+        return Err(Bad::Syntax);
+    };
+    let head = Answer {
+        status,
+        reason: answer.reason.unwrap_or_default().to_owned(),
+        http11: version == 1,
+        headers: Headers::of(answer.headers),
+    };
+    Ok(Some((head, length)))
+}
+
+/// The body a head's fields announce, if they announce one.
+fn body_fields(headers: &Headers, http11: bool) -> Result<Option<Framing>, Bad> {
+    let mut lengths = headers.all("content-length");
+    let length = lengths.next();
+    if lengths.next().is_some() {
+        return Err(Bad::Syntax);
+    }
+    let mut codings = headers.all("transfer-encoding");
+    if let Some(coding) = codings.next() {
+        let chunked = coding.trim_ascii().eq_ignore_ascii_case(b"chunked");
+        if !http11 || length.is_some() || codings.next().is_some() || !chunked {
+            return Err(Bad::Syntax);
+        }
+        return Ok(Some(Framing::Chunked));
+    }
+    let Some(length) = length else {
+        return Ok(None);
+    };
+    // Digits only: `parse` alone would take a sign.
+    if !length.iter().all(u8::is_ascii_digit) {
+        return Err(Bad::Syntax);
+    }
+    str::from_utf8(length)
+        .ok()
+        .and_then(|digits| digits.parse().ok())
+        .map(|length| Some(Framing::Length(length)))
+        .ok_or(Bad::Syntax)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
