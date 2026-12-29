@@ -21,7 +21,6 @@ tokio-postgres = "0.7"
 icu_collator = "2.4.1"
 
 [dev-dependencies]
-rcgen = "0.14"
 hyperidle-connect = { path = "../connect" }
 futures-util = { version = "0.3", features = ["sink"] }
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }

@@ -318,56 +318,16 @@ fn tls_front(identity: native_tls::Identity, database: (String, u16)) -> u16 {
     port
 }
 
-fn authority() -> (rcgen::Issuer<'static, rcgen::KeyPair>, String) {
-    let mut params = dated(rcgen::CertificateParams::default(), -1, 30);
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "HyperIdle test authority");
-    let key = rcgen::KeyPair::generate().unwrap();
-    let pem = params.self_signed(&key).unwrap().pem();
-    (rcgen::Issuer::new(params, key), pem)
+/// One of the fixed certificates, see `certificates/make.sh`.
+macro_rules! certificate {
+    ($name:literal) => {
+        include_str!(concat!("certificates/", $name))
+    };
 }
 
-/// macOS refuses server certificates that live too long.
-fn dated(
-    mut params: rcgen::CertificateParams,
-    start_days: i64,
-    end_days: i64,
-) -> rcgen::CertificateParams {
-    let now = time::OffsetDateTime::now_utc();
-    params.not_before = now + time::Duration::days(start_days);
-    params.not_after = now + time::Duration::days(end_days);
-    params
-}
-
-fn rsa_identity(
-    issuer: &rcgen::Issuer<'static, rcgen::KeyPair>,
-    san: &str,
-    start_days: i64,
-    end_days: i64,
-) -> native_tls::Identity {
-    let mut leaf = dated(
-        rcgen::CertificateParams::new(vec![san.into()]).unwrap(),
-        start_days,
-        end_days,
-    );
-    leaf.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    // macOS only takes an RSA key from a file.
-    let rsa = Command::new("openssl")
-        .args([
-            "genpkey",
-            "-algorithm",
-            "RSA",
-            "-pkeyopt",
-            "rsa_keygen_bits:2048",
-        ])
-        .output()
-        .unwrap();
-    let key = rcgen::KeyPair::from_pem(&String::from_utf8(rsa.stdout).unwrap()).unwrap();
-    let certificate = leaf.signed_by(&key, issuer).unwrap().pem();
-    native_tls::Identity::from_pkcs8(certificate.as_bytes(), key.serialize_pem().as_bytes())
-        .unwrap()
+fn identity(certificate: &str) -> native_tls::Identity {
+    let key = certificate!("key.pem");
+    native_tls::Identity::from_pkcs8(certificate.as_bytes(), key.as_bytes()).unwrap()
 }
 
 #[test]
@@ -377,9 +337,8 @@ fn postgres_over_tls() {
 }
 
 async fn tls(url: &str, schema: &str) {
-    let (issuer, ca) = authority();
-    let identity = rsa_identity(&issuer, "localhost", -1, 30);
-    let expired = rsa_identity(&issuer, "localhost", -30, -1);
+    let trusted = identity(certificate!("localhost.pem"));
+    let expired = identity(certificate!("expired.pem"));
 
     let mut direct = url.parse::<tokio_postgres::Config>().unwrap();
     direct.dbname(schema);
@@ -390,7 +349,7 @@ async fn tls(url: &str, schema: &str) {
         panic!("the test database is reached over TCP");
     };
     let plain_port = direct.get_ports()[0];
-    let tls_port = tls_front(identity, (host.clone(), plain_port));
+    let tls_port = tls_front(trusted, (host.clone(), plain_port));
     let expired_port = tls_front(expired, (host.clone(), plain_port));
     let user = direct.get_user().unwrap().to_owned();
     let schema = schema.to_owned();
@@ -410,8 +369,8 @@ async fn tls(url: &str, schema: &str) {
         std::fs::write(&path, pem).unwrap();
         path.to_str().unwrap().replace(' ', "%20")
     };
-    let ca = file("root ca.pem", &ca);
-    let other = file("other.pem", &authority().1);
+    let ca = file("root ca.pem", certificate!("ca.pem"));
+    let other = file("other.pem", certificate!("other-ca.pem"));
 
     // Blocking processes leave the front free to answer.
     let tried = tokio::task::spawn_blocking(move || {

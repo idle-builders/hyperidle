@@ -22,11 +22,14 @@ fn ports() -> (u16, u16) {
     (free.next().unwrap(), free.next().unwrap())
 }
 
-fn proxy(root: &Path, public: u16, backend: u16) -> (Service, Vec<u8>) {
-    let pair =
-        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()]).unwrap();
-    fs::write(root.join("server.pem"), pair.cert.pem()).unwrap();
-    fs::write(root.join("key.pem"), pair.signing_key.serialize_pem()).unwrap();
+fn proxy(root: &Path, public: u16, backend: u16) -> Service {
+    let certificate = include_str!("../certificates/loopback.pem");
+    fs::write(root.join("server.pem"), certificate).unwrap();
+    fs::write(
+        root.join("key.pem"),
+        include_str!("../certificates/key.pem"),
+    )
+    .unwrap();
     let mut cfg = format!(
         r#"ServerRoot "{}"
 DefaultRuntimeDir .
@@ -63,7 +66,7 @@ Define HYPERIDLE_PORT {backend}
         .arg(file)
         .spawn()
         .unwrap();
-    (Service(child), pair.cert.der().to_vec())
+    Service(child)
 }
 
 #[test]
@@ -101,13 +104,14 @@ fn shared_https_restart() {
             .unwrap();
         assert_eq!(n > 0, first);
     }
-    let (mut proxy, der) = proxy(tmp.path(), public, backend);
+    let ca = include_bytes!("../certificates/ca.pem");
+    let mut proxy = proxy(tmp.path(), public, backend);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let idp = Idp::start().await;
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(4))
-            .add_root_certificate(reqwest::Certificate::from_der(&der).unwrap())
+            .add_root_certificate(reqwest::Certificate::from_pem(ca).unwrap())
             .build()
             .unwrap();
         let api = format!("https://127.0.0.1:{public}/api");
@@ -217,7 +221,7 @@ fn shared_https_restart() {
                 .await
                 .unwrap();
             let tls = native_tls::TlsConnector::builder()
-                .add_root_certificate(native_tls::Certificate::from_der(&der).unwrap())
+                .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
                 .build()
                 .unwrap();
             let url = format!(
