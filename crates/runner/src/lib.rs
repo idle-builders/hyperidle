@@ -45,14 +45,16 @@ impl Bridge {
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
         let stop = cancel.child_token();
-        let mut app = axum::Router::new().route(
-            &path,
-            // Any other method is answered with 405.
-            axum::routing::post(move |headers, body| {
-                mcp_route(tools.clone(), stop.clone(), headers, body)
-            })
-            .layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
-        );
+        let mut app = axum::Router::new()
+            .route(
+                &path,
+                // Any other method is answered with 405.
+                axum::routing::post(move |headers, body| mcp_route(tools.clone(), headers, body))
+                    .layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+            )
+            .route_layer(axum::middleware::from_fn(move |request, next| {
+                guard_mcp(stop.clone(), request, next)
+            }));
         if let Some(gate) = gate {
             let bearer = format!("Bearer {token}");
             app = app.route(
@@ -103,14 +105,14 @@ impl Drop for Bridge {
     }
 }
 
-/// Hands a POST to the MCP server.
-async fn mcp_route<T: Tools>(
-    tools: T,
+/// Lets only this computer's programs in, and ends what is open when the bridge stops.
+async fn guard_mcp(
     stop: CancellationToken,
-    headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse};
+    let headers = request.headers();
     let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
     // Keeps a web page out, also one whose domain resolves here.
     if !text("host").is_some_and(mcp::own_host)
@@ -118,24 +120,35 @@ async fn mcp_route<T: Tools>(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // Stop even while the program is still sending its body.
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        response = next.run(request) => response,
+    }
+}
+
+/// Hands a POST to the MCP server.
+async fn mcp_route<T: Tools>(
+    tools: T,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
     let version = headers.get("mcp-protocol-version").cloned();
     // Its own task: a client that hangs up does not stop a call half done.
     let call = tokio::spawn(async move {
         mcp::answer(&tools, version.as_ref().map(|v| v.as_bytes()), &body).await
     });
-    let answer = tokio::select! {
-        answer = call => answer.ok(),
-        _ = stop.cancelled() => None,
-    };
-    match answer {
-        Some((status, body)) => {
+    match call.await {
+        Ok((status, body)) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             match body {
                 Some(body) => (status, axum::Json(body)).into_response(),
                 None => status.into_response(),
             }
         }
-        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 

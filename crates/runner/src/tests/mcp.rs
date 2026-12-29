@@ -189,12 +189,13 @@ async fn a_call_outlives_a_client_that_hangs_up_and_does_not_hold_up_a_stop() {
     let call = || server.ask("tools/call", json!({"name": "wait"}));
     let hung_up = tokio::time::timeout(Duration::from_millis(100), call());
     assert!(hung_up.await.is_err());
-    let ran = async {
-        while slow.0.load(Ordering::SeqCst) < 1 {
+    let counter = &slow.0;
+    let ran = |count| async move {
+        while counter.load(Ordering::SeqCst) < count {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(5), ran)
+    tokio::time::timeout(Duration::from_secs(5), ran(1))
         .await
         .unwrap();
 
@@ -213,4 +214,26 @@ async fn a_call_outlives_a_client_that_hangs_up_and_does_not_hold_up_a_stop() {
     waiting.read_to_string(&mut answer).await.unwrap();
     // Answered at the stop, not when the call would have ended.
     assert!(answer.starts_with("HTTP/1.1 500"), "{answer}");
+    tokio::time::timeout(Duration::from_secs(5), ran(2))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn dropping_the_bridge_closes_a_partial_post() {
+    let server = Server::start(Slow::default()).await;
+    let mut stream = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n",
+        server.path, server.addr
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut buf = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    stream.read_exact(&mut buf).await.unwrap();
+    drop(server.bridge);
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut answer))
+        .await
+        .expect("partial body stayed open")
+        .unwrap();
 }
