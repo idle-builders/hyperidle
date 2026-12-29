@@ -726,7 +726,7 @@ fn data_bytes(url: &str) -> Option<Vec<u8>> {
             STANDARD.decode(payload).ok()
         }
     } else {
-        Some(percent_encoding::percent_decode_str(payload).collect())
+        Some(crate::percent::decode(payload))
     }
 }
 

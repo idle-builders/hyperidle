@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 base64="0.22"
-percent-encoding="2"
 hyperidle-domain={path="../../crates/domain"}
 hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}

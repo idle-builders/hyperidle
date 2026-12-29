@@ -1061,7 +1061,6 @@ dependencies = [
  "hyperidle-viewer",
  "icu_collator",
  "native-tls",
- "percent-encoding",
  "rcgen",
  "rune",
  "rune-http",

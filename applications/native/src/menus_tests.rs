@@ -105,9 +105,7 @@ fn help_opens_the_open_workspaces_folders_with_spaces_and_a_filled_in_issue() {
     assert!(url.contains("title=Bug+report&body="), "{url}");
     assert!(!url.contains("labels="), "no labels param: {url}");
     let body_encoded = url.split_once("&body=").unwrap().1.replace('+', " ");
-    let body = percent_encoding::percent_decode_str(&body_encoded)
-        .decode_utf8()
-        .unwrap();
+    let body = String::from_utf8(crate::percent::decode(&body_encoded)).unwrap();
     assert!(
         body.contains(&format!(
             "**Version**: {}\n**OS**: darwin",
