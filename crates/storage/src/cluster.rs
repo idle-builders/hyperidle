@@ -49,7 +49,7 @@ impl Default for Timeouts {
 pub struct Cluster {
     child: Child,
     _socket: TempDir,
-    _owner: File,
+    owner: File,
     data: PathBuf,
     pub(crate) config: Config,
     mode: Mode,
@@ -179,7 +179,7 @@ impl Cluster {
         let mut cluster = Self {
             child,
             _socket: socket,
-            _owner: owner,
+            owner,
             data,
             config,
             mode,
@@ -302,6 +302,9 @@ impl Cluster {
 impl Drop for Cluster {
     fn drop(&mut self) {
         let _ = self.shutdown();
+        // Closing the file is not enough: a program another thread is starting right now still
+        // has a copy of it, and the lock with it.
+        let _ = self.owner.unlock();
     }
 }
 
@@ -375,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_errors_when_child_exited_abnormally() {
+    fn stop_reports_an_abnormal_exit_and_frees_the_lock_even_with_a_copy_open() {
         let tmp = tempfile::tempdir().unwrap();
         let owner = File::options()
             .create(true)
@@ -383,6 +386,9 @@ mod tests {
             .write(true)
             .open(tmp.path().join("postgres.lock"))
             .unwrap();
+        owner.try_lock().unwrap();
+        // A program another thread is starting has every open file until it runs.
+        let _copy = owner.try_clone().unwrap();
         let socket = tempfile::tempdir_in(tmp.path()).unwrap();
         let mut child = Command::new("/bin/sh")
             .args(["-c", "exit 7"])
@@ -398,12 +404,14 @@ mod tests {
         let cluster = Cluster {
             child,
             _socket: socket,
-            _owner: owner,
+            owner,
             data: tmp.path().join("postgres"),
             config: Config::new(),
             mode: Mode::Joined,
             timeouts: Timeouts::default(),
         };
         assert!(cluster.stop().is_err());
+        let lock = File::open(tmp.path().join("postgres.lock")).unwrap();
+        lock.try_lock().unwrap();
     }
 }

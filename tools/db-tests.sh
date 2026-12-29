@@ -1,0 +1,58 @@
+#!/bin/sh
+# The database tests, one list for CI's "Rust PostgreSQL" job and tools/check.sh. Every line runs.
+# CI names its server in HYPERIDLE_TEST_PG; without it a throwaway PostgreSQL 18 runs here (macOS).
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root"
+
+database=
+output=
+if [ -z "${HYPERIDLE_TEST_PG-}" ]; then
+	. tools/env.sh
+	find_postgres
+	database=$root/target/check-pg
+	stop_database() {
+		[ -f "$database/postmaster.pid" ] || return 0
+		"$HYPERIDLE_PG_BIN/pg_ctl" -D "$database" -w -t 20 -m fast stop >/dev/null 2>&1 ||
+			"$HYPERIDLE_PG_BIN/pg_ctl" -D "$database" -w -t 5 -m immediate stop >/dev/null 2>&1 || return 1
+	}
+	stop_database # left by a run that was killed
+	rm -rf "$database" "$database.log"
+	trap 'trap "" HUP INT TERM; rm -f "${output-}"; stop_database || exit 1; rm -rf "$database" "$database.log"' EXIT
+	trap 'exit 130' HUP INT TERM
+	"$HYPERIDLE_PG_BIN/initdb" -D "$database" -U hyperidle -A trust -E UTF8 --locale=C >/dev/null
+	# A random port; if something else holds it the server does not start, so try another.
+	for _ in 1 2 3 4 5; do
+		port=$((20000 + $(od -An -N2 -tu2 /dev/urandom) % 20000))
+		if "$HYPERIDLE_PG_BIN/pg_ctl" -D "$database" -w -t 60 -l "$database.log" -o "-c listen_addresses=127.0.0.1 -p $port \
+			-c unix_socket_directories='' -c max_connections=200 -c fsync=off" start >/dev/null; then
+			export HYPERIDLE_TEST_PG="host=127.0.0.1 port=$port user=hyperidle dbname=postgres"
+			break
+		fi
+	done
+	[ -n "${HYPERIDLE_TEST_PG-}" ] || { cat "$database.log"; echo "PostgreSQL did not start"; exit 1; }
+fi
+
+# Each integration test migrates an independent database. Bound concurrent DDL locks.
+export RUST_TEST_THREADS=2
+status=0
+output=$(mktemp)
+if [ -z "$database" ]; then trap 'rm -f "$output"' EXIT; fi
+# Require both Cargo success and at least one passing test for each filter, also in CI.
+tests() {
+	if cargo test --locked --no-fail-fast "$@" >"$output" 2>&1; then ok=1; else ok=0; fi
+	cat "$output"
+	{ [ "$ok" = 1 ] && grep -q '^test result: ok\. [1-9]' "$output"; } || { echo "error: failed or empty test run: $*"; status=1; }
+}
+tests -p hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
+tests -p hyperidle-server -- --include-ignored
+tests -p hyperidle-runner --lib worker:: -- --ignored
+tests -p hyperidle-runner --test replay --test action_bridge --test ownership --test queue --test sessions --test inbox --test process --test relay --test folder --test spaces -- --ignored
+tests -p hyperidle-parity --test compare -- --ignored the_rust
+if [ -n "${database-}" ]; then
+	export HYPERIDLE_BIN_DIR="$root/target/debug" HYPERIDLE_RESOURCES="$root"
+	cargo build --locked -p hyperidle-host -p hyperidle-server -p hyperidle-runner &&
+		tests -p hyperidle --test control -- --ignored || status=1
+	tests -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
+fi
+exit $status

@@ -1,19 +1,19 @@
 # Testing
 
-Run `cargo test --locked --workspace` for the default suite. On macOS set `HYPERIDLE_TEST_WEBKIT=1` to include isolated previews and synthetic audio. These tests use generated sounds.
+Prove a change from its checkout on macOS. Both commands set their own variables and write the full output to `target/check.log`.
+
+| Command | What it runs |
+| --- | --- |
+| `tools/check.sh quick` | Format, check, and the tests of the changed crates and the crates that use them. While working. |
+| `tools/check.sh` | Format, check with warnings as failures, distribution launcher check, all workspace tests with `HYPERIDLE_TEST_WEBKIT=1`, and database, recovery and launcher control tests unless only window code and docs changed. Before a merge. |
+
+It exits 0 only if every step ran and passed and the tree did not change meanwhile. A full pass is recorded in the worktree's git folder; `tools/merge.sh` asks for it. Merge requires a clean pass on the current base. Merge removes the worktree and `target/`. It refuses locked worktrees and ignored files outside `target/`.
 
 ## Database tests
 
-Use an isolated PostgreSQL 18 instance with permission to create disposable databases. Set `HYPERIDLE_TEST_PG` to a local connection string. Never use a production cluster. The storage library's backup tests start their own databases, so also set `HI_POSTGRES_BIN` to the `bin` folder of PostgreSQL 18, such as the [built runtime](../../../tools/postgres-mac/README.md).
+`tools/db-tests.sh` starts a throwaway PostgreSQL 18, runs the database tests and removes it. It takes the programs from `HYPERIDLE_PG_BIN`, or a built runtime in this or another worktree; [build one](../../../tools/postgres-mac/README.md) if there is none. With `HYPERIDLE_TEST_PG` set, as in CI, it uses that server instead. Never point it at a production cluster.
 
-```sh
-export HI_POSTGRES_BIN="$PWD/target/PostgreSQL runtime/bin"
-export RUST_TEST_THREADS=2
-cargo test --locked -p hyperidle-server -- --include-ignored
-cargo test --locked -p hyperidle-storage --lib --test postgres -- --include-ignored
-```
-
-For packaged startup, recovery and backup tests, use the built runtime.
+CI also runs the longer backup and host tests and checks the release build and archives.
 
 ```sh
 export HI_POSTGRES_BIN="$PWD/target/PostgreSQL runtime/bin"
@@ -32,4 +32,4 @@ CI ([ci.yml](../../../.github/workflows/ci.yml)) runs on pull requests and pushe
 | Job | What it runs |
 | --- | --- |
 | Native macOS | Format check, workspace tests with `HYPERIDLE_TEST_WEBKIT=1`, release build, launcher check, site, the PostgreSQL runtime, the packaged app from ZIP and DMG, and the startup, recovery and host tests |
-| Rust PostgreSQL | The storage, server and runner database tests against PostgreSQL 18 |
+| Rust PostgreSQL | `tools/db-tests.sh`: the storage, server, runner and parity database tests against PostgreSQL 18 |

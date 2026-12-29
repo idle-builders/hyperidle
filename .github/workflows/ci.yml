@@ -83,13 +83,6 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal
       - name: Check PostgreSQL stores and HTTP
-        run: |
-          cargo +1.100.1 test --locked -p hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
-          cargo +1.100.1 test --locked -p hyperidle-server -- --include-ignored
-          cargo +1.100.1 test --locked -p hyperidle-runner --lib worker:: -- --ignored
-          cargo +1.100.1 test --locked -p hyperidle-runner --test replay --test action_bridge --test ownership --test queue --test sessions --test inbox --test process --test relay --test folder --test spaces -- --ignored
-          cargo +1.100.1 test --locked -p hyperidle-parity --test compare -- --ignored the_rust
+        run: tools/db-tests.sh
         env:
-          # Each integration test migrates an independent database. Bound concurrent DDL locks.
-          RUST_TEST_THREADS: "2"
           HYPERIDLE_TEST_PG: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} user=postgres password=local-ci dbname=postgres
