@@ -1,10 +1,4 @@
 //! One program turn in a runner-owned space. A bridge lives across resumed turns.
-use rmcp::{
-    ServerHandler,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
-};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,22 +22,20 @@ use tokio::{
 
 static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub use mcp::Tools;
+
 pub struct Bridge {
     url: String,
     token: String,
     cancel: CancellationToken,
-    end_sessions: Box<dyn Fn() + Send + Sync>,
     server: JoinHandle<io::Result<()>>,
 }
 impl Bridge {
-    pub async fn start<H: ServerHandler + Clone>(handler: H) -> io::Result<Self> {
-        Self::open(handler, None).await
+    pub async fn start<T: Tools>(tools: T) -> io::Result<Self> {
+        Self::open(tools, None).await
     }
     /// With the route the Stop hook asks before a program stops.
-    async fn open<H: ServerHandler + Clone>(
-        handler: H,
-        gate: Option<returns::Gate>,
-    ) -> io::Result<Self> {
+    async fn open<T: Tools>(tools: T, gate: Option<returns::Gate>) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
         hyperidle_domain::random::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
@@ -52,16 +44,17 @@ impl Bridge {
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        // The sessions stop by a token of the MCP library's own kind.
-        let config = StreamableHttpServerConfig::default();
-        let sessions = config.cancellation_token.clone();
-        let end_sessions = Box::new(move || sessions.cancel());
-        let svc = StreamableHttpService::<H, LocalSessionManager>::new(
-            move || Ok(handler.clone()),
-            Default::default(),
-            config,
-        );
-        let mut app = axum::Router::new().route_service(&path, svc);
+        let stop = cancel.child_token();
+        let mut app = axum::Router::new()
+            .route(
+                &path,
+                // Any other method is answered with 405.
+                axum::routing::post(move |headers, body| mcp_route(tools.clone(), headers, body))
+                    .layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
+            )
+            .route_layer(axum::middleware::from_fn(move |request, next| {
+                guard_mcp(stop.clone(), request, next)
+            }));
         if let Some(gate) = gate {
             let bearer = format!("Bearer {token}");
             app = app.route(
@@ -87,12 +80,14 @@ impl Bridge {
             url,
             token,
             cancel,
-            end_sessions,
             server,
         })
     }
+    /// Where the program reaches the tools.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
     pub async fn stop(mut self) {
-        (self.end_sessions)();
         self.cancel.cancel();
         if tokio::time::timeout(Duration::from_secs(3), &mut self.server)
             .await
@@ -105,9 +100,55 @@ impl Bridge {
 }
 impl Drop for Bridge {
     fn drop(&mut self) {
-        (self.end_sessions)();
         self.cancel.cancel();
         self.server.abort();
+    }
+}
+
+/// Lets only this computer's programs in, and ends what is open when the bridge stops.
+async fn guard_mcp(
+    stop: CancellationToken,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let headers = request.headers();
+    let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
+    // Keeps a web page out, also one whose domain resolves here.
+    if !text("host").is_some_and(mcp::own_host)
+        || text("origin").is_some_and(|o| !o.strip_prefix("http://").is_some_and(mcp::own_host))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Stop even while the program is still sending its body.
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        response = next.run(request) => response,
+    }
+}
+
+/// Hands a POST to the MCP server.
+async fn mcp_route<T: Tools>(
+    tools: T,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
+    let version = headers.get("mcp-protocol-version").cloned();
+    // Its own task: a client that hangs up does not stop a call half done.
+    let call = tokio::spawn(async move {
+        mcp::answer(&tools, version.as_ref().map(|v| v.as_bytes()), &body).await
+    });
+    match call.await {
+        Ok((status, body)) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            match body {
+                Some(body) => (status, axum::Json(body)).into_response(),
+                None => status.into_response(),
+            }
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
@@ -1342,6 +1383,7 @@ mod context_text;
 pub mod inbox;
 mod notices;
 pub use notices::must_update;
+mod mcp;
 mod pauses;
 mod pool;
 mod relay_input;

@@ -4996,7 +4996,14 @@ fn a_held_agent_given_a_new_key_is_listened_for_with_it() {
 fn a_quitting_runner_saves_edits_notes_and_session_end_before_hosts_limit() {
     #[derive(Clone)]
     struct Noop;
-    impl rmcp::ServerHandler for Noop {}
+    impl crate::Tools for Noop {
+        fn list(&self) -> Vec<serde_json::Value> {
+            Vec::new()
+        }
+        async fn call(&self, name: String, _: serde_json::Value) -> Result<String, String> {
+            Err(format!("Unknown tool: {name}"))
+        }
+    }
 
     let h = Harness::new("quit_stubborn");
     h.seed_basic_workspace();
