@@ -3,10 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
-use hyperidle_runner::actions::Actions;
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
+use hyperidle_runner::{Bridge, actions::Actions};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -130,18 +127,19 @@ async fn agent_calls() {
     let actions = Actions::new(local.clone(), addr, "bot", "s", Some("t"), Some("")).unwrap();
 
     // Catalog matches buildActionCatalog() static draft-7 export.
-    let names: Vec<&str> = actions.tools().iter().map(|t| t.name.as_ref()).collect();
+    let names: Vec<&str> = actions
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, EXPECTED_CATALOG);
     for tool in actions.tools() {
-        assert!(tool.description.as_deref().is_some_and(|d| !d.is_empty()));
+        assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
         assert_eq!(
-            tool.input_schema.get("$schema").and_then(Value::as_str),
-            Some("http://json-schema.org/draft-07/schema#")
+            tool["inputSchema"]["$schema"],
+            "http://json-schema.org/draft-07/schema#"
         );
-        assert_eq!(
-            tool.input_schema.get("type").and_then(Value::as_str),
-            Some("object")
-        );
+        assert_eq!(tool["inputSchema"]["type"], "object");
     }
 
     // Unknown action fails with NOT_FOUND without touching DB or HTTP.
@@ -635,56 +633,16 @@ async fn refusals_and_http_response_shapes() {
     server.abort();
 }
 
-async fn mcp_rpc(
-    url: String,
-    session_id: Option<String>,
-    payload: Value,
-) -> (Option<String>, Value) {
-    tokio::task::spawn_blocking(move || {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .proxy(None)
-            .build()
-            .new_agent();
-        let mut req = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json, text/event-stream");
-        if let Some(id) = session_id {
-            req = req.header("mcp-session-id", id);
-        }
-        let mut response = req.send(payload.to_string().as_str()).unwrap();
-        let status = response.status().as_u16();
-        assert!(
-            status == 200 || status == 202,
-            "unexpected MCP HTTP status {status}"
-        );
-        let sid = response
-            .headers()
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let text = response.body_mut().read_to_string().unwrap();
-        if text.trim().is_empty() {
-            return (sid, Value::Null);
-        }
-        let body = if text.trim_start().starts_with('{') {
-            serde_json::from_str(&text).unwrap()
-        } else {
-            // Streamable HTTP SSE frame: extract the last `data:` JSON line.
-            let data = text
-                .lines()
-                .filter_map(|l| l.strip_prefix("data:"))
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .last()
-                .expect("SSE data line");
-            serde_json::from_str(data).unwrap()
-        };
-        (sid, body)
-    })
-    .await
-    .unwrap()
+async fn mcp_rpc(url: String, payload: Value) -> Value {
+    let reply = reqwest::Client::new()
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(payload.to_string())
+        .send()
+        .await
+        .unwrap();
+    let text = reply.text().await.unwrap();
+    serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
 #[tokio::test]
@@ -715,44 +673,24 @@ async fn mcp_results_over_streamable_http() {
     let (api_addr, api_server) = spawn_router(api_router).await;
     let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
 
-    let config = StreamableHttpServerConfig::default();
-    let cancel = config.cancellation_token.clone();
-    let svc = StreamableHttpService::<Actions, LocalSessionManager>::new(
-        move || Ok(actions.clone()),
-        Default::default(),
-        config,
-    );
-    let (mcp_addr, mcp_server) = spawn_router(Router::new().route_service("/mcp", svc)).await;
-    let mcp_url = format!("http://{mcp_addr}/mcp");
+    let bridge = Bridge::start(actions).await.unwrap();
+    let mcp_url = bridge.url().to_owned();
 
-    let (sid, init) = mcp_rpc(
+    let init = mcp_rpc(
         mcp_url.clone(),
-        None,
         json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "1.0"}
-            }
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1.0"}}
         }),
     )
     .await;
-    let sid = sid.expect("mcp-session-id");
     assert_eq!(init["result"]["serverInfo"]["name"], "hyperidle");
 
-    mcp_rpc(
+    let listed = mcp_rpc(
         mcp_url.clone(),
-        Some(sid.clone()),
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    )
-    .await;
-
-    let (_, listed) = mcp_rpc(
-        mcp_url.clone(),
-        Some(sid.clone()),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
     )
     .await;
@@ -765,9 +703,8 @@ async fn mcp_results_over_streamable_http() {
     assert_eq!(listed_names, EXPECTED_CATALOG);
 
     // Array success payload must be returned as text content WITHOUT structuredContent.
-    let (_, search_res) = mcp_rpc(
+    let search_res = mcp_rpc(
         mcp_url.clone(),
-        Some(sid.clone()),
         json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -785,9 +722,8 @@ async fn mcp_results_over_streamable_http() {
     );
 
     // Refusal error payload uses {code, error} text content with isError=true, no structuredContent.
-    let (_, refuse_res) = mcp_rpc(
+    let refuse_res = mcp_rpc(
         mcp_url.clone(),
-        Some(sid.clone()),
         json!({
             "jsonrpc": "2.0",
             "id": 4,
@@ -805,9 +741,8 @@ async fn mcp_results_over_streamable_http() {
     );
 
     // Unknown tool over MCP returns NOT_FOUND in {code, error}.
-    let (_, unknown_res) = mcp_rpc(
+    let unknown_res = mcp_rpc(
         mcp_url.clone(),
-        Some(sid.clone()),
         json!({
             "jsonrpc": "2.0",
             "id": 5,
@@ -831,9 +766,8 @@ async fn mcp_results_over_streamable_http() {
         .batch_execute("UPDATE agent_runner_keys SET moved_away = 1")
         .await
         .unwrap();
-    let (_, revoked_res) = mcp_rpc(
+    let revoked_res = mcp_rpc(
         mcp_url.clone(),
-        Some(sid),
         json!({
             "jsonrpc": "2.0",
             "id": 6,
@@ -851,7 +785,6 @@ async fn mcp_results_over_streamable_http() {
         json!({"code": "no_key", "error": "This agent has no key on this computer yet."})
     );
 
-    cancel.cancel();
-    mcp_server.abort();
+    bridge.stop().await;
     api_server.abort();
 }

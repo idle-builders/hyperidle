@@ -1,5 +1,4 @@
-use crate::Server;
-use rmcp::{RoleServer, ServerHandler, model::*, service::RequestContext};
+use crate::{Server, Tools};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::Client;
@@ -11,7 +10,7 @@ pub struct Actions {
     addr: Server,
     agent: String,
     pub(crate) context: Value,
-    catalog: Arc<Vec<Tool>>,
+    catalog: Arc<Vec<Value>>,
     http: ureq::Agent,
 }
 
@@ -116,11 +115,11 @@ impl Actions {
             http,
         })
     }
-    pub fn tools(&self) -> &[Tool] {
+    pub fn tools(&self) -> &[Value] {
         &self.catalog
     }
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
-        if self.get_tool(name).is_none() {
+        if !self.catalog.iter().any(|t| t["name"] == name) {
             return Err(error("NOT_FOUND", format!("Unknown tool: {name}")));
         }
         if name == "return_status" {
@@ -227,38 +226,14 @@ impl Actions {
     }
 }
 
-impl ServerHandler for Actions {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("hyperidle", env!("CARGO_PKG_VERSION")))
+impl Tools for Actions {
+    fn list(&self) -> Vec<Value> {
+        self.tools().to_vec()
     }
-    fn get_tool(&self, name: &str) -> Option<Tool> {
-        self.catalog.iter().find(|t| t.name == name).cloned()
-    }
-    async fn list_tools(
-        &self,
-        _: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(
-            self.catalog.as_ref().clone(),
-        ))
-    }
-    async fn call_tool(
-        &self,
-        request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
-    ) -> Result<CallToolResponse, ErrorData> {
-        Ok(match self
-            .call(
-                &request.name,
-                Value::Object(request.arguments.unwrap_or_default()),
-            )
-            .await
-        {
-            Ok(data) => CallToolResult::success(vec![ContentBlock::text(data.to_string())]),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+    async fn call(&self, name: String, args: Value) -> Result<String, String> {
+        match Actions::call(self, &name, args).await {
+            Ok(data) => Ok(data.to_string()),
+            Err(error) => Err(error.to_string()),
         }
-        .into())
     }
 }
