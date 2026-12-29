@@ -2,6 +2,12 @@
 
 **Choices are made for Macs with Apple silicon, and for the company server and the agent runner on Linux too** (owner, 2026-12-29). On Linux that is `crates/server` and `crates/runner` with `crates/storage`, `crates/domain` and `crates/notify`, and the image's own libraries count as the system's there.
 
+The owner on the plan (2026-12-29): "10k lines is not bad, the relevant part is what does it take to optimize and make that code robust. Be smart about where you pull in a library as a core piece or not. Stuff that is core to rust and the runtime like std & Tokio is more acceptable than bloated libraries and drivers where we use tiny pieces, or just tiny scripts." So a replacement for a big piece takes over only after it has proven itself:
+
+- **HTTP and live connections:** every split of the input, random broken input, slow and vanishing clients, 1,500 idle connections, a proxy in front, and speed no worse than axum. If it does not hold, `hyper` takes its place.
+- **Database:** the trial's numbers, a lost network, cancelled callers, rollback. If it does not hold, today's driver stays.
+- **Encryption:** `native-tls` stays unless the direct way is as safe and clearly simpler. Few packages saved are no reason.
+
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
 Start 296 (254 not Rune). After the first round 261 (220 not Rune). With all of the big jobs below 83, or 85 with `ring`.
