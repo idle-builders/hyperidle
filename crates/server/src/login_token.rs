@@ -2,26 +2,32 @@
 use crate::signature::{PublicKey, verify};
 use hyperidle_domain::base64::decode_url;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// HS* and EdDSA tokens are refused.
 const ALGORITHMS: [&str; 8] = [
     "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384",
 ];
+/// Anyone may send one, and it is read before it is known to be genuine.
+const MAX_TOKEN: usize = 64 * 1024;
+/// That of the longest RSA key we take.
+const MAX_SIGNATURE: usize = 512;
 
 pub(crate) struct Token<'a> {
     alg: &'static str,
+    typ: Option<String>,
     kid: Option<String>,
     /// The header and the claims as they are signed.
     message: &'a str,
     claims: &'a str,
-    signature: &'a str,
+    signature: Vec<u8>,
 }
 
-/// Whether a member at the top of this valid JSON object has one of `names` twice. `Value` keeps
+/// Whether any member at the top of this valid JSON object appears twice. `Value` keeps
 /// the last of them without a word.
-fn repeats(json: &[u8], names: &[&str]) -> bool {
-    let (mut depth, mut at, mut seen) = (0, 0, Vec::new());
+fn repeats(json: &[u8]) -> bool {
+    let (mut depth, mut at, mut seen) = (0, 0, HashSet::new());
     while at < json.len() {
         match json[at] {
             b'{' | b'[' => depth += 1,
@@ -36,12 +42,9 @@ fn repeats(json: &[u8], names: &[&str]) -> bool {
                 if depth == 1
                     && is_name
                     && let Ok(name) = serde_json::from_slice::<String>(&json[start..=at])
-                    && names.contains(&name.as_str())
+                    && !seen.insert(name)
                 {
-                    if seen.contains(&name) {
-                        return true;
-                    }
-                    seen.push(name);
+                    return true;
                 }
             }
             _ => {}
@@ -51,11 +54,11 @@ fn repeats(json: &[u8], names: &[&str]) -> bool {
     false
 }
 
-/// A base64url part holding a JSON object in which none of `once` is repeated.
-fn object(part: &str, once: &[&str]) -> Option<Value> {
+/// A base64url part holding a JSON object with no repeated top-level members.
+fn object(part: &str) -> Option<Value> {
     let json = decode_url(part)?;
     let value: Value = serde_json::from_slice(&json).ok()?;
-    (value.is_object() && !repeats(&json, once)).then_some(value)
+    (value.is_object() && !repeats(&json)).then_some(value)
 }
 
 fn is_text(value: &Value) -> bool {
@@ -81,21 +84,26 @@ fn jwk(key: &Value) -> Option<Option<PublicKey>> {
         return None;
     }
     let text = |name: &str| key[name].as_str();
-    let curve =
-        || matches!(text("crv"), Some("P-256" | "P-384" | "P-521" | "Ed25519")).then_some(());
     let numbers = |a: &str, b: &str| decode_url(a).zip(decode_url(b));
     Some(match text("kty")? {
         "RSA" => numbers(text("n")?, text("e")?).map(|(n, e)| PublicKey::Rsa { n, e }),
         "EC" => {
-            curve()?;
-            numbers(text("x")?, text("y")?).map(|(x, y)| PublicKey::Ec { x, y })
+            let curve = match text("crv")? {
+                "P-256" => "P-256",
+                "P-384" => "P-384",
+                "P-521" => "P-521",
+                _ => return None,
+            };
+            numbers(text("x")?, text("y")?).map(|(x, y)| PublicKey::Ec { curve, x, y })
         }
         "oct" => {
             text("k")?;
             None
         }
         "OKP" => {
-            curve()?;
+            if text("crv") != Some("Ed25519") {
+                return None;
+            }
             text("x")?;
             None
         }
@@ -106,15 +114,13 @@ fn jwk(key: &Value) -> Option<Option<PublicKey>> {
 impl<'a> Token<'a> {
     /// The token in its three parts, when its header is one we read.
     pub(crate) fn read(token: &'a str) -> Option<Self> {
+        if token.len() > MAX_TOKEN {
+            return None;
+        }
         let (message, signature) = token.rsplit_once('.')?;
+        let signature = decode_url(signature).filter(|sig| sig.len() <= MAX_SIGNATURE)?;
         let (header, claims) = message.rsplit_once('.')?;
-        let header = object(
-            header,
-            &[
-                "typ", "alg", "cty", "jku", "jwk", "kid", "x5u", "x5c", "x5t", "x5t#S256", "crit",
-                "enc", "zip", "url", "nonce",
-            ],
-        )?;
+        let header = object(header)?;
         let fits = header
             .as_object()?
             .iter()
@@ -129,6 +135,7 @@ impl<'a> Token<'a> {
         let alg = header["alg"].as_str()?;
         Some(Self {
             alg: ALGORITHMS.into_iter().find(|known| *known == alg && fits)?,
+            typ: header["typ"].as_str().map(str::to_owned),
             kid: header["kid"].as_str().map(str::to_owned),
             message,
             claims,
@@ -154,24 +161,37 @@ impl<'a> Token<'a> {
             && for_signing
             && for_verifying
             && for_this_alg
-            && decode_url(self.signature).is_some_and(|signature| {
-                verify(self.alg, &public, self.message.as_bytes(), &signature)
-            })
+            && verify(self.alg, &public, self.message.as_bytes(), &self.signature)
     }
 
     /// The claims, when they are in order now. A logout token needs no `exp` and no `sub`.
     pub(crate) fn claims(&self, issuer: &str, audience: &str, logout: bool) -> Option<Value> {
-        let claims = object(self.claims, &["exp", "nbf", "sub", "iss", "aud"])?;
+        // The same provider also signs tokens for other uses, such as access tokens.
+        let kind = self.typ.as_deref().unwrap_or("jwt").to_ascii_lowercase();
+        match kind.strip_prefix("application/").unwrap_or(&kind) {
+            "jwt" => {}
+            "logout+jwt" if logout => {}
+            _ => return None,
+        }
+        let claims = object(self.claims)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as f64;
         let time = |name| match claims.get(name) {
             None => Some(None),
             Some(value) => value.as_f64().map(Some),
         };
         let (expires, starts) = (time("exp")?, time("nbf")?);
+        // The app it was issued to. A provider may name all apps of a project as the audience, so
+        // one of those could hand on its own people's tokens.
+        let issued_to = claims.get("azp");
+        if issued_to.is_some_and(|app| app != audience) {
+            return None;
+        }
         let for_us = match &claims["aud"] {
             Value::String(one) => one == audience,
             Value::Array(all) => {
-                all.iter().all(Value::is_string) && all.iter().any(|one| one == audience)
+                all.iter().all(Value::is_string)
+                    && all.iter().any(|one| one == audience)
+                    && (logout || all.len() == 1 || issued_to.is_some())
             }
             _ => false,
         };
@@ -278,5 +298,126 @@ mod tests {
             key[name] = serde_json::from_str(value).unwrap();
             assert_eq!(token.signed_by(&key), signs, "{name} {value}");
         }
+    }
+
+    #[test]
+    fn rejects_mismatched_ec_curve_cross_app_typ_dups_bad_times_and_oversized_tokens() {
+        let examples: Vec<Value> =
+            serde_json::from_str(include_str!("signature/rfc7515.json")).unwrap();
+        // RFC 7515 A.3 (ES256 / P-256): changing crv to P-384 or Ed25519 must fail verification.
+        let es_tok = Token::read(examples[1]["token"].as_str().unwrap()).unwrap();
+        for bad_crv in ["P-384", "P-521", "Ed25519"] {
+            let mut wrong = examples[1]["key"].clone();
+            wrong["crv"] = bad_crv.into();
+            assert!(
+                !es_tok.signed_by(&wrong),
+                "accepted crv={bad_crv} for ES256"
+            );
+        }
+
+        let base = r#""iss":"https://idp","aud":"app","sub":"1","exp":99999999999"#;
+        let check = |hdr: &str, cl: &str, logout: bool| {
+            let tok = token(hdr, cl);
+            Token::read(&tok).and_then(|t| t.claims("https://idp", "app", logout))
+        };
+
+        // Non-ID typ headers (access token, logout token, security event) must be refused on login.
+        for bad_typ in [
+            "at+jwt",
+            "application/at+jwt",
+            "logout+jwt",
+            "application/logout+jwt",
+            "secevent+jwt",
+        ] {
+            let hdr = format!(r#"{{"alg":"RS256","typ":"{bad_typ}"}}"#);
+            assert!(
+                check(&hdr, &format!("{{{base}}}"), false).is_none(),
+                "typ={bad_typ}"
+            );
+        }
+        // Logout tokens still accept logout+jwt, application/logout+jwt, JWT, or omitted typ, but not at+jwt.
+        for ok_typ in [
+            "logout+jwt",
+            "application/logout+jwt",
+            "JWT",
+            "application/jwt",
+        ] {
+            let hdr = format!(r#"{{"alg":"RS256","typ":"{ok_typ}"}}"#);
+            assert!(
+                check(&hdr, r#"{"iss":"https://idp","aud":"app"}"#, true).is_some(),
+                "logout typ={ok_typ}"
+            );
+        }
+        assert!(
+            check(
+                r#"{"alg":"RS256","typ":"at+jwt"}"#,
+                r#"{"iss":"https://idp","aud":"app"}"#,
+                true
+            )
+            .is_none()
+        );
+
+        // Cross-app azp mismatch and multi-aud ID token without azp must be refused.
+        assert!(
+            check(
+                r#"{"alg":"RS256"}"#,
+                &format!(r#"{{{base},"azp":"other"}}"#),
+                false
+            )
+            .is_none()
+        );
+        assert!(
+            check(
+                r#"{"alg":"RS256"}"#,
+                r#"{"iss":"https://idp","aud":["other","app"],"sub":"1","exp":99999999999}"#,
+                false
+            )
+            .is_none()
+        );
+        assert!(check(r#"{"alg":"RS256"}"#, r#"{"iss":"https://idp","aud":["other","app"],"azp":"other","sub":"1","exp":99999999999}"#, false).is_none());
+        assert!(check(r#"{"alg":"RS256"}"#, r#"{"iss":"https://idp","aud":["other","app"],"azp":"app","sub":"1","exp":99999999999}"#, false).is_some());
+
+        // Repeated top-level claims (iat, sid, jti, azp) and header fields must be refused.
+        assert!(
+            check(
+                r#"{"alg":"RS256","x":"1","x":"2"}"#,
+                &format!("{{{base}}}"),
+                false
+            )
+            .is_none()
+        );
+        for dup in [
+            r#""iat":1,"iat":2"#,
+            r#""sid":"a","sid":"b""#,
+            r#""jti":"1","jti":"2""#,
+            r#""azp":"other","azp":"app""#,
+        ] {
+            assert!(
+                check(r#"{"alg":"RS256"}"#, &format!("{{{base},{dup}}}"), false).is_none(),
+                "{dup}"
+            );
+        }
+
+        // Oversized token (>64 KiB) or oversized signature (>512 B) must be refused in Token::read.
+        let huge_sig = format!(
+            "{}.{}.{}",
+            encode_url(r#"{"alg":"RS256"}"#),
+            encode_url("{}"),
+            encode_url(vec![1u8; 600])
+        );
+        assert!(
+            Token::read(&huge_sig).is_none(),
+            "600-byte signature accepted by Token::read"
+        );
+        let huge_tok = format!(
+            "{}.{}.{}",
+            encode_url(r#"{"alg":"RS256"}"#),
+            encode_url(vec![b'a'; 70_000]),
+            encode_url([1u8; 32])
+        );
+        assert!(
+            Token::read(&huge_tok).is_none(),
+            "70 KiB token accepted by Token::read"
+        );
     }
 }

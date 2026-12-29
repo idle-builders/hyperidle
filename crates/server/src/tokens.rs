@@ -62,7 +62,7 @@ impl Tokens {
         let index = self
             .records
             .iter()
-            .position(|record| record.token == token)?;
+            .position(|record| crate::same_hash(record.token.as_bytes(), token.as_bytes()))?;
         Some(self.records.remove(index).identity)
     }
 
