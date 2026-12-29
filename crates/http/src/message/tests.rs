@@ -130,7 +130,7 @@ fn framing_is_refused_where_two_readers_could_differ() {
         (
             "1.1",
             "Host: a\r\nTransfer-Encoding: gzip, chunked\r\n",
-            Ok(Framing::Chunked),
+            syntax,
         ),
         (
             "1.1",
@@ -294,5 +294,130 @@ fn response_fields_cannot_add_lines_or_send_controls() {
     assert!(
         head.starts_with("HTTP/1.1 200 OK\r\ngood: a\tb\r\ncontent-length: 0\r\n"),
         "{head}"
+    );
+}
+
+#[test]
+fn bare_lf_leading_empty_lines_and_odd_transfer_encodings_are_refused() {
+    for raw in [
+        &b"GET / HTTP/1.1\nHost: a\n\n"[..],
+        b"GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\nTransfer-Encoding: chunked\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\n\nGET /smuggled HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: a\r\n\n",
+        b"\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        b"\nGET / HTTP/1.1\r\nHost: a\r\n\r\n",
+        // Partial bare LF is refused immediately.
+        b"GET / HTTP/1.1\n",
+        b"GET / HTTP/1.1\r\nHost: a\n",
+    ] {
+        assert_eq!(request_head(raw), Err(Bad::Syntax), "{raw:?}");
+    }
+    for te in [
+        "chunked, chunked",
+        ", chunked",
+        "foo bar, chunked",
+        "gzip, chunked",
+    ] {
+        let req = format!("POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: {te}\r\n\r\n");
+        assert_eq!(head(&req), Err(Bad::Syntax), "{te:?}");
+    }
+}
+
+#[test]
+fn target_and_host_disagreements_and_malformed_targets_are_refused() {
+    for raw in [
+        "GET ?x=:// HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET :///a HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET http://user:pass@a/x HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET /caf\u{00e9} HTTP/1.1\r\nHost: a\r\n\r\n",
+    ] {
+        assert_eq!(request_head(raw.as_bytes()), Err(Bad::Syntax), "{raw:?}");
+    }
+    for raw in [
+        "GET / HTTP/1.1\r\nHost: \r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a b\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a/b\r\n\r\n",
+        "GET / HTTP/1.1\r\nHost: a@b\r\n\r\n",
+        "GET http://evil.test/x HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    ] {
+        assert_eq!(head(raw), Err(Bad::Syntax), "{raw:?}");
+    }
+    // Matching absolute target and Host (case-insensitive) stays valid.
+    assert_eq!(
+        head("GET http://LOCALHOST:80/x HTTP/1.1\r\nHost: localhost:80\r\n\r\n"),
+        Ok(Framing::Length(0))
+    );
+}
+
+#[test]
+fn malformed_chunk_extensions_and_trailers_and_cumulative_ext_amplification_are_refused() {
+    for input in [
+        &b"1;a\0b\r\nx\r\n0\r\n\r\n"[..],
+        b"0\r\n: bad\r\n\r\n",
+        b"0\r\n obs: fold\r\n\r\n",
+        b"0\r\nName : val\r\n\r\n",
+        b"0\r\nX: a\rb\r\n\r\n",
+        b"0\r\nX: a\0b\r\n\r\n",
+        b"0\r\nGET http://a/b HTTP/1.1\r\n\r\n",
+    ] {
+        assert_eq!(
+            feed(Framing::Chunked, input, || 1).2,
+            Err(Bad::Syntax),
+            "{input:?}"
+        );
+    }
+    // Many chunks with large extensions cannot exceed MAX_LINE cumulatively.
+    let ext_chunk = format!("1;{}\r\na\r\n", "x".repeat(4000));
+    let mut amp = ext_chunk.repeat(6).into_bytes();
+    amp.extend_from_slice(b"0\r\n\r\n");
+    assert_eq!(feed(Framing::Chunked, &amp, || 999).2, Err(Bad::Syntax));
+}
+
+#[test]
+fn response_head_refuses_bad_names_framing_duplicates_and_204_content_length() {
+    let fields = [
+        ("ok", "1".to_owned()),
+        ("bad\r\nInjected", "yes".to_owned()),
+        ("bad name", "1".to_owned()),
+        ("bad:name", "1".to_owned()),
+        ("", "1".to_owned()),
+        ("Content-Length", "999".to_owned()),
+        ("Transfer-Encoding", "chunked".to_owned()),
+        ("Connection", "keep-alive".to_owned()),
+        ("Date", "fake".to_owned()),
+    ];
+    let head = response_head(200, true, &fields, 5, false);
+    assert!(head.contains("ok: 1\r\n"), "{head}");
+    assert!(!head.contains("Injected"), "{head}");
+    assert!(!head.contains("bad"), "{head}");
+    assert_eq!(
+        head.to_ascii_lowercase().matches("content-length:").count(),
+        1,
+        "{head}"
+    );
+    assert!(
+        !head.to_ascii_lowercase().contains("transfer-encoding:"),
+        "{head}"
+    );
+    assert_eq!(
+        head.to_ascii_lowercase().matches("connection:").count(),
+        1,
+        "{head}"
+    );
+    assert_eq!(
+        head.to_ascii_lowercase().matches("date:").count(),
+        1,
+        "{head}"
+    );
+
+    let no_content = response_head(204, true, &[], 0, true);
+    assert!(
+        !no_content.to_ascii_lowercase().contains("content-length:"),
+        "{no_content}"
+    );
+    let info = response_head(100, true, &[], 0, true);
+    assert!(
+        !info.to_ascii_lowercase().contains("content-length:"),
+        "{info}"
     );
 }

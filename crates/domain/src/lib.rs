@@ -40,9 +40,34 @@ pub fn version_fits(client: &str, server: &str) -> bool {
     }
 }
 
+/// Compares a secret with what was sent. The time taken must not tell how much of it matched: no
+/// early exit, and `black_box` keeps the compiler from adding one.
+pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+    let differs = a
+        .iter()
+        .zip(b)
+        .fold(0, |all, (x, y)| std::hint::black_box(all | (x ^ y)));
+    a.len() == b.len() && differs == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_same_bytes_are_the_same() {
+        let hash: [u8; 32] = std::array::from_fn(|i| i as u8);
+        assert!(same_bytes(&hash, &hash));
+        for (at, bit) in [(0, 1), (0, 0x80), (15, 4), (31, 1), (31, 0x80)] {
+            let mut other = hash;
+            other[at] ^= bit;
+            assert!(!same_bytes(&hash, &other), "byte {at}");
+        }
+        // Differences that would cancel out if they were added up.
+        let mut other = hash;
+        (other[1], other[2]) = (hash[2], hash[1]);
+        assert!(!same_bytes(&hash, &other));
+        assert!(!same_bytes(&hash, &hash[..31]) && !same_bytes(&hash[..0], &hash));
+    }
     #[test]
     fn the_chart_names_the_version_of_the_app() {
         const CHART: &str = include_str!("../../../deploy/chart/Chart.yaml");

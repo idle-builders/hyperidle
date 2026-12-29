@@ -116,8 +116,10 @@ pub fn own_host(host: &str) -> bool {
         .filter_map(|name| host.strip_prefix(name))
         .any(|rest| {
             rest.is_empty()
-                || rest
-                    .strip_prefix(':')
-                    .is_some_and(|port| port.parse::<u16>().is_ok())
+                || rest.strip_prefix(':').is_some_and(|port| {
+                    !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && port.parse::<u16>().is_ok_and(|p| p > 0)
+                })
         })
 }

@@ -80,9 +80,20 @@ impl Head {
 
     /// Where a request's body ends. Refuses what two readers could take differently.
     pub fn framing(&self) -> Result<Framing, Bad> {
-        let hosts = self.headers.all("host").count();
-        if hosts > 1 || self.http11 && hosts == 0 {
+        let mut hosts = self.headers.all("host");
+        let host = hosts.next();
+        if hosts.next().is_some() || (self.http11 && host.is_none()) {
             return Err(Bad::Syntax);
+        }
+        if let Some(host) = host {
+            if !valid_host(host) {
+                return Err(Bad::Syntax);
+            }
+            if let Some(authority) = absolute_authority(&self.target)
+                && !authority.as_bytes().eq_ignore_ascii_case(host)
+            {
+                return Err(Bad::Syntax);
+            }
         }
         let mut lengths = self.headers.all("content-length");
         let length = lengths.next();
@@ -91,11 +102,8 @@ impl Head {
         }
         let mut codings = self.headers.all("transfer-encoding");
         if let Some(coding) = codings.next() {
-            let chunked_last = coding
-                .rsplit(|b| *b == b',')
-                .next()
-                .is_some_and(|last| last.trim_ascii().eq_ignore_ascii_case(b"chunked"));
-            if !self.http11 || length.is_some() || codings.next().is_some() || !chunked_last {
+            let chunked = coding.trim_ascii().eq_ignore_ascii_case(b"chunked");
+            if !self.http11 || length.is_some() || codings.next().is_some() || !chunked {
                 return Err(Bad::Syntax);
             }
             return Ok(Framing::Chunked);
@@ -115,13 +123,55 @@ impl Head {
     }
 }
 
+fn is_token(bytes: &[u8]) -> bool {
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+}
+
+fn valid_host(host: &[u8]) -> bool {
+    !host.is_empty()
+        && host
+            .iter()
+            .all(|&b| (0x21..=0x7e).contains(&b) && !matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#'))
+}
+
+fn absolute_authority(target: &str) -> Option<&str> {
+    let (scheme, rest) = target.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    valid_host(authority.as_bytes()).then_some(authority)
+}
+
+/// Whether a line ends in a lone LF, where another reader may not end it. httparse takes one;
+/// it refuses a lone CR itself.
+fn has_lone_lf(bytes: &[u8]) -> bool {
+    bytes.windows(2).any(|w| w[1] == b'\n' && w[0] != b'\r')
+}
+
 /// The request head at the start of `buf` and its length; `None` when more bytes are needed.
 pub fn request_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Bad> {
+    if matches!(buf.first(), Some(b'\r' | b'\n')) {
+        return Err(Bad::Syntax);
+    }
     let mut fields = [httparse::EMPTY_HEADER; MAX_FIELDS];
     let mut request = httparse::Request::new(&mut fields);
     let length = match request.parse(buf) {
-        Ok(httparse::Status::Complete(length)) if length <= MAX_HEAD => length,
-        Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => return Ok(None),
+        Ok(httparse::Status::Complete(length)) if length <= MAX_HEAD => {
+            if has_lone_lf(&buf[..length]) {
+                return Err(Bad::Syntax);
+            }
+            length
+        }
+        Ok(httparse::Status::Partial) if buf.len() < MAX_HEAD => {
+            if has_lone_lf(buf) {
+                return Err(Bad::Syntax);
+            }
+            return Ok(None);
+        }
         Ok(_) | Err(httparse::Error::TooManyHeaders) => return Err(Bad::TooLarge),
         Err(_) => return Err(Bad::Syntax),
     };
@@ -133,8 +183,10 @@ pub fn request_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Bad> {
     if target.len() > MAX_TARGET {
         return Err(Bad::Target);
     }
-    // A path, the whole address, or `*`.
-    if !(target.starts_with('/') || target == "*" || target.contains("://")) {
+    // Visible ASCII only; a path, an http(s) address, or `*`.
+    if !target.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        || !(target.starts_with('/') || target == "*" || absolute_authority(target).is_some())
+    {
         return Err(Bad::Syntax);
     }
     let headers = request
@@ -160,43 +212,59 @@ pub enum Framing {
 
 /// Takes a body out of the bytes that carry it.
 #[derive(Debug)]
-pub struct Decoder(State);
+pub struct Decoder {
+    state: State,
+    /// Cumulative chunk-extension bytes across the whole body.
+    ext_read: usize,
+}
 
 #[derive(Debug)]
 enum State {
     Length(u64),
-    ChunkSize,
+    /// Bytes already scanned in the current chunk-size line.
+    ChunkSize(usize),
     ChunkData(u64),
     ChunkEnd,
-    /// The trailer bytes read so far.
-    Trailers(usize),
+    /// The trailer bytes read so far, and bytes scanned in the current trailer line.
+    Trailers(usize, usize),
     Done,
 }
 
 impl Decoder {
     pub fn new(framing: Framing) -> Self {
-        Self(match framing {
-            Framing::Length(0) => State::Done,
-            Framing::Length(length) => State::Length(length),
-            Framing::Chunked => State::ChunkSize,
-        })
+        Self {
+            state: match framing {
+                Framing::Length(0) => State::Done,
+                Framing::Length(length) => State::Length(length),
+                Framing::Chunked => State::ChunkSize(0),
+            },
+            ext_read: 0,
+        }
     }
 
     /// Whether the body has ended: what follows belongs to the next message.
     pub fn done(&self) -> bool {
-        matches!(self.0, State::Done)
+        matches!(self.state, State::Done)
+    }
+
+    /// Remaining fixed body length, if known from `Content-Length`.
+    pub fn remaining_length(&self) -> Option<u64> {
+        match self.state {
+            State::Length(left) => Some(left),
+            _ => None,
+        }
     }
 
     /// One step through `input`: how many of its bytes are used up, and the body bytes among
     /// them. Nothing used up means more input is needed, or that the body has ended.
     pub fn decode<'a>(&mut self, input: &'a [u8]) -> Result<(usize, &'a [u8]), Bad> {
         const NONE: &[u8] = &[];
-        match self.0 {
+        match self.state {
             State::Done => Ok((0, NONE)),
             State::Length(left) | State::ChunkData(left) => {
                 let take = input.len().min(usize::try_from(left).unwrap_or(usize::MAX));
                 let left = left - take as u64;
-                self.0 = match self.0 {
+                self.state = match self.state {
                     State::Length(_) if left == 0 => State::Done,
                     State::Length(_) => State::Length(left),
                     _ if left == 0 => State::ChunkEnd,
@@ -206,18 +274,27 @@ impl Decoder {
             }
             State::ChunkEnd => match input {
                 [b'\r', b'\n', ..] => {
-                    self.0 = State::ChunkSize;
+                    self.state = State::ChunkSize(0);
                     Ok((2, NONE))
                 }
                 [] | [b'\r'] => Ok((0, NONE)),
                 _ => Err(Bad::Syntax),
             },
-            State::ChunkSize => {
-                let Some(length) = line(input, MAX_LINE)? else {
+            State::ChunkSize(ref mut scanned) => {
+                let Some(length) = line(input, MAX_LINE, scanned)? else {
                     return Ok((0, NONE));
                 };
+                let head = &input[..length - 2];
                 // httparse reads an empty size as 0, which would end the body.
-                if !input[0].is_ascii_hexdigit() {
+                if head.is_empty()
+                    || !head[0].is_ascii_hexdigit()
+                    || head.iter().any(|&b| b.is_ascii_control() && b != b'\t')
+                {
+                    return Err(Bad::Syntax);
+                }
+                let hex_len = head.iter().take_while(|b| b.is_ascii_hexdigit()).count();
+                let ext = head.len() - hex_len;
+                if ext > MAX_LINE - self.ext_read {
                     return Err(Bad::Syntax);
                 }
                 let Ok(httparse::Status::Complete((used, size))) =
@@ -225,36 +302,60 @@ impl Decoder {
                 else {
                     return Err(Bad::Syntax);
                 };
-                self.0 = match size {
-                    0 => State::Trailers(0),
+                if used != length {
+                    return Err(Bad::Syntax);
+                }
+                self.ext_read += ext;
+                self.state = match size {
+                    0 => State::Trailers(0, 0),
                     size => State::ChunkData(size),
                 };
                 Ok((used, NONE))
             }
-            State::Trailers(read) => {
-                let Some(length) = line(input, MAX_LINE - read)? else {
+            State::Trailers(read, ref mut scanned) => {
+                let Some(length) = line(input, MAX_LINE - read, scanned)? else {
                     return Ok((0, NONE));
                 };
-                self.0 = match length {
-                    2 => State::Done,
-                    // Trailer fields are passed over, but must look like fields.
-                    _ if input[..length].contains(&b':') => State::Trailers(read + length),
-                    _ => return Err(Bad::Syntax),
-                };
+                if length == 2 {
+                    self.state = State::Done;
+                } else {
+                    let field = &input[..length - 2];
+                    let Some(colon) = field.iter().position(|&b| b == b':') else {
+                        return Err(Bad::Syntax);
+                    };
+                    if !is_token(&field[..colon])
+                        || field[colon + 1..]
+                            .iter()
+                            .any(|&b| b.is_ascii_control() && b != b'\t')
+                    {
+                        return Err(Bad::Syntax);
+                    }
+                    self.state = State::Trailers(read + length, 0);
+                }
                 Ok((length, NONE))
             }
         }
     }
 }
 
-/// The length of the CRLF line at the start of `input`, if all of it is there. A lone line feed
+/// The length of the CRLF line at the start of `input`, if all of it is there. A lone CR or LF
 /// is refused: some readers would end the line at it.
-fn line(input: &[u8], max: usize) -> Result<Option<usize>, Bad> {
-    match input.iter().take(max).position(|b| *b == b'\n') {
-        Some(end) if end > 0 && input[end - 1] == b'\r' => Ok(Some(end + 1)),
-        Some(_) => Err(Bad::Syntax),
-        None if input.len() < max => Ok(None),
-        None => Err(Bad::Syntax),
+fn line(input: &[u8], max: usize, scanned: &mut usize) -> Result<Option<usize>, Bad> {
+    let input = &input[..input.len().min(max)];
+    let end = input[*scanned..]
+        .iter()
+        .position(|b| matches!(b, b'\r' | b'\n'))
+        .map_or(input.len(), |at| *scanned + at);
+    match &input[end..] {
+        [b'\r', b'\n', ..] => {
+            *scanned = 0;
+            Ok(Some(end + 2))
+        }
+        [] | [b'\r'] if input.len() < max => {
+            *scanned = end;
+            Ok(None)
+        }
+        _ => Err(Bad::Syntax),
     }
 }
 
@@ -288,12 +389,20 @@ pub fn response_head(
     let version = if http11 { "1.1" } else { "1.0" };
     let mut head = format!("HTTP/{version} {status} {}\r\n", reason(status));
     for (name, value) in fields {
-        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+        if !is_token(name.as_bytes())
+            || name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+            || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case("date")
+            || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
+        {
             continue;
         }
         let _ = write!(head, "{name}: {value}\r\n");
     }
-    let _ = write!(head, "content-length: {length}\r\n");
+    if !(100..200).contains(&status) && !matches!(status, 204 | 304) {
+        let _ = write!(head, "content-length: {length}\r\n");
+    }
     // Only what the version would not assume by itself.
     match (http11, keep_alive) {
         (true, false) => head.push_str("connection: close\r\n"),

@@ -11,6 +11,12 @@ use tokio::{
 /// next request is not timed.
 const HEAD_TIME: Duration = Duration::from_secs(30);
 
+/// How long the other side may neither send nor take a byte before the connection is dropped.
+const IO_TIME: Duration = Duration::from_secs(30);
+
+/// Extra time an in-flight response write gets once the server has been asked to stop.
+const STOP_WRITE_TIME: Duration = Duration::from_secs(1);
+
 /// The least room for one read.
 const READ: usize = 4096;
 
@@ -70,12 +76,20 @@ pub struct Request {
 impl Request {
     /// The whole body, if it is at most `limit` bytes. It can be read once.
     pub async fn body(&mut self, limit: usize) -> Result<Vec<u8>, BodyError> {
-        if std::mem::take(&mut self.expects_continue) && !self.body.done() {
-            self.stream
-                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                .await
-                .map_err(|_| BodyError::Broken)?;
+        if self
+            .body
+            .remaining_length()
+            .is_some_and(|left| left > limit as u64)
+        {
+            return Err(BodyError::TooLarge);
         }
+        if std::mem::take(&mut self.expects_continue) && !self.body.done() {
+            let go_on = self.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+            if !matches!(tokio::time::timeout(IO_TIME, go_on).await, Ok(Ok(()))) {
+                return Err(BodyError::Broken);
+            }
+        }
+        let started = tokio::time::Instant::now();
         let mut body = Vec::new();
         loop {
             let (mut used, mut failed) = (0, None);
@@ -102,9 +116,20 @@ impl Request {
             if self.body.done() {
                 return Ok(body);
             }
+            // At least IO_TIME, plus 1s per 4 KiB received, and never more than IO_TIME idle.
+            let deadline = started + IO_TIME + Duration::from_millis((body.len() as u64) / 4);
+            let wait = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(IO_TIME);
+            if wait.is_zero() {
+                return Err(BodyError::Broken);
+            }
             // A body comes in larger pieces than a head.
             self.buf.reserve(8 * READ);
-            if !matches!(read(&mut self.stream, &mut self.buf).await, Ok(1..)) {
+            if !matches!(
+                tokio::time::timeout(wait, read(&mut self.stream, &mut self.buf)).await,
+                Ok(Ok(1..))
+            ) {
                 return Err(BodyError::Broken);
             }
         }
@@ -122,17 +147,15 @@ impl Request {
 
     /// The next request's head. `None` when the connection is over, after answering what was not
     /// a request.
-    async fn read_head(&mut self) -> Option<Head> {
+    async fn read_head(&mut self, stop: &watch::Receiver<()>) -> Option<Head> {
         let deadline = tokio::time::sleep(HEAD_TIME);
         tokio::pin!(deadline);
-        let mut seen = 0usize;
+        let mut seen = 0;
         loop {
-            // Parsing again after each of a long head's many pieces would cost its square.
-            let ended = self.buf[seen.saturating_sub(3)..]
-                .windows(2)
-                .any(|w| w == b"\n\n" || w == b"\n\r");
+            // Once per line, of which there are few, and not per read: a head may trickle in.
+            let new_line = self.buf[seen..].contains(&b'\n');
             seen = self.buf.len();
-            if seen > 0 && (seen < 4096 || ended || seen >= MAX_HEAD) {
+            if new_line || seen >= MAX_HEAD {
                 let found = request_head(&self.buf).and_then(|found| {
                     found
                         .map(|(head, length)| head.framing().map(|f| (head, length, f)))
@@ -146,7 +169,7 @@ impl Request {
                     }
                     Ok(None) => {}
                     Err(bad) => {
-                        self.send(Response::new(bad as u16), true, false, false)
+                        self.send(Response::new(bad as u16), true, false, false, stop)
                             .await;
                         return None;
                     }
@@ -176,6 +199,7 @@ impl Request {
         http11: bool,
         keep: bool,
         head_only: bool,
+        stop: &watch::Receiver<()>,
     ) -> bool {
         let mut out = response_head(
             response.status,
@@ -185,10 +209,36 @@ impl Request {
             keep,
         )
         .into_bytes();
-        if !head_only {
+        let no_body = head_only
+            || (100..200).contains(&response.status)
+            || matches!(response.status, 204 | 304);
+        if !no_body {
             out.extend_from_slice(&response.body);
         }
-        self.stream.write_all(&out).await.is_ok()
+        write(&mut self.stream, &out, stop).await
+    }
+}
+
+/// Writes all of `out` for as long as the client keeps taking it.
+async fn write(stream: &mut TcpStream, mut out: &[u8], stop: &watch::Receiver<()>) -> bool {
+    let all = async {
+        while !out.is_empty() {
+            match tokio::time::timeout(IO_TIME, stream.write(out)).await {
+                Ok(Ok(taken @ 1..)) => out = &out[taken..],
+                _ => return false,
+            }
+        }
+        true
+    };
+    let mut stop = stop.clone();
+    let stopped = async {
+        let _ = stop.changed().await;
+        tokio::time::sleep(STOP_WRITE_TIME).await;
+    };
+    tokio::select! {
+        biased;
+        whole = all => whole,
+        () = stopped => false,
     }
 }
 
@@ -250,7 +300,7 @@ where
         let head = tokio::select! {
             biased;
             _ = &mut stopped => return,
-            head = request.read_head() => head,
+            head = request.read_head(&stop) => head,
         };
         let Some(head) = head else {
             break;
@@ -262,7 +312,10 @@ where
         let response = handler(&mut request).await;
         // Neither a body that nobody read and is still on its way, nor a stop, is waited for.
         let again = keep && request.skip_body() && !stop.has_changed().unwrap_or(true);
-        if !request.send(response, http11, again, head_only).await {
+        if !request
+            .send(response, http11, again, head_only, &stop)
+            .await
+        {
             return;
         }
         if !again {

@@ -8,6 +8,25 @@ use tokio::{net::TcpListener, sync::oneshot};
 
 // The identity provider knows this one address.
 const CALLBACK_PORT: u16 = 52817;
+/// Largest JSON response read from a remote server or identity provider.
+const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+async fn read_json(mut res: reqwest::Response) -> Option<Value> {
+    if res
+        .content_length()
+        .is_some_and(|len| len > MAX_RESPONSE as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        if chunk.len() > MAX_RESPONSE - bytes.len() {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).ok()
+}
 
 #[derive(Clone)]
 pub struct Login {
@@ -161,7 +180,7 @@ async fn credential_read(request: reqwest::RequestBuilder) -> Result<Value, Erro
 }
 async fn decode_response(res: reqwest::Response) -> Result<Value, Error> {
     match res.status() {
-        StatusCode::OK => res.json().await.map_err(|_| Error::Unavailable),
+        StatusCode::OK => read_json(res).await.ok_or(Error::Unavailable),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Denied),
         _ => Err(Error::Unavailable),
     }
@@ -206,8 +225,9 @@ async fn authorize(
     ]);
     let (tx, rx) = oneshot::channel();
     let tx = Mutex::new(Some(tx));
+    let expected_host = format!("127.0.0.1:{port}");
     let server = hyperidle_http::serve(listener, std::future::pending(), move |request| {
-        let response = callback(&request.head, &state, &tx);
+        let response = callback(&request.head, &expected_host, &state, &tx);
         Box::pin(std::future::ready(response))
     });
     browser(url)?;
@@ -222,12 +242,19 @@ async fn authorize(
 type Code = oneshot::Sender<Result<String, Error>>;
 
 /// Answers the browser that the sign-in page sent back.
-fn callback(head: &Head, state: &str, tx: &Mutex<Option<Code>>) -> Response {
+fn callback(head: &Head, expected_host: &str, state: &str, tx: &Mutex<Option<Code>>) -> Response {
+    if !head
+        .headers
+        .get("host")
+        .is_some_and(|h| h.eq_ignore_ascii_case(expected_host.as_bytes()))
+    {
+        return Response::new(403);
+    }
     if head.path() != "/callback" {
         return Response::new(404);
     }
-    if !matches!(head.method.as_str(), "GET" | "HEAD") {
-        return Response::new(405).with("allow", "GET,HEAD");
+    if head.method != "GET" {
+        return Response::new(405).with("allow", "GET");
     }
     let fail = Response::text(400, "Sign-in did not finish.");
     let mut query = Url::parse("http://127.0.0.1/").expect("a fixed URL");
@@ -237,7 +264,11 @@ fn callback(head: &Head, state: &str, tx: &Mutex<Option<Code>>) -> Response {
         .iter()
         .filter(|(k, _)| k == "state")
         .map(|(_, v)| v.as_str());
-    if states.next() != Some(state) || states.next().is_some() {
+    let state_ok = match (states.next(), states.next()) {
+        (Some(got), None) => hyperidle_domain::same_bytes(got.as_bytes(), state.as_bytes()),
+        _ => false,
+    };
+    if !state_ok {
         return fail;
     }
     let value = |name: &str| q.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
@@ -286,7 +317,7 @@ impl Login {
         base.push_str(&server[server.trim_end_matches('/').len()..]);
         let found = ask(http.get(format!("{base}/api/join")), &base).await?;
         let provider: Value = match found.status() {
-            StatusCode::OK => found.json().await.map_err(|_| Error::SignInService)?,
+            StatusCode::OK => read_json(found).await.ok_or(Error::SignInService)?,
             StatusCode::NOT_FOUND => return Err(Error::NoSignIn),
             _ => return Err(Error::SignInService),
         };
@@ -294,7 +325,7 @@ impl Login {
         let (client, auth, token_url) = provider_config(&base, &provider)?;
         let verifier = random::<32>()?;
         let (code, redirect) = authorize(auth, client, &verifier, port, browser).await?;
-        let reply: Value = http
+        let token_reply = http
             .post(token_url)
             .form(&[
                 ("grant_type", "authorization_code"),
@@ -306,10 +337,8 @@ impl Login {
             .send()
             .await
             // The old app showed its runtime's own words here.
-            .map_err(|_| Error::Refused("fetch failed".into()))?
-            .json()
-            .await
-            .unwrap_or_default();
+            .map_err(|_| Error::Refused("fetch failed".into()))?;
+        let reply: Value = read_json(token_reply).await.unwrap_or_default();
         let token = non_empty(&reply, "id_token")
             .filter(|token| HeaderValue::from_str(token).is_ok())
             .ok_or(Error::NoToken)?;
@@ -333,7 +362,7 @@ impl Login {
             .json(&data);
         let reply = ask(request, base).await?;
         let status = reply.status();
-        let joined: Value = reply.json().await.unwrap_or_default();
+        let joined: Value = read_json(reply).await.unwrap_or_default();
         let Some(key) = non_empty(&joined, "key").filter(|_| status == StatusCode::OK) else {
             let words = joined["error"].as_str().unwrap_or("That did not work.");
             return Err(if joined["details"]["needsTeam"] == true {
@@ -403,10 +432,9 @@ pub async fn sign_out(server: &str, version: &str, key: &str) -> Result<(), Erro
         StatusCode::UNAUTHORIZED => Ok(()),
         StatusCode::FORBIDDEN => Err(Error::Denied),
         StatusCode::OK
-            if reply
-                .json::<Value>()
+            if read_json(reply)
                 .await
-                .is_ok_and(|data| data["ok"] == true) =>
+                .is_some_and(|data| data["ok"] == true) =>
         {
             Ok(())
         }
