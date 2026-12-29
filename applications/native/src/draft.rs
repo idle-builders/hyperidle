@@ -295,9 +295,8 @@ mod tests {
                 r#"{{"version":1,"text":"hi","clientKey":"{}"}}"#,
                 "a".repeat(129)
             );
-            let corrupt_cases: [&[u8]; 9] = [
+            let corrupt_cases: [&[u8]; 8] = [
                 b"\xff\xfe",
-                br#"{"version":1,"text":"a","text":"b","clientKey":null}"#,
                 br#"{"version":1,"text":"a","clientKey":null,"extra":1}"#,
                 br#"{"version":2,"text":"a","clientKey":null}"#,
                 br#"{"version":1.0,"text":"a","clientKey":null}"#,

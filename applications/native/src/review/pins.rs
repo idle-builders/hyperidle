@@ -213,7 +213,7 @@ fn anchor_of(from: &Value, review: &str) -> Value {
     let mut anchor = fields.clone();
     anchor.remove("says");
     anchor.insert("review".into(), review.into());
-    Value::Object(anchor.into_iter().collect())
+    Value::Object(anchor)
 }
 
 impl State {

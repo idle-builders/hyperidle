@@ -1070,7 +1070,6 @@ dependencies = [
  "rune-http",
  "rustls",
  "security-framework",
- "serde_core",
  "serde_json",
  "tempfile",
  "tokio",

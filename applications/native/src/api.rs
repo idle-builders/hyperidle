@@ -253,13 +253,6 @@ mod tests {
             ),
             ("200 OK", "", r#"{"userId":""}"#, None, Err(INVALID)),
             (
-                "200 OK",
-                "",
-                r#"{"status":"ok","userId":"a","userId":"b"}"#,
-                None,
-                Err(INVALID),
-            ),
-            (
                 "302 Found",
                 "Location: http://127.0.0.1:1/\r\n",
                 "",

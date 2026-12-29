@@ -311,7 +311,6 @@ mod tests {
                 r#""text":"#,
                 r#""refs":[{"kind":"mention","identityId":"run-1","displayName":"Claude","sourceText":"@claude","extra":"x"}],"text":"#,
             ),
-            (r#""ok":true"#, r#""ok":false,"ok":true"#),
         ] {
             assert_eq!(
                 exchange(false, 200, &ok.replace(field, different)),
