@@ -1,5 +1,4 @@
 use super::*;
-use rmcp::{tool, tool_router};
 use std::{
     os::unix::fs::PermissionsExt,
     path::PathBuf,
@@ -10,6 +9,7 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+mod mcp;
 mod start;
 mod steer;
 
@@ -18,12 +18,22 @@ struct Counter {
     calls: Arc<AtomicUsize>,
 }
 
-#[tool_router(server_handler)]
-impl Counter {
-    #[tool(description = "Increment and return a test counter")]
-    fn bump(&self) -> String {
-        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("COUNT-{n}")
+impl Tools for Counter {
+    fn list(&self) -> Vec<Value> {
+        vec![json!({
+            "name": "bump",
+            "description": "Increment and return a test counter",
+            "inputSchema": {"type": "object", "properties": {}},
+        })]
+    }
+    async fn call(&self, name: String, _: Value) -> Result<String, String> {
+        if name != "bump" {
+            return Err(format!("Unknown tool: {name}"));
+        }
+        Ok(format!(
+            "COUNT-{}",
+            self.calls.fetch_add(1, Ordering::SeqCst) + 1
+        ))
     }
 }
 

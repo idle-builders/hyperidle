@@ -1,10 +1,4 @@
 //! One program turn in a runner-owned space. A bridge lives across resumed turns.
-use rmcp::{
-    ServerHandler,
-    transport::streamable_http_server::{
-        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-    },
-};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -29,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 
 static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub use mcp::Tools;
+
 pub struct Bridge {
     url: String,
     token: String,
@@ -36,14 +32,11 @@ pub struct Bridge {
     server: JoinHandle<io::Result<()>>,
 }
 impl Bridge {
-    pub async fn start<H: ServerHandler + Clone>(handler: H) -> io::Result<Self> {
-        Self::open(handler, None).await
+    pub async fn start<T: Tools>(tools: T) -> io::Result<Self> {
+        Self::open(tools, None).await
     }
     /// With the route the Stop hook asks before a program stops.
-    async fn open<H: ServerHandler + Clone>(
-        handler: H,
-        gate: Option<returns::Gate>,
-    ) -> io::Result<Self> {
+    async fn open<T: Tools>(tools: T, gate: Option<returns::Gate>) -> io::Result<Self> {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
@@ -52,14 +45,11 @@ impl Bridge {
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        let config =
-            StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
-        let svc = StreamableHttpService::<H, LocalSessionManager>::new(
-            move || Ok(handler.clone()),
-            Default::default(),
-            config,
+        let server = mcp::Server::new(tools, cancel.child_token());
+        let mut app = axum::Router::new().route(
+            &path,
+            axum::routing::any(move |request| mcp_route(server.clone(), request)),
         );
-        let mut app = axum::Router::new().route_service(&path, svc);
         if let Some(gate) = gate {
             let bearer = format!("Bearer {token}");
             app = app.route(
@@ -88,6 +78,10 @@ impl Bridge {
             server,
         })
     }
+    /// Where the program reaches the tools.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
     pub async fn stop(mut self) {
         self.cancel.cancel();
         if tokio::time::timeout(Duration::from_secs(3), &mut self.server)
@@ -104,6 +98,50 @@ impl Drop for Bridge {
         self.cancel.cancel();
         self.server.abort();
     }
+}
+
+/// Hands an HTTP request to the MCP server and sends back what it answers.
+async fn mcp_route<T: Tools>(
+    server: mcp::Server<T>,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    let (head, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, mcp::MAX_BODY).await.ok();
+    let reply = server
+        .answer(mcp::Request {
+            method: head.method.as_str(),
+            headers: head
+                .headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes()))
+                .collect(),
+            authority: head.uri.authority().map(|a| a.as_str()),
+            body: body.as_deref(),
+        })
+        .await;
+    let (status, headers, body) = match reply {
+        mcp::Reply::Full {
+            status,
+            headers,
+            body,
+        } => (status, headers, axum::body::Body::from(body)),
+        mcp::Reply::Stream { headers, events } => {
+            let chunks = futures_util::stream::unfold(events, |mut events| async {
+                let chunk = events.next().await?;
+                Some((Ok::<_, std::convert::Infallible>(chunk), events))
+            });
+            (200, headers, axum::body::Body::from_stream(chunks))
+        }
+    };
+    let mut response = axum::response::Response::new(body);
+    *response.status_mut() =
+        axum::http::StatusCode::from_u16(status).unwrap_or(axum::http::StatusCode::OK);
+    for (name, value) in headers {
+        if let Ok(value) = value.parse() {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1351,6 +1389,7 @@ mod context_text;
 pub mod inbox;
 mod notices;
 pub use notices::must_update;
+mod mcp;
 mod pauses;
 mod pool;
 mod relay_input;

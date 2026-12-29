@@ -1,16 +1,21 @@
 //! What only the real programs can say: they take the settings an agent has chosen.
-use hyperidle_runner::{Agent, Bridge, Program, Run, Turn};
-use rmcp::{tool, tool_router};
+use hyperidle_runner::{Agent, Bridge, Program, Run, Tools, Turn};
+use serde_json::{Value, json};
 use std::{io, path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 struct Probe;
-#[tool_router(server_handler)]
-impl Probe {
-    #[tool(description = "Read the next workspace check number")]
-    fn workspace_check(&self) -> String {
-        "DONE".into()
+impl Tools for Probe {
+    fn list(&self) -> Vec<Value> {
+        vec![json!({
+            "name": "workspace_check",
+            "description": "Read the next workspace check number",
+            "inputSchema": {"type": "object", "properties": {}},
+        })]
+    }
+    async fn call(&self, _: String, _: Value) -> Result<String, String> {
+        Ok("DONE".into())
     }
 }
 

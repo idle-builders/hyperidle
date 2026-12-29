@@ -3,10 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
-use hyperidle_runner::actions::Actions;
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
+use hyperidle_runner::{Bridge, actions::Actions};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -16,7 +13,6 @@ use std::{
     },
 };
 use tokio_postgres::NoTls;
-use tokio_util::sync::CancellationToken;
 
 const EXPECTED_CATALOG: &[&str] = &[
     "search_documents",
@@ -131,18 +127,19 @@ async fn agent_calls() {
     let actions = Actions::new(local.clone(), addr, "bot", "s", Some("t"), Some("")).unwrap();
 
     // Catalog matches buildActionCatalog() static draft-7 export.
-    let names: Vec<&str> = actions.tools().iter().map(|t| t.name.as_ref()).collect();
+    let names: Vec<&str> = actions
+        .tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
     assert_eq!(names, EXPECTED_CATALOG);
     for tool in actions.tools() {
-        assert!(tool.description.as_deref().is_some_and(|d| !d.is_empty()));
+        assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
         assert_eq!(
-            tool.input_schema.get("$schema").and_then(Value::as_str),
-            Some("http://json-schema.org/draft-07/schema#")
+            tool["inputSchema"]["$schema"],
+            "http://json-schema.org/draft-07/schema#"
         );
-        assert_eq!(
-            tool.input_schema.get("type").and_then(Value::as_str),
-            Some("object")
-        );
+        assert_eq!(tool["inputSchema"]["type"], "object");
     }
 
     // Unknown action fails with NOT_FOUND without touching DB or HTTP.
@@ -716,16 +713,8 @@ async fn mcp_results_over_streamable_http() {
     let (api_addr, api_server) = spawn_router(api_router).await;
     let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
 
-    let cancel = CancellationToken::new();
-    let config =
-        StreamableHttpServerConfig::default().with_cancellation_token(cancel.child_token());
-    let svc = StreamableHttpService::<Actions, LocalSessionManager>::new(
-        move || Ok(actions.clone()),
-        Default::default(),
-        config,
-    );
-    let (mcp_addr, mcp_server) = spawn_router(Router::new().route_service("/mcp", svc)).await;
-    let mcp_url = format!("http://{mcp_addr}/mcp");
+    let bridge = Bridge::start(actions).await.unwrap();
+    let mcp_url = bridge.url().to_owned();
 
     let (sid, init) = mcp_rpc(
         mcp_url.clone(),
@@ -853,7 +842,6 @@ async fn mcp_results_over_streamable_http() {
         json!({"code": "no_key", "error": "This agent has no key on this computer yet."})
     );
 
-    cancel.cancel();
-    mcp_server.abort();
+    bridge.stop().await;
     api_server.abort();
 }
