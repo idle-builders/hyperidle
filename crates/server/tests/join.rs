@@ -2,8 +2,8 @@
 mod sockets;
 mod support;
 use axum::{Json, Router, http::StatusCode, routing::get};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use futures_util::{SinkExt, StreamExt};
+use hyperidle_domain::base64::encode_url;
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -74,7 +74,7 @@ impl Idp {
             .trim()
             .strip_prefix("Modulus=")
             .unwrap();
-        let n = URL.encode(
+        let n = encode_url(
             (0..hex.len())
                 .step_by(2)
                 .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
@@ -166,8 +166,8 @@ impl Idp {
     fn sign_claims(&self, claims: Value) -> String {
         let data = format!(
             "{}.{}",
-            URL.encode(br#"{"alg":"RS256","kid":"one"}"#),
-            URL.encode(claims.to_string())
+            encode_url(br#"{"alg":"RS256","kid":"one"}"#),
+            encode_url(claims.to_string())
         );
         let path = self._dir.path().join("message");
         std::fs::write(&path, &data).unwrap();
@@ -178,7 +178,7 @@ impl Idp {
             .output()
             .unwrap();
         assert!(sig.status.success());
-        format!("{data}.{}", URL.encode(sig.stdout))
+        format!("{data}.{}", encode_url(sig.stdout))
     }
 }
 
@@ -325,8 +325,8 @@ fn join() {
         // Symmetric alg=HS256 rejected without accepting forged token.
         let hs_token = format!(
             "{}.{}.sig",
-            URL.encode(br#"{"alg":"HS256","kid":"one"}"#),
-            URL.encode(
+            encode_url(br#"{"alg":"HS256","kid":"one"}"#),
+            encode_url(
                 json!({
                     "iss": issuer,
                     "sub": "123",

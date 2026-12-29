@@ -10,7 +10,7 @@ use crate::design::{
     theme,
 };
 use crate::reader::{self, string};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hyperidle_domain::base64;
 use rune::image::{Image, ImageCache};
 use rune::{
     Cursor, Drag, El, GrowthSpec, PointerEvent, SelectionChange, SurfaceFit, TextSelection, Tx,
@@ -721,9 +721,9 @@ fn data_bytes(url: &str) -> Option<Vec<u8>> {
                 .bytes()
                 .filter(|b| !b.is_ascii_whitespace())
                 .collect();
-            STANDARD.decode(cleaned).ok()
+            base64::decode(cleaned)
         } else {
-            STANDARD.decode(payload).ok()
+            base64::decode(payload)
         }
     } else {
         Some(crate::percent::decode(payload))

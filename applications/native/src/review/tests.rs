@@ -762,9 +762,7 @@ fn parts_handle_formats_web_image_no_auth_and_malformed_data() {
     use std::sync::{Arc, Mutex};
 
     // Tiny valid 1x1 PNG, BMP, GIF, SVG.
-    let png_bytes = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    let png_bytes = hyperidle_domain::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
     )
     .unwrap();
     let anim_gif =

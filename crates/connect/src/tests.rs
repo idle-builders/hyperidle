@@ -144,7 +144,7 @@ async fn browser_login_s256_stale_callbacks_cancellation_and_needs_team_retry() 
                 assert_eq!(f["redirect_uri"], *redirect.lock().unwrap());
                 assert_eq!(f["code_verifier"].len(), 43);
                 assert_eq!(
-                    URL.encode(Sha256::digest(&f["code_verifier"])),
+                    base64::encode_url(Sha256::digest(&f["code_verifier"])),
                     *challenge.lock().unwrap()
                 );
                 Json(json!({"id_token": "signed"}))

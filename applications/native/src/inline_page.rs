@@ -1,4 +1,4 @@
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use hyperidle_domain::base64;
 
 fn valid_param_name(name: &str) -> bool {
     !name.is_empty()
@@ -77,7 +77,7 @@ pub fn page(kind: &str, url: &str) -> Option<String> {
             .into_iter()
             .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
             .collect();
-        STANDARD.decode(compact).ok()?
+        base64::decode(compact)?
     } else {
         decoded
     };

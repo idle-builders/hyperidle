@@ -1,4 +1,4 @@
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use hyperidle_domain::base64;
 
 struct TokenRecord {
     token: String,
@@ -34,7 +34,7 @@ impl Tokens {
 
         let mut bytes = [0; 32];
         hyperidle_domain::random::fill(&mut bytes)?;
-        let token = URL_SAFE_NO_PAD.encode(bytes);
+        let token = base64::encode_url(bytes);
         let expires_at = now_ms.saturating_add(self.ttl_ms);
 
         if self.records.len() == self.max {
@@ -81,7 +81,8 @@ mod tests {
         let (token, expires_at) = tokens.issue(String::new(), 100).unwrap();
         assert_eq!(expires_at, 60_100);
         assert_eq!(token.len(), 43);
-        assert_eq!(URL_SAFE_NO_PAD.decode(&token).unwrap().len(), 32);
+        let url_safe = |b: u8| b.is_ascii_alphanumeric() || b"-_".contains(&b);
+        assert!(token.bytes().all(url_safe), "{token}");
         assert_eq!(tokens.consume("unknown", 100), None);
         assert_eq!(tokens.consume(&token, 60_099), Some(String::new()));
         assert_eq!(tokens.consume(&token, 60_099), None);

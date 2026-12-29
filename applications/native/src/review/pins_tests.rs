@@ -899,8 +899,7 @@ fn pins_settle_after_async_image_load_round_change_and_scroll() {
     let parts_json = crate::local::json(&fixture()).unwrap();
     let img_url = crate::reader::string(&parts_json.as_array().unwrap()[1], "url").unwrap();
     let b64 = img_url.split_once(",").unwrap().1;
-    let png_bytes =
-        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).unwrap();
+    let png_bytes = hyperidle_domain::base64::decode(b64).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let gate = Arc::new(Barrier::new(2));
