@@ -1,5 +1,5 @@
 // The work of tools/parity/pictures.sh, which builds the programs and then starts this.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -7,6 +7,8 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { stopOrphanPostgres } from "./cleanup.mjs";
+import { launch, startWatched, watchPictures } from "./chrome.mjs";
 
 const [old, out, target, prefix, only] = process.argv.slice(2);
 const root = path.resolve(import.meta.dirname, "../..");
@@ -42,62 +44,28 @@ const fail = (what, why) => {
 	console.error(`FAILED ${what}: ${String(why).trim().split("\n")[0]}`);
 };
 
-function lock() {
-	try {
-		fs.mkdirSync(TEMP, { mode: 0o700 });
-	} catch {
-		const pid = fs.existsSync(`${TEMP}/pid`) ? Number(fs.readFileSync(`${TEMP}/pid`, "utf-8")) : 0;
-		if (pid > 0) {
-			try {
-				process.kill(pid, 0);
-				throw new Error(`Another run (process ${pid}) is taking pictures`);
-			} catch (error) {
-				if (error.code !== "ESRCH") throw error;
-			}
-		}
-		fs.rmSync(TEMP, { recursive: true, force: true });
-		fs.mkdirSync(TEMP, { mode: 0o700 });
-	}
-	fs.writeFileSync(`${TEMP}/pid`, String(process.pid));
-}
-
-async function stopOrphanPostgres() {
-	for (const entry of fs.existsSync(TEMP) ? fs.readdirSync(TEMP) : []) {
-		const pidFile = path.join(TEMP, entry, "postgres/postmaster.pid");
-		if (!fs.existsSync(pidFile)) continue;
-		const lines = fs.readFileSync(pidFile, "utf-8").split("\n");
-		const pid = Number(lines[0]);
-		const socket = lines[4]?.trim();
-		if (pid > 0) {
-			try {
-				process.kill(pid, "SIGTERM");
-			} catch {}
-			const until = Date.now() + 5000;
-			while (Date.now() < until) {
-				try {
-					process.kill(pid, 0);
-					await new Promise((done) => setTimeout(done, 100));
-				} catch {
-					break;
-				}
-			}
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {}
-		}
-		if (socket?.startsWith("/tmp/hi-pg-")) fs.rmSync(socket, { recursive: true, force: true });
+async function lock() {
+	fs.mkdirSync(TEMP, { mode: 0o700, recursive: true });
+	// Claim the pid file atomically, including when two runs find a stale folder.
+	const lock = spawnSync("shlock", ["-p", String(process.pid), "-f", `${TEMP}/pid`]);
+	if (lock.error) throw lock.error;
+	if (lock.status !== 0) throw new Error("Another run is taking pictures");
+	await stopOrphanPostgres(TEMP);
+	for (const entry of fs.readdirSync(TEMP)) {
+		if (entry !== "pid") fs.rmSync(path.join(TEMP, entry), { recursive: true, force: true });
 	}
 }
 
 let cleaning;
 function clean() {
 	cleaning ??= (async () => {
-		for (const close of closers.reverse()) await close().catch(() => {});
+		// A server can wait for a connection held by the browser or a native child.
+		const closing = Promise.allSettled(closers.map(async (close) => close()));
 		await Promise.all(
 			children.map(
 				(child) =>
 					new Promise((done) => {
-						if (child.exitCode !== null || child.signalCode !== null) return done();
+						if (!child.pid || child.exitCode !== null || child.signalCode !== null) return done();
 						const hard = setTimeout(() => {
 							try {
 								process.kill(-child.pid, "SIGKILL");
@@ -111,7 +79,8 @@ function clean() {
 					}),
 			),
 		);
-		await stopOrphanPostgres();
+		await Promise.race([closing, new Promise((done) => setTimeout(done, 5000).unref())]);
+		await stopOrphanPostgres(TEMP);
 		fs.rmSync(TEMP, { recursive: true, force: true });
 	})();
 	return cleaning;
@@ -167,7 +136,7 @@ async function runnerStandIn(dir, said) {
 // Its own process group, so Ctrl-C reaches only this script, which then stops them in order.
 function start(program, args, options) {
 	if (cleaning) throw new Error("Stopping");
-	const child = spawn(program, args, { detached: true, ...options });
+	const child = startWatched(program, args, options);
 	children.push(child);
 	return child;
 }
@@ -554,7 +523,7 @@ async function host(dir) {
 	}
 	const until = Date.now() + 60000;
 	while (!fs.existsSync(path.join(dir, "connection.json"))) {
-		if (child.exitCode !== null || Date.now() > until) {
+		if (child.exitCode !== null || child.signalCode !== null || Date.now() > until) {
 			throw new Error(`The workspace did not start:\n${log}`);
 		}
 		await new Promise((done) => setTimeout(done, 100));
@@ -785,8 +754,9 @@ async function together(browser) {
 }
 
 const began = Date.now();
-lock();
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+await lock();
+watchPictures(TEMP);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"]) {
 	process.on(signal, () => clean().then(() => process.exit(130)));
 }
 try {
@@ -796,21 +766,16 @@ try {
 			for (const side of ["old", "native", ""]) fs.rmSync(picture(screen, side, look), { force: true });
 		}
 	}
-	const { chromium } = createRequire(path.join(old, "package.json"))("@playwright/test");
-	const browser = await chromium.launch({
-		channel: "chrome",
+	const browser = await launch(old, {
 		// Drawn on the processor with one raster thread: the graphics card rounds corners and
 		// blurs a little differently from run to run.
-		// A sandboxed frame in a process of its own is pictured at half its size in headless Chrome.
 		args: [
 			"--disable-gpu",
 			"--num-raster-threads=1",
 			"--disable-partial-raster",
-			"--disable-features=IsolateSandboxedIframes",
 		],
-		handleSIGINT: false,
-		handleSIGTERM: false,
-		handleSIGHUP: false,
+		// A sandboxed frame in a process of its own is pictured at half its size in headless Chrome.
+		off: ["IsolateSandboxedIframes"],
 	});
 	closers.push(() => browser.close());
 	await site();

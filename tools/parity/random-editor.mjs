@@ -4,7 +4,8 @@
 //   node tools/parity/random-editor.mjs <old checkout> <out dir> <cases.json>   runs those cases
 //   … --shrink          cuts each case with other words down to its shortest steps, into short.json
 // A recording already in <out dir> is not made again. Needs what old-editor.mjs needs.
-import { spawn, spawnSync } from "node:child_process";
+import { startWatched } from "./chrome.mjs";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -111,7 +112,7 @@ const native = (() => {
 function job(command, args, extra, log) {
 	return new Promise((done, fail) => {
 		const out = fs.openSync(log, "w");
-		const child = spawn(command, args, { cwd: root, env: { ...process.env, ...extra }, stdio: ["ignore", out, out], detached: true });
+		const child = startWatched(command, args, { cwd: root, env: { ...process.env, ...extra }, stdio: ["ignore", out, out] });
 		let size = -1;
 		const watch = setInterval(() => {
 			if (size === (size = fs.statSync(log).size)) process.kill(-child.pid, "SIGKILL");

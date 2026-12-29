@@ -1,12 +1,14 @@
 // The old web app with a document open to be written, in Chrome, for asking it what its editor does.
 // Needs Node 24, HYPERIDLE_PG_BIN, the built `hyperidle-parity` (CARGO_TARGET_DIR) and an old
 // checkout whose npm packages are installed and whose web app pictures.sh has built once.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { stopOrphanPostgres } from "./cleanup.mjs";
+import { launch, temporaryFolder, runWatched, startWatched } from "./chrome.mjs";
 
 const MOMENT = "2030-01-07T10:00:00Z";
 const KEY = "parity-finn-key";
@@ -18,18 +20,19 @@ export async function withOldEditor(old, use, { width = 1440, height = 900, sche
 	const dist = path.join(target, "parity-web", commit);
 	if (!fs.existsSync(path.join(dist, "index.html"))) throw new Error("Run pictures.sh first");
 	// Short, so that the database's socket fits.
-	const temp = fs.mkdtempSync("/tmp/hio-");
+	const temp = temporaryFolder("/tmp/hio-");
 	fs.mkdirSync(path.join(temp, "full"), { mode: 0o700 });
 	const env = { HOME: temp, PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, LANG: "en_US.UTF-8" };
 	const closers = [];
 	try {
-		execFileSync(path.join(target, "debug/hyperidle-parity"), [path.join(temp, "full"), MOMENT], {
+		runWatched(path.join(target, "debug/hyperidle-parity"), [path.join(temp, "full"), MOMENT], {
 			env: { ...env, HYPERIDLE_PG_BIN: process.env.HYPERIDLE_PG_BIN },
 			cwd: root,
 			timeout: 120000,
+			killSignal: "SIGKILL",
 			stdio: ["ignore", "ignore", "pipe"],
 		});
-		const server = spawn(
+		const server = startWatched(
 			path.join(old, "node_modules/.bin/tsx"),
 			[path.join(import.meta.dirname, "old-server.mjs"), old, path.join(temp, "full")],
 			{ cwd: old, env: { ...env, HYPERIDLE_API_KEY: KEY }, stdio: ["pipe", "pipe", "ignore"] },
@@ -37,7 +40,12 @@ export async function withOldEditor(old, use, { width = 1440, height = 900, sche
 		closers.push(
 			() =>
 				new Promise((done) => {
-					server.once("exit", done);
+					if (!server.pid || server.exitCode !== null || server.signalCode !== null) return done();
+					const hard = setTimeout(() => server.kill("SIGKILL"), 5000);
+					server.once("exit", () => {
+						clearTimeout(hard);
+						done();
+					});
 					server.kill("SIGTERM");
 				}),
 		);
@@ -63,8 +71,7 @@ export async function withOldEditor(old, use, { width = 1440, height = 900, sche
 			},
 		});
 		closers.push(() => web.close());
-		const { chromium } = createRequire(path.join(old, "package.json"))("@playwright/test");
-		const browser = await chromium.launch({ channel: "chrome", args: ["--disable-gpu"] });
+		const browser = await launch(old, { args: ["--disable-gpu"] });
 		closers.push(() => browser.close());
 		const context = await browser.newContext({
 			viewport: { width, height },
@@ -88,6 +95,7 @@ export async function withOldEditor(old, use, { width = 1440, height = 900, sche
 		await use(page);
 	} finally {
 		for (const close of closers.reverse()) await close().catch(() => {});
+		await stopOrphanPostgres(temp);
 		fs.rmSync(temp, { recursive: true, force: true });
 	}
 }

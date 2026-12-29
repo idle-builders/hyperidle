@@ -1,13 +1,13 @@
 // Pictures every state of the controls and marks, old beside native, light and dark, at scale 2.
 // node tools/parity/gallery/states.mjs <old app> <native binary with rune/tooling> <folder> [id prefix]
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { temporaryFolder, runWatched } from "../chrome.mjs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { open } from "./old.mjs";
 
 const [old, native, out, only = ""] = process.argv.slice(2);
-const tmp = mkdtempSync(join(tmpdir(), "controls-"));
+const tmp = temporaryFolder(join(tmpdir(), "controls-"));
 // A native window is at most 8192 pt tall, less than the whole gallery: the surfaces, at its end, are scrolled to.
 const size = { width: 1200, height: 8000 };
 const BUTTONS = ["c-btn-plain", "c-btn-accent", "c-btn-huddle", "c-btn-leave", "c-off-plain", "c-off-accent", "c-small", "c-small-accent", "c-composer", "c-record", "c-record-on", "c-row-btn", "c-change"];
@@ -109,7 +109,7 @@ const resting = new Map();
 const nativeSnap = (scheme, state, id, solid, down) => {
 	const [png, tree, steps] = ["shot.png", "tree.json", "steps.json"].map((f) => join(tmp, f));
 	writeFileSync(steps, JSON.stringify(script(state, id, down)));
-	execFileSync(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: ["ignore", "ignore", process.env.SNAP_LOG ? "inherit" : "ignore"] });
+	runWatched(native, ["--gallery", "--theme", scheme, "--snap", png, "--tree", tree, "--size", `${size.width}x${size.height}`, "--scale", "2", "--script", steps, ...(solid ? ["--prefer", "reduce-transparency"] : [])], { stdio: ["ignore", "ignore", process.env.SNAP_LOG ? "inherit" : "ignore"] });
 	return { png: readFileSync(png), elements: JSON.parse(readFileSync(tree)).elements };
 };
 // Where everything is before any scrolling, to reach what lies below the window.

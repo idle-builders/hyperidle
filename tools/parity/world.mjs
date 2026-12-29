@@ -1,14 +1,14 @@
 // Seeds the old app's demo company and writes it to crates/parity/world.json.
 //   <old checkout>/node_modules/.bin/tsx tools/parity/world.mjs <old checkout>
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { temporaryFolder, runWatched } from "./chrome.mjs";
 
 if (!process.argv[2]) throw new Error("Expected the old checkout");
 const old = path.resolve(process.argv[2]);
 const load = (file) => import(pathToFileURL(path.join(old, file)).href);
-const temp = fs.realpathSync(fs.mkdtempSync("/tmp/hiw."));
+const temp = fs.realpathSync(temporaryFolder("/tmp/hiw."));
 const data = path.join(temp, "hyperidle-pg");
 // The same plain demo constants as crates/parity/src/lib.rs.
 const keys = {
@@ -20,7 +20,7 @@ const keys = {
 try {
 	const secrets = path.join(temp, "secrets.json");
 	fs.writeFileSync(secrets, JSON.stringify({ apiKey: keys.finn }));
-	execFileSync("npm", ["run", "setup", "--", "--demo", "--db-path", data, "--secrets", secrets], {
+	runWatched("npm", ["run", "setup", "--", "--demo", "--db-path", data, "--secrets", secrets], {
 		cwd: old,
 		stdio: "inherit",
 		env: { ...process.env, PATH: `${path.dirname(process.execPath)}:${process.env.PATH}` },

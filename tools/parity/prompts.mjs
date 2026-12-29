@@ -7,13 +7,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
+import { temporaryFolder } from "./chrome.mjs";
 import { cases } from "./prompts-cases.mjs";
 
 const [old, out] = process.argv.slice(2).map((arg) => path.resolve(arg));
 const load = (file) => import(pathToFileURL(path.join(old, file)).href);
 const orchestration = "layers/agent-orchestration";
 
-const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "hyperidle-prompts-")));
+const temp = fs.realpathSync(temporaryFolder(path.join(os.tmpdir(), "hyperidle-prompts-")));
 process.env.HOME = path.join(temp, "home");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 fs.mkdirSync(process.env.HOME);
