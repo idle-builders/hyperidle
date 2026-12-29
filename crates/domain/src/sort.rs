@@ -55,12 +55,13 @@ pub fn names(a: &str, b: &str) -> Ordering {
         ucol_strcollUTF8(
             ROOT.0,
             a.as_ptr(),
-            a.len() as i32,
+            a.len().try_into().expect("name too long for ICU"),
             b.as_ptr(),
-            b.len() as i32,
+            b.len().try_into().expect("name too long for ICU"),
             &mut status,
         )
     };
+    assert!(status <= 0, "ICU cannot compare names: {status}");
     order.cmp(&0)
 }
 

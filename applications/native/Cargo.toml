@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-hyperidle-domain={path="../../crates/domain"}
+hyperidle-domain={path="../../crates/domain", features=["sort"]}
 hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}
 hyperidle-connect={path="../../crates/connect"}
