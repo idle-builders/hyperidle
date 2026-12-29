@@ -35,7 +35,7 @@ struct Draft {
 /// What is being pointed at and said.
 #[derive(Default)]
 pub(crate) struct Pointing {
-    open: Option<Opened>,
+    pub(super) open: Option<Opened>,
     draft: Option<Draft>,
     /// The reply box's words.
     say: TextEdit,

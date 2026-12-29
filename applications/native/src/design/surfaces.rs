@@ -637,13 +637,13 @@ pub fn notes(children: impl IntoIterator<Item = El>) -> El {
 }
 
 /// app.css `.pop`: the frame of the comments on a pin, at `left, top` in what holds it.
+/// Not raised: the reject dialog, which comes before it, stands over it.
 pub fn pop(left: f32, top: f32, children: impl IntoIterator<Item = El>) -> El {
     let t = theme();
     let panel = col()
         .key("pop")
         .w(300.) // app.css .pop
-        .absolute(left, top)
-        .raise();
+        .absolute(left, top);
     glass(panel, t.r, &t.sh_2).children(children)
 }
 

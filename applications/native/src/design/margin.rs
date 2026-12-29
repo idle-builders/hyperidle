@@ -240,7 +240,8 @@ pub fn add(key: &str, said: &str, label: Option<&str>) -> El {
 }
 
 /// app.css `.anc-h`: one end of an open comment's highlight, a slim edge with a knob, `height`
-/// tall with its edge at the middle.
+/// tall with its edge at the middle. The knob stands [`KNOB_OUT`] past the edge and takes the
+/// pointer too, so the grip is that much taller, at the top or at the `end`'s foot.
 pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
     let t = theme();
     let said = if end {
@@ -256,13 +257,14 @@ pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
         .group_scale(1.35)
         .hover_motion(controls::tap(t), controls::tap(t));
     let dot = if end {
-        dot.pin(Some(2.), None, None, Some(-5.))
+        dot.pin(Some(2.), None, None, Some(0.))
     } else {
-        dot.pin(Some(2.), Some(-5.), None, None)
+        dot.pin(Some(2.), Some(0.), None, None)
     };
+    let (over, under) = if end { (0., KNOB_OUT) } else { (KNOB_OUT, 0.) };
     pressable(key, said)
         .help("Drag to change what this comment covers")
-        .size(GRIP, height)
+        .size(GRIP, height + KNOB_OUT)
         .cursor(rune::Cursor::ResizeEw)
         .keeps_text_selection()
         .preserve_focus_on_press(true)
@@ -272,7 +274,7 @@ pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
             el().pin(Some(0.), Some(0.), Some(0.), Some(0.))
                 .hover_group()
                 .child(
-                    el().pin(Some(4.), Some(0.), None, Some(0.))
+                    el().pin(Some(4.), Some(over), None, Some(under))
                         .w(2.)
                         .radius(t.r_sm)
                         .fill(t.mark_line)
@@ -286,6 +288,8 @@ pub fn grip(key: &str, end: bool, height: f32, wash: String) -> El {
 pub const GRIP: f32 = 10.;
 /// app.css `.anc-h`: its knob, a circle: a radius over half the size is cut to half.
 const KNOB: f32 = 6.;
+/// app.css `.anc-h--start::after`: how far the knob stands past the edge.
+pub const KNOB_OUT: f32 = 5.;
 
 /// app.css `.cm-receipt` as `.mg-receipt`: beside the top of the text once a comment is resolved.
 pub fn receipt(top: f32, undo: El) -> El {

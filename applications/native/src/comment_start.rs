@@ -211,8 +211,9 @@ impl Margin {
                 // `height: 1.35em; vertical-align: text-bottom`; `h` is the line's own.
                 let height = 1.35 * h / LINE_PER_EM;
                 let bottom = y + h - 1.;
+                let top = bottom - height - if end == 0 { look::KNOB_OUT } else { 0. };
                 look::grip(GRIPS[end], end == 1, height, wash)
-                    .pin(Some(x - look::GRIP / 2.), Some(bottom - height), None, None)
+                    .pin(Some(x - look::GRIP / 2.), Some(top), None, None)
                     .paint_order(1)
                     .on_drag(move |s: &mut State, drag: &mut Drag, tx: &mut Tx| {
                         s.drag_grip(end as u8, drag, tx)
