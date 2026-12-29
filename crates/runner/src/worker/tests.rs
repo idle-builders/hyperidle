@@ -3073,7 +3073,7 @@ async fn return_requires_success_and_durable_ask_link() {
 #[test]
 fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     use futures_util::{SinkExt, StreamExt};
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, Write};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -3208,41 +3208,27 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     ));
 
     // 2. System TLS trust on HTTPS mint and WSS connect, plus trusted HTTPS mint with base path.
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let tls = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.cert.der().clone()],
-            rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-        )
-        .unwrap(),
+    let identity = native_tls::Identity::from_pkcs8(
+        include_bytes!("../../../server/tests/certificates/localhost.pem"),
+        include_bytes!("../../../server/tests/certificates/key.pem"),
     );
+    let tls = Arc::new(native_tls::TlsAcceptor::new(identity.unwrap()).unwrap());
     let tls_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let tls_server = crate::Server::parse(&format!(
         "https://localhost:{}/company/",
         tls_listener.local_addr().unwrap().port()
     ))
     .unwrap();
-    let wss_sni = Arc::new(Mutex::new(None::<String>));
+    let wss_sni = Arc::new(Mutex::new(false));
     let wss_sni_srv = wss_sni.clone();
     let tls_task = std::thread::spawn(move || {
         // Attempt 1: default reqwest system TLS trust must reject self-signed cert.
         let (tcp, _) = tls_listener.accept().unwrap();
-        let mut conn =
-            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
-        assert!(conn.read(&mut [0]).is_err());
+        assert!(tls.accept(tcp).is_err());
 
         // Attempt 2: custom-trusted reqwest client succeeds over HTTPS + base path.
         let (tcp, _) = tls_listener.accept().unwrap();
-        let mut incoming = BufReader::new(rustls::StreamOwned::new(
-            rustls::ServerConnection::new(tls.clone()).unwrap(),
-            tcp,
-        ));
+        let mut incoming = BufReader::new(tls.accept(tcp).unwrap());
         let mut head = String::new();
         while !head.ends_with("\r\n\r\n") {
             assert!(incoming.read_line(&mut head).unwrap() > 0);
@@ -3260,10 +3246,11 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
 
         // Attempt 3: default WSS connect_async uses TLS (with SNI) and rejects self-signed cert.
         let (tcp, _) = tls_listener.accept().unwrap();
-        let mut conn =
-            rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp);
-        assert!(conn.read(&mut [0]).is_err());
-        *wss_sni_srv.lock().unwrap() = conn.conn.server_name().map(str::to_owned);
+        // The name the client asks for stands in the clear in its first message.
+        let mut hello = [0; 4096];
+        let read = tcp.peek(&mut hello).unwrap();
+        *wss_sni_srv.lock().unwrap() = hello[..read].windows(9).any(|w| w == b"localhost");
+        assert!(tls.accept(tcp).is_err());
     });
 
     assert!(matches!(
@@ -3275,7 +3262,10 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
-        .tls_certs_only([reqwest::Certificate::from_pem(cert.cert.pem().as_bytes()).unwrap()])
+        .tls_certs_only([reqwest::Certificate::from_pem(include_bytes!(
+            "../../../server/tests/certificates/ca.pem"
+        ))
+        .unwrap()])
         .build()
         .unwrap();
     assert!(matches!(
@@ -3285,7 +3275,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     let wss_url = format!("{}?token=tls_tok&runner=1", tls_server.ws("ws"));
     assert!(rt.block_on(connect_async(wss_url)).is_err());
     tls_task.join().unwrap();
-    assert_eq!(wss_sni.lock().unwrap().as_deref(), Some("localhost"));
+    assert!(*wss_sni.lock().unwrap());
 
     // 3. Stalled HTTPS/TLS handshake must not block Live drop / runtime shutdown.
     let stalled_tls = Arc::new(AtomicBool::new(false));

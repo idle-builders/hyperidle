@@ -121,21 +121,11 @@ mod tests {
 
     #[test]
     fn tls_and_workspace_path() {
-        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        let tls = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::aws_lc_rs::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.cert.der().clone()],
-                rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der())
-                    .into(),
-            )
-            .unwrap(),
+        let identity = native_tls::Identity::from_pkcs8(
+            include_bytes!("../../server/tests/certificates/localhost.pem"),
+            include_bytes!("../../server/tests/certificates/key.pem"),
         );
+        let tls = Arc::new(native_tls::TlsAcceptor::new(identity.unwrap()).unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = Server::parse(&format!(
             "https://localhost:{}/company/",
@@ -144,12 +134,9 @@ mod tests {
         .unwrap();
         let task = std::thread::spawn(move || {
             let (tcp, _) = listener.accept().unwrap();
-            let accept = |tcp| {
-                rustls::StreamOwned::new(rustls::ServerConnection::new(tls.clone()).unwrap(), tcp)
-            };
-            assert!(std::io::Read::read(&mut accept(tcp), &mut [0]).is_err());
+            assert!(tls.accept(tcp).is_err());
             let (tcp, _) = listener.accept().unwrap();
-            let mut incoming = BufReader::new(accept(tcp));
+            let mut incoming = BufReader::new(tls.accept(tcp).unwrap());
             let mut head = String::new();
             while !head.ends_with("\r\n\r\n") {
                 assert!(incoming.read_line(&mut head).unwrap() > 0)
@@ -180,9 +167,9 @@ mod tests {
             )
         };
         assert!(ask(&http(Duration::from_secs(3))).is_err());
-        let roots = RootCerts::new_with_certs(&[ureq::tls::Certificate::from_pem(
-            cert.cert.pem().as_bytes(),
-        )
+        let roots = RootCerts::new_with_certs(&[ureq::tls::Certificate::from_pem(include_bytes!(
+            "../../server/tests/certificates/ca.pem"
+        ))
         .unwrap()]);
         assert_eq!(
             ask(&with_roots(Duration::from_secs(3), roots)).unwrap(),

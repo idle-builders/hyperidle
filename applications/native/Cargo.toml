@@ -20,8 +20,6 @@ rune-http = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e8435
 rune-json = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1" }
 
 [dev-dependencies]
-rustls={version="0.23",default-features=false,features=["aws_lc_rs","std","tls12"]}
-rcgen="0.14"
 
 [target.'cfg(target_os="macos")'.dev-dependencies]
 security-framework="3"
