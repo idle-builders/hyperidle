@@ -2,29 +2,26 @@
 //! workspace's log file; a line that cannot be written is dropped.
 use serde_json::Value;
 use std::io::{Write, stderr};
-use time::{
-    OffsetDateTime, UtcOffset,
-    format_description::well_known::{
-        Iso8601,
-        iso8601::{Config, TimePrecision},
-    },
-};
+use std::time::SystemTime;
 
 /// ISO 8601 in UTC with milliseconds.
-pub fn timestamp(at: OffsetDateTime) -> String {
-    const CONFIG: u128 = Config::DEFAULT
-        .set_time_precision(TimePrecision::Second {
-            decimal_digits: std::num::NonZeroU8::new(3),
-        })
-        .encode();
-    at.to_offset(UtcOffset::UTC)
-        .format(&Iso8601::<CONFIG>)
-        .expect("UTC timestamp")
+pub fn timestamp(at: SystemTime) -> String {
+    let at = crate::dates::utc(at);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        at.year,
+        at.month,
+        at.day,
+        at.hour,
+        at.minute,
+        at.second,
+        at.nanosecond / 1_000_000
+    )
 }
 
 /// `<time> <LEVEL> [<pkg>] <message> <extras>`. `Value::Null` means no extras.
 pub fn line(level: &str, pkg: &str, message: &str, extra: &Value) -> String {
-    let at = timestamp(OffsetDateTime::now_utc());
+    let at = timestamp(SystemTime::now());
     with_extras(format!("{at} {level} [{pkg}] {message}"), extra)
 }
 
@@ -105,7 +102,7 @@ pub fn restore_stderr() {
 
 /// The old desktop app's own lines carried no level.
 pub fn desktop(message: &str, extra: Value) {
-    let at = timestamp(OffsetDateTime::now_utc());
+    let at = timestamp(SystemTime::now());
     write(with_extras(format!("{at} [desktop] {message}"), &extra));
 }
 
@@ -140,7 +137,7 @@ mod tests {
 
     #[test]
     fn a_time_is_utc_with_milliseconds() {
-        let at = OffsetDateTime::from_unix_timestamp(1_767_575_400).unwrap();
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_767_575_400);
         assert_eq!(timestamp(at), "2026-01-05T01:10:00.000Z");
     }
 
@@ -150,7 +147,7 @@ mod tests {
             parts(&line("WARN", "runner", "retrying", &json!({"status": 503}))).1,
             r#"WARN [runner] retrying {"status":503}"#
         );
-        let at = timestamp(OffsetDateTime::from_unix_timestamp(1_767_575_400).unwrap());
+        let at = timestamp(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_767_575_400));
         assert_eq!(
             with_extras(format!("{at} [desktop] startApp"), &json!({"port": 1})),
             r#"2026-01-05T01:10:00.000Z [desktop] startApp {"port":1}"#

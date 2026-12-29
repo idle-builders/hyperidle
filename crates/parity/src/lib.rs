@@ -1,8 +1,12 @@
 //! The old app's demo company as data. `tools/parity/world.mjs` writes `world.json`.
+use hyperidle_domain::{
+    dates::{from_unix_nanos, parse_rfc3339, unix_nanos},
+    log::timestamp,
+};
 use postgres::Client;
 use serde_json::Value;
+use std::time::SystemTime;
 use std::{error::Error, fs, os::unix::fs::symlink, path::Path, process::Command};
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// Keys of Finn, Maya and Builder. Demo constants: they protect nothing.
 pub const FINN_KEY: &str = "parity-finn-key";
@@ -15,17 +19,21 @@ type Result<T = ()> = std::result::Result<T, Box<dyn Error>>;
 
 /// The world with every time moved by `now` minus the moment of seeding, and
 /// this computer's folders under `root`.
-pub fn world(now: OffsetDateTime, root: &Path) -> Result<Value> {
+pub fn world(now: SystemTime, root: &Path) -> Result<Value> {
     let seeded: Value = serde_json::from_str(WORLD)?;
-    let seeded =
-        OffsetDateTime::parse(seeded["seededAt"].as_str().ok_or("No seededAt")?, &Rfc3339)?;
+    let (seeded, _) = seeded["seededAt"]
+        .as_str()
+        .and_then(parse_rfc3339)
+        .ok_or("No seededAt")?;
     let root = serde_json::to_string(root.to_str().ok_or("Invalid root")?)?;
-    let text = shift(WORLD, now - seeded).replace("$ROOT", root.trim_matches('"'));
+    let text =
+        shift(WORLD, unix_nanos(now) - unix_nanos(seeded)).replace("$ROOT", root.trim_matches('"'));
     Ok(serde_json::from_str(&text)?)
 }
 
 /// Every time the old app wrote looks like `2025-01-31T16:17:00.000Z`, also inside text.
-fn shift(text: &str, by: Duration) -> String {
+/// `by` is in nanoseconds.
+fn shift(text: &str, by: i128) -> String {
     const SHAPE: &[u8] = b"0000-00-00T00:00:00.000Z";
     let mut out = String::with_capacity(text.len());
     let (mut copied, mut at) = (0, 0);
@@ -36,24 +44,14 @@ fn shift(text: &str, by: Duration) -> String {
             _ => b == s,
         });
         let parsed = found
-            .then(|| OffsetDateTime::parse(&text[at..at + SHAPE.len()], &Rfc3339).ok())
+            .then(|| parse_rfc3339(&text[at..at + SHAPE.len()]))
             .flatten();
-        let Some(parsed) = parsed else {
+        let Some((parsed, _)) = parsed else {
             at += 1;
             continue;
         };
-        let moved = parsed + by;
         out.push_str(&text[copied..at]);
-        out.push_str(&format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-            moved.year(),
-            u8::from(moved.month()),
-            moved.day(),
-            moved.hour(),
-            moved.minute(),
-            moved.second(),
-            moved.millisecond(),
-        ));
+        out.push_str(&timestamp(from_unix_nanos(unix_nanos(parsed) + by)));
         at += SHAPE.len();
         copied = at;
     }
@@ -144,7 +142,7 @@ mod tests {
 
     #[test]
     fn world_shifts_times_and_replaces_root() {
-        let target = OffsetDateTime::parse("2027-02-01T12:00:00.000Z", &Rfc3339).unwrap();
+        let (target, _) = parse_rfc3339("2027-02-01T12:00:00.000Z").unwrap();
         let data = world(target, Path::new("/tmp/parity-root")).unwrap();
         assert_eq!(data["seededAt"].as_str(), Some("2027-02-01T12:00:00.000Z"));
         assert!(!data.to_string().contains("$ROOT"));

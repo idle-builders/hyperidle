@@ -149,9 +149,9 @@ impl Idp {
         let mut claims = json!({
             "iss": self.issuer,
             "sub": "123",
-            "iat": time::OffsetDateTime::now_utc().unix_timestamp(),
+            "iat": unix_seconds(),
             "aud": "desktop",
-            "exp": time::OffsetDateTime::now_utc().unix_timestamp() + 600,
+            "exp": unix_seconds() + 600,
             "name": "Ada",
             "email": "Ada@Example.org",
             "email_verified": true,
@@ -305,7 +305,7 @@ fn join() {
         idp.fail_keys.store(false, Ordering::Relaxed);
 
         // Rejected tokens: expired, exp==now, future nbf, wrong/array iss, wrong aud, empty sub, forged, HS256.
-        let now_ts = time::OffsetDateTime::now_utc().unix_timestamp();
+        let now_ts = unix_seconds();
         for bad in [
             json!({"exp": 1}),
             json!({"exp": now_ts}),
@@ -666,7 +666,7 @@ fn join() {
             401
         );
         assert_ne!(first, person(alt, second_provider.sign(json!({}))).await);
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let now = unix_seconds();
         assert!(
             db.read()
                 .await
@@ -1073,7 +1073,7 @@ fn provider_logout() {
                     .unwrap(),
             )
             .await;
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let now = unix_seconds();
         let login = async |sid: &str, sub: &str, iat: i64| {
             let token = idp
                 .sign(json!({"sid":sid,"sub":sub,"iat":iat,"email":format!("{sub}@example.org")}));
@@ -1202,4 +1202,9 @@ fn provider_logout() {
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!(auth(fresh["key"].as_str().unwrap()).await, 200);
     })
+}
+
+fn unix_seconds() -> i64 {
+    let now = std::time::SystemTime::now();
+    (hyperidle_domain::dates::unix_nanos(now) / 1_000_000_000) as i64
 }

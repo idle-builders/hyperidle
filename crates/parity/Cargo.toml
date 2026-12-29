@@ -6,14 +6,13 @@ publish.workspace = true
 
 # Development only: the demo company for tests and side-by-side checks. Nothing that ships uses it.
 [dependencies]
+hyperidle-domain = { path = "../domain" }
 hyperidle-storage = { path = "../storage" }
 libc = "0.2"
 postgres = "0.19"
 serde_json = "1"
-time = { version = "0.3", features = ["formatting", "parsing"] }
 
 [dev-dependencies]
-hyperidle-domain = { path = "../domain" }
 axum = "0.8"
 hyperidle-server = { path = "../server" }
 reqwest = { version = "0.13", default-features = false, features = ["json"] }

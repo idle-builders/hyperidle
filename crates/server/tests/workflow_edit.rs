@@ -70,7 +70,7 @@ async fn exercise(url: &str, schema: &str) {
     for (i, n) in [2, 1, 1].iter().enumerate() {
         assert_eq!(row.get::<_, i64>(i), *n)
     }
-    let at = time::OffsetDateTime::now_utc();
+    let at = std::time::SystemTime::now();
     db.read()
         .await
         .batch_execute(
@@ -415,7 +415,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
         )
         .await
         .unwrap();
-    let ghost_at = time::OffsetDateTime::now_utc();
+    let ghost_at = std::time::SystemTime::now();
     assert_eq!(inbox.tick_workflows(ghost_at).await.unwrap(), 1);
     let (ghost_tasks, ghost_next): (i64, String) = {
         let r = db
@@ -506,7 +506,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     let inbox2 = hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(
         connect().await,
     )));
-    let at = time::OffsetDateTime::now_utc();
+    let at = std::time::SystemTime::now();
     let (r1, r2) = tokio::join!(inbox.tick_workflows(at), inbox2.tick_workflows(at));
     assert!(r1.is_err() || r2.is_err());
     let prog_tasks: i64 = db

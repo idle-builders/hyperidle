@@ -81,8 +81,8 @@ use axum::{
 pub use live::Inbox;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::time::SystemTime;
 use std::{fmt, sync::Arc};
-use time::OffsetDateTime;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -386,7 +386,7 @@ fn router_with_log(
 use hyperidle_domain::log::{self, timestamp};
 
 fn now() -> String {
-    timestamp(OffsetDateTime::now_utc())
+    timestamp(SystemTime::now())
 }
 fn source_ip(request: &Request, trust_proxy: bool) -> Option<&str> {
     if !trust_proxy {

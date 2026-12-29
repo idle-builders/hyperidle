@@ -12,8 +12,12 @@ use std::{
     time::Instant,
 };
 
-fn at(stamp: &str) -> OffsetDateTime {
-    OffsetDateTime::parse(stamp, &time::format_description::well_known::Rfc3339).unwrap()
+fn at(stamp: &str) -> SystemTime {
+    dates::parse_rfc3339(stamp).unwrap().0
+}
+
+fn minutes_of(count: u64) -> Duration {
+    Duration::from_secs(count * 60)
 }
 
 /// A folder named like a finished copy, or an unfinished one.
@@ -115,17 +119,25 @@ fn removes_unfinished_copies_only() {
 
 /// Runs the schedule on a clock of its own for `waits` waits. Returns when each copy was
 /// tried, in minutes after the start, and the waits in minutes.
-fn schedule(waits: usize, newest: Option<i64>, fail_first: bool) -> (Vec<i64>, Vec<i64>) {
+fn schedule(waits: usize, newest: Option<i64>, fail_first: bool) -> (Vec<u64>, Vec<u64>) {
     let start = at("2026-01-05T00:00:00Z");
     let clock = Cell::new(start);
-    let newest = Cell::new(newest.map(|minutes| start + Duration::minutes(minutes)));
-    let minutes = |clock: &Cell<OffsetDateTime>| (clock.get() - start).whole_minutes();
+    let newest = Cell::new(newest.map(|minutes| {
+        let span = minutes_of(minutes.unsigned_abs());
+        if minutes < 0 {
+            start - span
+        } else {
+            start + span
+        }
+    }));
+    let minutes =
+        |clock: &Cell<SystemTime>| clock.get().duration_since(start).unwrap().as_secs() / 60;
     let (tried, waited) = (RefCell::new(vec![]), RefCell::new(vec![]));
     every_hour(
         || clock.get(),
         |wait| {
             clock.set(clock.get() + wait);
-            waited.borrow_mut().push(wait.whole_minutes());
+            waited.borrow_mut().push(wait.as_secs() / 60);
             waited.borrow().len() <= waits
         },
         || newest.get(),
@@ -178,7 +190,7 @@ fn clock_set_back_after_failure_still_retries_in_one_hour() {
             waits += 1;
             if waits == 2 {
                 // Clock jumped back 5 hours during the 1-hour wait after failure.
-                clock.set(clock.get() - Duration::hours(5) + wait);
+                clock.set(clock.get() - minutes_of(300) + wait);
             } else {
                 clock.set(clock.get() + wait);
             }
@@ -191,7 +203,7 @@ fn clock_set_back_after_failure_still_retries_in_one_hour() {
         },
         |_| {},
     );
-    assert_eq!(tried.into_inner(), [start, start - Duration::hours(4)]);
+    assert_eq!(tried.into_inner(), [start, start - minutes_of(240)]);
 }
 
 #[test]
@@ -202,8 +214,8 @@ fn sleep_until_wakes_when_wall_clock_advances_during_sleep() {
     let started = Instant::now();
     let ok = sleep_until(
         &rx,
-        Duration::seconds(5),
-        Duration::milliseconds(10),
+        Duration::from_secs(5),
+        Duration::from_millis(10),
         || {
             let n = calls.get();
             calls.set(n + 1);
@@ -211,13 +223,13 @@ fn sleep_until_wakes_when_wall_clock_advances_during_sleep() {
                 start
             } else {
                 // Simulates waking from multi-hour Mac sleep after one short slice.
-                start + Duration::hours(3)
+                start + minutes_of(180)
             }
         },
     );
     assert!(ok);
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(500),
+        started.elapsed() < Duration::from_millis(500),
         "did not wake early on wall-clock jump: {:?}",
         started.elapsed()
     );
@@ -296,11 +308,8 @@ fn pg_bin() -> PathBuf {
 fn until(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(30),
-            "{what}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(started.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -546,7 +555,7 @@ fn a_killed_database_leaves_no_copy_and_the_next_one_works() {
     until("database gone", || cluster.exited().unwrap());
     drop(cluster);
     // Its helpers leave a moment after it.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(Duration::from_secs(1));
 
     // What a killed host would have left behind.
     let unfinished = make_at(&data, "2026-01-05T02:00:00Z", ".");
@@ -607,7 +616,7 @@ fn stopping_cancels_running_copy_cleanly_and_shared_makes_none() {
     });
     let stopping = Instant::now();
     drop(backups);
-    assert!(stopping.elapsed() < std::time::Duration::from_secs(5));
+    assert!(stopping.elapsed() < Duration::from_secs(5));
     assert!(list(&data, ".").is_empty());
     cluster.stop().unwrap();
 }

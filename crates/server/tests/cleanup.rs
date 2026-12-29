@@ -1,7 +1,10 @@
 #[allow(dead_code)]
 mod support;
+use hyperidle_domain::{
+    dates::{DAY, parse_rfc3339},
+    log::timestamp,
+};
 use std::sync::Arc;
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
@@ -18,13 +21,8 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     tokio::spawn(conn);
-    let now = OffsetDateTime::parse("2026-07-13T12:00:00Z", &Rfc3339).unwrap();
-    let at = |days: i64| {
-        (now - Duration::days(days))
-            .format(&Rfc3339)
-            .unwrap()
-            .replace('Z', ".000Z")
-    };
+    let (now, _) = parse_rfc3339("2026-07-13T12:00:00Z").unwrap();
+    let at = |days: u32| timestamp(now - DAY * days);
     let (old, recent) = (at(31), at(29));
     db.batch_execute(&format!(
         "INSERT INTO users(id,name,kind,role,status,created_at) VALUES('a','A','ai','agent','active','{recent}');

@@ -90,7 +90,7 @@ fn is_iso_datetime(s: &str) -> bool {
     s.as_bytes().get(10) == Some(&b'T')
         && !s.ends_with('z')
         && s.as_bytes().get(17..19) != Some(b"60")
-        && time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).is_ok()
+        && hyperidle_domain::dates::parse_rfc3339(s).is_some()
 }
 
 fn request_input(input: &Value) -> Result<(), Failure> {
@@ -1315,7 +1315,7 @@ pub(super) async fn edit_workflow(
         crate::changes::Error::Unavailable => server_error(),
     };
     let (views, effects) =
-        crate::workflow_edit::write(&tx, &actor, &input, time::OffsetDateTime::now_utc())
+        crate::workflow_edit::write(&tx, &actor, &input, std::time::SystemTime::now())
             .await
             .map_err(failure)?;
     let views = views.map(Value::Array);

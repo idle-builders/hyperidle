@@ -1,13 +1,14 @@
 use crate::{Inbox, timestamp};
-use time::{Duration, OffsetDateTime};
+use hyperidle_domain::dates::DAY;
+use std::time::{Duration, SystemTime};
 
 const EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
-const KEPT: Duration = Duration::days(30);
+const KEPT: Duration = DAY.saturating_mul(30);
 
 impl Inbox {
     /// Removes what is over 30 days old and done with: read inbox rows and
     /// finished dispatch attempts.
-    pub async fn clean_up(&self, now: OffsetDateTime) -> Result<(), tokio_postgres::Error> {
+    pub async fn clean_up(&self, now: SystemTime) -> Result<(), tokio_postgres::Error> {
         let before = timestamp(now - KEPT);
         let db = self.db.read().await;
         db.execute(
@@ -27,7 +28,7 @@ impl Inbox {
     /// Cleans up every six hours. Stopping waits for a sweep that is running.
     pub async fn run_cleanup_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
         crate::clock::cadence(EVERY, stop, async || {
-            if let Err(error) = self.clean_up(OffsetDateTime::now_utc()).await {
+            if let Err(error) = self.clean_up(SystemTime::now()).await {
                 hyperidle_domain::log::error(
                     "server.server-factory",
                     "retention sweep failed",

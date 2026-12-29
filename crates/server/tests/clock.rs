@@ -1,6 +1,5 @@
 use hyperidle_server::clock::{run_until, tick};
-use std::time::Duration;
-use time::OffsetDateTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::{mpsc, oneshot};
 use tokio_postgres::{Client, NoTls, Transaction};
 
@@ -63,7 +62,7 @@ async fn two_clocks_and_restart() {
     .unwrap();
     b.batch_execute(&set).await.unwrap();
 
-    let now = OffsetDateTime::from_unix_timestamp(1767355400).unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1767355400);
     async fn fail(tx: &Transaction<'_>, step: String) -> Result<(), tokio_postgres::Error> {
         record(tx, step).await?;
         tx.batch_execute("select 1/0").await
@@ -162,7 +161,7 @@ async fn contention_commit_rollback_and_mid_tick_pause() {
     b.batch_execute(&set).await.unwrap();
     admin.batch_execute(&set).await.unwrap();
 
-    let now = OffsetDateTime::from_unix_timestamp(1767355400).unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1767355400);
 
     // 1. Deterministic contention where clock A commits while clock B waits on the claim lock.
     a.batch_execute(
@@ -295,7 +294,7 @@ async fn failing_step_does_not_starve_later_due_steps() {
     .await
     .unwrap();
 
-    let now = OffsetDateTime::from_unix_timestamp(1767355400).unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1767355400);
     let res = tick(&mut a, now, async |tx, step| {
         record(tx, step.clone()).await?;
         if step == "a_poison" {
@@ -453,7 +452,7 @@ async fn unpause_and_lost_connection() {
     .await
     .unwrap();
 
-    let now = OffsetDateTime::from_unix_timestamp(1767355400).unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1767355400);
     // While paused, due step is skipped and keeps its old next_run_at.
     assert_eq!(tick(&mut a, now, record).await.unwrap(), 0);
     // Unpausing causes missed runs while paused to fire once and advance next_run_at.

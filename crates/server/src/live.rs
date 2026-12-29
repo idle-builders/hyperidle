@@ -133,7 +133,7 @@ impl Inbox {
     }
 }
 fn millis() -> u64 {
-    (OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as u64
+    (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000) as u64
 }
 
 pub(super) async fn issue(

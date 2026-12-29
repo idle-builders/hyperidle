@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 serde_json = { version = "1", features = ["arbitrary_precision"] }
-time = { version = "0.3", features = ["formatting"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

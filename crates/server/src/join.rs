@@ -278,7 +278,8 @@ async fn provider_logout(
         }
     })?;
     let issued = claims["iat"].as_i64().ok_or_else(bad)?;
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let now =
+        (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000_000) as i64;
     let sub = claim(&claims, "sub");
     let sid = claim(&claims, "sid");
     if !(now - 300..=now + 60).contains(&issued)
