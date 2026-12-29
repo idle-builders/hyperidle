@@ -8,7 +8,6 @@ mod writing;
 use crate::design::controls::Css;
 use crate::design::{controls, doc, marks, page, surfaces, theme};
 use crate::load::Load;
-use crate::sidebar_lists::compare_words;
 use crate::{
     State,
     app::Session,
@@ -16,6 +15,7 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, string},
 };
+use hyperidle_domain::sort;
 use rune::{El, Tx, col, el, row, text};
 use rune_http::{Client, Request as HttpRequest};
 use serde_json::Value;
@@ -286,7 +286,7 @@ impl Open {
                 by_key.push((key, name));
             }
         }
-        by_key.sort_by(|a, b| compare_words(&a.0, &b.0));
+        by_key.sort_by(|a, b| sort::names(&a.0, &b.0));
         by_key.into_iter().map(|(_, name)| name).collect()
     }
 }

@@ -1,5 +1,6 @@
 use crate::input::{Field, Rule::*, parse_fields};
 use crate::plugin_manifest;
+use hyperidle_domain::sort;
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 use tokio_postgres::{Error, GenericClient};
@@ -203,13 +204,8 @@ pub fn list(
                 options.push(candidate)
             }
         }
-        if let Ok(collator) =
-            icu_collator::Collator::try_new(Default::default(), Default::default())
-        {
-            options.sort_by(|a, b| {
-                collator.compare(a["name"].as_str().unwrap(), b["name"].as_str().unwrap())
-            });
-        }
+        options
+            .sort_by(|a, b| sort::names(a["name"].as_str().unwrap(), b["name"].as_str().unwrap()));
     }
     rows.retain(|p| matches(p, input));
     for row in &mut rows {

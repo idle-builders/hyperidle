@@ -7,6 +7,7 @@ use axum::{
     extract::rejection::BytesRejection,
     http::{HeaderMap, header},
 };
+use hyperidle_domain::sort;
 
 fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
     let received = match value {
@@ -726,10 +727,8 @@ pub(super) async fn search_users(
     let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
         .await
         .map_err(crate::internal)?;
-    let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
-        .map_err(crate::internal)?;
     rows.sort_by(|a, b| {
-        collator.compare(
+        sort::names(
             a["name"].as_str().unwrap_or_default(),
             b["name"].as_str().unwrap_or_default(),
         )

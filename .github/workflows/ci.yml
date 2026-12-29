@@ -89,6 +89,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libicu-dev pkg-config
       - name: Check PostgreSQL stores and HTTP
         run: tools/db-tests.sh
         env:

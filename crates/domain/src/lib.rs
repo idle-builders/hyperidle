@@ -9,6 +9,7 @@ pub mod log;
 pub mod needs;
 #[cfg(unix)]
 pub mod random;
+pub mod sort;
 pub mod startup;
 #[cfg(unix)]
 pub mod temp;

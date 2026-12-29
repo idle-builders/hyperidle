@@ -9,7 +9,6 @@ hyperidle-domain={path="../../crates/domain"}
 hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}
 hyperidle-connect={path="../../crates/connect"}
-icu_collator = "2.4.1"
 native-tls="0.2"
 tungstenite="0.29"
 # Every option of Rune, on or off and why: plans/rust-parity/rune-options.md. An option left out
