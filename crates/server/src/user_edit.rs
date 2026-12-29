@@ -1,6 +1,6 @@
 use crate::{changes::alone, document_rows::VISIBLE, user_links, user_teams};
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 
 pub struct Saved {
@@ -158,7 +158,7 @@ pub(super) fn new_key() -> Result<(String, String), Error> {
     for byte in bytes {
         write!(key, "{byte:02x}").unwrap();
     }
-    let hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let hash = hex(Sha256::digest(key.as_bytes()));
     Ok((key, hash))
 }
 

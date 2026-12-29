@@ -2,8 +2,8 @@ use crate::sockets;
 use crate::support;
 use crate::terminate;
 use futures_util::StreamExt;
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -339,7 +339,7 @@ async fn exercise(url: &str, schema: &str) {
     assert!(v["data"]["user"].get("keyHash").is_none());
     let ws_frame = person_told(&mut ws, "users", "user.changed", &id).await;
     assert!(!ws_frame.to_string().contains(&key));
-    let expected_hash = format!("{:x}", Sha256::digest(key.as_bytes()));
+    let expected_hash = hex(Sha256::digest(key.as_bytes()));
     let db_hash: String = db
         .read()
         .await

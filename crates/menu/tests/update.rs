@@ -1,9 +1,9 @@
 #![cfg(target_os = "macos")]
 //! Against a small server of our own and bundles signed ad hoc. A requirement by identifier
 //! stands in for the one a release's certificate gives. Nothing here reaches the network.
+use hyperidle_domain::sha::{Sha512, hex};
 use hyperidle_menu::update::{self, Updater, check_on, interval, released};
 use serde_json::Value;
-use sha2::{Digest, Sha512};
 use std::{
     cell::RefCell,
     fs,
@@ -111,10 +111,7 @@ impl Server {
     fn release(&self, tag: &str, zip: &[u8]) -> Value {
         let version = tag.trim_start_matches('v');
         let name = format!("HyperIdle-{version}-arm64.zip");
-        let sum: String = Sha512::digest(zip)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sum = hex(Sha512::digest(zip));
         let feed = serde_json::json!({
             "version": version, "zipName": name, "size": zip.len(), "sha512": sum,
         });

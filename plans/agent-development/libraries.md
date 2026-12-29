@@ -10,7 +10,7 @@ The owner on the plan (2026-12-29): "10k lines is not bad, the relevant part is 
 
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
-Start 296 (254 not Rune). After the first round 261 (220 not Rune). With all of the big jobs below 83, or 85 with `ring`.
+Start 296 (254 not Rune). After the first round 261 (220 not Rune), after name sorting and login tokens 214 (173 not Rune). With all of the big jobs below 83, or 85 with `ring`.
 
 ## First round, done
 
@@ -37,7 +37,7 @@ The owner's decision, and it overrules the Codex review below where they differ.
 - **Stay:** `native-tls` (the system's own encryption; step 17 of the review is dropped) and `security-framework` (Keychain; `native-tls` brings it anyway; step 7 is dropped).
 - **`jsonwebtoken` goes**, it saves 41 packages once the other web changes are in. The rules for a login token stay in `join.rs`; the signature itself is checked by the system's library, or by one verified package if that cannot do every kind (next section).
 - **`sha2` goes with it:** whatever checks the signatures also does SHA-256 and SHA-512, and without `sha2` 11 packages fewer remain.
-- To settle in that step: supported signature kinds (RS and PS, ES 256 and 384, EdDSA).
+- Done: RS, PS, ES 256 and 384, checked by Security.framework and libcrypto. **EdDSA is no longer accepted** (macOS has no C function for it); the owner was told. Name sorting is done too, by the system's ICU.
 
 ## Picks for the big jobs
 
