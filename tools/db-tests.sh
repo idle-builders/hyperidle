@@ -57,7 +57,7 @@ tests() {
 tests -p hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
 tests -p hyperidle-server -- --include-ignored
 tests -p hyperidle-runner --lib worker:: -- --ignored
-tests -p hyperidle-runner --test replay --test action_bridge --test ownership --test queue --test sessions --test inbox --test process --test relay --test folder --test spaces -- --ignored
+tests -p hyperidle-runner --test database -- --ignored
 tests -p hyperidle-parity --test compare -- --ignored the_rust
 if [ -n "${database-}" ]; then
 	export HYPERIDLE_BIN_DIR="$root/target/debug" HYPERIDLE_RESOURCES="$root"

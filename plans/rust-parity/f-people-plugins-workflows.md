@@ -149,7 +149,7 @@ from that code.
 
 | Old test | Rust test |
 |---|---|
-| `people-page.test.ts`: crew grouping | words `a_team_lists_each_person_with_their_agents_you_last_and_no_runs`; `crates/server/tests/directory.rs` |
+| `people-page.test.ts`: crew grouping | words `a_team_lists_each_person_with_their_agents_you_last_and_no_runs`; `crates/server/tests/server/directory.rs` |
 | `people-page.test.ts`: schedules in words and back | words `a_reason_at_a_time_reads_in_words` |
 | `people-page.test.ts`: an agent's lists, what waits, what was started, what an agent does now | words `an_agents_list_is_its_unfinished_parts_and_what_it_finished_today`, `what_waits_on_a_person_and_the_line_that_counts_it`, `what_a_person_started_with_whose_it_is_and_how_far`, `a_task_an_agent_made_in_your_own_conversation_is_yours`, `what_an_agent_does_now` |
 | `people-page.test.ts`: move here, who may take, who it works for, default runner | words `the_move_here_button_and_its_refusal`, `who_may_take_an_agent`, `an_agents_box_says_who_it_works_for_and_who_runs_a_teams_agents`; person `an_agent_held_elsewhere_can_be_moved_here` |
@@ -169,7 +169,7 @@ from that code.
 | `people.spec`: run rows are not agents; a run's page | words `a_team_lists_each_person_with_their_agents_you_last_and_no_runs`; person `a_run_only_says_where_runs_are_seen` |
 | `people.spec`: opening what a notification is about reads it | `sidebar_bell_tests.rs` `opening_something_reads_what_you_were_told_about_it_and_what_arrives_after` |
 | `plugins.spec`: what Team habits lists; its agent's page says where it came from | plugins `a_teams_box_opens_the_page_which_lists_what_the_plugin_added_and_changed`; person `an_agents_page_says_what_it_does_now_and_how_it_is_set_up` |
-| `plugins.spec`: put the version back; switch off and on | plugins `switching_and_putting_the_version_back_send_the_press_and_read_again`; words `a_switched_off_plugin_pauses_its_agents`; `crates/server/tests/install.rs` |
+| `plugins.spec`: put the version back; switch off and on | plugins `switching_and_putting_the_version_back_send_the_press_and_read_again`; words `a_switched_off_plugin_pauses_its_agents`; `crates/server/tests/server/install.rs` |
 | `plugins.spec`: remove, then Undo | plugins `remove_goes_to_the_team_where_undo_switches_it_on_again` |
 | `plugins.spec`: install a bundled plugin; add one from a folder | plugins `install_takes_the_page_of_the_new_plugin_in_place_of_this_one`, `each_source_is_sent_as_typed_and_the_added_plugin_opens`; `crates/server/tests/plugin_sources.rs` |
 | `workflow.spec`: saving prompts keeps triggers | editor `a_prompt_saved_on_each_kind_of_step_keeps_its_trigger` |
