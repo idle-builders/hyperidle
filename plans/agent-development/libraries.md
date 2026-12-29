@@ -1,6 +1,6 @@
 # Outside packages: the joint decision (2026-12-29)
 
-**Choices are made for Macs with Apple silicon, and for the company server on Linux** (owner, 2026-12-29: "Currently we are building for Mac apple silicon only", then "we need the server built for linux"). On Linux that is `crates/server` with `crates/storage` and `crates/domain`, and the image's own libraries count as the system's there.
+**Choices are made for Macs with Apple silicon, and for the company server and the agent runner on Linux too** (owner, 2026-12-29). On Linux that is `crates/server` and `crates/runner` with `crates/storage`, `crates/domain` and `crates/notify`, and the image's own libraries count as the system's there.
 
 The rule is in CLAUDE.md, "Dependencies". Two reviews (lead and Codex) went through every direct package with its whole tree. Counts are package versions in the six shipped Mac programs, from `cargo tree`; line counts are estimates. Nothing below is proven until its package is built and compared with the old behaviour.
 
