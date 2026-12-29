@@ -327,6 +327,7 @@ fn chip_as(key: impl Into<String>, label: &str, on: bool) -> El {
         (t.line, t.ink_2)
     };
     pressable(key, label)
+        .shrink()
         .min_h(28.) // app.css .chips button
         .px(t.sp_2)
         .radius(t.r_sm)
