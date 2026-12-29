@@ -69,9 +69,6 @@ struct LoadedMigration {
 
 fn read_journal(text: &[u8]) -> Result<Journal, Box<dyn Error>> {
     let journal: Value = serde_json::from_slice(text)?;
-    if named_twice(std::str::from_utf8(text)?) {
-        return Err("a field of the migration journal is named twice".into());
-    }
     let string = |value: &Value| value.as_str().map(str::to_owned);
     let entry = |value: &Value| {
         Some(Entry {
@@ -90,52 +87,6 @@ fn read_journal(text: &[u8]) -> Result<Journal, Box<dyn Error>> {
         })
     };
     read().ok_or_else(|| "a field of the migration journal is missing or wrong".into())
-}
-
-/// Whether the journal or one of its entries names a field twice, of which `Value` keeps only one.
-/// `text` is valid JSON.
-fn named_twice(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let (mut depth, mut at) = (0, 0);
-    // The field of the journal that is being read, and those met in it and in this entry.
-    let mut field = String::new();
-    let (mut journal, mut entry) = (HashSet::new(), HashSet::new());
-    while at < bytes.len() {
-        match bytes[at] {
-            b'{' | b'[' => {
-                depth += 1;
-                if depth == 3 {
-                    entry.clear();
-                }
-            }
-            b'}' | b']' => depth -= 1,
-            b'"' => {
-                let start = at;
-                at += 1;
-                while bytes[at] != b'"' {
-                    at += if bytes[at] == b'\\' { 2 } else { 1 };
-                }
-                // Only the name of a field is followed by a colon.
-                if text[at + 1..].trim_ascii_start().starts_with(':') {
-                    let name: String = serde_json::from_str(&text[start..=at]).unwrap_or_default();
-                    let again = match (depth, name.as_str()) {
-                        (1, "dialect" | "entries") => !journal.insert(name.clone()),
-                        (3, "when" | "tag") if field == "entries" => !entry.insert(name.clone()),
-                        _ => false,
-                    };
-                    if again {
-                        return true;
-                    }
-                    if depth == 1 {
-                        field = name;
-                    }
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-    }
-    false
 }
 
 fn load_migrations(store: Store, folder: &Path) -> Result<Vec<LoadedMigration>, Box<dyn Error>> {
@@ -365,18 +316,11 @@ mod journal_tests {
     }
 
     #[test]
-    fn a_missing_double_or_wrong_field_is_refused() {
+    fn a_missing_or_wrong_field_is_refused() {
         let journal = |dialect: &str, entry: &str| format!("{{{dialect},\"entries\":[{entry}]}}");
         let good = (r#""dialect":"postgresql""#, r#"{"when":1,"tag":"a"}"#);
         assert!(read(&journal(good.0, good.1)).is_some());
-        for dialect in [
-            r#""x":1"#,
-            r#""dialect":1"#,
-            r#""dialect":null"#,
-            r#""dialect":"a","dialect":"a""#,
-            r#""dialect":"a","dial\u0065ct":"a""#,
-            r#""dialect":"a","entries":[]"#,
-        ] {
+        for dialect in [r#""x":1"#, r#""dialect":1"#, r#""dialect":null"#] {
             assert_eq!(read(&journal(dialect, good.1)), None, "{dialect}");
         }
         for entry in [
@@ -391,9 +335,6 @@ mod journal_tests {
             r#"{"when":9223372036854775808,"tag":"a"}"#,
             r#"{"when":null,"tag":"a"}"#,
             r#"{"when":1,"tag":2}"#,
-            r#"{"when":1,"tag":"a","when":1}"#,
-            r#"{"when":1,"tag":"a","tag":"b"}"#,
-            r#"{"when":1,"tag":"a"},{"when":2,"tag":"b","tag":"b"}"#,
         ] {
             assert_eq!(read(&journal(good.0, entry)), None, "{entry}");
         }
