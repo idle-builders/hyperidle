@@ -11,12 +11,12 @@ impl Drop for Service {
     }
 }
 
+/// A free port below those the system hands out by itself (macOS from 49152, Linux from 32768), so
+/// that nobody is given it before its server starts or between the server's two runs.
 fn port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
+    std::iter::repeat_with(|| 20000 + (getrandom::u32().unwrap() % 12000) as u16)
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
         .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn proxy(root: &Path, public: u16, backend: u16) -> (Service, Vec<u8>) {
