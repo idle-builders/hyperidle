@@ -281,3 +281,18 @@ fn random_and_mutated_bytes_never_panic_and_read_the_same_in_any_pieces() {
         assert_eq!(pieces, whole, "round {round}: {input:?}");
     }
 }
+
+#[test]
+fn response_fields_cannot_add_lines_or_send_controls() {
+    let fields = [
+        ("good", "a\tb".to_owned()),
+        ("bad", "a\r\nextra: x".to_owned()),
+        ("bad", "a\0".to_owned()),
+        ("bad", "a\x7f".to_owned()),
+    ];
+    let head = response_head(200, true, &fields, 0, true);
+    assert!(
+        head.starts_with("HTTP/1.1 200 OK\r\ngood: a\tb\r\ncontent-length: 0\r\n"),
+        "{head}"
+    );
+}

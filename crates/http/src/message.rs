@@ -74,11 +74,8 @@ impl Head {
 
     /// Whether the connection serves another request after this one.
     pub fn keeps_alive(&self) -> bool {
-        if self.http11 {
-            !self.headers.has("connection", "close")
-        } else {
-            self.headers.has("connection", "keep-alive")
-        }
+        !self.headers.has("connection", "close")
+            && (self.http11 || self.headers.has("connection", "keep-alive"))
     }
 
     /// Where a request's body ends. Refuses what two readers could take differently.
@@ -291,6 +288,9 @@ pub fn response_head(
     let version = if http11 { "1.1" } else { "1.0" };
     let mut head = format!("HTTP/{version} {status} {}\r\n", reason(status));
     for (name, value) in fields {
+        if value.bytes().any(|b| b.is_ascii_control() && b != b'\t') {
+            continue;
+        }
         let _ = write!(head, "{name}: {value}\r\n");
     }
     let _ = write!(head, "content-length: {length}\r\n");

@@ -109,10 +109,9 @@ async fn requests_follow_each_other_and_no_body_is_taken_for_the_next() {
     // A body that was not read and is still on its way ends the connection instead.
     let whole = post("/leave", inner);
     let mut stream = server.connect(&whole[..whole.len() - 5]).await;
-    assert_eq!(
-        answers(&rest(&mut stream).await),
-        [(200, "/leave left".to_owned())]
-    );
+    let out = rest(&mut stream).await;
+    assert!(out.contains("connection: close\r\n"), "{out}");
+    assert_eq!(answers(&out), [(200, "/leave left".to_owned())]);
 }
 
 #[tokio::test]
@@ -188,11 +187,15 @@ async fn head_has_no_body_and_each_version_says_what_it_keeps() {
         out.contains("content-length: 4\r\nconnection: close\r\n"),
         "{out}"
     );
-    let old = "GET /o HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /p HTTP/1.0\r\n\r\n";
-    let out = rest(&mut server.connect(old).await).await;
-    assert!(out.starts_with("HTTP/1.0 200 OK\r\n"), "{out}");
-    assert_eq!(out.matches("connection: keep-alive").count(), 1, "{out}");
-    assert_eq!(answers(&out).len(), 2);
+    for last in ["", "Connection: keep-alive, close\r\n"] {
+        let old = format!(
+            "GET /o HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /p HTTP/1.0\r\n{last}\r\n"
+        );
+        let out = rest(&mut server.connect(&old).await).await;
+        assert!(out.starts_with("HTTP/1.0 200 OK\r\n"), "{out}");
+        assert_eq!(out.matches("connection: keep-alive").count(), 1, "{out}");
+        assert_eq!(answers(&out).len(), 2);
+    }
 }
 
 #[tokio::test]
@@ -294,4 +297,18 @@ async fn clients_that_vanish_leave_nothing_behind() {
         .unwrap();
     assert!(open.load(Ordering::SeqCst) > 0);
     assert_eq!(Arc::strong_count(&held), 1);
+}
+
+#[tokio::test]
+async fn an_early_answer_finishes_before_the_upload_ends() {
+    let server = start().await;
+    let mut stream = server
+        .connect("POST /leave HTTP/1.1\r\nHost: a\r\nContent-Length: 4194304\r\n\r\n")
+        .await;
+    assert_eq!(
+        answers(&rest(&mut stream).await),
+        [(200, "/leave left".to_owned())]
+    );
+    stream.write_all(&vec![0; 4194304]).await.unwrap();
+    stream.shutdown().await.unwrap();
 }

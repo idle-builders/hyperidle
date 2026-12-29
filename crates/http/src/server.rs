@@ -100,8 +100,6 @@ impl Request {
                 return Err(failed);
             }
             if self.body.done() {
-                // A connection that waits keeps no large buffer.
-                self.buf.shrink_to(READ);
                 return Ok(body);
             }
             // A body comes in larger pieces than a head.
@@ -264,11 +262,26 @@ where
         let response = handler(&mut request).await;
         // Neither a body that nobody read and is still on its way, nor a stop, is waited for.
         let again = keep && request.skip_body() && !stop.has_changed().unwrap_or(true);
-        if !request.send(response, http11, keep, head_only).await || !again {
+        if !request.send(response, http11, again, head_only).await {
+            return;
+        }
+        if !again {
             break;
         }
+        // An idle connection keeps neither the last head nor a large read buffer.
+        request.head = Head::default();
+        request.buf.shrink_to(READ);
     }
-    let _ = request.stream.shutdown().await;
+    // Closing with an upload still arriving can reset the connection before the client
+    // sees the answer. End our half first, then give the client time to stop sending.
+    if request.stream.shutdown().await.is_ok() && !request.body.done() {
+        let mut sink = tokio::io::sink();
+        tokio::select! {
+            _ = &mut stopped => {}
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            _ = tokio::io::copy(&mut request.stream, &mut sink) => {}
+        }
+    }
 }
 
 #[cfg(test)]
