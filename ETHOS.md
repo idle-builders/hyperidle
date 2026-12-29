@@ -48,10 +48,10 @@ Three layers of knowledge exist for any implementation decision:
 
 1. **Tried-and-true** — Established patterns in the existing codebase. Follow them for consistency unless they're demonstrably wrong.
 
-2. **New-and-popular** — Patterns from the ecosystem (npm packages, framework conventions, community best practices). Evaluate them, but don't adopt blindly.
+2. **New-and-popular** — Patterns from the ecosystem (crates, framework conventions, community best practices). Evaluate them, but don't adopt blindly.
 
 3. **First principles** — Reasoning from the actual constraints of the problem. Why does this data need to be stored? What does the user actually need to see? What's the simplest thing that satisfies the requirement?
 
 **Prize first principles above all.** Tried-and-true patterns exist for historical reasons that may no longer apply. New-and-popular patterns exist because someone wrote a blog post, not because they're correct for your context.
 
-**Applied to HyperIdle:** Before adding a dependency, check if Node.js/Hono/Drizzle already provides it. Before creating an abstraction, check if the pattern exists elsewhere in the codebase. Before following a convention, ask whether it actually serves the architecture or just feels familiar.
+**Applied to HyperIdle:** Before adding a dependency, check if the Rust standard library, Rune or a crate already in the workspace provides it. Before creating an abstraction, check if the pattern exists elsewhere in the codebase. Before following a convention, ask whether it actually serves the architecture or just feels familiar.

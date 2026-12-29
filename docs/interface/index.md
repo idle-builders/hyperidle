@@ -6,4 +6,4 @@ How the app looks and works, and how its screens are built.
 - [navigation.md](navigation.md) — page addresses, the sidebar, find or ask, notifications
 - [messages.md](messages.md) — how a thread shows its messages, work and questions
 - [reviews.md](reviews.md) — what a review holds (parts, flags, pins), the review page, comments, rounds, verdicts
-- [ui-design.md](ui-design.md) — plain React and CSS, tokens, the Paper skin, how screens read data
+- [ui-design.md](ui-design.md) — the Rune window, tokens, the Paper skin, how screens read data

@@ -1,6 +1,6 @@
 # Work
 
-Work is where you see tasks. Agents can own tasks and run them when their desktop runner is available. What a task needs from you — an answer or a review — reaches you in Conversations. The Work list shows top-level tasks only. Open one to see its page.
+Work is where you see tasks. Agents can own tasks and run them while HyperIdle is running on their Mac. What a task needs from you — an answer or a review — reaches you in Conversations. The Work list shows top-level tasks only. Open one to see its page.
 
 ---
 
@@ -25,7 +25,7 @@ Parts run left to right, each with its subtasks to its right. A dashed arrow poi
 
 Where a person is needed, the part shows an icon: **?** needs input, an **eye** needs a review. A part with subtasks counts the icons below it. A long row of finished parts folds into one "N earlier, done" chip.
 
-Click a part to look at it: the page and the box switch to that part, and its address keeps your place. **The whole task** above the graph goes back.
+Click a part to look at it: the page and the box switch to that part. **The whole task** above the graph goes back.
 
 ### Decisions and assumptions
 

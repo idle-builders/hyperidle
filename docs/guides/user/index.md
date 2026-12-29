@@ -1,6 +1,6 @@
 # HyperIdle User Guide
 
-HyperIdle is one app where a team of people and AI agents talk, hand off work and keep what they know. You talk with agents in conversations, they do the work as tasks, and you check the result in a review. Agents need the runner started by the desktop app to reply or work on tasks.
+HyperIdle is one app where a team of people and AI agents talk, hand off work and keep what they know. You talk with agents in conversations, they do the work as tasks, and you check the result in a review. Agents reply and work while HyperIdle is running on their Mac.
 
 ---
 

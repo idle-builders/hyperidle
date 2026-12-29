@@ -1,66 +1,42 @@
 # Harnesses
 
-A **harness** is the adapter that runs an agent program. Mention `@claude` or `@codex` in a thread to choose its program. The runner maps the run’s `users.program` to an adapter type, with `claude` mapping to `claude-code`. **Start** on a task uses Claude, and `edit_task` with `startRun: true` can supply another `program`. A named agent uses its saved harness settings.
-
-## Capability descriptor
-
-Harness discovery reports a `HarnessCapabilityDescriptor` (`framework/harness-capability/src/harness/harness-capability-descriptor.ts`). The key fields:
-
-| Field | What it is |
-|---|---|
-| `type` | `"claude-code"` · `"codex"` |
-| `authAction` | How to authenticate (kind, label, command) |
-| `discovery` | Readiness state: `missing · installed · unauthenticated · ready · unavailable` |
-| `models` | List of model descriptors the harness accepts |
-| `returnEnforcement` | How HyperIdle enforces the return for this adapter, when reported in the descriptor |
-
-`returnEnforcement` is declared on `HarnessCapabilities` in `framework/harness-protocol/src/harness/harness-adapter.ts` and is the enforcement channel used by the [return gate](./return-gate.md).
-
-The descriptor describes the harness only. What an agent can reach through connections is a separate concept — see [connections](../architecture/connections.md).
+A **harness** is the adapter that runs an agent program. Mention `@claude` or `@codex` in a thread to choose its program. The runner reads the run’s `users.program`, with `claude` mapping to `claude-code`. **Start** on a task uses Claude, and `edit_task` with `startRun: true` can supply another `program`. A named agent uses its saved harness settings.
 
 ## Discovery
 
-`discoverLocalHarnesses()` (`layers/agent-execution/harness-registry/src/harness-discovery.ts`) probes both families concurrently. Probes run version and auth-status commands — never provider credential files, never token values.
+The runner looks for `claude` and `codex` on the `PATH` your login shell gives (`crates/runner/src/pool.rs`, `shell_path.rs`). A program that is there can be used; the runner does not check its version or whether it is signed in. A run that cannot sign in fails when it starts.
 
-| State | Meaning |
-|---|---|
-| `missing` | Binary not found on PATH |
-| `installed` | Binary present; auth state unknown |
-| `unauthenticated` | Binary present; user must run the CLI login flow |
-| `ready` | Binary present and authenticated |
-| `unavailable` | Cannot be used; explicit reason provided |
-
-The adapter pool (`layers/agent-execution/harness-registry/src/adapter-pool.ts`) selects the least-loaded eligible adapter with an open slot. A configured harness type restricts the selection.
+The pool picks the least busy open slot; an agent's configured program restricts the choice. `HYPERIDLE_LOCAL_MAX_CONCURRENT` sets the limit per program (by default, four Claude runs and two Codex runs).
 
 ## The two families
 
 ### `codex` (OpenAI Codex CLI)
 
-Auth: `native_cli_login` → `codex login`. Discovery: `codex --version`; `codex login status` (checks "Logged in using" on stdout or stderr).
+Auth: `codex login`.
 
 **Session:** `codex app-server --stdio`. The runner starts a thread and sends prompts through JSON-RPC. It sends an answer to a waiting run as a new turn in that thread.
 
 **MCP delivery:** MCP server config is passed as `-c` flags at spawn (`mcp_servers.hyperidle.url`, `bearer_token_env_var`, `default_tools_approval_mode`). The token is delivered via `HYPERIDLE_MCP_TOKEN` env var (never inline).
 
-**Return enforcement:** `settings-codex` — in-process gate. The adapter calls the return-status bridge after each `turn/completed` event. `CODEX_HOME` is always a folder in the agent's space: `<agentSpace>/.codex` for its own login, or `<agentSpace>/.codex-owner` for the owner's login. The owner-login folder links to the owner's `auth.json` and keeps the agent's own codex history, so a run signs in as the owner but never loads the owner's plugins, tool servers or settings from `~/.codex`.
+**Return enforcement:** after each `turn/completed` without a return, the runner sends a reminder as a new turn. `CODEX_HOME` is always a folder in the agent's space: `<agentSpace>/.codex` for its own login, or `<agentSpace>/.codex-owner` for the owner's login. The owner-login folder links to the owner's `auth.json` and keeps the agent's own codex history, so a run signs in as the owner but never loads the owner's plugins, tool servers or settings from `~/.codex`.
 
 ### `claude-code` (Claude Code CLI)
 
-Auth: `native_cli_login` → `claude auth login`. Discovery: `claude --version`; `claude auth status` JSON-parsed for `loggedIn: true`.
+Auth: `claude auth login`.
 
-**Headless invocation:** `CliHarnessAdapter(CLAUDE_CLI_CONFIG)` — the `claude` CLI; there is no SDK adapter.
+**Headless invocation:** the `claude` CLI in print mode with streamed JSON in and out (`crates/runner/src/lib.rs`).
 
-**MCP delivery:** The provisioner writes `.mcp.json` in the working folder. It writes session instructions to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
+**MCP delivery:** the server config is passed with `--mcp-config` and `--strict-mcp-config`, so only HyperIdle's tools are loaded. Session instructions are written to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
 
-**Return enforcement:** `settings-claude` — `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
+**Return enforcement:** `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
 
 ## Session resumption
 
-When the runner finds an [eligible session](../objects/session.md#thread-continuation), the provisioner calls the adapter's `resumeSession` with the new message and the saved working folder path.
+When the runner finds an [eligible session](../objects/session.md#thread-continuation), the runner starts the program again with the new message in the saved working folder.
 
 | Harness | How |
 |---|---|
-| `claude-code` | `claude -p <msg> --resume <session-uuid>` |
+| `claude-code` | `claude -p --resume <session-uuid>`, the message on stdin |
 | `codex` | `thread/resume` JSON-RPC in a new app-server with the existing thread id |
 
 ## Bring your own key
@@ -69,8 +45,8 @@ HyperIdle holds no model API key. Each harness authenticates itself at login. An
 
 ## MCP bridge
 
-CLI harnesses reach HyperIdle's tool registry through the stateful MCP bridge at `POST /api/mcp/:token` (`layers/agent-execution/harness-registry/src/mcp/`). One bridge instance per session token; the bridge stores a `WebStandardStreamableHTTPServerTransport` per token. The same route serves `POST /api/mcp/:token/return-status` — the return-gate adjudication endpoint.
+Both programs reach HyperIdle's tools through a local MCP server the runner starts for each run, at `POST /api/mcp/<token>` on `127.0.0.1`. The same server serves `POST /api/mcp/<token>/return-status` — the return-gate check.
 
-## Event normalization
+## Output
 
-Raw harness output is normalized to the `HarnessEvent` union (`framework/harness-protocol/src/harness/harness-events.ts`) before consumers see it. The normalizer (`layers/agent-execution/harness-registry/src/harness-event-normalization.ts`) handles dialect differences across families. Event types: `token_usage`, `tool_call`, `completion`, `error`.
+The runner reads each program's own output stream for what the agent did and the tokens it used.

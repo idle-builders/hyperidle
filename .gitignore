@@ -1,5 +1,4 @@
 node_modules/
-*.db
 .pipeline/*
 !.pipeline/audits/
 !.pipeline/work/
@@ -7,18 +6,13 @@ node_modules/
 !.pipeline/rules
 !.pipeline/viewer.config.json
 .env
-!infrastructure/langfuse/.env
 .worktrees/
 .DS_Store
 .claude/worktrees/
 .claude/projects/
 logs/
-*.db-shm
-*.db-wal
 **/.fuse_*
 .claude/scheduled_tasks.lock
-test-output.toon
-.verify.pid
 installed-plugins/
 hyperidle-pg/
 demo-folders/

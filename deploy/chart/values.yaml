@@ -31,7 +31,7 @@ ingress:
   host: ""
   rateLimit: 20
 
-# Where people sign in to join — any OpenID Connect provider — and the desktop
+# Where people sign in to join — any OpenID Connect provider — and the Mac
 # app's client id there. Empty → nobody can join this backend.
 signIn:
   issuer: ""

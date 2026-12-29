@@ -2,8 +2,8 @@
 
 How a thread page shows a conversation. The thread and message model — host kinds, message types,
 anchors, verdicts and answers, who may post, who is woken — is in
-[thread.md](../objects/thread.md). Code: `layers/core-ui/src/Thread.tsx`, `thread-timeline.ts`,
-`Composer.tsx`.
+[thread.md](../objects/thread.md). Code: `applications/native/src/reader.rs`, `timeline.rs`,
+`composer.rs`.
 
 ## Reading a thread
 
@@ -41,7 +41,7 @@ A run speaks under its name, as in "Claude for Tobias", with its program's two l
 avatar. When two runs of one name spoke in a thread they are numbered in the order they first
 spoke; a run's discipline and "ended", once it is retired, follow its name.
 
-**Record** (desktop app on a Mac only) writes down what you say into the box at the cursor, live,
+**Record** writes down what you say into the box at the cursor, live,
 using Apple's speech recognition on the Mac itself — on-device only, never Apple's servers. It
 needs the Mac's Dictation switched on; when it is off, the box says so and where to turn it on. Stop
 leaves the words in the box to fix and send; the box is read-only while it records.

@@ -12,8 +12,8 @@ Both identities use `users` rows with `kind = 'ai'`. A program run has `run = tr
 
 Agent identity has two parts:
 
-- **Who the agent is** — `users`: the stable `users.id` (kind `'ai'`), plus `status`, its one team (`user_teams`), `agentCategory`, and `health` (a freeform crash note, written by the orchestrator on session failure).
-- **How the agent runs** — `agent_run_config` (`framework/runner-db/src/schema.ts`): one row per `agent_user_id`, holding `harness_type`, `model_id`, `model_provider`, `model_options_json`, `space_path` and `login`. This table lives in the runner's own database, not in the core database. An absent row is identical to a row left at its defaults.
+- **Who the agent is** — `users`: the stable `users.id` (kind `'ai'`), plus `status`, its one team (`user_teams`), `agentCategory`, and `health` (a freeform note).
+- **How the agent runs** — `agent_run_config` (`framework/runner-db/drizzle`): one row per `agent_user_id`, holding `harness_type`, `model_id`, `model_provider`, `model_options_json`, `space_path` and `login`. This table lives in the runner's own database, not in the core database. An absent row is identical to a row left at its defaults.
 
 ## Starting a run
 
@@ -35,7 +35,7 @@ Task sessions load the About documents of the agent's owner and the people in th
 
 ### Status
 
-`users.status` closed set: `active | idle | inactive | retired` (`USER_STATUSES` in `framework/domain-model/src/actions/user.ts`).
+`users.status` closed set: `active | idle | inactive | retired` (`crates/server/src/user_input.rs`).
 
 ## Two categories
 
@@ -56,7 +56,7 @@ A named agent can work in several places at once, with one live session per agen
 
 ## Model
 
-The provisioner passes `agent_run_config.model_id` to the harness as `SessionConfig.selectedModel` when a model is set. The runner records the session’s tier in `sessions.model_tier` for reporting token use.
+The runner passes `agent_run_config.model_id` to the program when a model is set. The runner records the session’s tier in `sessions.model_tier` for reporting token use.
 
 HyperIdle holds no model API key. The harness brings its own login. See [harnesses.md](./harnesses.md).
 

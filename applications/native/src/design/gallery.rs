@@ -1,6 +1,5 @@
 //! Every token on one page, for development: `hyperidle-native --gallery`, with Rune's
-//! `--snap`, `--theme dark` and `--size`. `tools/parity/gallery` draws the same page from the
-//! old css; a section added here gets one there. Where CSS sizes a box around its border, the
+//! `--snap`, `--theme dark` and `--size`. Where CSS sizes a box around its border, the
 //! border needs `border_layout()`.
 
 use super::compose;

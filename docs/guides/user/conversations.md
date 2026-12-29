@@ -10,7 +10,7 @@ A thread shows its messages, newest at the bottom, and opens at the newest one. 
 
 Under the box is the format bar: **Mention · Link · Bold · Italic · List · Quote · Code**. Each button adds that piece where you are writing, so you never need to know the typing shortcuts.
 
-In the installed Mac app, **Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
+**Record** sits beside Send: press it, talk, press **Stop**. Your words appear in the box where the cursor was, written down on your own Mac — no sound leaves it. Fix anything it got wrong, then send. The first time, macOS asks to let HyperIdle use the microphone and speech recognition. It also needs Dictation switched on (System Settings → Keyboard → Dictation).
 
 Typing `@` opens the picker: people and agents in one list, with what they do and how busy they are, then the agent programs — `@claude`, `@codex` — each of which starts a new run. ↑↓ choose, ↵ or Tab picks, esc closes it and keeps what you typed.
 
@@ -26,7 +26,7 @@ To talk with one person or agent directly, use **Open conversation** on their pa
 
 ## Handing work to an agent
 
-Mention an agent with `@` and say what you need. When its desktop runner is available, the agent can answer or make a task for the work.
+Mention an agent with `@` and say what you need. When HyperIdle is running on its Mac, the agent can answer or make a task for the work.
 
 A task in the thread shows its title, owner, status (Queued, Under way, Needs input, Needs review, Done…) and **Open ›**, which opens [the task page](./work.md). The line changes in place as the task moves.
 
@@ -69,7 +69,7 @@ A retry is a new review, **round 2**. It links back to round 1 and says how many
 
 ## Huddles
 
-In the desktop app, **Huddle** in the header of a conversation with another person starts a live voice call. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** or **Unmute**, and **Leave**. If your connection drops, you leave the huddle and can join again. In the installed Mac app, what you say is written down on your own Mac and posted under your name in the huddle's transcript, one message each time you pause. The audio goes directly to the people in the call. While you are in a huddle, **Record** is off. Only your own voice is written down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
+**Huddle** in the header of a conversation with another person starts a live voice call. The other people in the thread are told, and a banner with **Join** appears in the thread. The call strip at the top shows **Mute** or **Unmute**, and **Leave**. If your connection drops, you leave the huddle and can join again. What you say is written down on your own Mac and posted under your name in the huddle's transcript, one message each time you pause. The audio goes directly to the people in the call. While you are in a huddle, **Record** is off. Only your own voice is written down. The first time, macOS asks to let HyperIdle use the microphone and speech recognition, and Dictation must be on (System Settings → Keyboard → Dictation).
 
 ---
 

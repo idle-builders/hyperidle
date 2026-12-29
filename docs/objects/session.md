@@ -31,7 +31,7 @@ Set only when state is `ended`. Four values:
 
 ## Stopping a session
 
-`stop_session` (action name, in the house style) inserts a `stop` row in the agent's inbox carrying the session id. The runner acts on it by calling `stopSessionRun`, which kills the harness process. Only the agent's owner or a team member may stop it.
+`stop_session` (action name, in the house style) inserts a `stop` row in the agent's inbox carrying the session id. The runner acts on it by killing the harness process. Only the agent's owner or a team member may stop it.
 
 ## Retry on failure
 
@@ -44,12 +44,12 @@ The runner classifies failures and applies the matching retry policy.
 | **network (runner)** | connection refused, ENOTFOUND, socket hang up | Pause the whole runner. Never give up. Notice only after 2 min of continuous pause. |
 | **network (provider)** | Codex WS connect failure | Pause only that harness type's provider scope. Same backoff and notice rules. |
 | **agent** | harness not installed, agent deactivated | Pause that agent for 1 hour. Post one note in the conversation. |
-| **run** | unknown crash, internal error | Retry up to 3 total attempts (backoff: ~30 s, 2 min, 10 min). If the error is the same two runs in a row, stop after the 2nd attempt. Post one note if retries are exhausted. |
+| **run** | unknown crash, internal error | Retry after 30 s, then 2 min. Stop on a repeated error or an overlong prompt. Post one note on giving up. |
 | **not_returned** | session ran but sent no return action | Retry once after 30 s. Post one note if the second attempt also does not return. |
 
 **Pause scope** is per harness type for account/rate-limit, per harness type for provider-unreachable network errors, per runner for runner-unreachable network errors, and per agent for the agent kind. Agents with no fixed harness (`harnessType` null) are gated under the `account:unknown` scope and never see a real account pause.
 
-**Probe behaviour**: when a scope's backoff window expires, exactly one queued run is allowed through as a probe. All other blocked runs wait. If the probe succeeds the scope is cleared and all waiting runs resume. If the probe fails the backoff is extended (capped at ~5 min) and a new probe will fire after the next window expires.
+**Probe behaviour**: when a scope's backoff window expires, exactly one queued run is allowed through as a probe. All other blocked runs wait. If the probe succeeds the scope is cleared and all waiting runs resume. If the probe fails the backoff is extended (up to 5 min for account and network pauses, 1 hour for an agent) and a new probe will fire after the next window expires.
 
 Each scope sends at most one desktop notice per pause episode.
 
@@ -59,11 +59,11 @@ When a plain message wakes an agent with no live run in the thread, the runner l
 
 ## Lifecycle source
 
-Source: `layers/agent-orchestration/run-orchestration/src/`. The server session record lives in `layers/core-api/session/src/`.
+Source: `crates/runner/src/`. The server session record is written by `crates/server`.
 
 ## Working folder
 
-Sessions get working folders inside the agent’s space directory. The default root is the hidden `~/.hyperidle/spaces/`; spaces made under the earlier `~/HyperIdle/` move there when the runner starts. Set `HYPERIDLE_SPACES_DIR` to use a different root. The path inside the space depends on the work.
+Sessions get working folders inside the agent’s space directory. The root is the `spaces` folder of the workspace’s data folder (`HYPERIDLE_SPACES_DIR`, set by the app). The path inside the space depends on the work.
 
 - Task run: `<space>/tasks/<taskId>/`
 - Program run in a thread: `<space>/conversations/<threadId>/<runId>/`
@@ -85,7 +85,7 @@ An agent woken in a task's thread that does not own the task keeps its own worki
 
 ## Notes
 
-`sessions.notes` is written by the file watcher when the agent edits `work/task-notes.md` or `work/session-notes.md`. At session end the notes are reported to the server as the session's `handoverNotes` (`edit_session`). When a new run starts on the task — on any runner — the handover notes from the newest ended session that has them are read from the server (`search_sessions`) and seeded into `work/task-notes.md`, so the agent continues where the last one stopped. With none handed over, notes already in the working folder are kept. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
+`sessions.notes` is written by the runner when the agent edits `work/task-notes.md` or `work/session-notes.md`. At session end the notes are reported to the server as the session's `handoverNotes` (`edit_session`). When a new run starts on the task — on any runner — the handover notes from the newest ended session that has them are read from the server (`search_sessions`) and seeded into `work/task-notes.md`, so the agent continues where the last one stopped. With none handed over, notes already in the working folder are kept. `tasks.notes` is a separate field written only via `edit_task({ appendNote })`.
 
 ## Token counts
 

@@ -12,7 +12,7 @@ profile=$(mktemp -d /tmp/hyperidle.XXXXXXXX)
 "$launcher" open "$profile"
 ```
 
-Enter your name and company. Create a conversation and a Markdown document. Close and reopen the window with the same command. Check the conversation and document again. Use Command-Return to send a message and Return for a line break.
+Enter your name and company. Create a conversation and a Markdown document. Close and reopen the window with the same command. Check the conversation and document again. Return sends a message; Shift-Return adds a line break.
 
 After closing the window, run `"$launcher" stop "$profile"` to stop the host. Keep the folder private. It contains local credentials and workspace data.
 

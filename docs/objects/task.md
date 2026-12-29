@@ -2,11 +2,11 @@
 
 A task is a unit of work. Tasks form a tree via `parentTaskId`; a root task has no parent. Every task has a thread (`tasks.threadId NOT NULL`, team-hosted).
 
-Source: `framework/domain-model/src/actions/task.ts`, `framework/domain-model/src/types.ts`, `layers/core-api/task/src/`.
+Source: `crates/server/src/task_edit.rs`, `crates/domain/src/transitions.rs`, `needs.rs`, `dependencies.rs`.
 
 ## States
 
-Eight states, declared in `TASK_STATES` (`types.ts`):
+Eight states:
 
 | State | Meaning |
 |---|---|
@@ -23,7 +23,7 @@ Eight states, declared in `TASK_STATES` (`types.ts`):
 
 ## Transitions
 
-Full transition map in `TASK_STATE_TRANSITIONS` (`actions/task.ts`). Key edges:
+Full transition map in `crates/domain/src/transitions.rs`. Key edges:
 
 - `proposed → hold` — entering the dependency-wait chain.
 - `hold → accepted` — dependency watcher fires when all deps are `done`.
@@ -33,7 +33,7 @@ Full transition map in `TASK_STATE_TRANSITIONS` (`actions/task.ts`). Key edges:
 
 ## Dependencies
 
-`tasks.dependencies` is a JSON array of task ids. A task is born `proposed`; if it has unmet dependencies it is moved to `hold`. The dependency watcher (`checkAndUnblockDependents`, `layers/core-api/task/src/dependency-watcher.ts`) runs on every `task.changed` event: when all deps of a `hold` task are `done`, it calls `edit_task({ id, state: "accepted" })`. No notification is sent — the transition is the event. A killed dependency is dropped from dependents that carried it; those still in `hold` return to `proposed`.
+`tasks.dependencies` is a JSON array of task ids. A task is born `proposed`; if it has unmet dependencies it is moved to `hold`. When a task changes, the server looks at what depends on it (`crates/server/src/task_edit.rs`): when all deps of a `hold` task are `done`, it moves to `accepted`. No notification is sent — the transition is the event. A killed dependency is dropped from dependents that carried it; those still in `hold` return to `proposed`.
 
 A cycle, a self-dependency, or a dependency on a non-existent task is refused at the time it is set.
 
@@ -45,19 +45,17 @@ A run finishes its task with `edit_task` by marking it `done` or changing its ow
 
 `tasks.reasons` is a JSON array of `Reason` objects — decisions and assumptions the task records. Each reason has a `kind` (`"decision"` or `"assumption"`), a `what`, a `state` (decision: `"made"` or `"waiting"`; assumption: `"held"`, `"open"`, or `"broke"`), and an optional `why`.
 
-Code: `layers/core-api/policy/src/lifecycle-propagation.ts`.
+Code: `crates/server/src/task_edit.rs` and `task_edit/`.
 
 ## Upward propagation
 
-When a child reaches a terminal state, `propagateTaskToParent` checks its ancestors. An ancestor can close once all of its direct children are `done` or `killed`. An unmet review line keeps it open. For an ancestor below the root, the agent sends the review. For the root, the system sends the shipping review.
-
-A race (two children finishing at once) produces an `InvalidTransitionError` from the second one — swallowed silently. The first finisher wins.
+When a child reaches a terminal state, the server checks its ancestors. An ancestor can close once all of its direct children are `done` or `killed`. An unmet review line keeps it open. For an ancestor below the root, the agent sends the review. For the root, the system sends the shipping review.
 
 ## Ship-confirmation message
 
 When all children of a root task finish and the cascade reaches it, `system:propagation` posts a review message ("Confirm shipping?") into the task's thread. Idempotent: the `clientKey` is stable so a retriggered event posts the same message, not a second one.
 
-Code: `createShipConfirmationThread`, `lifecycle-propagation.ts`.
+Code: `crates/server/src/task_edit/parents.rs`.
 
 ## Ownership and handoff
 
@@ -81,7 +79,7 @@ A person archives a finished (`done`) task with `edit_task({ id, archived: true 
 
 ## Kill
 
-Moving a task to `killed` via `edit_task` kills every task beneath it in the same transaction, and stops their running sessions. Kill never travels up. A kill is not a completion — propagation ignores killed subtrees.
+Moving a task to `killed` via `edit_task` kills every task beneath it in the same transaction, and stops their running sessions. The parent is never killed with them. Killing its last open child can finish it.
 
 ## Outcome verdict
 
@@ -120,4 +118,4 @@ Once every question is answered and every review decided, nothing waits on a per
 
 Both `search_tasks` and `open_task` return `need` on every task item. `open_task` also returns `openBelow: { input: number, review: number }` on each `TaskNode` in the `children` subtree, counting descendants (not the node itself) whose need is `input` or `review` respectively. The opened task itself carries the same count for everything below it as `openBelow` at the top of the view. Work stays live through two WebSocket topics: `tasks` is nudged on any task change, and `task:<id>` on a change to that task, to any task below it, or a message in its thread.
 
-Source: `framework/domain-model/src/actions/task-need.ts` (pure logic), `layers/core-api/task/src/task-actions.ts` (wiring and batch message fetch).
+Source: `crates/domain/src/needs.rs` (pure logic), `crates/server/src/task_view.rs`.

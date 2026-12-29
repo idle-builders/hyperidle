@@ -77,7 +77,6 @@ pub fn splash_status() -> TextStyle {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
 pub struct Theme {
     pub sp_1: f32,
     pub sp_2: f32,
@@ -342,7 +341,6 @@ impl Theme {
     }
 
     /// The reading width for text set in `style`, in points.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub fn measure(&self, style: TextStyle) -> f32 {
         rune::text::measure("0", &[], style, None).0 * self.w_measure
     }

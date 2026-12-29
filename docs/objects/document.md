@@ -2,16 +2,16 @@
 
 Every piece of written content — a knowledge article, a skill, a rule, an agent identity file, a workflow prompt — lives in one `documents` table.
 
-Source: `framework/domain-model/src/actions/document.ts`, `layers/core-api/document/src/`.
+Source: `crates/server/src/document_edit.rs`, `documents.rs`, `crates/domain/src/access.rs`.
 
 ## Fields
 
 - `id`, `title`, `body`, `format`, `status`, `slot`, `scopeKind`, `scopeId`.
 - `format` — `markdown`, or `html` for an app (see below).
 - `icon` — one emoji, shown in the knowledge tree and before the title; null shows the plain page mark.
-- `discipline` — who it is for: agents of that discipline get it as they work; empty reaches every agent. People read every document either way.
+- `discipline` — who it is for: agents of that discipline get it as they work; empty reaches every agent. Discipline does not change who can read it.
 - `parentKind`, `parentId`, `position` — tree position; no FK, no cascade.
-- `confidence` (real, 0–1), `tags` (JSON), `version`, `lastReadAt`, `lastUsedAt`.
+- `confidence` (text), `meta` (JSON, including tags), `version`, `lastReadAt`, `lastUsedAt`.
 - `createdAt`, `updatedAt`.
 
 `open_document` also says how many others follow the document (`followers`): a person follows it with a `follow` on `document.changed` for its id, and is told when it changes — publishing included. Comments on it live in its thread (see [thread.md](thread.md#comments-on-a-document)).
@@ -22,13 +22,13 @@ A document whose `format` is `html` is an app: its `body` is one whole HTML page
 
 A document is not the only app. A whole message can be one (see [thread.md](thread.md#message-types-closed)), and so can a task's description (see [task.md](task.md#description)). Each shows as the same card and opens in the same pane; find lists them all under Apps.
 
-An app runs in a box sealed off from the app around it: a sandboxed frame with scripts allowed and nothing else, nested in a shell whose policy blocks every network request, embed and navigation away. It cannot reach HyperIdle's page, its key, storage or the network, so every image and font lives inside the page. The box is written once, in `layers/core-ui/src/app-frame.ts`.
+An app runs in a box sealed off from the app around it: a sandboxed frame with scripts allowed and nothing else, nested in a shell whose policy blocks every network request, embed and navigation away. It cannot reach HyperIdle's page, its key, storage or the network, so every image and font lives inside the page. The box is written once, in `crates/domain/src/app_page.rs`.
 
 ## Statuses
 
 Four: `proposed`, `active`, `stale`, `archived`.
 
-Human-authored documents are created `active`. Agent-authored ones start `proposed`. A version mismatch on the manifest during writeback marks the document `stale`.
+New documents default to `proposed`. A version mismatch during writeback refuses the edit with code `stale` and leaves the status alone.
 
 ## Slots
 
@@ -50,7 +50,7 @@ Scope-narrowing cascade: moving a document to a narrower scope (`factory → tea
 
 ## `as` (derived, never stored)
 
-Three values: `memory`, `artifact`, `document`. Derived by `documentAs` (`actions/document.ts`):
+Three values: `memory`, `artifact`, `document`. Derived by the server:
 
 - `artifact` — parent is a `task` or `thread`.
 - `memory` — scope `user`, no parent, slot `ordinary`.
@@ -62,17 +62,17 @@ A named agent’s memory belongs to its user ID. When a program run writes with 
 
 ## Parent kinds
 
-Five: `document`, `task`, `thread`, `agent`, `workflow`. No FK — the parent may not exist. Documents form a tree up to depth 32 (`document-store.ts`).
+Five: `document`, `task`, `thread`, `agent`, `workflow`. No FK — the parent may not exist. Documents form a tree up to depth 32 (`crates/server/src/document_tree.rs`).
 
 Clients may parent to `document`, `task`, or `thread`. `agent` and `workflow` parents are internal-only (`forbidden_parent_kind`).
 
 ## Visibility
 
-`canReadDocument`: factory and team scope → everyone (a team-scoped document sits in that team's space and reaches that team's agents' context, but every person reads it); user scope with the ordinary slot → only that user and whoever owns them; task- or thread-parented artifacts → everyone. Code: `framework/domain-model/src/actions/document.ts`, `layers/core-api/document/src/`.
+`can_read_document`: factory and team scope → everyone (a team-scoped document sits in that team's space and reaches that team's agents' context, but every person reads it); user scope with the ordinary slot → only that user and whoever owns them; task- or thread-parented artifacts → everyone. Code: `crates/domain/src/access.rs`.
 
 ## Unique slot per parent
 
-A singular-slot unique index (`doc_parent_slot_uq`) prevents two skill/rule/agent_file/prompt documents under the same parent.
+A singular-slot unique index (`doc_parent_slot_uq`) allows one document per non-ordinary slot under each parent.
 
 ## History
 

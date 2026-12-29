@@ -38,7 +38,7 @@ You can save a named agent with its own skills and memory. Mention it by name to
 
 ## The app
 
-HyperIdle ships as a macOS desktop app or as a self-hosted web server. One sidebar, one page:
+HyperIdle is a Mac app, with a shared server you can host yourself. One sidebar, one page:
 
 - **Find or ask** (⌘K) — find anything, or ask an agent.
 - **The bell** — what happened in things you follow.

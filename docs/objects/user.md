@@ -2,11 +2,11 @@
 
 Humans, named agents, and program runs live in the `users` table. Named agents and runs both have `kind = "ai"`.
 
-Source: `framework/domain-model/src/actions/user.ts`, `layers/core-api/user/src/`.
+Source: `crates/server/src/user_edit.rs`, `user_input.rs`, `directory.rs`.
 
 ## Fields
 
-From `UserRowSchema` (`actions/user.ts`):
+A user row has:
 
 - `id`, `kind` (`human | ai`), `name`, `role` (`founder | member | agent | system` — access control, not a craft), `discipline` (free text, nullable — someone's craft; clusters a context bundle, never gates access), `status`.
 - `run` — true for a program run, false for a named agent or person. A run takes its display name from the program and the owner's first name, as in "Claude for Pat".
@@ -56,13 +56,13 @@ Workflows are managed via `edit_workflow`: `add` and `change` take the whole lis
 
 ## Inbox
 
-Every user has one inbox (`inbox` table). Each row has a `reason` (`INBOX_REASONS`: `follow`, `message`, `task_run`, `task_stop`, `review_answered`, `stop`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the follow or task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
+Every user has one inbox (`inbox` table). Each row has a `reason` (`follow`, `message`, `task_run`, `task_stop`, `review_answered`, `stop`), the `changes` row it points at — none when nothing changed, such as a schedule firing — the follow or task, thread or review message it is about, and `seenAt` and `readAt`. A `key` unique per user makes the same wake one row.
 
 A person's rows are their notifications, all of reason `follow`; the bell shows the rows that point at a change. An agent's rows are every reason it has to act, and its runner works through them ([How an agent gets work](../architecture/overview.md#how-an-agent-gets-work)).
 
-Rows are read via `open_user({}).inbox` (self only): the newest 50, or with `open_user({ unread: true })` the oldest 50 not yet read.
+Rows are read via `open_user({}).inbox` (self only): the newest 50, or with `open_user({ unread: true })` up to 50 unread rows, task stops first, oldest first within each group.
 
-Read: rows are marked read by id with `edit_user({ inbox: { read: [ids] } })`, which sets `seenAt` too. The app does this when you open the thread, task or document a row is about (from the bell or anywhere else), and for every row with Mark all read; an agent's runner does it for each row it has acted on. `seenAt` alone is set only through `edit_user({ inbox: { seen } })`; the app does not set it. Only you edit your own inbox. Read rows written more than 30 days ago are deleted by the retention sweep (`deleteReadInboxRowsBefore`, `layers/core-api/src/service-bootstrap.ts`).
+Read: rows are marked read by id with `edit_user({ inbox: { read: [ids] } })`, which sets `seenAt` too. The app does this when you open the thread, task or document a row is about (from the bell or anywhere else), and for every row with Mark all read; an agent's runner does it for each row it has acted on. `seenAt` alone is set only through `edit_user({ inbox: { seen } })`; the app does not set it. Only you edit your own inbox. Read rows written more than 30 days ago are deleted by the retention sweep (`crates/server/src/cleanup.rs`).
 
 Unread rows older than 30 days are NOT deleted — only read rows are swept.
 
@@ -73,7 +73,3 @@ The runner stores `harnessType`, `modelId`, `modelProvider`, and `modelOptions` 
 ## Folders
 
 An agent's folders are links in its space directory on the computer that runs it; they are not part of the user row or `edit_user`. See [folders](../objects/folders.md).
-
-## Connections
-
-Service connections (token or MCP) are stored encrypted. Visible to self only. Changed via `edit_user({ connections: { add, remove } })`. Also includes inherited connections.

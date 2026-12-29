@@ -1,6 +1,6 @@
 # Navigation
 
-Code: `layers/core-ui/src/App.tsx` (addresses), `Sidebar.tsx`, `sidebar-lists.ts`, `Find.tsx`.
+Code: `applications/native/src/route.rs` (addresses), `sidebar.rs`, `sidebar_lists.rs`, `find.rs`.
 
 ## Page addresses
 
@@ -14,12 +14,13 @@ Code: `layers/core-ui/src/App.tsx` (addresses), `Sidebar.tsx`, `sidebar-lists.ts
 | `/knowledge/:id` | A document |
 | `/people/:id` | A person or an agent; `/people/me` is your own page |
 | `/teams/:name` | A team's page |
+| `/workflows/:id` | A workflow's page |
 | `/plugins/:id` | A plugin's page; `?team=` names the team it was opened from |
 | `/start` | First start |
 | any page `?app=<ref>` | An app in the pane beside the page: a document's id, `task:<id>` for a task's description, `message:<thread>:<id>` for a message |
 
 Any other address goes to `/conversations`. A fresh install — no person yet — goes to `/start`.
-Everything you pick is in the address, so back, forward and reload keep your place.
+Everything you pick is in the address; the mouse's back and forward buttons walk through where you have been.
 
 ## The sidebar
 

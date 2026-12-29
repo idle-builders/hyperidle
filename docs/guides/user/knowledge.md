@@ -17,7 +17,7 @@ A text draft opens in edit mode. Apps and published documents open in view mode.
 - **✎ Edit** switches to edit mode. **Done** goes back to view mode.
 - In edit mode a format bar floats at the bottom: **Heading · List · Checklist · Table · Quote · Code · Bold · Italic · Link · Mention**.
 - Type `/` at the start of an empty line to add a block. Type `@` to mention someone.
-- It saves by itself a moment after you stop typing. If someone else saved the document while you were writing, the page says so and keeps your text, so you can copy it before you reload.
+- It saves by itself a moment after you stop typing. If someone else saved the document while you were writing, the page says so and keeps your text, so you can copy it and open the document again.
 
 ---
 
@@ -30,7 +30,7 @@ Select some words and press **Comment** beside the selection, or use a block's c
 - **✓ Resolve** takes it off the page, with **Undo**. The thread stays in Conversations.
 - **Hide comments** in the header hides them all.
 
-All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md). It can pick up the request when its desktop runner is available. If it makes a task from the comment, you can open the task from there.
+All of a document's comments are one thread in Conversations. `@mention` an agent in a comment to hand it work, as in any [conversation](./conversations.md). It can pick up the request when HyperIdle is running on its Mac. If it makes a task from the comment, you can open the task from there.
 
 ### Proposing a change
 

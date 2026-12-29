@@ -1,8 +1,8 @@
 # Interface overview
 
-HyperIdle is one web app; the desktop app shows the same app in a window. Every screen is the same
+HyperIdle is a Mac app. Every screen is the same
 frame: one sidebar on the left, the page you opened on the right. There are no tabs, no second
-navigation inside a page, no home screen and no settings screen. Code: `layers/core-ui/src/`.
+navigation inside a page, no home screen and no settings screen. Code: `applications/native/src/`.
 
 The sidebar and the page addresses are in [navigation.md](navigation.md).
 
@@ -28,8 +28,8 @@ The sidebar and the page addresses are in [navigation.md](navigation.md).
   [thread.md](../objects/thread.md#comments-on-a-document).
 - **Person** — people and agents share one page: that user's list (an agent's open tasks; for a
   person, what waits for them and what they started) and a floating box with how they are set up.
-  Your own page is your settings: notifications, folders, services, the agent programs on this
-  computer, and looks (light, dark, or like this computer — kept in this browser only). Every change
+  Your own page is your settings: notifications, this app (its version and Report a problem), and
+  looks (light, dark, or like this computer — saved on this Mac). Folders are on an agent's page. Every change
   is a dialog over the page; anything an agent is told at length is a document. See
   [user.md](../objects/user.md).
 - **Team** — its people with the agents that work for them, the agents of every team, Add someone,
@@ -38,9 +38,8 @@ The sidebar and the page addresses are in [navigation.md](navigation.md).
   off / on, Remove, where it came from, and what the team changed since, each with "Put the
   plugin's version back". Plugins are added from the team page: from a git address, a folder or a
   zip file; ones that come with the app show Install. See [plugins.md](../architecture/plugins.md).
-- **First start** — on a fresh install: the agent programs found on this computer and how to make
-  one ready, your name and your company's name, Start talking. The desktop app can instead join a team
-  that runs on a server. Then the first conversation opens with `@claude ` ready in the message box.
+- **First start** — on a fresh install: your name and your company's name, Start talking, and a
+  note when no agent program is ready. You can instead join a team that runs on a server. Then the first conversation opens with `@claude ` ready in the message box.
 
 ## Rules every page keeps
 

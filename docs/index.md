@@ -6,7 +6,7 @@
 - `guides/user/` — end-user guide: how to use the app
 - `guides/developer/` — contributor guide: getting started, commands, testing, mock data, linting
 - `deployment/` — laptop setup, self-hosting, shared backend, releases
-- `architecture/` — layers, actions, events, security, connections, plugins
+- `architecture/` — layers, actions, events, security, plugins
 - `agent-layer/` — agent model, harnesses, return gate
 - `objects/` — task, thread, document, user, session, folders, documents in sessions
 - `interface/` — the frame and its pages, page addresses, messages, reviews, UI design

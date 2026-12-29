@@ -18,7 +18,7 @@ Later launches reopen your last workspace, including after an app update. If you
 
 ## Your first conversation
 
-**Start talking** opens an empty conversation called "Getting started" with `@claude ` in the message box. Type what you are working on. Command-Return sends a message. Return adds a line break. Claude needs a signed-in Claude Code program to answer. See [Conversations](./conversations.md).
+**Start talking** opens an empty conversation called "Getting started" with `@claude ` in the message box. Type what you are working on. Return sends a message. Shift-Return adds a line break. Claude needs a signed-in Claude Code program to answer. See [Conversations](./conversations.md).
 
 ## Join a shared workspace
 

@@ -19,7 +19,7 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
 | **Workflow** | a one-step workflow (a routine), plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
-| **MCP server** | nothing stored — read from the install folder's `mcp.json` each time a session starts | `mcp.json` |
+| **MCP server** | nothing stored — listed on the plugin's page; agents' sessions do not get it | `mcp.json` |
 
 Agents, workflow prompts and skills all end up as ordinary rows in the services that own them — `users` and `documents`. A plugin does not get a private world; it adds to yours, and what it adds is editable like anything else.
 
@@ -51,17 +51,17 @@ Each install keeps its source as given — `source_kind` (`folder`, `git`, `zip`
 
 ## Where plugin files live
 
-Installing copies the plugin to `installed-plugins/<installId>` in the folder that holds the database (`installedPluginsDir`, `layers/core-api/src/installed-plugins-dir.ts`) — one folder per install, so one team's reinstall never removes the folder another team's restore reads — and records the path in `plugins.install_path`. Two features depend on it: restore reads the plugin's files from there, and a session reads the plugin's MCP servers from the `mcp.json` there, expanding `${PLUGIN_ROOT}` / `${PLUGIN_DATA}` against it. An install without a folder brings no MCP servers.
+Installing copies the plugin to `<installId>` inside the installed plugins folder (`HYPERIDLE_INSTALLED_PLUGINS_DIR`, set by the app or the server image) — one folder per install, so one team's reinstall never removes the folder another team's restore reads — and records the path in `plugins.install_path`. Restore reads the plugin's files from there, and the plugin's page lists its MCP servers from the `mcp.json` there.
 
-> Not `plugins`. Beside a development checkout's database that is the repository's own plugin **source** directory, and install removes the destination before copying.
+> Not the repository's own `plugins/` folder. That is the plugin **source**, and install removes the destination before copying.
 
-Nothing about a server is stored at install: the folder is the only copy, so an edited `mcp.json` reaches the next session, and a moved data directory never leaves a stale absolute path behind in the database.
+Nothing about a server is stored at install: the folder is the only copy, and a moved data directory never leaves a stale absolute path behind in the database.
 
 ## Bundled plugins
 
-`plugins/` in the repository holds the plugins that ship with the app. The desktop build copies it into the app's resources beside the migrations (`electron-builder.yml`), and the desktop shell points the server at it with `HYPERIDLE_BUNDLED_PLUGINS_DIR`; the server image finds it in the repository it carries. Nothing is installed by default.
+`plugins/` in the repository holds the plugins that ship with the app. The app build (`tools/app-mac/build.sh`) copies it into the app's resources beside the migrations, and the app points the server at it with `HYPERIDLE_BUNDLED_PLUGINS_DIR`; the server image finds it in the repository it carries. Nothing is installed by default.
 
-`search_plugins` answers two kinds of rows: every install, and — as `state: "available"` — each bundled plugin not yet installed for every team the viewer is in. A removed install makes it available again. A team's page (`/teams/:name`) lists its plugins, the available ones too; an available plugin's page (`/plugins/:id`) has an Install button. "Add a plugin" on the team page installs one from a git address, a folder or a zip file.
+`search_plugins` answers two kinds of rows: every install, and — as `state: "available"` — each bundled plugin not yet installed for every team the viewer is in. A removed install makes it available again. A team's page lists its plugins, the available ones too; an available plugin's page (`/plugins/:id`) has an Install button. "Add a plugin" on the team page installs one from a git address, a folder or a zip file.
 
 `edit_plugin` installs one with `source: { kind: "bundled", name, scope }`. The name is matched exactly against the manifest names the server read from its own bundled folder; the caller never supplies a path.
 

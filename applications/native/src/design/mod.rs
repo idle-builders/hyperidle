@@ -1,8 +1,7 @@
 //! The design system: the tokens, the fonts, the chosen look and the controls.
 
-// The screens rebuilt later take up the controls only the gallery draws today.
-#[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod compose;
+// Some parts here and below are drawn only by the gallery.
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod content;
 #[cfg(test)]
@@ -23,7 +22,6 @@ pub mod icons;
 pub mod margin;
 #[cfg_attr(not(any(test, debug_assertions)), allow(dead_code))]
 pub mod marks;
-#[cfg_attr(not(test), allow(dead_code))]
 pub mod nav;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod page;

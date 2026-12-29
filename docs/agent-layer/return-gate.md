@@ -4,20 +4,20 @@ A task run returns by handing over its task. A conversation run returns by posti
 
 ## The accepted-return set
 
-Two tool names form the closed accepted-return set (`RETURN_ACTION_NAMES` in `framework/harness-protocol/src/harness/return-actions.ts`):
+Two tools can return a run (`crates/runner/src/returns.rs`):
 
 | Tool | Satisfied when |
 |---|---|
-| `edit_task` | The edit is the session's own task AND hands it over: the owner changes, or the state moves to `done`. Moving to `review` is not a hand-over. An ordinary field edit, a subtask create, or an edit to a different task does not satisfy the gate. |
+| `edit_task` | The edit is the session's own task AND hands it over: the owner changes, the state moves to `done`, or `startRun` is true. Moving to `review` is not a hand-over. An ordinary field edit, a subtask create, or an edit to a different task does not satisfy the gate. |
 | `send_message` | Any message posted to any thread, except an ask (a `review` or a `questionnaire`), which makes the run wait instead. For a run that must hand over its task, a message that @mentions someone is an ask too. For a session with no task (a thread turn), `send_message` is the only accepted member — creating a task with `edit_task` does not end such a turn. |
 
-A session on a task must hand it over: its required set is `["edit_task"]`, so a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
+A session on a task must hand it over: a plain `send_message` does not end it. Its prompt says so ("Finishing your task"), and the push names the task id.
 
-The gate checks the tool against the return required for the session using `isRequiredReturnAction`. CLI harnesses decorate tool names with dialect prefixes; `stripMcpNamespace` (`return-actions.ts`) strips the `mcp__<server>__` MCP-protocol prefix before the membership check.
+Claude prefixes tool names with `mcp__hyperidle__`; the gate strips it.
 
 ## Waiting
 
-Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. So does a task run's message that @mentions someone (`mentionsSomeone`): it asked them, and waits for their reply. A plain message delivered to the run in its thread ends that wait. A review or questionnaire stays pending until its verdict or answer reaches the run. The program can finish its current turn and wait in the same session. Claude keeps stdin open and Codex keeps its app-server thread.
+Sending a `review` or `questionnaire` with `send_message` puts the run in `waiting`. So does a task run's message that @mentions someone: it asked them, and waits for their reply. A plain message delivered to the run in its thread ends that wait. A review or questionnaire stays pending until its verdict or answer reaches the run. The program can finish its current turn and wait in the same session. Claude keeps stdin open and Codex keeps its app-server thread.
 
 The runner pushes the answer into the live session through Claude stdin or a Codex turn. It resets the wait and the return budget for that turn. If live delivery is unavailable, the runner resumes the program conversation by its saved ID. If no session can take the answer, the runner can start a new turn in the thread.
 
@@ -25,24 +25,21 @@ Handing over a run's task or marking it `done` retires the run. The runner stops
 
 ## Exemptions
 
-- **Internal-extraction drains** (sessions provisioned with `tools: []`) — no tools means no return action is possible; enforcement is skipped, not waived.
-- **Non-`completed` end-reasons** (`crashed`, `stopped`) — `evaluateReturn` returns `"returned"` for any non-`completed` reason.
+A turn that was stopped or that crashed is not asked to return.
 
 ## Per-harness enforcement channels
 
-`provisionReturnHook` (`layers/agent-execution/harness-registry/src/provision-return-hook.ts`) is called before `startSession`. It dispatches on the adapter's `returnEnforcement` channel (non-optional; every adapter must declare one):
+| Harness | Mechanism |
+|---|---|
+| `claude-code` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/<token>/return-status`); exit-2 + stderr blocks |
+| `codex` | No file written; after each `turn/completed` without a return the runner starts a follow-up turn |
 
-| Harness | Channel | Mechanism |
-|---|---|---|
-| `claude-code` | `settings-claude` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/:token/return-status`); exit-2 + stderr blocks |
-| `codex` | `settings-codex` | No artifact written; `CodexAppServerAdapter` calls the return-status route after each `turn/completed` and starts a follow-up turn when it blocks |
+## Adjudication: `POST /api/mcp/<token>/return-status`
 
-## Adjudication: `POST /api/mcp/:token/return-status`
-
-Claude and Codex use this route.
+Claude's hook uses this route.
 
 ```
-POST /api/mcp/:token/return-status
+POST /api/mcp/<token>/return-status
 Authorization: Bearer <token>
 Body: {} (ignored)
 
@@ -51,23 +48,20 @@ Response 200 non-empty body → force message; hook must block
 Response 401                → Token missing, incorrect, or unknown
 ```
 
-A known token with no enforcement entry returns an empty 200. Otherwise the route resolves the token to a session and calls `shouldForceReturn`. When it needs to prompt the agent again, it increments the force count and returns the message.
+When the run needs to be prompted again, the runner counts it and returns the message.
 
-The `return_status` tool (`layers/agent-execution/harness-registry/src/return-status-tool.ts`) is an agent-only MCP tool that lets an agent check its own return status before stopping.
+The `return_status` tool is an agent-only MCP tool that lets an agent check its own return status before stopping.
 
 ## Force budget
 
-`MAX_FORCE_RETURNS = 2` (`framework/harness-protocol/src/harness/return-actions.ts`). `shouldForceReturn(gate, forceCount)` returns the `FORCE_RETURN_MESSAGE` when `!gate.returned && !gate.waiting && forceCount < 2`, and `null` when the budget is spent, the agent already returned, or it waits on an answer. When the budget is spent the hook allows the stop — the drain-gate floor then settles the verdict.
+A run gets at most 2 reminders for one stretch of work, and none once it has returned or is waiting. When the budget is spent the hook allows the stop — the floor below then settles the outcome.
 
 ## Drain-gate floor
 
-`createReturnGate` provides a `ReturnGate` reference (`{ returned, waiting, resumed() }`) held by the `EnforcementEntry`. The event-stream observer sets `gate.returned` when a return action is recorded and `gate.waiting` when an ask is. Every harness goes through `evaluateReturn(gate, endReason)` at session end:
+When a turn ends, the runner checks the same gate:
 
-- `completed` + `gate.returned = true` → `"returned"` → session outcome `completed`
-- `completed` + `gate.waiting = true` → `"returned"` (the run asked; its answer brings it back)
-- `completed` + neither → `"not_returned"` → session outcome `not_returned`; `session_not_returned` bus event; `sessions.outcome` written as `"not_returned"`
-- `crashed` or `stopped` → `"returned"` regardless of the gate
+- returned → session outcome `completed`
+- waiting → the run asked; its answer brings it back
+- neither → not returned: the runner tries once more after 30 seconds (`crates/runner/src/retry.rs`), then reports the session `failed`
 
-`SessionOutcome` is `"completed" | "crashed" | "stopped" | "not_returned"`. Every `switch(outcome)` consumer must handle all four.
-
-The server session record (`ServerSessionOutcome` in `framework/domain-model`) uses a user-facing vocabulary: `completed`, `failed`, `stopped`, `paused`. The runner maps internal outcomes to server outcomes when reporting via `edit_session`: `completed → completed`, `crashed | not_returned → failed`, `stopped → stopped`.
+A program that fails after it has returned still counts as returned. The server's session outcomes are `completed`, `failed`, `stopped` and `paused`.

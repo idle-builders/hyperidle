@@ -10,9 +10,9 @@ In the sidebar, open **Work**, pick a team in the team switch, then press **The 
 
 The page lists the team's people, each with the agents that work for them, then the agents that work for the whole team. Each row says what that person or agent is doing now; click it to open their [page](./agents.md).
 
-When the team has a default runner, the box on the right shows **Runs its agents** and the person whose desktop app picks up the team's shared agents by default. Any member can change it from the same box.
+When the team has a default runner, the box on the right shows **Runs its agents** and the person whose Mac picks up the team's shared agents by default. Any member can change it from the same box.
 
-**Add someone to …** [adds an agent](./agents.md#adding-an-agent). People can [join a shared workspace](./getting-started.md#join-a-shared-workspace) from the desktop app.
+**Add someone to …** [adds an agent](./agents.md#adding-an-agent). People can [join a shared workspace](./getting-started.md#join-a-shared-workspace) from their Mac.
 
 The box on the right holds the team's **plugins**.
 
@@ -47,7 +47,7 @@ The list shows the plugins installed for the team, and the ones that come with H
 
 ### A plugin's page
 
-The page shows how the plugin stands and what it adds: its agents, skills, reasons to start and services. Once installed, you can open each agent's page. The box has:
+The page lists agents, skills, reasons to start and services. Agents cannot use the listed services through the plugin. Once installed, you can open each agent's page. The box has:
 
 - **Install** — for one that comes with the app and is not installed yet.
 - **Switch off** / **Switch on** — off pauses its agents and their reasons to start.
@@ -59,13 +59,13 @@ The page shows how the plugin stands and what it adds: its agents, skills, reaso
 
 ## When something is off
 
-**Nothing is happening on a task.** Open the task. If it says **On hold** or **Stopped**, press **Take off hold** or **Start again** in its box. If one of your named agents or a named team agent owns the task, open its page. If it says **Paused**, press **Let it work**. Make sure the desktop app that runs the agent is running and its agent program is signed in.
+**Nothing is happening on a task.** Open the task. If it says **On hold** or **Stopped**, press **Take off hold** or **Start again** in its box. If one of your named agents or a named team agent owns the task, open its page. If it says **Paused**, press **Let it work**. Make sure HyperIdle is running on the agent's Mac and its agent program is signed in.
 
 **An agent is stuck.** Look for **Stuck** near the top of your Conversations list. Open the thread and answer the question.
 
 **You disagree with what an agent is doing.** Mention it with `@` in the task's conversation to steer it. If a result is wrong, **Reject** its review and say why. If the work has gone the wrong way, press **Stop task**.
 
-**A document says someone else saved it while you were writing.** Your text is still on the page. Copy it, reload to see theirs, then put your change back.
+**A document says someone else saved it while you were writing.** Your text is still on the page. Copy it, open the document again to see theirs, then put your change back.
 
 **You want more agents.** Install a plugin, or add an agent with **Add someone to …** on the team page.
 

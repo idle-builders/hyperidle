@@ -2,7 +2,7 @@
 
 How documents reach an agent: which sessions get them, how they are selected, the sandbox layout, and how writes sync back.
 
-Source: `layers/core-api/document/src/session-documents.ts`, `layers/agent-orchestration/run-orchestration/src/context.ts`, `layers/agent-orchestration/run-orchestration/src/writeback-processor.ts`, `layers/agent-orchestration/run-orchestration/src/file-watcher.ts`.
+Source: `crates/server/src/documents.rs`, `crates/runner/src/context.rs`, `bake.rs`, `worker/writeback.rs`.
 
 ## Which sessions get documents
 
@@ -12,18 +12,18 @@ The runner calls `search_documents({ forSession: { about, teamId, people } })` a
 
 ## Selection
 
-`assembleSessionDocuments` (`session-documents.ts`) collects ordinary documents by scope and adds skills, rules, and identity documents.
+The server (`documents.rs`) skips archived documents and selects by scope.
 
 1. Factory-scoped ordinary documents.
 2. Team-scoped ordinary documents (the agent's team, if any).
 3. User-scoped ordinary documents (the agent's own).
-4. Capability documents (`skill`, `rule`, `agent_file` slot) — appended after ranking, not ranked themselves.
+4. Active capability documents (`skill`, `rule`, `agent_file` slot) — appended after ranking, not ranked themselves.
 
 Ordinary documents, skills, and rules reach an agent when their discipline is empty or matches the agent’s, ignoring case. The agent’s identity and requested people’s About documents are included separately.
 
 ## Scoring
 
-No budget or cutoff: every scope-and-discipline-selected item is returned. Documents are written as real files in the session sandbox, not inlined into a prompt, so there is nothing to fit into a token budget. Ranking uses matching tags, recency over 30 days, and the stored confidence score.
+No budget or cutoff: every scope-and-discipline-selected item is returned. Documents are written as real files in the session sandbox, not inlined into a prompt, so there is nothing to fit into a token budget. Ranking uses title and tag matches, recency over 30 days, and the stored confidence score.
 
 Factory-scoped items rank alongside team- and user-scoped items; none are held back.
 
@@ -33,9 +33,9 @@ Usage counters (`lastUsedAt`) are bumped in a batched update after selection.
 
 The assembled documents are written as files into `knowledge/` inside the session sandbox:
 
-- Ordinary documents are materialised shaped like the real tree: a folder per document with `index.md` for the document itself and its children as nested files or folders.
+- A document with children becomes a folder with its body in `index.md` and its children inside.
 - Rules land in `knowledge/rules`. Skills are written as `SKILL.md` files under `.claude/skills` and `.agents/skills`.
-- Each file is named `<title>_<id8>.md` (8-char id suffix for move detection); an app is `<title>_<id8>.html`.
+- A leaf keeps its title’s extension or gets `.md` (`.html` for an app). An eight-character suffix before the extension tracks moves.
 - The agent’s identity goes in its instructions. A person’s About document is editable under `knowledge/people`. Changes sync back to the same document.
 
 `context/session.toon` holds a flat key-value summary of task, ancestors, agent, and team. Written from the context the runner built for the run; no DB reads at session start.
@@ -44,7 +44,7 @@ The assembled documents are written as files into `knowledge/` inside the sessio
 
 ## Watcher and writeback
 
-`fs.watch(dir, { recursive: true })` watches `knowledge/` and `work/` with a 500ms debounce. One `sandbox_writeback_changes_detected` event per flush.
+The runner looks at `knowledge/` and `work/` every 250ms and saves once they have been quiet for 500ms.
 
 Writeback rules by path:
 
@@ -65,4 +65,4 @@ Writeback rules by path:
 
 ## Ancestors
 
-Each ordinary document in the assembled set has its parent chain resolved when it is selected (`resolveParentChain`). The parent chain is used to build the `knowledge/` folder tree so an agent sees documents nested correctly.
+Each ordinary document in the assembled set has its parent chain resolved when it is selected. The parent chain is used to build the `knowledge/` folder tree so an agent sees documents nested correctly.

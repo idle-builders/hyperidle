@@ -7,7 +7,6 @@ publish.workspace = true
 [dependencies]
 base64="0.22"
 percent-encoding="2"
-pulldown-cmark={version="0.13",default-features=false}
 hyperidle-domain={path="../../crates/domain"}
 hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}
@@ -35,4 +34,3 @@ hyperidle-login={path="../../crates/login"}
 hyperidle-menu={path="../../crates/menu"}
 tokio={version="1",features=["rt","time","net","macros","sync"]}
 serde_json="1"
-sha2="0.10"

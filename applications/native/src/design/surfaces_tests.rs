@@ -510,17 +510,18 @@ fn picker_view(s: &S, cx: &mut Cx<S>) -> El {
             .on_edit(|s: &mut S| &mut s.field)
             .on_submit(|s: &mut S, _: &mut Tx| s.sent += 1),
     );
-    let field = surfaces::picker_keys(
-        field,
-        s.chosen,
-        if s.menu { PEOPLE.len() } else { 0 },
-        s.tab_picks,
-        |s: &mut S, what, _: &mut Tx| match what {
-            PickerKey::Choose(i) => s.chosen = i,
-            PickerKey::Pick(i) => s.picked.push(i),
-            PickerKey::Close => s.menu = false,
-        },
-    );
+    let (chosen, tab_picks) = (s.chosen, s.tab_picks);
+    let count = if s.menu { PEOPLE.len() } else { 0 };
+    let field = field.on_key_preview(move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
+        let asked = surfaces::picker_key(&ev.key, chosen, count, tab_picks);
+        match asked {
+            Some(PickerKey::Choose(i)) => s.chosen = i,
+            Some(PickerKey::Pick(i)) => s.picked.push(i),
+            Some(PickerKey::Close) => s.menu = false,
+            None => return false,
+        }
+        true
+    });
     base(cx)
         .child(col().w(500.).children(picker).child(field))
         .child(controls::btn(Kind::Plain, Size::Small, "behind", "Behind").absolute(600., 600.))

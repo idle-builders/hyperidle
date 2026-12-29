@@ -1,5 +1,4 @@
-//! The gallery's sidebar parts, keyed `v-…` for the pictures. `tools/parity/gallery/gallery.js`
-//! draws the same.
+//! The gallery's sidebar parts, keyed `v-…` for the pictures.
 
 use super::gallery::Gallery;
 use super::nav::{self, Act, Dragging};

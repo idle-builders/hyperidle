@@ -1,6 +1,6 @@
 # The interface
 
-The app has one sidebar on the left and the page you opened on the right. There are no tabs, no home screen and no settings screen. Every page has its own address, so back, forward and reload keep your place.
+The app has one sidebar on the left and the page you opened on the right. There are no tabs, no home screen and no settings screen. The back and forward buttons on your mouse walk through the pages you have been on.
 
 ---
 
@@ -28,7 +28,7 @@ While you write in a document, the conversation list holds still. If new message
 One box, two uses. **Tab** switches between them and keeps what you typed.
 
 - **Find** lists matching documents, conversations, tasks and apps. Matching text appears beside the list when available. Use ↑↓ to move and ↵ to open.
-- **Ask** saves your question in a conversation with an agent. It looks at your own agents first, starting with the one you have had longest. You can pick another before you send. The agent needs its desktop runner to answer. Its answer appears in the box, with any sources it names. Press ↵ to send a follow-up or ⌘↵ to open the thread.
+- **Ask** saves your question in a conversation with an agent. It looks at your own agents first, starting with the one you have had longest. You can pick another before you send. The agent needs HyperIdle running on its Mac to answer. Its answer appears in the box, with any sources it names. Press ↵ to send a follow-up or ⌘↵ to open the thread.
 
 **esc** or a click outside closes it.
 

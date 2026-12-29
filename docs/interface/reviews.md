@@ -13,8 +13,7 @@ A reviewer checks; they do not read. They were part of the work earlier, and the
 
 ## What a review holds
 
-Source: `framework/domain-model/src/review.ts`, `reviewPayloadSchema` in
-`framework/domain-model/src/actions/thread.ts`.
+Source: `crates/server/src/send_input.rs`, `review_fields.rs`.
 
 - `title`, and `reasoning` — what the sender says about it, a line each.
 - `stage` — which stage of the work this reviews, in a word or two ("Design", "Final").
@@ -61,7 +60,7 @@ way:
 | text | `range`: characters `start` up to `end` of the body |
 | items | `item`: its id |
 
-`pinProblems` refuses a pin whose part does not exist, whose spot is the wrong kind for its part,
+The server refuses a pin whose part does not exist, whose spot is the wrong kind for its part,
 or that points at something the part does not show.
 
 ### Flags
@@ -72,7 +71,7 @@ review nobody reads still shows where to look.
 
 ## The review page
 
-Code: `layers/core-ui/src/Judge.tsx`, `ReviewPart.tsx`, `Loop.tsx`.
+Code: `applications/native/src/review.rs`, `review/`.
 
 - **The top line** — "Review", its stage and round, who sent it, and the verdict buttons with the
   count of open questions beside them.

@@ -6,8 +6,8 @@ use super::controls::{self, Css};
 use super::{Theme, theme};
 use crate::spelling::marked;
 use rune::{
-    BackdropBlur, Current, Cursor, Drag, El, Key, KeyEvent, Phase, ScrollSpec, Shadow, TextEdit,
-    Tx, col, el, row, text,
+    BackdropBlur, Current, Cursor, Drag, El, Key, Phase, ScrollSpec, Shadow, TextEdit, Tx, col, el,
+    row, text,
 };
 use std::f32::consts::PI;
 
@@ -449,7 +449,7 @@ fn grip_lines(t: Theme) -> rune::Shape {
 }
 
 /// app.css `.picker`: agents and people, or other rows, to pick from while a field keeps the
-/// keyboard (see [`picker_keys`]). `keys` names what Return and Escape do, for one that says so.
+/// keyboard (see [`picker_key`]). `keys` names what Return and Escape do, for one that says so.
 pub fn picker(
     head: &str,
     rows: impl IntoIterator<Item = El>,
@@ -592,23 +592,6 @@ pub fn picker_key(key: &Key, chosen: usize, count: usize, tab_picks: bool) -> Op
         Key::Tab if tab_picks => PickerKey::Pick(chosen),
         Key::Escape => PickerKey::Close,
         _ => return None,
-    })
-}
-
-/// [`picker_key`] for a field that does nothing else with its keys.
-pub fn picker_keys<S: 'static>(
-    field: El,
-    chosen: usize,
-    count: usize,
-    tab_picks: bool,
-    on: impl Fn(&mut S, PickerKey, &mut Tx) + 'static,
-) -> El {
-    field.on_key_preview(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
-        let Some(asked) = picker_key(&ev.key, chosen, count, tab_picks) else {
-            return false;
-        };
-        on(s, asked, tx);
-        true
     })
 }
 

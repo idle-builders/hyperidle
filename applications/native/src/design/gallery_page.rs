@@ -1,5 +1,5 @@
 //! The gallery's page parts, keyed `p-…` for the pictures: the frame, titles, the info box,
-//! rows, format bars and message boxes. `tools/parity/gallery/gallery.js` draws the same.
+//! rows, format bars and message boxes.
 
 use super::compose::{self, CHAT_FORMATS, DOC_FORMATS, MessageBox};
 use super::controls::{self, Css, Kind, Size};
