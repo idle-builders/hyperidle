@@ -16,6 +16,10 @@ Start 296 (254 not Rune). After the first round 261 (220 not Rune), after name s
 
 Our own code or the system's now does what these did: `uuid`, `semver`, `subtle`, `sha1`, `percent-encoding`, `base64`, `getrandom`, `socket2`, `rustix`, `tokio-util`, `serde` with its derive, `rune-json`, `rune-notify`, `objc2-service-management`, `rmcp`, `tempfile`, `time`; in tests `rcgen` and `rustls`. Some stay in the tree because a package below still brings them.
 
+## Big jobs, begun
+
+- Web server: `crates/http` (ours, on `httparse`) serves the runner's tool connection and the sign-in callback. `axum` is left in the server's shipped code and in runner tests.
+
 ## Original estimates after the first round
 
 Starting from 261, each row assumes the changes above it. See the [separate audit](libraries-audit.md) for Linux costs and alternatives.

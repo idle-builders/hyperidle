@@ -1,17 +1,9 @@
-use axum::{
-    Router,
-    extract::Query,
-    http::{HeaderValue, StatusCode},
-    routing::get,
-};
 use hyperidle_domain::base64;
 use hyperidle_domain::sha::Sha256;
-use reqwest::{Client, Url};
+use hyperidle_http::{Head, Response};
+use reqwest::{Client, StatusCode, Url, header::HeaderValue};
 use serde_json::{Value, json};
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
 
 // The identity provider knows this one address.
@@ -213,50 +205,64 @@ async fn authorize(
         ("state", &state),
     ]);
     let (tx, rx) = oneshot::channel();
-    let tx = Arc::new(Mutex::new(Some(tx)));
-    let handler = Router::new().route(
-        "/callback",
-        get(move |Query(q): Query<Vec<(String, String)>>| async move {
-            let fail = (StatusCode::BAD_REQUEST, "Sign-in did not finish.");
-            let mut states = q
-                .iter()
-                .filter(|(k, _)| k == "state")
-                .map(|(_, v)| v.as_str());
-            if states.next() != Some(state.as_str()) || states.next().is_some() {
-                return fail;
-            }
-            let value = |name: &str| q.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-            let mut codes = q
-                .iter()
-                .filter(|(k, _)| k == "code")
-                .map(|(_, v)| v.as_str());
-            let code = match (value("error"), codes.next(), codes.next()) {
-                (None, Some(c), None) if !c.trim().is_empty() => Ok(c.to_owned()),
-                (Some(error), ..) if !error.is_empty() => Err(Error::Refused(
-                    value("error_description")
-                        .map(str::trim)
-                        .filter(|words| !words.is_empty())
-                        .map_or_else(|| format!("Sign-in denied: {error}"), str::to_owned),
-                )),
-                _ => Err(Error::Unfinished),
-            };
-            let Some(sender) = tx.lock().unwrap().take() else {
-                return fail;
-            };
-            let ok = code.is_ok();
-            if sender.send(code).is_err() || !ok {
-                return fail;
-            }
-            (StatusCode::OK, "Signed in. You can close this tab.")
-        }),
-    );
+    let tx = Mutex::new(Some(tx));
+    let server = hyperidle_http::serve(listener, std::future::pending(), move |request| {
+        let response = callback(&request.head, &state, &tx);
+        Box::pin(std::future::ready(response))
+    });
     browser(url)?;
     // Keep the listener in this future so dropping an attempt immediately frees the fixed port.
     tokio::select! {
-        _ = axum::serve(listener, handler) => Err(Error::Listen),
+        () = server => Err(Error::Listen),
         _ = tokio::time::sleep(Duration::from_secs(300)) => Err(Error::Timeout),
         result = rx => Ok((result.unwrap_or(Err(Error::Unfinished))?, redirect)),
     }
+}
+
+type Code = oneshot::Sender<Result<String, Error>>;
+
+/// Answers the browser that the sign-in page sent back.
+fn callback(head: &Head, state: &str, tx: &Mutex<Option<Code>>) -> Response {
+    if head.path() != "/callback" {
+        return Response::new(404);
+    }
+    if !matches!(head.method.as_str(), "GET" | "HEAD") {
+        return Response::new(405).with("allow", "GET,HEAD");
+    }
+    let fail = Response::text(400, "Sign-in did not finish.");
+    let mut query = Url::parse("http://127.0.0.1/").expect("a fixed URL");
+    query.set_query(head.query());
+    let q: Vec<(String, String)> = query.query_pairs().into_owned().collect();
+    let mut states = q
+        .iter()
+        .filter(|(k, _)| k == "state")
+        .map(|(_, v)| v.as_str());
+    if states.next() != Some(state) || states.next().is_some() {
+        return fail;
+    }
+    let value = |name: &str| q.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    let mut codes = q
+        .iter()
+        .filter(|(k, _)| k == "code")
+        .map(|(_, v)| v.as_str());
+    let code = match (value("error"), codes.next(), codes.next()) {
+        (None, Some(c), None) if !c.trim().is_empty() => Ok(c.to_owned()),
+        (Some(error), ..) if !error.is_empty() => Err(Error::Refused(
+            value("error_description")
+                .map(str::trim)
+                .filter(|words| !words.is_empty())
+                .map_or_else(|| format!("Sign-in denied: {error}"), str::to_owned),
+        )),
+        _ => Err(Error::Unfinished),
+    };
+    let Some(sender) = tx.lock().unwrap().take() else {
+        return fail;
+    };
+    let ok = code.is_ok();
+    if sender.send(code).is_err() || !ok {
+        return fail;
+    }
+    Response::text(200, "Signed in. You can close this tab.")
 }
 
 impl Login {
