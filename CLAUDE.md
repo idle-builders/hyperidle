@@ -131,6 +131,17 @@ Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, Postgr
 
 ---
 
+## Dependencies
+
+**Build it ourselves; a package needs a reason.** The goal is an app with few or no outside packages. Only two reasons count:
+
+1. It is a core library: we use a large share of what it does.
+2. What it does is incredibly hard to build ourselves.
+
+Popular, convenient or "saves some lines" is no reason. Judge the whole tree, not the one package: everything it pulls in is ours too (`cargo tree -e normal -p <package>`). Look first at what Rust, the system and our present packages already do, and never take two for one job. A commit that adds a package names its reason and how many packages come with it.
+
+---
+
 ## Monorepo
 
 Run `ls applications/ crates/ framework/ tools/` — never work from a remembered list of package names.
