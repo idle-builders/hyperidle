@@ -1,6 +1,7 @@
 //! Own a local profile independently of any open window.
 mod log_file;
 
+use hyperidle_domain::uuid::{self, is_uuid};
 use hyperidle_domain::{log, startup::StartFailure};
 use hyperidle_storage::{
     Refused, Store, backup,
@@ -29,7 +30,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -57,14 +57,6 @@ fn stopping() -> bool {
 fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and never fails.
     unsafe { libc::geteuid() }
-}
-
-fn is_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
 }
 
 fn normalize_profile_path(raw: PathBuf) -> Result<PathBuf> {
@@ -271,7 +263,7 @@ impl Profile {
         let stale_sock = probe_socket(&sock)?;
 
         let marker = path.join("workspace-id");
-        let id = private_file(&marker, || Ok(Uuid::new_v4().to_string()))?;
+        let id = private_file(&marker, || Ok(uuid::v4()?))?;
         if !is_uuid(&id) {
             return Err("Invalid workspace-id".into());
         }
@@ -745,7 +737,7 @@ fn accept_control(
             client.write_all(err.to_string().as_bytes())?;
             return Ok(false);
         };
-        let wire_id = Uuid::new_v4().to_string();
+        let wire_id = uuid::v4()?;
         let mut forward = serde_json::json!({
             "type": kind,
             "agentId": agent_id,
@@ -1389,7 +1381,7 @@ fn serve(
     // The workspace does not wait for it. What is asked meanwhile waits in its socket.
     let mut runner: Option<Service> = None;
     let mut pending: Vec<PendingCall> = Vec::new();
-    let boot = Uuid::new_v4().to_string();
+    let boot = uuid::v4()?;
     if !stopping() {
         profile.publish(addr, &boot)?;
     }
@@ -1581,15 +1573,6 @@ mod tests {
         assert!(validate_server_addr("[::1]:4321").is_err());
         assert!(validate_server_addr("127.0.0.2:4321").is_err());
         assert!(validate_server_addr("not-an-addr").is_err());
-    }
-
-    #[test]
-    fn validates_uuid_matching_native_local() {
-        assert!(is_uuid("5da661a5-412b-4ce3-b486-d8ca0bfba719"));
-        assert!(is_uuid("5DA661A5-412B-4CE3-B486-D8CA0BFBA719"));
-        assert!(!is_uuid("5da661a5412b4ce3b486d8ca0bfba719"));
-        assert!(!is_uuid("{5da661a5-412b-4ce3-b486-d8ca0bfba719}"));
-        assert!(!is_uuid("urn:uuid:5da661a5-412b-4ce3-b486-d8ca0bfba719"));
     }
 
     #[test]

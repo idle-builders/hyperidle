@@ -723,7 +723,7 @@ impl Run<'_> {
         let space = std::path::absolute(self.space)?;
         let session = match resume {
             Some(id) => id.to_owned(),
-            None => new_session_id()?,
+            None => hyperidle_domain::uuid::v4()?,
         };
         let mut command = self.command_with_binary(binary, &space, resume, &session)?;
         if steer.is_some() && self.program == Program::Claude {
@@ -802,23 +802,6 @@ impl Run<'_> {
             Err(err) => Err(err),
         }
     }
-}
-
-fn new_session_id() -> io::Result<String> {
-    let mut b = [0u8; 16];
-    hyperidle_domain::random::fill(&mut b)
-        .map_err(|_| io::Error::other("session randomness unavailable"))?;
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
 }
 
 /// What a program writes to stderr: read as it comes, so it never blocks, and only the end kept.

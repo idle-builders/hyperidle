@@ -1020,7 +1020,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "ureq",
- "uuid",
 ]
 
 [[package]]
@@ -1096,11 +1095,11 @@ dependencies = [
 name = "hyperidle-profile"
 version = "0.1.0-rc.1"
 dependencies = [
+ "hyperidle-domain",
  "libc",
  "security-framework",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]
