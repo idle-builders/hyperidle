@@ -38,7 +38,7 @@ helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE \
 | `database.caSecret` | A secret holding `ca.crt`, if a private CA signed the database's certificate. `DATABASE_URL` needs no change |
 | `ingress.enabled`, `ingress.host` | An nginx ingress. It has no TLS block: HTTPS ends at the edge in front of the cluster |
 
-The pod runs as UID 1000 with a read-only root filesystem and writes only to the `/tmp` and `/data` volumes. All lasting state is in PostgreSQL, except installed plugin files in `/data`, which a new pod does not keep.
+The pod runs as UID 1000 with a read-only root filesystem and writes only to the `/tmp` volume. All lasting state is in PostgreSQL.
 
 By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving. Rolling back to an older image fails the same way once a newer one has migrated the database: set `migration.enabled=false` for the rollback if the newer migrations only added tables or columns (if a migration removed or renamed something the older server needs, restore a database backup instead).
 
@@ -61,7 +61,7 @@ The Mac app joins servers of its own major version. `GET /api/health` reports th
 
 ## Plugins
 
-Plugins that ship with the server are read from the checkout's `plugins` folder, or from `HYPERIDLE_BUNDLED_PLUGINS_DIR`. Installed plugins are kept in `installed-plugins` in the folder the server starts in, or in `HYPERIDLE_INSTALLED_PLUGINS_DIR`.
+Plugins that ship with the server are read from the checkout's `plugins` folder, or from `HYPERIDLE_BUNDLED_PLUGINS_DIR`.
 
 ## Join from a Mac
 

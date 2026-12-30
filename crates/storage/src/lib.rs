@@ -2,7 +2,10 @@
 pub mod backup;
 pub mod keys;
 pub mod reports;
-use hyperidle_domain::sha::{Sha256, hex};
+use hyperidle_domain::{
+    plugin_manifest,
+    sha::{Sha256, hex},
+};
 use postgres::{Client, IsolationLevel};
 use serde_json::Value;
 use std::{collections::HashSet, error::Error, fs, path::Path};
@@ -244,6 +247,10 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
             tx.batch_execute(statement)
                 .map_err(|e| format!("migration {} failed: {}", entry.tag, reason(&e)))?;
         }
+        // SQL cannot read files; the next migration drops the column that says where they are.
+        if entry.tag == "0138_plugin_manifest" {
+            read_in_plugins(&mut tx)?;
+        }
         tx.execute(
             &format!("INSERT INTO {history} (hash, created_at) VALUES ($1, $2)"),
             &[&entry.hash, &entry.when],
@@ -251,6 +258,28 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
     }
     tx.commit()?;
     Ok(migrations.len() - applied.len())
+}
+
+/// Keeps with each install what its folder holds, for `plugins.manifest` and `mcp_servers`.
+pub fn read_in_plugins(tx: &mut postgres::Transaction<'_>) -> Result<(), postgres::Error> {
+    for row in tx.query(
+        "SELECT id,install_path FROM plugins WHERE install_path<>''",
+        &[],
+    )? {
+        let folder = Path::new(row.try_get::<_, &str>(1)?);
+        // Empty where the files cannot be read: there was a folder, and restore says so.
+        let manifest =
+            plugin_manifest::parse(folder).map_or_else(|_| String::new(), |m| m.to_string());
+        tx.execute(
+            "UPDATE plugins SET manifest=$2,mcp_servers=$3 WHERE id=$1",
+            &[
+                &row.try_get::<_, &str>(0)?,
+                &manifest,
+                &plugin_manifest::mcp_names(folder),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// PostgreSQL's code and message, or why it was not reached. Never DETAIL, which can hold rows.

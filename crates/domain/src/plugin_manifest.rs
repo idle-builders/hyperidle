@@ -109,6 +109,15 @@ pub fn mcp(root: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// The names of `mcp`, as an install stores them.
+pub fn mcp_names(root: &Path) -> String {
+    let names: Vec<_> = mcp(root)
+        .into_iter()
+        .map(|mut server| server["name"].take())
+        .collect();
+    Value::from(names).to_string()
+}
+
 fn valid_name(name: &str) -> bool {
     let alphanumeric = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     let separator = |byte: &u8| matches!(byte, b'-' | b'.');

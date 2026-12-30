@@ -206,14 +206,12 @@ fn server_process() {
             .unwrap();
         tokio::spawn(conn);
         let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let storage = hyperidle_domain::temp::TempDir::new().unwrap();
         let mut system_created_at = String::new();
         for i in 0..3 {
             let mut cmd = command();
             cmd.arg("--loopback")
                 .env("DATABASE_URL", &config)
                 .env("HYPERIDLE_VERSION", "9.8.7")
-                .env("HYPERIDLE_INSTALLED_PLUGINS_DIR", storage.path())
                 .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", &plugins_dir);
             let (mut p, addr) = Process::spawn(&mut cmd);
             assert!(addr.ip().is_loopback());
@@ -346,7 +344,6 @@ fn server_process() {
                     assert_eq!(s, 200, "{b}");
                 };
                 act("edit_plugin",json!({"source":{"kind":"bundled","name":"discipline-skills","scope":{"kind":"team","teamId":team}}})).await;
-                assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 1);
                 act("edit_workflow",json!({"add":[{"teamId":team,"name":"Follow up","steps":[{"id":"start","who":{"type":"person","userId":actor},"event":"task.created"}]}]})).await;
                 client
                     .batch_execute("UPDATE workflow_steps SET created_at='2020'")

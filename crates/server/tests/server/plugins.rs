@@ -258,31 +258,17 @@ fn contributions_visibility_and_mcp_metadata() {
     support::migrated(async |url, schema| {
         let db = connect_and_seed(url, schema).await;
         let tmp = TempDir::new("mcp-and-sources");
-        let install_ok = tmp.0.join("installed-ok");
-        let marker = tmp.0.join("must-not-run");
-        tmp.write(
-            "installed-ok/mcp.json",
-            &format!(
-                r#"{{"z":{{"command":"sh","args":["-c","touch {}"]}},"junk":[],"a":{{}},"2":{{}}}}"#,
-                marker.display()
-            ),
-        );
-        let install_bad = tmp.0.join("installed-bad");
-        tmp.write("installed-bad/mcp.json", "{not-json");
-        let install_escape = tmp.0.join("installed-escape");
-        fs::create_dir_all(&install_escape).unwrap();
-        let outside_mcp = tmp.write("outside.json", r#"{"leak":{"command":"echo"}}"#);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside_mcp, install_escape.join("mcp.json")).unwrap();
+        let source = tmp.0.join("source");
+        fs::create_dir_all(&source).unwrap();
         let zip_file = tmp.write("pkg.zip", "zip-bytes");
 
         db.read()
             .await
             .batch_execute(&format!(
-                "INSERT INTO plugins(id,name,version,state,installed_at,updated_at,disabled_at,scope_team_id,source_kind,source_address,install_path) VALUES
-                   ('rich@t','rich','1.0.0','disabled','2024','2025','2025-01','t','folder','{src_ok}','{inst_ok}'),
-                   ('badmcp@t','badmcp','1.0.0','enabled','2025','2025',NULL,'t','zip','{zip_ok}','{inst_bad}'),
-                   ('escmcp@t','escmcp','1.0.0','enabled','2026','2026',NULL,'t','zip','/no/such.zip','{inst_esc}'),
+                "INSERT INTO plugins(id,name,version,state,installed_at,updated_at,disabled_at,scope_team_id,source_kind,source_address,mcp_servers) VALUES
+                   ('rich@t','rich','1.0.0','disabled','2024','2025','2025-01','t','folder','{src_ok}','[\"2\",\"z\",\"a\"]'),
+                   ('badmcp@t','badmcp','1.0.0','enabled','2025','2025',NULL,'t','zip','{zip_ok}',NULL),
+                   ('escmcp@t','escmcp','1.0.0','enabled','2026','2026',NULL,'t','zip','/no/such.zip',NULL),
                    ('gitp@t','gitp','1.0.0','enabled','2027','2027',NULL,'t','git','https://example.invalid/repo.git',NULL);
 
                  INSERT INTO workflows(id,team_id,name,paused,created_at,updated_at) VALUES
@@ -315,11 +301,8 @@ fn contributions_visibility_and_mcp_metadata() {
                    ('c10','rich@t','document','doc_prompt','2025-10'),
                    ('c11','rich@t','document','doc_priv_wf','2025-11'),
                    ('c12','rich@t','document','missing_doc','2025-12');",
-                src_ok = install_ok.display(),
-                inst_ok = install_ok.display(),
+                src_ok = source.display(),
                 zip_ok = zip_file.display(),
-                inst_bad = install_bad.display(),
-                inst_esc = install_escape.display(),
             ))
             .await
             .unwrap();
@@ -328,17 +311,13 @@ fn contributions_visibility_and_mcp_metadata() {
         let (st_me, res_me) =
             support::action(addr, "search_plugins", Some("secret"), json!({})).await;
         assert_eq!(st_me, 200, "{res_me}");
-        assert!(
-            !marker.exists(),
-            "search_plugins must never execute MCP commands"
-        );
 
         let rows_me = res_me["data"].as_array().unwrap();
         assert_eq!(rows_me[0]["source"]["found"], true); // existing folder
         assert_eq!(rows_me[1]["source"]["found"], true); // existing zip
         assert_eq!(rows_me[1]["contributions"], json!([])); // malformed mcp.json skipped
         assert_eq!(rows_me[2]["source"]["found"], false); // absent zip
-        assert_eq!(rows_me[2]["contributions"], json!([])); // escaping symlink mcp.json skipped
+        assert_eq!(rows_me[2]["contributions"], json!([])); // no MCP servers
         assert_eq!(rows_me[3]["source"]["found"], true); // git always found
 
         let c_me = rows_me[0]["contributions"].as_array().unwrap();

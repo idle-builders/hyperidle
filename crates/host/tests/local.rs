@@ -1449,8 +1449,4 @@ fn joined_profile_preflight_isolation_and_version_env() {
         !damaged.join("key").exists(),
         "must not mint local key in damaged joined profile"
     );
-    assert!(
-        !damaged.join("installed-plugins").exists(),
-        "must not create installed-plugins in damaged joined profile"
-    );
 }

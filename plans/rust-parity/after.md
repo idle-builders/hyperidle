@@ -28,6 +28,10 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - Sign-in refuses EdDSA tokens. Limits against strangers: 30 seconds for a request's head, 8 seconds to open the live connection, 4 MB of repeated link text, 2 MB waiting for a live connection that does not read.
 - The live connection refuses foreign web pages. A server on this computer without sign-in answers only to its own name, unless `HYPERIDLE_TRUST_PROXY=true`.
 - Stopping the server does not wait for requests that were sent only in part.
+- An install keeps what the plugin declares and the names of its MCP servers, not its files. Restore gives what was installed, also when a folder was changed or deleted since (the recorded cases "restore when the install folder lost the part", "restore when the source part is gone", "restore a schedule that is no schedule").
+- So a plugin installed from a link to a folder can be restored, and a link inside a plugin now works for restore and for the list of MCP servers ("install from a link to a folder", "links inside the plugin").
+- "no longer declares … under" names the install, not a folder ("restore a removed workflow"). There is no install folder to install from again ("reinstall from the install's own folder").
+- A plugin whose declarations and MCP server names come to more than 32 MiB is refused.
 - On Linux, names outside ASCII are written as `xn--`. The website shows `<team>`.
 
 ## Only hands can test

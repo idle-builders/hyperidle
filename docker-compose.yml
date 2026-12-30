@@ -58,8 +58,6 @@ services:
       PORT: 3001
       HYPERIDLE_SIGN_IN_ISSUER: ${HYPERIDLE_SIGN_IN_ISSUER:-}
       HYPERIDLE_SIGN_IN_CLIENT_ID: ${HYPERIDLE_SIGN_IN_CLIENT_ID:-}
-    volumes:
-      - server_data:/data
     # @lore Server bound to loopback on the host; operators front it with a
     # reverse proxy (Apache/nginx/Caddy) for TLS rather than exposing the
     # server directly.
@@ -68,4 +66,3 @@ services:
 
 volumes:
   postgres_data:
-  server_data:

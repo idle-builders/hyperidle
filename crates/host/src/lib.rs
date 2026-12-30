@@ -272,9 +272,6 @@ impl Profile {
             return Err("Invalid profile key".into());
         }
 
-        if remote.is_none() {
-            ensure_private_dir(&path.join("installed-plugins"))?;
-        }
         ensure_private_dir(&path.join("spaces"))?;
 
         remove_discovery_file(&path.join(CONNECTION))?;
@@ -1257,11 +1254,7 @@ fn serve(
             .stdin(Stdio::null())
             .env_remove("HYPERIDLE_CONTROL");
         api.env("PORT", "0")
-            .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", assets.join("plugins"))
-            .env(
-                "HYPERIDLE_INSTALLED_PLUGINS_DIR",
-                profile.path.join("installed-plugins"),
-            );
+            .env("HYPERIDLE_BUNDLED_PLUGINS_DIR", assets.join("plugins"));
         let started = Service::launch_with_timeouts(api, SERVER_TIMEOUT, SHUTDOWN_TIMEOUT)
             .and_then(|(server, line)| Ok((server, validate_server_addr(&line)?)));
         let (mut server, addr) = started.map_err(|e| {
@@ -1992,7 +1985,7 @@ mod tests {
         };
 
         // 1. Valid joined profile opens cleanly, publishes address (no port/key),
-        //    and does NOT create key, postgres, or installed-plugins.
+        //    and does NOT create key or postgres.
         let p = tmp.path().join("joined-ok");
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
         write_private(&p.join("workspace-id"), id);
@@ -2008,7 +2001,6 @@ mod tests {
         let profile = Profile::open_with(p.clone(), |_| Ok(Some(joined))).unwrap();
         assert!(!p.join("key").exists());
         assert!(!p.join("postgres").exists());
-        assert!(!p.join("installed-plugins").exists());
         assert!(p.join("spaces").is_dir());
         assert!(p.join("host.sock").exists());
         let boot = "6ea772b6-412b-4ce3-b486-d8ca0bfba719";

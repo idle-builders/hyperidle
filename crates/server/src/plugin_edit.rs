@@ -163,8 +163,7 @@ impl Edit<'_, '_> {
         }
         Ok(())
     }
-    /// The plugin's own row, its files moved into place first. It stays even when
-    /// what the plugin adds cannot be written.
+    /// The plugin's own row. It stays even when what the plugin adds cannot be written.
     async fn record(&self, s: &Fetched, source: &Value) -> Result<(), Error> {
         if self
             .tx
@@ -183,11 +182,10 @@ impl Edit<'_, '_> {
         }
         let m = &s.manifest;
         let name = m["name"].as_str().unwrap();
-        let path = s.persist(self.id);
-        self.tx.execute("INSERT INTO plugins(id,name,version,description,state,installed_by,installed_at,updated_at,scope_kind,scope_team_id,source_kind,source_address,install_path)
- VALUES($1,$2,$3,$4,'enabled',$5,$6,$6,'team',$7,$8,$9,$10)
- ON CONFLICT(id) DO UPDATE SET version=$3,description=$4,state='enabled',installed_by=$5,updated_at=$6,disabled_at=NULL,removed_at=NULL,source_kind=$8,source_address=$9,install_path=$10",
- &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&path]).await?;
+        self.tx.execute("INSERT INTO plugins(id,name,version,description,state,installed_by,installed_at,updated_at,scope_kind,scope_team_id,source_kind,source_address,manifest,mcp_servers)
+ VALUES($1,$2,$3,$4,'enabled',$5,$6,$6,'team',$7,$8,$9,$10,$11)
+ ON CONFLICT(id) DO UPDATE SET version=$3,description=$4,state='enabled',installed_by=$5,updated_at=$6,disabled_at=NULL,removed_at=NULL,source_kind=$8,source_address=$9,manifest=$10,mcp_servers=$11",
+ &[&self.id,&name,&m["version"].as_str(),&m["description"].as_str(),&self.actor,&self.now,&self.team,&source["kind"].as_str(),&s.address,&s.stored,&s.mcp]).await?;
         Ok(())
     }
     async fn install(&mut self, s: &Fetched) -> Result<(), Error> {
@@ -300,7 +298,7 @@ impl Edit<'_, '_> {
         }
         Ok(())
     }
-    async fn restore(&mut self, key: &str, path: Option<&str>, paused: bool) -> Result<(), Error> {
+    async fn restore(&mut self, key: &str, paused: bool) -> Result<(), Error> {
         let kind = self
             .tx
             .query_opt(
@@ -315,28 +313,28 @@ impl Edit<'_, '_> {
                 )
             })?
             .try_get::<_, String>(0)?;
-        let path=path.filter(|s|!s.is_empty()).ok_or_else(||fail("no_install_path","This plugin has no recorded install path — it was installed before restore was supported, or on a server not configured with a plugins directory. Reinstall the plugin to enable restore."))?.to_owned();
-        let install = path.clone();
+        let stored = self
+            .tx
+            .query_one("SELECT manifest FROM plugins WHERE id=$1", &[&self.id])
+            .await?
+            .try_get::<_, Option<String>>(0)?
+            .ok_or_else(||fail("no_install_path","This plugin has no recorded install path — it was installed before restore was supported, or on a server not configured with a plugins directory. Reinstall the plugin to enable restore."))?;
+        let id = self.id;
         let missing = || {
             fail(
                 "source_not_found",
                 if kind == "document" {
                     format!(
-                        "Source for \"{key}\" not found under {install}. The plugin install may be corrupted."
+                        "Source for \"{key}\" not found under {}. The plugin install may be corrupted.",
+                        id
                     )
                 } else {
-                    format!("The plugin no longer declares \"{key}\" under {install}.")
+                    format!("The plugin no longer declares \"{key}\" under {}.", id)
                 },
             )
         };
-        let m = tokio::task::spawn_blocking(move || {
-            crate::plugin_manifest::parse(std::path::Path::new(&path))
-        })
-        .await
-        .map_err(|e| {
-            crate::changes::unavailable(format!("edit_plugin: manifest task failed: {e}"))
-        })?
-        .map_err(|_| missing())?;
+        // Empty where the files of an older install could not be read.
+        let m: Value = serde_json::from_str(&stored).map_err(|_| missing())?;
         let name = m["name"].as_str().unwrap();
         match kind.as_str() {
             "document" => {
@@ -423,7 +421,7 @@ pub async fn write(
         .await?;
     let row = tx
         .query_opt(
-            "SELECT state,scope_team_id,install_path FROM plugins WHERE id=$1 FOR UPDATE",
+            "SELECT state,scope_team_id FROM plugins WHERE id=$1 FOR UPDATE",
             &[&id],
         )
         .await?;
@@ -456,8 +454,7 @@ pub async fn write(
                 json!({"code":"plugin_removed","message":format!("Plugin \"{id}\" was removed."),"path":"id"}),
             ));
         } else if let Some(key) = v["restore"]["contribution"].as_str() {
-            let path = old.try_get::<_, Option<&str>>(2)?;
-            edit.restore(key, path, state != "enabled").await?;
+            edit.restore(key, state != "enabled").await?;
         } else {
             before = Some(edit.view().await?);
             edit.set_state("removed").await?;
