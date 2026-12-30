@@ -18,6 +18,7 @@ use crate::{
     sidebar_lists::short_name,
     timeline::{self, Entry},
 };
+use hyperidle_domain::dates;
 use rune::{El, ScrollSpec, Tx, col, row};
 use serde_json::Value;
 use std::{
@@ -55,95 +56,15 @@ pub(crate) fn redacted(row: &Value) -> bool {
             == Some(true)
 }
 
-fn parse_digits(bytes: &[u8]) -> Option<i64> {
-    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    std::str::from_utf8(bytes).ok()?.parse().ok()
-}
-
-fn days_in_month(year: i64, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
+/// A moment's milliseconds since 1970. The window reads only `T` between date and time, and no
+/// leap second.
 pub(crate) fn parse_iso_ms(raw: &str) -> Option<i64> {
     let bytes = raw.as_bytes();
-    if bytes.len() < 20
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !matches!(bytes[10], b'T' | b't')
-        || bytes[13] != b':'
-        || bytes[16] != b':'
-    {
+    if !matches!(bytes.get(10), Some(b'T' | b't')) || bytes.get(17..19) == Some(b"60") {
         return None;
     }
-    let year = parse_digits(&bytes[0..4])?;
-    let month: u8 = parse_digits(&bytes[5..7])?.try_into().ok()?;
-    let day: u8 = parse_digits(&bytes[8..10])?.try_into().ok()?;
-    let hour = parse_digits(&bytes[11..13])?;
-    let minute = parse_digits(&bytes[14..16])?;
-    let second = parse_digits(&bytes[17..19])?;
-    if !(1..=12).contains(&month)
-        || !(1..=days_in_month(year, month)).contains(&day)
-        || !(0..=23).contains(&hour)
-        || !(0..=59).contains(&minute)
-        || !(0..=59).contains(&second)
-    {
-        return None;
-    }
-    let mut index = 19;
-    let mut millis = 0i64;
-    if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        let start = index;
-        while index < bytes.len() && bytes[index].is_ascii_digit() {
-            index += 1;
-        }
-        let frac = &bytes[start..index];
-        if frac.is_empty() {
-            return None;
-        }
-        for i in 0..3 {
-            let digit = frac.get(i).map_or(0, |b| i64::from(b - b'0'));
-            millis = millis * 10 + digit;
-        }
-    }
-    let offset_secs = match bytes.get(index)? {
-        b'Z' | b'z' if index + 1 == bytes.len() => 0,
-        sign @ (b'+' | b'-') if index + 6 == bytes.len() && bytes.get(index + 3) == Some(&b':') => {
-            let off_h = parse_digits(&bytes[index + 1..index + 3])?;
-            let off_m = parse_digits(&bytes[index + 4..index + 6])?;
-            if !(0..=23).contains(&off_h) || !(0..=59).contains(&off_m) {
-                return None;
-            }
-            let total = off_h * 3600 + off_m * 60;
-            if *sign == b'+' { total } else { -total }
-        }
-        _ => return None,
-    };
-    let y = year - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let m = i64::from(month);
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days
-        .checked_mul(86_400)?
-        .checked_add(hour * 3600 + minute * 60 + second)?
-        .checked_sub(offset_secs)?;
-    secs.checked_mul(1_000)?.checked_add(millis)
+    let (at, _) = dates::parse_rfc3339(raw)?;
+    Some(dates::unix_nanos(at).div_euclid(1_000_000) as i64)
 }
 
 fn format_duration(ms: i64) -> String {
