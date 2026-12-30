@@ -1,11 +1,10 @@
 use crate::CancellationToken;
 use crate::Server;
-use crate::report_queue::{self, Delivery};
 use hyperidle_http::{Blocking, ClientRequest};
 use hyperidle_storage::reports::*;
 use postgres::{Client, Error};
 use serde_json::Value;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 /// Matches the TS `reportDoor` request timeout (`AbortSignal.timeout(5_000)`).
 const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,42 +106,53 @@ impl Drop for AdvisoryLockGuard<'_> {
     }
 }
 
-struct Local<'a> {
-    db: &'a mut Client,
+/// Delivers in the queue's order. A report that stays holds back the later ones of its session.
+fn deliver(
+    db: &mut Client,
     addr: Server,
-    http: Blocking,
-    now: &'a str,
-    cancel: &'a CancellationToken,
-}
-
-impl Delivery for Local<'_> {
-    type Error = Error;
-
-    fn stopping(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-
-    fn key_for(&mut self, agent: &str) -> Result<Option<String>, Error> {
-        self.db
+    rows: &[PendingSessionReport],
+    now: &str,
+    cancel: &CancellationToken,
+) -> Result<(), Error> {
+    let http = build_http(REPORT_TIMEOUT);
+    let mut blocked_sessions = HashSet::new();
+    for row in rows {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let session = row.session_id.as_str();
+        if blocked_sessions.contains(session) {
+            continue;
+        }
+        if row.next_retry_at.as_str() > now {
+            blocked_sessions.insert(session);
+            continue;
+        }
+        let key = db
             .query_opt(
                 "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
-                &[&agent],
+                &[&row.agent_id],
             )?
-            .map(|row| row.try_get(0))
-            .transpose()
+            .map(|found| found.try_get::<_, String>(0))
+            .transpose()?;
+        let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
+            blocked_sessions.insert(session);
+            continue;
+        };
+        if let Ok(Value::Object(mut body)) = serde_json::from_str(&row.payload_json) {
+            body.remove("agentId");
+            body.remove("sessionId");
+            body.insert("id".into(), Value::String(row.session_id.clone()));
+            body.insert("reportId".into(), Value::String(row.report_id.clone()));
+            if send_report(&http, addr.clone(), &key, &Value::Object(body)) {
+                delete_pending_report(db, row.sequence)?;
+                continue;
+            }
+        }
+        record_pending_report_failure(db, row.sequence, row.attempt_count, now)?;
+        blocked_sessions.insert(session);
     }
-
-    fn send(&mut self, key: &str, body: &Value) -> bool {
-        send_report(&self.http, self.addr.clone(), key, body)
-    }
-
-    fn remove(&mut self, sequence: i32) -> Result<(), Error> {
-        delete_pending_report(self.db, sequence)
-    }
-
-    fn failure(&mut self, sequence: i32, attempt_count: i32) -> Result<(), Error> {
-        record_pending_report_failure(self.db, sequence, attempt_count, self.now)
-    }
+    Ok(())
 }
 
 /// Flush on a dedicated blocking connection. Each acknowledgment commits independently.
@@ -166,18 +176,7 @@ pub fn flush(
         }
         // A retry can come due while the queue loads.
         let now = clock(lock.db)?;
-        let http = build_http(REPORT_TIMEOUT);
-        report_queue::deliver(
-            &rows,
-            &now,
-            &mut Local {
-                db: lock.db,
-                addr,
-                http,
-                now: &now,
-                cancel,
-            },
-        )
+        deliver(lock.db, addr, &rows, &now, cancel)
     })();
     let unlock = lock.release();
     result.and(unlock)
