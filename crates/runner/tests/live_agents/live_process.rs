@@ -362,8 +362,7 @@ fn real_process_handoff(program: &str) {
             .env("PORT", "0")
             .env("DATABASE_URL", &remote)
             .env_remove("HYPERIDLE_VERSION")
-            .env_remove("HYPERIDLE_BUNDLED_PLUGINS_DIR")
-            .env_remove("HYPERIDLE_INSTALLED_PLUGINS_DIR"),
+            .env_remove("HYPERIDLE_BUNDLED_PLUGINS_DIR"),
     );
     let addr: SocketAddr = raw_addr
         .parse()

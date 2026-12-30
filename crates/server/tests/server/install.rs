@@ -48,19 +48,13 @@ async fn seed(db: &Client) {
 
 async fn spawn_server(
     db: Arc<tokio::sync::RwLock<Client>>,
-    storage_dir: &Path,
-    shared: bool,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let inbox = hyperidle_server::Inbox::new(db);
     let app = hyperidle_server::router(inbox, "deployment", "1")
         .unwrap()
         .bundled(hyperidle_server::BundledPlugins(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
-        ))
-        .storage(hyperidle_server::PluginStorage {
-            base: Some(storage_dir.to_owned()),
-            shared,
-        });
+        ));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -93,16 +87,6 @@ fn write_plugin(
     root.to_owned()
 }
 
-/// Everything in the storage folder.
-fn install_dirs(storage: &Path) -> Vec<String> {
-    let mut names: Vec<_> = fs::read_dir(storage)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
 fn contribution<'a>(view: &'a Value, kind: &str, predicate: impl Fn(&Value) -> bool) -> &'a Value {
     view["contributions"]
         .as_array()
@@ -122,8 +106,7 @@ async fn exercise_basic(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-    let (addr, server) = spawn_server(db.clone(), tmp.path(), false).await;
+    let (addr, server) = spawn_server(db.clone()).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -208,8 +191,7 @@ fn bundled_skills_come_back_the_same_after_removal() {
         .await
         .unwrap();
         let db = Arc::new(tokio::sync::RwLock::new(db));
-        let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-        let (addr, server) = spawn_server(db.clone(), tmp.path(), false).await;
+        let (addr, server) = spawn_server(db.clone()).await;
         let edit =
             async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
         let source = json!({"source":{"kind":"bundled","name":"discipline-skills","scope":{"kind":"team","teamId":"t"}}});
@@ -276,7 +258,6 @@ async fn exercise_reinstall(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
     let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let plugin_dir = src.path().join("pkg");
 
@@ -310,7 +291,7 @@ async fn exercise_reinstall(url: &str, schema: &str) {
         Some(json!({"tracker": {"url": "https://example.invalid/mcp"}})),
     );
 
-    let (addr, server) = spawn_server(db.clone(), storage.path(), false).await;
+    let (addr, server) = spawn_server(db.clone()).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
     let source = json!({
@@ -371,9 +352,6 @@ async fn exercise_reinstall(url: &str, schema: &str) {
         .as_str()
         .unwrap()
         .to_owned();
-
-    let first_snapshots = install_dirs(storage.path());
-    assert_eq!(first_snapshots.len(), 1);
 
     // Edit agent, skill, prompt, and workflow (including pausing it) so they become detached.
     let res = support::action(
@@ -482,11 +460,6 @@ async fn exercise_reinstall(url: &str, schema: &str) {
     assert_eq!(reinstalled.0, 200, "{reinstalled:?}");
     let data = &reinstalled.1["data"];
     assert_eq!(data["version"], "2.0.0");
-
-    // The install keeps its one folder.
-    let second_snapshots = install_dirs(storage.path());
-    assert_eq!(second_snapshots.len(), 1);
-    assert_eq!(second_snapshots, first_snapshots);
 
     let conn = db.read().await;
 
@@ -731,7 +704,6 @@ async fn exercise_restore(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
     let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let plugin_dir = src.path().join("restorable");
 
@@ -757,7 +729,7 @@ async fn exercise_restore(url: &str, schema: &str) {
     );
 
     write_file(&plugin_dir, "identity.md", "Original identity");
-    let (addr, server) = spawn_server(db.clone(), storage.path(), false).await;
+    let (addr, server) = spawn_server(db.clone()).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -995,36 +967,29 @@ async fn exercise_restore(url: &str, schema: &str) {
     assert_eq!(unknown.0, 422);
     assert_eq!(unknown.1["problems"][0]["code"], "unknown_contribution");
 
-    // no_install_path when install_path is NULL
-    let saved_path: String = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id=$1", &[&id])
-        .await
-        .unwrap()
-        .get(0);
-    db.read()
-        .await
-        .execute("UPDATE plugins SET install_path=NULL WHERE id=$1", &[&id])
-        .await
-        .unwrap();
-    let no_path = edit(json!({"id": id, "restore": {"contribution": skill_id}})).await;
-    assert_eq!(no_path.0, 422);
-    assert_eq!(no_path.1["problems"][0]["code"], "no_install_path");
+    // What the install kept is what restore gives, whatever became of the source.
+    fs::remove_dir_all(&plugin_dir).unwrap();
+    assert_eq!(
+        edit(json!({"id": id, "restore": {"contribution": skill_id}}))
+            .await
+            .0,
+        200
+    );
 
-    // Corrupted snapshot on disk -> source_not_found
-    db.read()
-        .await
-        .execute(
-            "UPDATE plugins SET install_path=$2 WHERE id=$1",
-            &[&id, &saved_path],
-        )
-        .await
-        .unwrap();
-    fs::remove_dir_all(&saved_path).unwrap();
-    let corrupt = edit(json!({"id": id, "restore": {"contribution": skill_id}})).await;
-    assert_eq!(corrupt.0, 422);
-    assert_eq!(corrupt.1["problems"][0]["code"], "source_not_found");
+    // An older install that had no files, and one whose files could not be read.
+    for (manifest, code) in [(None, "no_install_path"), (Some(""), "source_not_found")] {
+        db.read()
+            .await
+            .execute(
+                "UPDATE plugins SET manifest=$2 WHERE id=$1",
+                &[&id, &manifest],
+            )
+            .await
+            .unwrap();
+        let refused = edit(json!({"id": id, "restore": {"contribution": skill_id}})).await;
+        assert_eq!(refused.0, 422);
+        assert_eq!(refused.1["problems"][0]["code"], code);
+    }
 
     server.abort();
 }
@@ -1039,8 +1004,7 @@ async fn exercise_lifecycle(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
-    let (addr, server) = spawn_server(db.clone(), storage.path(), false).await;
+    let (addr, server) = spawn_server(db.clone()).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -1129,7 +1093,7 @@ async fn exercise_lifecycle(url: &str, schema: &str) {
             .read()
             .await
             .query_one(
-                "SELECT state,disabled_at,removed_at,install_path FROM plugins WHERE id=$1",
+                "SELECT state,disabled_at,removed_at,manifest FROM plugins WHERE id=$1",
                 &[&id],
             )
             .await
@@ -1137,7 +1101,7 @@ async fn exercise_lifecycle(url: &str, schema: &str) {
         assert_eq!(p.get::<_, &str>(0), "removed");
         assert!(p.get::<_, Option<&str>>(1).is_some());
         assert!(p.get::<_, Option<&str>>(2).is_some());
-        assert!(Path::new(p.get::<_, &str>(3)).is_dir());
+        assert!(p.get::<_, Option<&str>>(3).is_some());
     }
 
     // Both remove and restore refuse a removed plugin with plugin_removed.
@@ -1241,7 +1205,6 @@ async fn exercise_rollback(url: &str, schema: &str) {
     let db = connect(url, schema).await;
     seed(&db).await;
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
     let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let bad_dir = src.path().join("bad");
 
@@ -1268,7 +1231,7 @@ async fn exercise_rollback(url: &str, schema: &str) {
         None,
     );
 
-    let (addr, server) = spawn_server(db.clone(), storage.path(), false).await;
+    let (addr, server) = spawn_server(db.clone()).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -1278,7 +1241,7 @@ async fn exercise_rollback(url: &str, schema: &str) {
     .await;
     assert_eq!(failed.0, 500, "{failed:?}");
 
-    // The plugin's own row and folder stand; nothing it adds does.
+    // The plugin's own row stands; nothing it adds does.
     {
         let conn = db.read().await;
         assert_eq!(
@@ -1302,7 +1265,6 @@ async fn exercise_rollback(url: &str, schema: &str) {
             );
         }
     }
-    assert_eq!(install_dirs(storage.path()), ["atomic@t"]);
 
     // A bad reinstall keeps what the valid one added and takes over the row.
     let good_dir = src.path().join("good");
@@ -1340,7 +1302,6 @@ async fn exercise_rollback(url: &str, schema: &str) {
     }))
     .await;
     assert_eq!(failed_v2.0, 500, "{failed_v2:?}");
-    assert_eq!(install_dirs(storage.path()), ["atomic@t"]);
     let row = db
         .read()
         .await
@@ -1359,7 +1320,7 @@ async fn exercise_rollback(url: &str, schema: &str) {
     assert_eq!(row.get::<_, i64>(2), 1);
 
     // A document write refusal mid-install (e.g. a blank skill title) also returns 500
-    // and leaves the plugin row + folder intact with no partial contributions.
+    // and leaves the plugin row intact with no partial contributions.
     let ws_dir = src.path().join("blank-skill");
     write_plugin(
         &ws_dir,
@@ -1380,7 +1341,6 @@ async fn exercise_rollback(url: &str, schema: &str) {
         .unwrap()
         .get(0);
     assert_eq!(ws_state, "enabled");
-    assert!(storage.path().join("blank-skill@t/plugin.json").is_file());
 
     server.abort();
 }
@@ -1397,7 +1357,6 @@ async fn exercise_concurrent(url: &str, schema: &str) {
     let db2 = connect(url, schema).await;
     db2.batch_execute("SET search_path=public").await.unwrap();
 
-    let storage = hyperidle_domain::temp::TempDir::new().unwrap();
     let src = hyperidle_domain::temp::TempDir::new().unwrap();
     let dir_a = src.path().join("a");
     let dir_b = src.path().join("b");
@@ -1426,8 +1385,8 @@ async fn exercise_concurrent(url: &str, schema: &str) {
 
     let db1 = Arc::new(tokio::sync::RwLock::new(db1));
     let db2 = Arc::new(tokio::sync::RwLock::new(db2));
-    let (addr1, server1) = spawn_server(db1.clone(), storage.path(), false).await;
-    let (addr2, server2) = spawn_server(db2.clone(), storage.path(), false).await;
+    let (addr1, server1) = spawn_server(db1.clone()).await;
+    let (addr2, server2) = spawn_server(db2.clone()).await;
 
     // Two separate DB connections concurrently installing the same plugin for the same team.
     let (r1, r2) = tokio::join!(
@@ -1450,18 +1409,12 @@ async fn exercise_concurrent(url: &str, schema: &str) {
     let row = db1
         .read()
         .await
-        .query_one(
-            "SELECT version,install_path,state FROM plugins WHERE id='race@t'",
-            &[],
-        )
+        .query_one("SELECT version,state FROM plugins WHERE id='race@t'", &[])
         .await
         .unwrap();
     let version: &str = row.get(0);
-    let install_path: &str = row.get(1);
     assert!(matches!(version, "1.0.0" | "2.0.0"));
-    assert_eq!(row.get::<_, &str>(2), "enabled");
-    assert!(Path::new(install_path).join("plugin.json").is_file());
-    assert_eq!(install_dirs(storage.path()).len(), 1);
+    assert_eq!(row.get::<_, &str>(1), "enabled");
     assert_eq!(
         db1.read()
             .await

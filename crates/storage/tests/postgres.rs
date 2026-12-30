@@ -572,3 +572,103 @@ fn provider_identity_schema() {
         assert!(db.execute(insert, &[&kind, &issuer, &sub]).is_err());
     }
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn installed_plugins_are_read_in_before_their_folder_column_goes() {
+    let base: Config = std::env::var("HYPERIDLE_TEST_PG").unwrap().parse().unwrap();
+    let mut admin = base.connect().unwrap();
+    let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");
+    // The journal as it was before.
+    let old = hyperidle_domain::temp::TempDir::new().unwrap();
+    std::fs::create_dir(old.path().join("meta")).unwrap();
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(all.join("meta/_journal.json")).unwrap()).unwrap();
+    let entries = journal["entries"].as_array_mut().unwrap();
+    entries.retain(|e| e["idx"].as_i64().unwrap() < 138);
+    for entry in entries {
+        let file = format!("{}.sql", entry["tag"].as_str().unwrap());
+        std::fs::copy(all.join(&file), old.path().join(&file)).unwrap();
+    }
+    std::fs::write(old.path().join("meta/_journal.json"), journal.to_string()).unwrap();
+
+    let plugin = hyperidle_domain::temp::TempDir::new().unwrap();
+    std::fs::write(
+        plugin.path().join("plugin.json"),
+        r#"{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"kept"}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("mcp.json"), r#"{"b":{},"a":{}}"#).unwrap();
+
+    let name = format!("hi_test_takeover_{}", std::process::id());
+    admin
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .unwrap();
+    let mut config = base.clone();
+    config.dbname(&name);
+    let mut db = config.connect().unwrap();
+    migrate(&mut db, LocalWorkspace, old.path()).unwrap();
+    db.batch_execute("INSERT INTO teams(id,name,created_at) VALUES('t','T','2025')")
+        .unwrap();
+    let insert = "INSERT INTO plugins(id,name,version,state,installed_at,updated_at,scope_team_id,source_kind,source_address,install_path)
+        VALUES($1,$1,'0','enabled','2025','2025','t','folder','/x',$2)";
+    for (id, path) in [
+        ("there", plugin.path().to_str()),
+        ("gone", Some("/no/such/folder")),
+        ("never", None),
+    ] {
+        db.execute(insert, &[&id, &path]).unwrap();
+    }
+    db.batch_execute(
+        r#"INSERT INTO users(id,name,kind,role,status,created_at) VALUES
+        ('me','Me','human','member','active','2025');
+        INSERT INTO write_receipts(user_id,key,request,reply) VALUES
+        ('me',gen_random_uuid(),'a','{"id":"there","path":"/old","contributions":[]}'),
+        ('me',gen_random_uuid(),'b','{"data":{"contributions":[]}}'),
+        ('me',gen_random_uuid(),'c','{"id":"never","path":null,"contributions":[]}')"#,
+    )
+    .unwrap();
+    migrate(&mut db, LocalWorkspace, &all).unwrap();
+
+    let replies: Vec<serde_json::Value> = db
+        .query("SELECT reply FROM write_receipts ORDER BY request", &[])
+        .unwrap()
+        .iter()
+        .map(|row| serde_json::from_str(row.get(0)).unwrap())
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            serde_json::json!({"id":"there","mcp":r#"["b","a"]"#,"contributions":[]}),
+            serde_json::json!({"data":{"contributions":[]}}),
+            serde_json::json!({"id":"never","mcp":null,"contributions":[]}),
+        ]
+    );
+
+    let kept: Vec<(String, Option<String>, Option<String>)> = db
+        .query(
+            "SELECT id,manifest::json->>'name',mcp_servers FROM plugins WHERE manifest IS DISTINCT FROM '' ORDER BY id",
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let there = (
+        "there".into(),
+        Some("kept".into()),
+        Some(r#"["b","a"]"#.into()),
+    );
+    assert_eq!(kept, [("never".into(), None, None), there]);
+    let gone: String = db
+        .query_one("SELECT manifest FROM plugins WHERE id='gone'", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(gone, "");
+    assert!(plugin.path().join("plugin.json").is_file());
+
+    drop(db);
+    admin
+        .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .unwrap();
+}

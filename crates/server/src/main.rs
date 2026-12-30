@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     io::{self, Write},
     net::{Ipv4Addr, Ipv6Addr},
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -173,6 +173,7 @@ async fn serve(
          SELECT next_run_at FROM workflow_steps LIMIT 0;
          SELECT key FROM write_receipts LIMIT 0;
          SELECT seq FROM plugin_contributions LIMIT 0;
+         SELECT manifest,mcp_servers FROM plugins LIMIT 0;
          SELECT seq FROM workflows LIMIT 0",
     )
     .await
@@ -190,27 +191,18 @@ async fn serve(
     let (first, reading) = connect_reader(&config, schema).await?;
     let (second, also_reading) = connect_reader(&config, schema).await?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db))).reading_on([first, second]);
-    let (mut app, shared) = match sign_in {
-        Some((issuer, client)) => (
-            hyperidle_server::shared_router(inbox.clone(), &key, &version, &issuer, &client)?,
-            true,
-        ),
-        None => (router(inbox.clone(), &key, &version)?, false),
+    let mut app = match sign_in {
+        Some((issuer, client)) => {
+            hyperidle_server::shared_router(inbox.clone(), &key, &version, &issuer, &client)?
+        }
+        None => router(inbox.clone(), &key, &version)?,
     };
-    // The plugins that ship with the server, and where installs keep their files.
+    // The plugins that ship with the server.
     let bundled = setting("HYPERIDLE_BUNDLED_PLUGINS_DIR").map_or_else(
         || concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins").into(),
         Into::into,
     );
-    let installed = setting("HYPERIDLE_INSTALLED_PLUGINS_DIR")
-        .map_or_else(|| "installed-plugins".into(), PathBuf::from);
-    app = app
-        .reserve_files()
-        .bundled(BundledPlugins(bundled))
-        .storage(hyperidle_server::PluginStorage {
-            base: std::path::absolute(installed).ok(),
-            shared,
-        });
+    app = app.reserve_files().bundled(BundledPlugins(bundled));
 
     let mut term = signal(SignalKind::terminate()).map_err(|_| "Cannot listen for SIGTERM")?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot listen for SIGINT")?;

@@ -64,16 +64,6 @@ fn make_git_repo(src: &Path) -> String {
     format!("file://{}", src.canonicalize().unwrap().display())
 }
 
-fn entries(dir: &Path) -> BTreeSet<String> {
-    if !dir.exists() {
-        return BTreeSet::new();
-    }
-    fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect()
-}
-
 fn scratch_entries() -> BTreeSet<String> {
     fs::read_dir(std::env::temp_dir())
         .unwrap()
@@ -116,16 +106,19 @@ async fn setup_db(
 
 async fn start_server(
     db: std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
-    storage: Option<hyperidle_server::PluginStorage>,
     bundles: Option<PathBuf>,
+    issuer: Option<&str>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let inbox = hyperidle_server::Inbox::new(db);
-    let mut app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
+    let mut app = match issuer {
+        Some(issuer) => {
+            hyperidle_server::shared_router(inbox, "deployment", "1", issuer, "desktop")
+        }
+        None => hyperidle_server::router(inbox, "deployment", "1"),
+    }
+    .unwrap();
     if let Some(dir) = bundles {
         app = app.bundled(hyperidle_server::BundledPlugins(dir));
-    }
-    if let Some(storage) = storage {
-        app = app.storage(storage);
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -141,8 +134,17 @@ fn shared_server_allows_bundled_only_before_io() {
 
 async fn run_shared_server_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
+    // A shared server knows people by their sign-in.
+    db.read()
+        .await
+        .batch_execute(
+            "UPDATE users SET oidc_issuer='https://id.example.invalid',oidc_subject='me' WHERE id='me';
+             INSERT INTO device_sessions(user_id,key_hash,issuer,subject,sid,issued)
+             VALUES('me',encode(sha256('secret'),'hex'),'https://id.example.invalid','me','s',0);",
+        )
+        .await
+        .unwrap();
     let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-    let base = tmp.path().join("uncreated-storage");
     let bundled_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
 
     // Local valid folder source to prove shared server refuses even valid sources before IO.
@@ -154,11 +156,8 @@ async fn run_shared_server_test(url: &str, schema: &str) {
 
     let (addr, server) = start_server(
         db.clone(),
-        Some(hyperidle_server::PluginStorage {
-            base: Some(base.clone()),
-            shared: true,
-        }),
         Some(bundled_dir),
+        Some("https://id.example.invalid"),
     )
     .await;
 
@@ -186,10 +185,6 @@ async fn run_shared_server_test(url: &str, schema: &str) {
             "{body:?}"
         );
     }
-    assert!(
-        !base.exists(),
-        "shared refusal must not create storage base"
-    );
     assert_eq!(scratch_entries(), scratch_before);
     let count: i64 = db
         .read()
@@ -207,72 +202,31 @@ async fn run_shared_server_test(url: &str, schema: &str) {
         .await;
     assert_eq!(status, 200, "{body:?}");
     assert_eq!(body["data"]["id"], "document-management@t");
-    assert_eq!(entries(&base).len(), 1);
 
-    // Bundled path traversal attempt is refused cleanly without leaving extra snapshots.
+    // A bundled name is not a path.
     let (status, body) = edit(json!({
             "source": {"kind":"bundled","name":"../document-management","scope":{"kind":"team","teamId":"t"}}
         }))
         .await;
     assert_eq!(status, 422, "{body:?}");
     assert_eq!(body["problems"][0]["code"], "install_failed");
-    assert_eq!(entries(&base).len(), 1);
-
-    // Without a storage folder a plugin installs all the same, and cannot restore.
-    let (no_store_addr, no_store_server) = start_server(db.clone(), None, None).await;
-    let no_store = async |input: Value| {
-        support::action(no_store_addr, "edit_plugin", Some("secret"), input).await
-    };
-    write_manifest(&local_src, sample_manifest("local-p", "1.0.0"));
-    fs::create_dir_all(local_src.join("skills/s")).unwrap();
-    fs::write(local_src.join("skills/s/SKILL.md"), "body").unwrap();
-    let (status, body) = no_store(json!({
-        "source": {"kind":"folder","path":local_src,"scope":{"kind":"team","teamId":"t"}}
-    }))
-    .await;
-    assert_eq!(status, 200, "{body:?}");
-    let row = db
-        .read()
-        .await
-        .query_one("SELECT install_path FROM plugins WHERE id='local-p@t'", &[])
-        .await
-        .unwrap();
-    assert_eq!(row.get::<_, Option<&str>>(0), None);
-    let skill = body["data"]["contributions"][0]["key"].clone();
-    let (status, body) = no_store(json!({"id":"local-p@t","restore":{"contribution":skill}})).await;
-    assert_eq!(status, 422, "{body:?}");
-    assert_eq!(body["problems"][0]["code"], "no_install_path");
-    no_store_server.abort();
 
     server.abort();
 }
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn unknown_team_refuses_before_io_and_protects_outside_paths() {
+fn an_unknown_team_is_refused_before_anything_is_written() {
     support::migrated(run_unknown_team_test);
 }
 
 async fn run_unknown_team_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
     let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-    let base = tmp.path().join("installed-plugins");
-    let precious = tmp.path().join("precious");
-    fs::create_dir(&precious).unwrap();
-    fs::write(precious.join("keep.txt"), "not a plugin").unwrap();
-
     let src = tmp.path().join("crafted");
     write_manifest(&src, sample_manifest("crafted-team", "1.0.0"));
 
-    let (addr, server) = start_server(
-        db.clone(),
-        Some(hyperidle_server::PluginStorage {
-            base: Some(base.clone()),
-            shared: false,
-        }),
-        None,
-    )
-    .await;
+    let (addr, server) = start_server(db.clone(), None, None).await;
 
     let (status, body) = support::action(
         addr,
@@ -290,11 +244,6 @@ async fn run_unknown_team_test(url: &str, schema: &str) {
     assert_eq!(status, 422, "{body:?}");
     assert_eq!(body["problems"][0]["code"], "unknown_team", "{body:?}");
     assert_eq!(body["problems"][0]["path"], "source.scope.teamId");
-    assert!(
-        !base.exists(),
-        "unknown_team must refuse before creating storage base"
-    );
-    assert_eq!(entries(&precious), BTreeSet::from(["keep.txt".to_owned()]));
     let count: i64 = db
         .read()
         .await
@@ -316,16 +265,7 @@ fn folder_zip_and_git_sources_stage_and_handle_edge_cases() {
 async fn run_sources_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
     let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-    let base = tmp.path().join("base");
-    let (addr, server) = start_server(
-        db.clone(),
-        Some(hyperidle_server::PluginStorage {
-            base: Some(base.clone()),
-            shared: false,
-        }),
-        None,
-    )
-    .await;
+    let (addr, server) = start_server(db.clone(), None, None).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -356,18 +296,6 @@ async fn run_sources_test(url: &str, schema: &str) {
             .iter()
             .any(|c| c["kind"] == "mcp_server" && c["label"] == "srv")
     );
-    let install_path: String = db
-        .read()
-        .await
-        .query_one(
-            "SELECT install_path FROM plugins WHERE id='folder-p@t'",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(Path::new(&install_path), base.join("folder-p@t"));
-
     // 2. Zip source: a read-only directory inside it must not leak scratch.
     let scratch_before = scratch_entries();
     let decoy_src = tmp.path().join("decoy-src");
@@ -439,8 +367,16 @@ async fn run_sources_test(url: &str, schema: &str) {
     assert_eq!(body["data"]["source"]["found"], true);
     assert_eq!(scratch_entries(), scratch_before);
 
-    // A failed git clone cleans scratch and leaves storage alone.
-    let snaps_before = entries(&base);
+    // A failed git clone cleans scratch and installs nothing.
+    let installs = async || -> i64 {
+        db.read()
+            .await
+            .query_one("SELECT count(*) FROM plugins", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let before = installs().await;
     let (status, body) = edit(json!({
         "source": {
             "kind": "git",
@@ -451,7 +387,7 @@ async fn run_sources_test(url: &str, schema: &str) {
     .await;
     assert_eq!(status, 422, "{body:?}");
     assert_eq!(body["problems"][0]["code"], "install_failed");
-    assert_eq!(entries(&base), snaps_before);
+    assert_eq!(installs().await, before);
     assert_eq!(scratch_entries(), scratch_before);
 
     // Zip with plugin.json only in a subdirectory, or path that is a directory, fails cleanly.
@@ -470,7 +406,7 @@ async fn run_sources_test(url: &str, schema: &str) {
         assert_eq!(status, 422, "{body:?}");
         assert_eq!(body["problems"][0]["code"], "install_failed");
     }
-    assert_eq!(entries(&base), snaps_before);
+    assert_eq!(installs().await, before);
     assert_eq!(scratch_entries(), scratch_before);
 
     // A link out of the plugin is not read; the rest installs.
@@ -497,7 +433,7 @@ async fn run_sources_test(url: &str, schema: &str) {
         .collect();
     assert_eq!(labels, ["own"]);
 
-    // Deleting original folder source does not break snapshot restore, and reports found: false.
+    // Deleting the folder source does not break restore, and reports found: false.
     let skill_key = contribs.iter().find(|c| c["slot"] == "skill").unwrap()["key"].clone();
     fs::remove_dir_all(&folder_src).unwrap();
     assert_eq!(
@@ -530,28 +466,75 @@ async fn run_sources_test(url: &str, schema: &str) {
         .get(0);
     assert_eq!(restored_body, "# Greet\nHello");
 
+    // Restore gives what was read, whatever it was: odd bytes, a link inside the plugin, and
+    // an MCP server named with a NUL.
+    let odd = tmp.path().join("odd-plugin");
+    write_manifest(&odd, sample_manifest("odd-p", "1.0.0"));
+    fs::create_dir_all(odd.join("real")).unwrap();
+    fs::create_dir_all(odd.join("skills")).unwrap();
+    fs::write(
+        odd.join("real/SKILL.md"),
+        b"\xef\xbb\xbfcafe\xcc\x81 \xff \xe2\x80\xa8 end",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("../real", odd.join("skills/inner")).unwrap();
+    fs::write(odd.join("mcp.json"), "{\"z\\u0000\u{e9}\":{},\"a\":{}}").unwrap();
+    let (status, body) = edit(json!({
+        "source": {"kind":"folder","path":odd,"scope":{"kind":"team","teamId":"t"}}
+    }))
+    .await;
+    assert_eq!(status, 200, "{body:?}");
+    let parts = body["data"]["contributions"].as_array().unwrap();
+    assert_eq!([&parts[0]["label"], &parts[1]["label"]], ["z\0\u{e9}", "a"]);
+    let linked = parts[2]["key"].as_str().unwrap().to_owned();
+    fs::remove_dir_all(&odd).unwrap();
+    let edited = json!({"id": linked, "body": "Edited"});
+    assert_eq!(
+        support::action(addr, "edit_document", Some("secret"), edited)
+            .await
+            .0,
+        200
+    );
+    let (status, body) = edit(json!({"id":"odd-p@t","restore":{"contribution":linked}})).await;
+    assert_eq!(status, 200, "{body:?}");
+    let text: String = db
+        .read()
+        .await
+        .query_one("SELECT body FROM documents WHERE id=$1", &[&linked])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(text, "\u{feff}cafe\u{301} \u{fffd} \u{2028} end");
+
+    // A plugin too large to keep is refused as a whole.
+    let large = tmp.path().join("large-plugin");
+    write_manifest(&large, sample_manifest("large-p", "1.0.0"));
+    fs::create_dir_all(large.join("skills/s")).unwrap();
+    fs::write(large.join("skills/s/SKILL.md"), "a".repeat(32 << 20)).unwrap();
+    let before = installs().await;
+    let (status, body) = edit(json!({
+        "source": {"kind":"folder","path":large,"scope":{"kind":"team","teamId":"t"}}
+    }))
+    .await;
+    assert_eq!(status, 422, "{body:?}");
+    assert_eq!(body["problems"][0]["code"], "install_failed");
+    let message = body["problems"][0]["message"].as_str().unwrap();
+    assert!(message.starts_with("Plugin is too large"), "{message}");
+    assert_eq!(installs().await, before);
+
     server.abort();
 }
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn reinstall_replaces_the_folder_and_keeps_it_when_the_source_is_refused() {
+fn reinstall_replaces_what_is_kept_and_a_refused_source_leaves_it() {
     support::migrated(run_reinstall_test);
 }
 
 async fn run_reinstall_test(url: &str, schema: &str) {
     let db = setup_db(url, schema).await;
     let tmp = hyperidle_domain::temp::TempDir::new().unwrap();
-    let base = tmp.path().join("base");
-    let (addr, server) = start_server(
-        db.clone(),
-        Some(hyperidle_server::PluginStorage {
-            base: Some(base.clone()),
-            shared: false,
-        }),
-        None,
-    )
-    .await;
+    let (addr, server) = start_server(db.clone(), None, None).await;
     let edit =
         async |input: Value| support::action(addr, "edit_plugin", Some("secret"), input).await;
 
@@ -565,9 +548,8 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     }))
     .await;
     assert_eq!(status, 200, "{body:?}");
-    assert_eq!(entries(&base).len(), 1);
 
-    // Repeating an answered install needs no source and writes no files.
+    // Repeating an answered install needs no source.
     let input = json!({
         "source": {"kind":"folder","path":src,"scope":{"kind":"team","teamId":"t"}}
     })
@@ -584,16 +566,14 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     assert_eq!(first.0, 200, "{first:?}");
     let away = tmp.path().join("away");
     fs::rename(&src, &away).unwrap();
-    let kept = entries(&base);
     let mut again = keyed().await;
     // Only whether the source is still there is read afresh.
     assert_eq!(again.1["data"]["source"]["found"], false);
     again.1["data"]["source"]["found"] = true.into();
     assert_eq!(again, first);
-    assert_eq!(entries(&base), kept);
     fs::rename(&away, &src).unwrap();
 
-    // Reinstall v2.0.0 replaces the files of the one install folder.
+    // Reinstall v2.0.0 replaces what the install keeps.
     write_manifest(&src, sample_manifest("evolver", "2.0.0"));
     fs::write(src.join("skills/s/SKILL.md"), "v2 body").unwrap();
     let (status, body) = edit(json!({
@@ -602,12 +582,18 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     .await;
     assert_eq!(status, 200, "{body:?}");
     assert_eq!(body["data"]["version"], "2.0.0");
-    let installed = base.join("evolver@t");
-    let skill = || fs::read_to_string(installed.join("skills/s/SKILL.md")).unwrap();
-    assert_eq!(skill(), "v2 body");
-    assert_eq!(entries(&base), kept);
+    let kept = async || -> String {
+        db.read()
+            .await
+            .query_one("SELECT manifest FROM plugins WHERE id='evolver@t'", &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let second = kept().await;
+    assert!(second.contains("v2 body"));
 
-    // A refused source leaves the folder as it was.
+    // A refused source leaves it as it was.
     write_manifest(&src, json!({"$schema": SCHEMA}));
     fs::write(src.join("skills/s/SKILL.md"), "v3 body").unwrap();
     let (status, body) = edit(json!({
@@ -616,8 +602,7 @@ async fn run_reinstall_test(url: &str, schema: &str) {
     .await;
     assert_eq!(status, 422, "{body:?}");
     assert_eq!(body["problems"][0]["code"], "install_failed");
-    assert_eq!(skill(), "v2 body");
-    assert_eq!(entries(&base), kept);
+    assert_eq!(kept().await, second);
 
     server.abort();
 }

@@ -159,8 +159,6 @@ async fn exercise(url: &str, schema: &str) {
         "scope":{"kind":"team","teamId":team}}});
     let (status, installed) = action(addr, "edit_plugin", Some("key"), source).await;
     assert_eq!(status, 200, "{installed}");
-    let kept = cwd.path().join("installed-plugins");
-    assert!(kept.read_dir().unwrap().next().is_some(), "{kept:?}");
 
     // SIGTERM drains an in-flight request, closes open sockets, and ends cleanly.
     let mut socket = crate::sockets::connect(addr, "/api/ws", "key")

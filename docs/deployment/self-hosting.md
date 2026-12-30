@@ -14,7 +14,7 @@ Run one HyperIdle server for your team on a host you control, with [Docker Compo
 
 ## The server image
 
-`Dockerfile.deploy` builds the image: the server, its migrations and the bundled plugins. It runs as UID 1000, works with a read-only root filesystem and writes only to `/tmp` and `/data`.
+`Dockerfile.deploy` builds the image: the server, its migrations and the bundled plugins. It runs as UID 1000, works with a read-only root filesystem and writes only to `/tmp`.
 
 **No image of this server is published yet.** From the first [release](releases.md#publishing) on, `ghcr.io/idle-builders/hyperidle-server:<version>` holds it for amd64 and arm64, and stable releases also set `latest`. Until then, build the image yourself, from a checkout:
 
@@ -25,6 +25,8 @@ docker build -f Dockerfile.deploy -t ghcr.io/idle-builders/hyperidle-server:loca
 Give Docker about 6 GB of memory for the build. It builds for the machine's own processor; add `--platform linux/amd64` or `linux/arm64` to build for another.
 
 ## Docker Compose
+
+**Upgrading a server that kept plugin files on disk?** Before the first `up` with the new image, stop the old server and back up the database. Run `docker compose run --rm -v EXISTING_VOLUME:/data:ro migrate` with the actual name of the old `server_data` volume. Migration 0138 reads those files once. Without them, installed contributions remain but restore needs a reinstall.
 
 `docker-compose.yml` runs PostgreSQL 18, a one-shot `migrate` container and the server. Only this host can reach the database (port 5432) and the server (port 3001). From the checkout, after building the image above:
 
@@ -42,7 +44,7 @@ curl http://127.0.0.1:3001/api/health
 curl -H "X-API-Key: YOUR_HYPERIDLE_API_KEY" http://127.0.0.1:3001/api/health/auth
 ```
 
-The database is kept in the `postgres_data` volume and installed plugin files in `server_data`. `docker compose down` keeps both; `down -v` deletes them.
+The database, installed plugins included, is kept in the `postgres_data` volume. `docker compose down` keeps it; `down -v` deletes it.
 
 To update, get the new code, build the image again and run `docker compose up -d`.
 
@@ -72,7 +74,7 @@ deploy/bin/service install
 
 ## A server you run yourself
 
-Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` and `HYPERIDLE_INSTALLED_PLUGINS_DIR` if you move it out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
+Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` if you move `plugins` out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
 
 ## Signing in
 

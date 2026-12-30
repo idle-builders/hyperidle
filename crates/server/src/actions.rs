@@ -987,7 +987,7 @@ pub(super) async fn edit_plugin(
     drop(tx);
     drop(db);
     let snapshot = if let Some(source) = input.get("source") {
-        if source["kind"] != "bundled" && ws.storage.as_ref().is_some_and(|s| s.shared) {
+        if source["kind"] != "bundled" && ws.issuer.is_some() {
             return Err(failed(
                 "On a shared server only bundled plugins can be installed.".into(),
             ));
@@ -1007,11 +1007,10 @@ pub(super) async fn edit_plugin(
         {
             return Err(unknown_team(team));
         }
-        let config = ws.storage.clone().unwrap_or_default();
         let bundles = ws.bundles.clone();
         let source = source.clone();
         Some(
-            tokio::task::spawn_blocking(move || plugin_files::stage(config, source, bundles))
+            tokio::task::spawn_blocking(move || plugin_files::stage(source, bundles))
                 .await
                 .map_err(crate::internal)?
                 .map_err(failed)?,

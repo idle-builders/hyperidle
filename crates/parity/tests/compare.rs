@@ -874,7 +874,8 @@ impl Reload {
                     .keys()
                     .map(|c| format!("\"{c}\""))
                     .collect::<Vec<_>>()
-                    .join(",");
+                    .join(",")
+                    .replace("\"install_path\"", "\"manifest\",\"mcp_servers\"");
                 restore.insert(
                     table.clone(),
                     format!(
@@ -1010,11 +1011,7 @@ fn compare_worker(
             .unwrap()
             .bundled(hyperidle_server::BundledPlugins(
                 crate_dir().join("../../plugins"),
-            ))
-            .storage(hyperidle_server::PluginStorage {
-                base: Some(demo.root.join("installed-plugins")),
-                shared: false,
-            });
+            ));
         inbox.end_abandoned_huddles().await.unwrap();
         let (stop_clock, clock) = tokio::sync::oneshot::channel();
         let (stop_events, events) = tokio::sync::oneshot::channel();
@@ -1031,20 +1028,6 @@ fn compare_worker(
                 let answers = play(&http, &address, &demo.root, case).await;
                 results.push((idx, smoothed(&demo, &known, started, answers)));
                 reload.reset_if_dirty(&mut *db.write().await).await;
-                if case
-                    .steps
-                    .iter()
-                    .any(|s| s["action"] == "edit_plugin" || s["shell"].is_string())
-                {
-                    let _ = fs::remove_dir_all(demo.root.join("installed-plugins"));
-                    for (name, body) in demo.world["files"].as_object().unwrap() {
-                        if name.starts_with("installed-plugins/") {
-                            let path = demo.root.join(name);
-                            fs::create_dir_all(path.parent().unwrap()).unwrap();
-                            fs::write(path, body.as_str().unwrap()).unwrap();
-                        }
-                    }
-                }
             }
             let _ = stop_clock.send(());
             let _ = stop_events.send(());

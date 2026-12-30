@@ -44,6 +44,7 @@ fn the_real_server_reads_what_the_old_database_holds() {
     let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let now = SystemTime::now() + DAY * 40;
     let world = world(now, root.path()).unwrap();
+    write_files(&world, root.path()).unwrap();
     let (_, mut runner) = fresh(
         &url,
         "parity_runner",
@@ -85,7 +86,6 @@ fn the_real_server_reads_what_the_old_database_holds() {
     // Reload clean world for server checks.
     load(&mut client, &world, "workspace").unwrap();
     load(&mut runner, &world, "runner").unwrap();
-    write_files(&world, root.path()).unwrap();
     for (database, client) in [("workspace", &mut client), ("runner", &mut runner)] {
         for (table, rows) in world[database].as_object().unwrap() {
             let count: i64 = client

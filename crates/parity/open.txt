@@ -1,4 +1,83 @@
+edit_plugin/restore a removed workflow	3	body.problems[0].message	"The plugin no longer declares \"pr_5a3ed54df15da893e884a746…#2c0ecdc4	"The plugin no longer declares \"pr_5a3ed54df15da893e884a746…#81cd31a9
+edit_plugin/restore when the install folder lost the part	2	status	422	200
+edit_plugin/restore when the install folder lost the part	2	body.data	(missing)	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#28975f76
+edit_plugin/restore when the install folder lost the part	2	body.ok	false	true
+edit_plugin/restore when the install folder lost the part	2	body.problems	[{"code":"source_not_found","message":"Source for \"ki_0d9c4…#161d1a47	(missing)
+edit_plugin/restore when the install folder lost the part	3	status	422	200
+edit_plugin/restore when the install folder lost the part	3	body.data	(missing)	{"contributions":[{"agentId":"pa_d5f7626ffb7405b49c14547e","…#344f7a2a
+edit_plugin/restore when the install folder lost the part	3	body.ok	false	true
+edit_plugin/restore when the install folder lost the part	3	body.problems	[{"code":"source_not_found","message":"The plugin no longer …#5054aeb2	(missing)
+edit_plugin/restore when the install folder lost the part	4	status	422	200
+edit_plugin/restore when the install folder lost the part	4	body.data	(missing)	{"contributions":[{"agentId":"pa_d5f7626ffb7405b49c14547e","…#3b76e052
+edit_plugin/restore when the install folder lost the part	4	body.ok	false	true
+edit_plugin/restore when the install folder lost the part	4	body.problems	[{"code":"source_not_found","message":"The plugin no longer …#c801fedc	(missing)
+edit_plugin/restore when the install folder lost the part	5	body.data[0].contributions[4].detachedAt	"<load-6d 00:00:00.000>"	null
+edit_plugin/restore when the install folder lost the part	5	body.data[0].contributions[4].detachedBy	"demo-founder"	null
+edit_plugin/restore when the source part is gone	9	status	422	200
+edit_plugin/restore when the source part is gone	9	body.data	(missing)	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#9fcb6d7e
+edit_plugin/restore when the source part is gone	9	body.ok	false	true
+edit_plugin/restore when the source part is gone	9	body.problems	[{"code":"source_not_found","message":"Source for \"ki_ca01f…#4a420ba5	(missing)
 edit_plugin/manifest that is not JSON	2	body.problems[0].message	"Cannot read plugin.json: Expected property name or '}' in J…#5ec8a0d1	"Cannot read plugin.json: key must be a string at line 1 col…#9e35f866
+edit_plugin/restore a schedule that is no schedule	5	status	0	1
+edit_plugin/restore a schedule that is no schedule	6	status	500	200
+edit_plugin/restore a schedule that is no schedule	6	body.code	"INTERNAL_ERROR"	(missing)
+edit_plugin/restore a schedule that is no schedule	6	body.data	(missing)	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#988ffa69
+edit_plugin/restore a schedule that is no schedule	6	body.error	"Internal server error"	(missing)
+edit_plugin/restore a schedule that is no schedule	6	body.ok	(missing)	true
+edit_plugin/links inside the plugin	7	body.data.contributions[0].entityId	"pa_8766cf839393b93224d282ed"	"probe/one"
+edit_plugin/links inside the plugin	7	body.data.contributions[0].key	"pa_8766cf839393b93224d282ed"	"probe/one"
+edit_plugin/links inside the plugin	7	body.data.contributions[0].kind	"agent"	"mcp_server"
+edit_plugin/links inside the plugin	7	body.data.contributions[0].label	"Probe one"	"one"
+edit_plugin/links inside the plugin	7	body.data.contributions[0].manifestKey	"pa_8766cf839393b93224d282ed"	"one"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].entityId	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].key	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].kind	"document"	"agent"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].label	"Check it"	"Probe one"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].manifestKey	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	7	body.data.contributions[1].slot	"skill"	null
+edit_plugin/links inside the plugin	7	body.data.contributions[2].agentId	"pa_8766cf839393b93224d282ed"	null
+edit_plugin/links inside the plugin	7	body.data.contributions[2].entityId	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	7	body.data.contributions[2].key	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	7	body.data.contributions[2].label	"Probe one — identity"	"Check it"
+edit_plugin/links inside the plugin	7	body.data.contributions[2].manifestKey	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	7	body.data.contributions[2].slot	"agent_file"	"skill"
+edit_plugin/links inside the plugin	7	body.data.contributions[3]	(missing)	{"agentId":"pa_8766cf839393b93224d282ed","detachedAt":null,"…#48e0d784
+edit_plugin/links inside the plugin	8	body.data[0].contributions[0].entityId	"pa_8766cf839393b93224d282ed"	"probe/one"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[0].key	"pa_8766cf839393b93224d282ed"	"probe/one"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[0].kind	"agent"	"mcp_server"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[0].label	"Probe one"	"one"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[0].manifestKey	"pa_8766cf839393b93224d282ed"	"one"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].entityId	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].key	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].kind	"document"	"agent"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].label	"Check it"	"Probe one"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].manifestKey	"ki_ca01fd5ba189935955335926"	"pa_8766cf839393b93224d282ed"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[1].slot	"skill"	null
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].agentId	"pa_8766cf839393b93224d282ed"	null
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].entityId	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].key	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].label	"Probe one — identity"	"Check it"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].manifestKey	"ki_af_pa_8766cf839393b93224d282ed"	"ki_ca01fd5ba189935955335926"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[2].slot	"agent_file"	"skill"
+edit_plugin/links inside the plugin	8	body.data[0].contributions[3]	(missing)	{"agentId":"pa_8766cf839393b93224d282ed","detachedAt":null,"…#48e0d784
+edit_plugin/links inside the plugin	15	status	422	200
+edit_plugin/links inside the plugin	15	body.data	(missing)	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#b047e61e
+edit_plugin/links inside the plugin	15	body.ok	false	true
+edit_plugin/links inside the plugin	15	body.problems	[{"code":"source_not_found","message":"Source for \"ki_ca01f…#4a420ba5	(missing)
+edit_plugin/reinstall from the install's own folder	5	status	200	422
+edit_plugin/reinstall from the install's own folder	5	body.data	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#81a34cff	(missing)
+edit_plugin/reinstall from the install's own folder	5	body.ok	true	false
+edit_plugin/reinstall from the install's own folder	5	body.problems	(missing)	[{"code":"install_failed","message":"No plugin.json found in…#0eb6b32d
+edit_plugin/reinstall from the install's own folder	8	body.data.source.address	"$ROOT/installed-plugins/probe@demo-team-product/"	"$ROOT/case/probe"
+edit_plugin/reinstall from the install's own folder	8	body.data.source.found	true	false
+edit_plugin/reinstall from the install's own folder	9	body.data[0].source.address	"$ROOT/installed-plugins/probe@demo-team-product/"	"$ROOT/case/probe"
+edit_plugin/reinstall from the install's own folder	9	body.data[0].source.found	true	false
+edit_plugin/install from a link to a folder	7	status	422	200
+edit_plugin/install from a link to a folder	7	body.data	(missing)	{"contributions":[{"agentId":null,"detachedAt":null,"detache…#b25c2bf7
+edit_plugin/install from a link to a folder	7	body.ok	false	true
+edit_plugin/install from a link to a folder	7	body.problems	[{"code":"no_install_path","message":"This plugin has no rec…#66a540f5	(missing)
+edit_plugin/install from a link to a folder	8	body.data[0].contributions[0].detachedAt	"<now>"	null
+edit_plugin/install from a link to a folder	8	body.data[0].contributions[0].detachedBy	"demo-founder"	null
 edit_session/tokens odd values	4	body.data.task.tokensActualJson	"{\"opus\":\"0x\",\"haiku\":-1,\"other\":7}"	"{\"opus\":\"x\",\"haiku\":-1,\"other\":7}"
 send_message/repeat mention	2	status	422	200
 send_message/repeat mention	2	body.data	(missing)	{"message":{"clientKey":"repeat-key-1","createdAt":"<now>","…#fb522b8c

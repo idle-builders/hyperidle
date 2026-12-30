@@ -7,6 +7,7 @@ pub mod dates;
 pub mod dependencies;
 pub mod log;
 pub mod needs;
+pub mod plugin_manifest;
 #[cfg(unix)]
 pub mod random;
 pub mod sha;

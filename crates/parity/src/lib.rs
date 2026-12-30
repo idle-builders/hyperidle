@@ -60,7 +60,7 @@ fn shift(text: &str, by: i128) -> String {
 }
 
 /// Empties every table of a migrated database and puts in the rows of one of the
-/// world's two databases, `"workspace"` or `"runner"`.
+/// world's two databases, `"workspace"` or `"runner"`. The plugins' files must be there.
 pub fn load(client: &mut Client, world: &Value, database: &str) -> Result {
     let tables = world[database].as_object().ok_or("Unknown database")?;
     let mut tx = client.transaction()?;
@@ -77,6 +77,11 @@ pub fn load(client: &mut Client, world: &Value, database: &str) -> Result {
         "TRUNCATE {} RESTART IDENTITY",
         all.ok_or("No tables")?
     ))?;
+    // The demo company's plugins still name a folder: taken over as an old workspace's are.
+    let old_plugins = tables.contains_key("plugins");
+    if old_plugins {
+        tx.batch_execute("ALTER TABLE plugins ADD COLUMN install_path text")?;
+    }
     for (table, rows) in tables {
         let columns: Vec<_> = rows[0]
             .as_object()
@@ -92,6 +97,10 @@ pub fn load(client: &mut Client, world: &Value, database: &str) -> Result {
             ),
             &[&rows.to_string()],
         )?;
+    }
+    if old_plugins {
+        hyperidle_storage::read_in_plugins(&mut tx)?;
+        tx.batch_execute("ALTER TABLE plugins DROP COLUMN install_path")?;
     }
     tx.commit()?;
     Ok(())
