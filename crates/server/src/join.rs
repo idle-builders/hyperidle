@@ -18,6 +18,14 @@ struct Provider {
     keys: String,
 }
 
+type Keys = Arc<Vec<Value>>;
+
+#[derive(Default)]
+struct KeyCache {
+    kept: Option<(Instant, Keys)>,
+    pending: Arc<OnceCell<Result<Keys, Failure>>>,
+}
+
 #[derive(Clone)]
 pub(super) struct SignIn {
     pub(super) issuer: String,
@@ -25,7 +33,7 @@ pub(super) struct SignIn {
     client_id: String,
     http: Client,
     provider: Arc<OnceCell<Provider>>,
-    keys: Arc<Mutex<Option<(Instant, Arc<Vec<Value>>)>>>,
+    keys: Arc<Mutex<KeyCache>>,
 }
 
 fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
@@ -161,27 +169,44 @@ impl SignIn {
 
     /// The provider's keys, asked for no longer ago than `oldest`: a stranger's made-up tokens
     /// must not make us flood the provider.
-    async fn keys(&self, url: &str, oldest: Duration) -> Result<Arc<Vec<Value>>, Failure> {
-        let mut kept = self.keys.lock().await;
-        if let Some((at, keys)) = &*kept
-            && at.elapsed() < oldest
-        {
-            return Ok(keys.clone());
-        }
-        let Value::Array(keys) = self.fetch(url).await?["keys"].take() else {
-            return Err(bad_provider());
+    async fn keys(&self, url: &str, oldest: Duration) -> Result<Keys, Failure> {
+        let pending = {
+            let mut cache = self.keys.lock().await;
+            if let Some((at, keys)) = &cache.kept
+                && at.elapsed() < oldest
+            {
+                return Ok(keys.clone());
+            }
+            if cache.pending.initialized() {
+                cache.pending = Default::default();
+            }
+            cache.pending.clone()
         };
-        let keys = Arc::new(keys);
-        *kept = Some((Instant::now(), keys.clone()));
-        Ok(keys)
+        // Share even a failed answer, without making a still-current key wait for the network.
+        pending
+            .get_or_init(|| async {
+                let Value::Array(keys) = self.fetch(url).await?["keys"].take() else {
+                    return Err(bad_provider());
+                };
+                if !keys.iter().all(Value::is_object) {
+                    return Err(bad_provider());
+                }
+                let keys = Arc::new(keys);
+                self.keys.lock().await.kept = Some((Instant::now(), keys.clone()));
+                Ok(keys)
+            })
+            .await
+            .clone()
     }
 
     async fn verified(&self, token: &str, logout: bool) -> Result<Value, Failure> {
         let provider = self.discover().await?;
         let token = Token::read(token).ok_or_else(denied)?;
-        let signed = |keys: Arc<Vec<Value>>| keys.iter().any(|key| token.signed_by(key));
-        let known = signed(self.keys(&provider.keys, KEEP_KEYS).await?)
-            || signed(self.keys(&provider.keys, ASK_AGAIN).await?);
+        let mut keys = self.keys(&provider.keys, KEEP_KEYS).await?;
+        if !keys.iter().any(|key| token.matches(key)) {
+            keys = self.keys(&provider.keys, ASK_AGAIN).await?;
+        }
+        let known = keys.iter().any(|key| token.signed_by(key));
         known
             .then(|| token.claims(&provider.issuer, &self.client_id, logout))
             .flatten()
@@ -479,7 +504,57 @@ pub(super) async fn join(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_url;
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_sign_ins_share_a_failed_refresh_and_the_next_can_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let login = SignIn::new(&url, "app").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = tokio::spawn(hyperidle_http::serve(
+            listener,
+            std::future::pending(),
+            move |_| {
+                let reply = match count.fetch_add(1, Ordering::Relaxed) {
+                    0 => Response::new(503),
+                    1 => Response::new(200).body("application/json", r#"{"keys":[null]}"#),
+                    _ => Response::new(200).body("application/json", r#"{"keys":[{"kid":"new"}]}"#),
+                };
+                Box::pin(async move { reply })
+            },
+        ));
+        let get = || login.keys(&url, KEEP_KEYS);
+        let (a, b) = tokio::join!(get(), get());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!((a.unwrap_err().0, b.unwrap_err().0), (502, 502));
+        assert_eq!(get().await.unwrap_err().0, 502);
+        assert_eq!(get().await.unwrap()[0]["kid"], "new");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_bad_signature_with_a_known_key_does_not_need_the_provider() {
+        let login = SignIn::new("http://127.0.0.1:0", "app").unwrap();
+        login
+            .provider
+            .set(Provider {
+                issuer: login.issuer.clone(),
+                auth: String::new(),
+                token: String::new(),
+                keys: String::new(),
+            })
+            .ok()
+            .unwrap();
+        let examples: Value = serde_json::from_str(include_str!("signature/rfc7515.json")).unwrap();
+        let key = examples[0]["key"].clone();
+        login.keys.lock().await.kept = Some((Instant::now() - ASK_AGAIN, Arc::new(vec![key])));
+        let token = examples[0]["token"].as_str().unwrap();
+        let invalid = format!("{}.AA", token.rsplit_once('.').unwrap().0);
+        assert_eq!(login.verified(&invalid, false).await.unwrap_err(), denied());
+    }
 
     #[test]
     fn url_validation_rejects_downgrade_whitespace_and_control_chars() {
