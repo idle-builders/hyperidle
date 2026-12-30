@@ -3,7 +3,7 @@
 
     tools/two-macs/person.py <server address> <name of the other device> [seconds, 120]
 
-Start it on both Macs within a minute. Both write into one conversation and one document at the same
+Start it on both Macs; the first waits ten minutes for the other. Both write into one conversation and one document at the same
 time and listen on a live connection. At the end each compares what the server holds with what both
 wrote, and what it heard live. Exit 0 and `GOOD` when nothing is lost, double or out of order.
 """
@@ -72,7 +72,7 @@ def act(name, **input):
         time.sleep(0.3)
 
 
-def until(what, done, limit=90):
+def until(what, done, limit=600):
     end = time.monotonic() + limit
     while time.monotonic() < end:
         if found := done():
