@@ -7,6 +7,7 @@ use std::{
 
 pub enum PGconn {}
 pub enum PGresult {}
+type NoticeReceiver = extern "C" fn(*mut c_void, *const PGresult);
 
 #[repr(C)]
 pub struct ConninfoOption {
@@ -63,7 +64,7 @@ libpq! {
     PQstatus(*const PGconn) -> c_int;
     PQerrorMessage(*const PGconn) -> *const c_char;
     PQsetErrorVerbosity(*mut PGconn, c_int) -> c_int;
-    PQsetNoticeReceiver(*mut PGconn, extern "C" fn(*mut c_void, *const PGresult), *mut c_void) -> *mut c_void;
+    PQsetNoticeReceiver(*mut PGconn, NoticeReceiver, *mut c_void) -> Option<NoticeReceiver>;
     PQsocket(*const PGconn) -> c_int;
     PQsetnonblocking(*mut PGconn, c_int) -> c_int;
     PQenterPipelineMode(*mut PGconn) -> c_int;
@@ -107,7 +108,8 @@ fn open() -> Result<Libpq, String> {
         let bundled = std::env::current_exe().ok().and_then(|program| {
             let contents = program.parent()?.parent()?;
             let resources = contents.join("Resources");
-            (contents.ends_with("Contents") && resources.is_dir())
+            contents
+                .ends_with("Contents")
                 .then(|| resources.join("postgres/lib").join(name))
         });
         match bundled {

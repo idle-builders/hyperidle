@@ -1,7 +1,6 @@
 //! Where and how to connect. libpq reads the address.
 use crate::{
     Client, Connection, Error,
-    connection::Settings,
     error::Kind,
     ffi::{self, libpq},
 };
@@ -31,7 +30,7 @@ pub enum Host {
 #[derive(Clone, Default)]
 pub struct Config {
     options: BTreeMap<String, String>,
-    connect_timeout: Option<Duration>,
+    pub(crate) connect_timeout: Option<Duration>,
 }
 
 /// The entries of an array libpq returns, which ends with a null keyword.
@@ -70,6 +69,31 @@ impl FromStr for Config {
         // libpq reads values only when it connects, and its own time limit not at all when it
         // is not allowed to block. Both are read here.
         let invalid = |_| Error::new(Kind::Config, None);
+        // Only these options: a service file must not supply a different host, nor an unknown
+        // TLS mode become plaintext.
+        for (key, value) in &config.options {
+            match key.as_str() {
+                "sslmode" if matches!(value.as_str(), "disable" | "prefer" | "require") => {}
+                "user"
+                | "password"
+                | "dbname"
+                | "options"
+                | "application_name"
+                | "sslnegotiation"
+                | "host"
+                | "hostaddr"
+                | "port"
+                | "connect_timeout"
+                | "tcp_user_timeout"
+                | "keepalives"
+                | "keepalives_idle"
+                | "keepalives_interval"
+                | "target_session_attrs"
+                | "channel_binding"
+                | "load_balance_hosts" => {}
+                _ => return Err(Error::new(Kind::Config, None)),
+            }
+        }
         for port in config.get("port").into_iter().flat_map(|p| p.split(',')) {
             if !port.is_empty() {
                 port.parse::<u16>().map_err(invalid)?;
@@ -136,7 +160,7 @@ impl Config {
 
     pub fn get_ssl_mode(&self) -> SslMode {
         match self.get("sslmode") {
-            Some("prefer" | "allow") => SslMode::Prefer,
+            Some("prefer") => SslMode::Prefer,
             Some("require") => SslMode::Require,
             Some("verify-ca") => SslMode::VerifyCa,
             Some("verify-full") => SslMode::VerifyFull,
@@ -182,19 +206,40 @@ impl Config {
     }
 
     pub async fn connect(&self) -> Result<(Client, Connection), Error> {
-        let (client, connection, ready) = crate::connection::start(self.settings()?)?;
-        ready.await.map_err(|_| Error::closed())??;
+        let (send, ready) = tokio::sync::oneshot::channel();
+        let (client, connection) = crate::connection::start(self.settings()?, move |result| {
+            let _ = send.send(result);
+        })?;
+        // PQconnectStart can block in DNS. Time the caller's wait, including that lookup.
+        match self.connect_timeout {
+            Some(limit) => tokio::time::timeout(limit, ready)
+                .await
+                .map_err(|_| Error::new(Kind::Timeout, None))?,
+            None => ready.await,
+        }
+        .map_err(|_| Error::closed())??;
         Ok((client, connection))
     }
 
     /// What libpq is given: the address, and our choice for whatever it leaves open. Without
     /// one libpq would look for passwords, certificates and lists in the person's home folder.
-    pub(crate) fn settings(&self) -> Result<Settings, Error> {
+    pub(crate) fn settings(&self) -> Result<CString, Error> {
         if self.get("host").is_none() && self.get("hostaddr").is_none() {
             return Err(Error::with(
                 Kind::Config,
                 "both host and hostaddr are missing",
             ));
+        }
+        // libpq ignores sslmode on Unix sockets.
+        if matches!(
+            self.get_ssl_mode(),
+            SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull
+        ) && self.get("host").is_none_or(|hosts| {
+            hosts
+                .split(',')
+                .any(|host| host.is_empty() || host.starts_with(['/', '@']))
+        }) {
+            return Err(Error::with(Kind::Connect, "TLS requires a TCP host"));
         }
         let mut options = self.options.clone();
         // A path that cannot exist.
@@ -218,10 +263,7 @@ impl Config {
             let value = value.replace('\\', "\\\\").replace('\'', "\\'");
             conninfo.push_str(&format!("{keyword}='{value}' "));
         }
-        Ok(Settings {
-            conninfo: CString::new(conninfo).map_err(|e| Error::with(Kind::Config, e))?,
-            timeout: self.connect_timeout,
-        })
+        CString::new(conninfo).map_err(|e| Error::with(Kind::Config, e))
     }
 }
 

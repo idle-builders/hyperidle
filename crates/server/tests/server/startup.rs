@@ -324,6 +324,8 @@ async fn tls(url: &str, schema: &str) {
         }
         return;
     }
+    let said = refused(&mut command("host=/nowhere user=tester sslmode=require"));
+    assert!(said.contains("TLS requires a TCP host"), "{said}");
     let trusted = identity(certificate!("localhost.pem"));
     let expired = identity(certificate!("expired.pem"));
 
@@ -594,4 +596,25 @@ fn migrates_the_schema_the_role_works_in() {
     admin
         .batch_execute(&format!("DROP DATABASE {name} WITH (FORCE)"))
         .unwrap();
+}
+
+#[test]
+#[ignore = "needs libpq"]
+fn connection_errors_keep_the_address_private_and_reject_bad_tls_options() {
+    let address = "host=127.0.0.1 port=1 user=someone password=secret_pw";
+    let said = refused(&mut command(address));
+    assert!(said.contains("Workspace unavailable"), "{said}");
+    assert!(
+        !said.contains("127.0.0.1") && !said.contains("secret_pw"),
+        "{said}"
+    );
+    for option in [
+        "sslmode=requre",
+        "sslmode=allow",
+        "sslrootcert=bad",
+        "service=other",
+    ] {
+        let said = refused(&mut command(&format!("{address} {option}")));
+        assert!(said.contains("Invalid DATABASE_URL"), "{option}: {said}");
+    }
 }

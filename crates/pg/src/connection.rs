@@ -1,4 +1,4 @@
-//! The thread that owns one `PGconn`. It never blocks in libpq: it waits in `poll` for the
+//! The thread that owns one `PGconn`. After connecting it waits in `poll` for the
 //! server and for a wake-up, so a caller that gives up and a connection that ends are both seen.
 //! Queries go out in pipeline mode, so callers on one connection do not wait for each other.
 use crate::{
@@ -20,7 +20,6 @@ use std::{
         mpsc,
     },
     task::{Context, Poll},
-    time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
 
@@ -32,11 +31,6 @@ pub(crate) struct Request {
     /// `None` is a batch: several statements without parameters, which cannot be pipelined.
     pub params: Option<Vec<Param>>,
     pub answer: Sender,
-}
-
-pub(crate) struct Settings {
-    pub conninfo: CString,
-    pub timeout: Option<Duration>,
 }
 
 /// The callers' side of a connection. Dropping it closes the connection, after what is queued.
@@ -105,16 +99,16 @@ impl Future for Connection {
     }
 }
 
-pub(crate) type Ready = oneshot::Receiver<Result<(), Error>>;
-
-pub(crate) fn start(settings: Settings) -> Result<(Client, Connection, Ready), Error> {
+pub(crate) fn start(
+    conninfo: CString,
+    ready: impl FnOnce(Result<(), Error>) + Send + 'static,
+) -> Result<(Client, Connection), Error> {
     let io = |e| Error::with(Kind::Connect, e);
     let libpq = libpq().map_err(|e| Error::with(Kind::Config, e))?;
     let (wake, woken) = UnixStream::pair().map_err(io)?;
     wake.set_nonblocking(true).map_err(io)?;
     woken.set_nonblocking(true).map_err(io)?;
     let (queue, requests) = mpsc::channel();
-    let (ready, is_ready) = oneshot::channel();
     let (end, ended) = oneshot::channel();
     let closed = Arc::new(AtomicBool::new(false));
     let flag = closed.clone();
@@ -131,13 +125,13 @@ pub(crate) fn start(settings: Settings) -> Result<(Client, Connection, Ready), E
                 aborted,
                 waiting: VecDeque::new(),
             };
-            match open(libpq, &settings, &mut queue) {
+            match open(libpq, &conninfo, &mut queue) {
                 Err(error) => {
                     flag.store(true, Ordering::Release);
-                    let _ = ready.send(Err(error));
+                    ready(Err(error));
                 }
                 Ok(connection) => {
-                    let _ = ready.send(Ok(()));
+                    ready(Ok(()));
                     let _ = end.send(serve(connection, queue, &flag));
                 }
             }
@@ -148,7 +142,7 @@ pub(crate) fn start(settings: Settings) -> Result<(Client, Connection, Ready), E
         wake,
         closed,
     };
-    Ok((Client::new(handle), Connection { ended, abort }, is_ready))
+    Ok((Client::new(handle), Connection { ended, abort }))
 }
 
 struct Queue {
@@ -184,7 +178,7 @@ impl Queue {
     }
 
     /// Waits for the socket or for the callers, and says what the socket can do.
-    fn wait(&self, socket: c_int, events: i16, limit: Option<Duration>) -> i16 {
+    fn wait(&self, socket: c_int, events: i16) -> i16 {
         let mut fds = [
             libc::pollfd {
                 fd: socket,
@@ -202,11 +196,8 @@ impl Queue {
                 revents: 0,
             },
         ];
-        let limit = limit.map_or(-1, |limit| {
-            limit.as_millis().saturating_add(1).min(c_int::MAX as u128) as c_int
-        });
         // SAFETY: two descriptors in an array of two. An interrupted wait is asked again.
-        unsafe { libc::poll(fds.as_mut_ptr(), 2, limit) };
+        unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
         fds[0].revents
     }
 }
@@ -273,16 +264,19 @@ fn refused(message: &str) -> Error {
         let said = system.to_string();
         let said = said.split(" (os error").next().unwrap_or_default();
         if message.contains(&format!("failed: {said}")) {
-            let cause = std::io::Error::new(system.kind(), message.to_owned());
-            return Error::with(Kind::Connect, cause);
+            return Error::with(Kind::Connect, system);
         }
     }
-    Error::with(Kind::Connect, message.to_owned())
+    // What libpq says names the address, but for its reason at the end of these two.
+    let reason = ["failed: SSL error: ", " to address: "]
+        .iter()
+        .find_map(|before| message.split_once(before))
+        .and_then(|(_, reason)| reason.lines().next());
+    Error::new(Kind::Connect, reason.map(Into::into))
 }
 
-fn open(libpq: &'static Libpq, settings: &Settings, queue: &mut Queue) -> Result<Conn, Error> {
-    let deadline = settings.timeout.map(|timeout| Instant::now() + timeout);
-    let raw = unsafe { (libpq.PQconnectStart)(settings.conninfo.as_ptr()) };
+fn open(libpq: &'static Libpq, conninfo: &CString, queue: &mut Queue) -> Result<Conn, Error> {
+    let raw = unsafe { (libpq.PQconnectStart)(conninfo.as_ptr()) };
     if raw.is_null() {
         return Err(Error::with(Kind::Connect, "out of memory"));
     }
@@ -300,11 +294,7 @@ fn open(libpq: &'static Libpq, settings: &Settings, queue: &mut Queue) -> Result
         if queue.dropped {
             return Err(Error::closed());
         }
-        let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
-        if left.is_some_and(|left| left.is_zero()) {
-            return Err(Error::new(Kind::Timeout, None));
-        }
-        if queue.wait(unsafe { (libpq.PQsocket)(raw) }, events, left) == 0 {
+        if queue.wait(unsafe { (libpq.PQsocket)(raw) }, events) == 0 {
             continue;
         }
         match unsafe { (libpq.PQconnectPoll)(raw) } {
@@ -417,14 +407,14 @@ impl State {
             };
             let sent = send(&self.conn, &request);
             let pending = Pending::new(request.answer);
-            if !sent {
-                pending.lost(self.conn.lost());
-                return Err(self.conn.lost());
-            }
             if batch {
                 self.batch = Some(pending);
             } else {
                 self.sent.push_back(pending);
+            }
+            // Even a failed send is answered by serve, after it sets the closed flag.
+            if !sent {
+                return Err(self.conn.lost());
             }
         }
         Ok(())
@@ -499,7 +489,7 @@ impl State {
             return Ok(false);
         }
         let events = libc::POLLIN | if unsent == 1 { libc::POLLOUT } else { 0 };
-        let ready = queue.wait(unsafe { (libpq.PQsocket)(raw) }, events, None);
+        let ready = queue.wait(unsafe { (libpq.PQsocket)(raw) }, events);
         if ready & !libc::POLLOUT != 0 {
             if unsafe { (libpq.PQconsumeInput)(raw) } != 1 {
                 let error = self.conn.lost();

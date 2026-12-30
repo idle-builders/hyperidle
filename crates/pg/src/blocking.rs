@@ -20,9 +20,19 @@ impl Config {
     }
 
     pub fn connect(&self) -> Result<Client, Error> {
-        let (client, connection, ready) = crate::connection::start(self.0.settings()?)?;
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        let (send, ready) = mpsc::channel();
+        let (client, connection) = crate::connection::start(self.0.settings()?, move |result| {
+            let _ = send.send(result);
+        })?;
+        match self.0.connect_timeout {
+            Some(limit) => ready.recv_timeout(limit).map_err(|err| match err {
+                RecvTimeoutError::Timeout => Error::new(error::Kind::Timeout, None),
+                RecvTimeoutError::Disconnected => Error::closed(),
+            })?,
+            None => ready.recv().map_err(|_| Error::closed())?,
+        }?;
         connection.detach();
-        ready.blocking_recv().map_err(|_| Error::closed())??;
         Ok(Client(Queries(client)))
     }
 }
