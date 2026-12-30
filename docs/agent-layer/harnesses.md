@@ -45,7 +45,7 @@ HyperIdle holds no model API key. Each harness authenticates itself at login. An
 
 ## MCP bridge
 
-Both programs reach HyperIdle's tools through a local MCP server the runner starts for each run, at `POST /api/mcp/<token>` on `127.0.0.1`. The same server serves `POST /api/mcp/<token>/return-status` — the return-gate check.
+Both programs reach HyperIdle's tools through a local MCP server the runner starts for each run, at `POST /api/mcp` on `127.0.0.1`. The same server serves `POST /api/mcp/return-status` for the return-gate check. Both routes require an `Authorization: Bearer <token>` header.
 
 ## Output
 

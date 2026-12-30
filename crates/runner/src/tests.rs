@@ -383,9 +383,10 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
     assert!(args.contains("--strict-mcp-config"));
     assert!(!args.contains("--resume"));
     // The key is in a private file that goes with the run, and on no command line.
-    assert!(!args.contains(&bridge.token), "{args}");
+    assert!(!args.contains(&bridge.token));
     let mut lines = args.lines().skip_while(|l| *l != "--mcp-config").skip(1);
     let file = lines.next().unwrap();
+    assert!(lines.next().unwrap().starts_with("--"));
     assert!(!Path::new(file).exists() && !Path::new(file).parent().unwrap().exists());
     let config = std::fs::read_to_string(dir.path().join("mcp.seen")).unwrap();
     assert_eq!(
@@ -410,6 +411,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
         .unwrap();
     assert_eq!(resumed.id, "sess-42");
     let args2 = std::fs::read_to_string(&args_log).unwrap();
+    assert!(!args2.contains(&bridge.token));
     let lines: Vec<&str> = args2.lines().collect();
     let resume_pos = lines.iter().position(|&l| l == "--resume").unwrap();
     assert_eq!(lines.get(resume_pos + 1), Some(&"sess-42"));
@@ -562,7 +564,7 @@ done
     assert!(args.contains(&format!("mcp_servers.hyperidle.url=\"{}\"", bridge.url)));
     assert!(args.contains("mcp_servers.hyperidle.bearer_token_env_var=\"HYPERIDLE_MCP_TOKEN\""));
     assert!(args.contains("shell_environment_policy.exclude=[\"HYPERIDLE_MCP_TOKEN\"]"));
-    assert!(!args.contains(&bridge.token), "{args}");
+    assert!(!args.contains(&bridge.token));
 
     let rpc = std::fs::read_to_string(&rpc_log).unwrap();
     assert!(
@@ -784,12 +786,12 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
         Err(_) | Ok(Err(_)) => {}
         Ok(Ok((status, _, _))) => assert_eq!(
             status, 404,
-            "stopped bridge must not serve its token path anymore"
+            "stopped bridge must not serve requests anymore"
         ),
     }
     assert_eq!(calls1.load(Ordering::SeqCst), 2);
 
-    // Drop b2 without calling stop -> bridge shuts down and stops serving its token path.
+    // Drop b2 without calling stop -> bridge shuts down and stops serving requests.
     let rest2 = b2.url.strip_prefix("http://").unwrap().to_string();
     let (addr2, path2) = rest2.split_once('/').unwrap();
     let path2 = format!("/{path2}");

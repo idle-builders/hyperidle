@@ -31,15 +31,15 @@ A turn that was stopped or that crashed is not asked to return.
 
 | Harness | Mechanism |
 |---|---|
-| `claude-code` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/<token>/return-status`); exit-2 + stderr blocks |
+| `claude-code` | `.claude/settings.json` Stop hook calling `.claude/return-check.sh` (curl → `/api/mcp/return-status`); exit-2 + stderr blocks |
 | `codex` | No file written; after each `turn/completed` without a return the runner starts a follow-up turn |
 
-## Adjudication: `POST /api/mcp/<token>/return-status`
+## Adjudication: `POST /api/mcp/return-status`
 
 Claude's hook uses this route.
 
 ```
-POST /api/mcp/<token>/return-status
+POST /api/mcp/return-status
 Authorization: Bearer <token>
 Body: {} (ignored)
 

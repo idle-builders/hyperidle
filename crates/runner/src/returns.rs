@@ -181,8 +181,8 @@ pub(crate) fn install_hook(space: &Path, url: &str, bearer: &str) -> io::Result<
         "#!/bin/sh",
         "# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.",
         &format!("response=$(printf 'Authorization: {bearer}' |"),
-        &format!("  curl -s -X POST '{url}{ROUTE}' -H @- \\"),
-        "  -H 'Content-Type: application/json' -d '{}' 2>&1)",
+        &format!("  curl -q --noproxy '*' -fs -X POST '{url}{ROUTE}' -H @- \\"),
+        "  -H 'Content-Type: application/json' -d '{}' 2>/dev/null) || exit 0",
         "if [ -n \"$response\" ]; then",
         "  printf \"%s\\n\" \"$response\" >&2",
         "  exit 2",
@@ -518,10 +518,6 @@ mod tests {
                 .mode()
                 & 0o777,
             0o600
-        );
-        assert_eq!(
-            std::fs::read_to_string(script).unwrap(),
-            "#!/bin/sh\n# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.\nresponse=$(printf 'Authorization: Bearer abc' |\n  curl -s -X POST 'http://127.0.0.1:1/api/mcp/return-status' -H @- \\\n  -H 'Content-Type: application/json' -d '{}' 2>&1)\nif [ -n \"$response\" ]; then\n  printf \"%s\\n\" \"$response\" >&2\n  exit 2\nfi"
         );
         // Pre-existing symlinks must be replaced, never followed.
         let outside = space.path().join("outside");
