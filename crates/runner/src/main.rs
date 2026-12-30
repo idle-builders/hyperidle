@@ -104,10 +104,7 @@ fn main() -> Result<(), &'static str> {
         Error::Busy => "Runner already active",
         _ => "Runner unavailable",
     })?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Cannot start signal handler")?;
+    let rt = worker.handle();
     let (mut term, mut interrupt, mut lost) = {
         let _enter = rt.enter();
         (
