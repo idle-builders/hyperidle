@@ -207,3 +207,53 @@ fn a_running_agents_lost_wake_and_lost_key_are_found_by_the_next_look() {
     assert!(worker.active.iter().all(|a| a.cancel.is_cancelled()));
     worker.shutdown().unwrap();
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_partial_second_until_the_full_look_is_not_rounded_up() {
+    let h = Harness::new("wake_deadline");
+    h.seed_basic_workspace();
+    let mut worker = open(&h, h.addr);
+    worker
+        .tick_at(Instant::now() - Duration::from_millis(29_750))
+        .unwrap();
+    assert!(worker.idle_wait().unwrap() <= Duration::from_millis(250));
+    worker.shutdown().unwrap();
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_program_started_on_a_task_or_named_in_a_message_is_held_at_once() {
+    let (h, mut worker, at) = started("wake_new_run");
+    let started = [
+        (
+            "edit_task",
+            json!({"title":"Launch","teamId":"t","startRun":true,"state":"accepted","program":"codex"}),
+        ),
+        (
+            "send_message",
+            json!({"threadId":"th","text":"@claude look"}),
+        ),
+    ];
+    for (held, (action, input)) in (1..).zip(started) {
+        post(
+            format!("http://{}/api/actions/{action}", h.addr),
+            "person-key",
+            &input,
+        );
+        wait_until(Duration::from_secs(10), || {
+            if woken(&h, &worker, Duration::from_millis(100)) {
+                worker.tick_at(at).unwrap();
+            }
+            h.ws()
+                .query_one(
+                    "SELECT count(*) FROM users WHERE run AND key_hash IS NOT NULL",
+                    &[],
+                )
+                .unwrap()
+                .get::<_, i64>(0)
+                == held
+        });
+    }
+    worker.shutdown().unwrap();
+}

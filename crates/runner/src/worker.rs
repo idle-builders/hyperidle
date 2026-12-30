@@ -1109,7 +1109,15 @@ impl Worker {
             }
         }
     }
-    pub fn idle_seconds(&mut self) -> Result<u64> {
+    pub fn idle_wait(&mut self) -> Result<Duration> {
+        let wait = Duration::from_secs(self.idle_seconds()?);
+        // Even active runs and repeated control requests must respect the full look's deadline.
+        Ok(match self.full_at {
+            Some(at) => wait.min(FULL_LOOK.saturating_sub(at.elapsed())),
+            None => wait,
+        })
+    }
+    fn idle_seconds(&mut self) -> Result<u64> {
         if !self.active.is_empty() {
             return Ok(1);
         }
@@ -1135,12 +1143,7 @@ impl Worker {
             SELECT greatest(1,least(30,ceil(extract(epoch FROM min(at)-now()))))::bigint FROM due",
             &[],
         )?;
-        let mut wait = row.try_get::<_, i64>(0)? as u64;
-        // Wakes for single agents must not put the full look off.
-        if let Some(at) = self.full_at {
-            let left = FULL_LOOK.saturating_sub(at.elapsed());
-            wait = wait.min(left.as_millis().div_ceil(1000).max(1) as u64);
-        }
+        let wait = row.try_get::<_, i64>(0)? as u64;
         let notice = self.pauses.next_network_notice(Instant::now());
         Ok(notice.map_or(wait, |left| wait.min(left.as_secs() + 1)))
     }

@@ -736,18 +736,19 @@ impl Graph<'_> {
                     "startRun",
                 )));
             }
-            next["ownerAgentId"] = json!(
-                crate::program_run::create(
-                    self.tx,
-                    self.actor,
-                    field(&next, "teamId"),
-                    input["program"].as_str().unwrap_or("claude"),
-                    input["discipline"].as_str(),
-                    field(&next, "sourceDocumentId"),
-                    self.now
-                )
-                .await?
-            );
+            let agent = crate::program_run::create(
+                self.tx,
+                self.actor,
+                field(&next, "teamId"),
+                input["program"].as_str().unwrap_or("claude"),
+                input["discipline"].as_str(),
+                field(&next, "sourceDocumentId"),
+                self.now,
+            )
+            .await?;
+            self.events
+                .push(crate::changes::Event::agent(&agent, self.now));
+            next["ownerAgentId"] = json!(agent);
         }
         next["threadId"] = json!(self.thread(&prev, &input, &next).await?);
         let event = self.persist(&input, &prev, &mut next).await?;
