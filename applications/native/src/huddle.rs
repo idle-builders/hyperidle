@@ -93,6 +93,7 @@ struct Joining {
     visit: u64,
     /// The huddle joined, or none for one being started.
     huddle: Option<String>,
+    changed: bool,
     reply: Option<Pending<Answer>>,
 }
 
@@ -110,6 +111,7 @@ struct Call {
     /// Who is in, as last read; a connection to someone no longer in is closed.
     members: Vec<(String, String)>,
     roster: Option<Pending<Answer>>,
+    retry: Option<Instant>,
     /// The conversation changed while its roster was being read.
     changed: bool,
     /// The live connection dropped and the server has not yet said that we are still in.
@@ -279,6 +281,7 @@ impl State {
             thread: thread.into(),
             visit: self.reader.visit(),
             huddle,
+            changed: false,
             reply: navigation::dispatch(commands, session, request),
         });
         self.reader.call_problem = None;
@@ -329,6 +332,7 @@ impl State {
             already_joined: members.iter().map(|(id, _)| id.clone()).collect(),
             members,
             roster: None,
+            retry: None,
             changed: false,
             lost: None,
         };
@@ -341,6 +345,9 @@ impl State {
             .is_some_and(|s| s.is_person_of(&self.status))
         {
             self.huddle_dropped();
+        } else if joining.changed {
+            // A change can arrive before the reply to our own join.
+            self.read_roster();
         }
     }
 
@@ -421,6 +428,11 @@ impl State {
 
     /// The huddle's conversation changed: who is in it may have.
     pub(crate) fn huddle_changed(&mut self, topic: &str) {
+        if let Some(joining) = &mut self.huddle.joining
+            && topic.strip_prefix("thread:") == Some(joining.thread.as_str())
+        {
+            joining.changed = true;
+        }
         if self.huddle_topic().as_deref() == Some(topic) {
             self.read_roster();
         }
@@ -430,6 +442,7 @@ impl State {
         let (Some(call), Some(commands)) = (&mut self.huddle.call, &self.commands) else {
             return;
         };
+        call.retry = None;
         call.changed = call.roster.is_some();
         if call.changed {
             return;
@@ -452,6 +465,7 @@ impl State {
             return;
         };
         call.roster = None;
+        call.retry = None;
         if let Some(lost) = &mut call.lost {
             lost.ask = None;
             return;
@@ -477,6 +491,9 @@ impl State {
 
     pub(crate) fn huddle_again(&mut self) {
         self.huddle.offline = None;
+        if let Some(joining) = &mut self.huddle.joining {
+            joining.changed = true;
+        }
         let Some(call) = &mut self.huddle.call else {
             return;
         };
@@ -512,7 +529,7 @@ impl State {
         false
     }
 
-    pub(crate) fn poll_huddle(&mut self) -> bool {
+    pub(crate) fn poll_huddle(&mut self, tx: &mut rune::Tx) -> bool {
         // Another person, or nobody: the old page was loaded afresh.
         let other = |session: &app::Session| !session.is_person_of(&self.status);
         if self
@@ -568,7 +585,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster()
+        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster(tx)
     }
 
     fn poll_sound(&mut self) -> bool {
@@ -677,10 +694,18 @@ impl State {
         changed
     }
 
-    fn poll_roster(&mut self) -> bool {
+    fn poll_roster(&mut self, tx: &mut rune::Tx) -> bool {
         let Some(call) = &mut self.huddle.call else {
             return false;
         };
+        if let Some(due) = call.retry {
+            if Instant::now() >= due {
+                self.read_roster();
+            } else {
+                tx.wake_after(due.saturating_duration_since(Instant::now()));
+            }
+            return false;
+        }
         let Some(answer) = Pending::poll(&mut call.roster, UNSENT) else {
             return false;
         };
@@ -720,6 +745,10 @@ impl State {
             }
             call.members = members;
             call.tell_roster();
+        } else if !again && call.lost.is_none() {
+            // This may be the only notice of somebody leaving.
+            call.retry = Some(Instant::now() + ASK_AGAIN);
+            tx.wake_after(ASK_AGAIN);
         }
         if again {
             self.read_roster();

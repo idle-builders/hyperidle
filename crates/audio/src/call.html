@@ -182,7 +182,7 @@ async function signal(cmd){
   if(typeof id!=="string"||!id||ended||!local)return;
   let p=peers.get(id), pc=p?.pc;
   if(op==="offer"){
-    if(!pc)await offer(id);
+    if(!pc&&links.has(id))await offer(id);
     return;
   }
   if(op!=="signal"||!data||typeof data!=="object")return;

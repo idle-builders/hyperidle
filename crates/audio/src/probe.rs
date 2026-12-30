@@ -220,6 +220,7 @@ fn verify_early_commands_and_two_way_audio() {
     // Both must be buffered and honored once the page loads.
     a.mute(true);
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
 
     // Also deliver malformed signals immediately before ready.
@@ -370,6 +371,7 @@ fn verify_dropping_stops_audio() {
     assert_non_persistent_and_no_real_capture(&b);
 
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
     let mut heard_both = [false; 2];
     let start = Instant::now();
@@ -424,6 +426,7 @@ fn verify_peer_remove_stops_audio() {
     let a = Call::synthetic(440).unwrap();
     let b = Call::synthetic(880).unwrap();
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
     let mut heard_both = [false; 2];
     let start = Instant::now();
@@ -617,6 +620,7 @@ fn run(call: &Call, script: &str) {
 fn verify_end_while_asking() {
     let call = Call::create(&asking_page()).unwrap();
     until("asking", &[&call], |_, e| e["type"] == "asking");
+    call.roster(&[("ben", true)]);
     call.offer("ben");
     call.transcribe(true);
     call.end();
@@ -690,6 +694,7 @@ fn verify_offer_completed_after_end() {
         + "const origCreate=RTCPeerConnection.prototype.createOffer;const origSet=RTCPeerConnection.prototype.setLocalDescription;let setCount=0;RTCPeerConnection.prototype.setLocalDescription=function(d){setCount++;return origSet.call(this,d)};RTCPeerConnection.prototype.createOffer=function(){return new Promise(done=>{window.finishOffer=()=>{done({type:'offer',sdp:'v=0'});setTimeout(()=>report({type:'offer_done',setCount}),250)};report({type:'creating_offer'})})};";
     let call = Call::create(&include_str!("call.html").replace("/*TEST*/", &stub)).unwrap();
     until("ready", &[&call], |_, e| e["type"] == "ready");
+    call.roster(&[("ben", true)]);
     call.offer("ben");
     until("creating offer", &[&call], |_, e| {
         e["type"] == "creating_offer"
@@ -721,6 +726,7 @@ fn verify_offer_while_asking() {
     let other = Call::synthetic(880).unwrap();
     until("asking", &[&asking], |_, e| e["type"] == "asking");
     asking.roster(&[("ben", true)]);
+    other.roster(&[("ada", false)]);
     other.offer("ada");
     let mut offered = false;
     until("the offer", &[&other], |_, e| {
@@ -1197,6 +1203,7 @@ fn verify_in_the_apps_window(window: &NSWindow) {
         });
     };
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
     flow("sound in the window");
     window.orderOut(None);
@@ -1298,6 +1305,7 @@ fn verify_speech_samples() {
     assert_non_persistent_and_no_real_capture(&a);
     assert_non_persistent_and_no_real_capture(&b);
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
     let mut heard = [false; 2];
     let start = Instant::now();
@@ -1455,6 +1463,7 @@ fn verify_speech_samples() {
     let b = Call::synthetic(880).unwrap();
     a.transcribe(true);
     b.roster(&[("ada", false)]);
+    a.roster(&[("ben", true)]);
     a.offer("ben");
     let mut speech_failed = false;
     let mut heard = [false; 2];
@@ -1505,6 +1514,7 @@ fn verify_only_the_roster_gets_links() {
     assert_non_persistent_and_no_real_capture(&ada);
     assert_non_persistent_and_no_real_capture(&eve);
     ada.roster(&[("bob", true), ("eve", false)]);
+    eve.roster(&[("ada", true)]);
     eve.offer("ada");
     let mut eve_heard = false;
     let mut sample_offer = Value::Null;
@@ -1552,6 +1562,7 @@ fn verify_only_the_roster_gets_links() {
         }
     }
     // Nobody gets a link whom the roster does not name, and candidates full of junk are dropped.
+    ada.offer("eve");
     let junk = "J".repeat(64_000);
     for k in 0..100 {
         let mut fo = sample_offer.clone();
@@ -1603,6 +1614,7 @@ fn verify_early_signal_flood_keeps_mute_and_rejects_markless_offers() {
         );
     }
     ada.roster(&[("ben", true)]);
+    ben.roster(&[("ada", false)]);
     ben.offer("ada");
     let mut ada_heard_880 = 0;
     let mut ben_heard_silent = 0;

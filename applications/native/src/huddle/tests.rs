@@ -512,7 +512,7 @@ fn another_person_or_a_closed_window_ends_the_call() {
     app.rt.state.huddle_dropped();
     app.rt.state.status.as_mut().unwrap().user = "someone else".into();
     app.rt.state.huddle_again();
-    app.rt.update(|s, _| assert!(s.poll_huddle()));
+    app.rt.update(|s, tx| assert!(s.poll_huddle(tx)));
     assert!(!app.rt.state.huddle.active() && told().contains(&"1 closed".into()));
     let mut app = open(&[]);
     start(&mut app);
@@ -1086,6 +1086,10 @@ fn editing_deleting_or_redacting_the_huddle_ends_the_call_and_closes_the_microph
             && app.asked().iter().any(|a| a == "read_message")
     });
     assert!(app.rt.state.huddle.active());
+    roster_answer(&app, &[("u", false)]);
+    until(&mut app, "retry after the server recovered", |_| {
+        told().contains(&"1 remove maya".into())
+    });
 }
 
 #[test]
@@ -1101,4 +1105,15 @@ fn a_restart_while_joining_still_reads_the_roster_on_the_new_boot() {
     app.rt.state.huddle_again();
     until(&mut app, "confirmed on new boot", confirmed);
     assert!(app.rt.state.huddle.active());
+}
+
+#[test]
+fn a_change_while_joining_reaches_the_new_page() {
+    let mut app = open(&[]);
+    roster_answer(&app, &[("u", false), ("maya", false)]);
+    press(&mut app, "start-huddle");
+    app.rt.update(|s, _| s.changed("thread:t"));
+    until(&mut app, "Maya joined before the reply", |_| {
+        TOLD.with_borrow(|t| t.rosters.get(&1).is_some_and(|r| !r.is_empty()))
+    });
 }

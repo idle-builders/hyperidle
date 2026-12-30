@@ -235,7 +235,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= state.poll_live();
     #[cfg(target_os = "macos")]
     {
-        changed |= state.poll_huddle();
+        changed |= state.poll_huddle(tx);
     }
     if state
         .status
