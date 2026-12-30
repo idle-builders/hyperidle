@@ -1,13 +1,14 @@
 //! One blocking ownership loop per local runner database.
 use crate::CancellationToken;
 use crate::Server;
+use hyperidle_domain::{dates::parse_rfc3339, log::timestamp};
 use hyperidle_http::{Blocking, ClientRequest};
 use hyperidle_storage::keys::*;
 use postgres::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 #[derive(Debug)]
 pub enum Error {
@@ -59,8 +60,16 @@ impl Drop for Owner {
         }
     }
 }
-pub(crate) fn now(db: &mut Client) -> std::result::Result<String, postgres::Error> {
-    Ok(db.query_one("SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",&[])?.try_get(0)?)
+// The database runs on this computer (main.rs), so this is the clock it reads too.
+pub(crate) fn now() -> String {
+    later(Duration::ZERO)
+}
+pub(crate) fn later(by: Duration) -> String {
+    timestamp(SystemTime::now() + by)
+}
+/// A moment handed in as text, as the database holds moments: UTC, to the millisecond.
+pub(crate) fn canonical(at: &str) -> Option<String> {
+    parse_rfc3339(at).map(|(at, _)| timestamp(at))
 }
 fn may_hold(agent: &Value, person_id: &str, person_teams: &HashSet<&str>) -> bool {
     if agent["kind"] != "ai" || agent["role"] == "system" || agent["id"] == "system:propagation" {
@@ -130,8 +139,7 @@ impl Owner {
         if id.is_empty() || key.is_empty() {
             return Err(Error::Unavailable);
         }
-        let at = now(&mut self.db)?;
-        persist_agent_runner_key(&mut self.db, id, key, &at)?;
+        persist_agent_runner_key(&mut self.db, id, key, &now())?;
         if let Some(old) = self.active.insert(id.into(), CancellationToken::new()) {
             old.cancel()
         }
@@ -218,7 +226,7 @@ impl Owner {
         Ok(())
     }
     pub fn rejected(&mut self, id: &str, key: &str) -> Result<bool> {
-        let at = now(&mut self.db)?;
+        let at = now();
         let mut tx = self.db.transaction()?;
         if !mark_agent_runner_key_moved_away(&mut tx, id, key, &at)? {
             tx.rollback()?;
@@ -303,5 +311,19 @@ mod tests {
             decode(200, json!({"ok":true})),
             Err(Error::Unavailable)
         ));
+    }
+    #[test]
+    fn a_moment_is_kept_as_utc_to_the_millisecond() {
+        for (given, kept) in [
+            ("2026-01-01T00:00:00Z", Some("2026-01-01T00:00:00.000Z")),
+            (
+                "2026-01-01T00:30:00.4999+01:00",
+                Some("2025-12-31T23:30:00.499Z"),
+            ),
+            ("not-a-time", None),
+            ("", None),
+        ] {
+            assert_eq!(canonical(given).as_deref(), kept, "{given}");
+        }
     }
 }

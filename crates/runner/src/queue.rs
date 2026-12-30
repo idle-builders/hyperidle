@@ -1,5 +1,6 @@
 //! Durable run requests. No lease is held across an HTTP or program call.
-use postgres::{Client, GenericClient, error::SqlState};
+use crate::ownership::canonical;
+use postgres::{Client, GenericClient};
 use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum Error {
@@ -13,19 +14,9 @@ impl From<postgres::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-fn map_timestamp_err(e: postgres::Error) -> Error {
-    if matches!(
-        e.code(),
-        Some(&SqlState::INVALID_DATETIME_FORMAT | &SqlState::DATETIME_FIELD_OVERFLOW)
-    ) {
-        Error::Invalid
-    } else {
-        Error::Database(e)
-    }
-}
-
 pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) -> Result<String> {
-    if !baked.is_object() || key.is_empty() || at.is_empty() {
+    let at = canonical(at).ok_or(Error::Invalid)?;
+    if !baked.is_object() || key.is_empty() {
         return Err(Error::Invalid);
     }
     let required = |field: &str| {
@@ -67,9 +58,8 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
     let source = required("sourceId")?;
     let row = db
         .query_opt(
-            "WITH ts AS (SELECT to_char($12::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now)
- INSERT INTO agent_session_requests(id,source_kind,source_id,stream_id,agent_id,task_id,team_id,user_id,prompt_mode,payload_json,source_correlation_json,idempotency_key,status,created_at,updated_at)
- SELECT gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',ts.now,ts.now FROM ts
+            "INSERT INTO agent_session_requests(id,source_kind,source_id,stream_id,agent_id,task_id,team_id,user_id,prompt_mode,payload_json,source_correlation_json,idempotency_key,status,created_at,updated_at)
+ SELECT gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',$12,$12
  ON CONFLICT(source_kind,source_id,idempotency_key) DO NOTHING RETURNING id",
             &[
                 &kind,
@@ -85,8 +75,7 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
                 &key,
                 &at,
             ],
-        )
-        .map_err(map_timestamp_err)?;
+        )?;
     let row = match row {
         Some(r) => r,
         None => db.query_one(
@@ -111,40 +100,41 @@ pub struct Lease {
     pub server_session: Option<String>,
     pub previous_error: Option<String>,
 }
-/// Takes the oldest request that is due, passing over those that must wait for now.
-pub fn claim(
+/// Takes the oldest request that is due, passing over those that must wait for now. Without a
+/// time of the caller's, the database's clock says what is due.
+pub fn claim<'a>(
     db: &mut Client,
     worker: &str,
-    at: &str,
+    at: impl Into<Option<&'a str>>,
     lease_ms: i32,
     skip_agents: &[String],
     skip_requests: &[String],
 ) -> Result<Option<Lease>> {
-    if worker.is_empty() || at.is_empty() || lease_ms <= 0 {
+    let at = match at.into() {
+        Some(at) => Some(canonical(at).ok_or(Error::Invalid)?),
+        None => None,
+    };
+    if worker.is_empty() || lease_ms <= 0 {
         return Err(Error::Invalid);
     }
     let mut tx = db.transaction()?;
-    let now: String = tx
-        .query_one(
-            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[&at],
-        )
-        .map_err(map_timestamp_err)?
-        .try_get(0)?;
     loop {
         let row = tx.query_opt(
-            "SELECT q.* FROM agent_session_requests q
- WHERE (q.status='pending' OR (q.status='claimed' AND q.claim_expires_at::timestamptz<$1::text::timestamptz))
- AND (q.retry_after IS NULL OR q.retry_after::timestamptz<=$1::text::timestamptz)
+            "WITH ts AS MATERIALIZED (SELECT coalesce($1::text::timestamptz, clock_timestamp()) AS at)
+ SELECT q.*, to_char(ts.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
+ FROM agent_session_requests q, ts
+ WHERE (q.status='pending' OR (q.status='claimed' AND q.claim_expires_at::timestamptz<ts.at))
+ AND (q.retry_after IS NULL OR q.retry_after::timestamptz<=ts.at)
  AND q.agent_id<>ALL($2) AND q.id<>ALL($3)
  ORDER BY q.created_at,q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED",
-            &[&now, &skip_agents, &skip_requests],
+            &[&at, &skip_agents, &skip_requests],
         )?;
         let Some(r) = row else {
             tx.commit()?;
             return Ok(None);
         };
         let id: String = r.try_get("id")?;
+        let now: String = r.try_get("now")?;
         let payload = match r.try_get::<_, Option<&str>>("payload_json")? {
             None => json!({}),
             Some(raw) => match serde_json::from_str::<Value>(raw) {
@@ -189,21 +179,17 @@ pub fn claim(
     }
 }
 pub fn start(db: &mut impl GenericClient, lease: &Lease, session: &str, at: &str) -> Result<bool> {
-    if session.is_empty() || at.is_empty() {
+    let at = canonical(at).ok_or(Error::Invalid)?;
+    if session.is_empty() {
         return Err(Error::Invalid);
     }
     Ok(db
         .execute(
-            "WITH ts AS MATERIALIZED (
- SELECT to_char($4::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
-)
-UPDATE agent_session_requests r
-SET status='running',session_id=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=ts.now
-FROM ts
-WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at::timestamptz>ts.now::timestamptz",
+            "UPDATE agent_session_requests r
+SET status='running',session_id=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$4
+WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at::timestamptz>$4::text::timestamptz",
             &[&lease.id, &lease.token, &session, &at],
-        )
-        .map_err(map_timestamp_err)?
+        )?
         == 1)
 }
 /// Extends a claim that still holds. A lapsed or lost one stays lost.
@@ -237,25 +223,16 @@ pub fn finish(
     end: End,
     at: &str,
 ) -> Result<bool> {
-    if at.is_empty() {
-        return Err(Error::Invalid);
-    }
+    let at = canonical(at).ok_or(Error::Invalid)?;
     let state = match end {
         End::Completed => "completed",
         End::Failed => "failed",
         End::Cancelled => "cancelled",
     };
-    Ok(db
-        .execute(
-            "WITH ts AS MATERIALIZED (
- SELECT to_char($4::text::timestamptz AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
-)
-UPDATE agent_session_requests r
-SET status=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=ts.now
-FROM ts
+    Ok(db.execute(
+        "UPDATE agent_session_requests r
+SET status=$3,claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$4
 WHERE r.id=$1 AND r.status='running' AND r.session_id=$2",
-            &[&id, &session, &state, &at],
-        )
-        .map_err(map_timestamp_err)?
-        == 1)
+        &[&id, &session, &state, &at],
+    )? == 1)
 }

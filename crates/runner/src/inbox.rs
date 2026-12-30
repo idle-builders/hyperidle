@@ -3,11 +3,11 @@ mod relay;
 use crate::Server;
 use crate::{
     bake,
-    ownership::{Error, client, post},
+    ownership::{Error, canonical, client, post},
     queue,
 };
 use hyperidle_http::Blocking;
-use postgres::{Client, GenericClient, Transaction, error::SqlState};
+use postgres::{Client, GenericClient, Transaction};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -109,28 +109,6 @@ impl Memory {
             }
         }
     }
-}
-
-fn normalize_timestamp(db: &mut impl GenericClient, ts: &str) -> Result<String> {
-    if ts.is_empty() {
-        return Err(Error::Unavailable);
-    }
-    let row = db
-        .query_one(
-            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[&ts],
-        )
-        .map_err(|e| {
-            if matches!(
-                e.code(),
-                Some(&SqlState::INVALID_DATETIME_FORMAT | &SqlState::DATETIME_FIELD_OVERFLOW)
-            ) {
-                Error::Unavailable
-            } else {
-                Error::Storage(e)
-            }
-        })?;
-    Ok(row.try_get(0)?)
 }
 
 fn lock_queue(tx: &mut Transaction<'_>) -> Result<()> {
@@ -521,7 +499,7 @@ pub fn pickup(
     if !addr.allowed() || agent.is_empty() || agent == "system:propagation" {
         return Err(Error::Refused);
     }
-    let now = normalize_timestamp(db, now)?;
+    let now = canonical(now).ok_or(Error::Unavailable)?;
     let row = db
         .query_opt(
             "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",

@@ -273,7 +273,8 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
             if step["retry"] != true {
                 crate::inbox::pickup(&mut db, addr, agent, &at, &mut Default::default()).unwrap();
             }
-            let Some(lease) = crate::queue::claim(&mut db, "test", &at, 60_000, &[], &[]).unwrap()
+            let Some(lease) =
+                crate::queue::claim(&mut db, "test", at.as_str(), 60_000, &[], &[]).unwrap()
             else {
                 wrong.push(format!(
                     "{name} {}: nothing was queued",
