@@ -86,37 +86,28 @@ impl Harness {
                 "deployment",
                 "1",
             )
-            .unwrap()
-            .layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let down = gate.lock().unwrap().contains(&req.uri().path());
-                    let then = matches!(
-                        req.uri().path(),
-                        "/api/actions/edit_session" | "/api/actions/edit_user"
-                    )
-                    .then(|| after.lock().unwrap().take())
-                    .flatten();
-                    async move {
-                        if down {
-                            return axum::response::IntoResponse::into_response(
-                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            );
-                        }
-                        let response = next.run(req).await;
-                        if let Some(then) = then {
-                            tokio::task::spawn_blocking(then).await.unwrap();
-                        }
-                        response
-                    }
-                },
-            ));
+            .unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(stop_clone.cancelled_owned())
-                    .await
-                    .unwrap()
+            crate::tests::stand_in::serve(listener, stop_clone.cancelled_owned(), move |request| {
+                let app = app.clone();
+                let down = gate.lock().unwrap().contains(&request.head.path());
+                let then = matches!(
+                    request.head.path(),
+                    "/api/actions/edit_session" | "/api/actions/edit_user"
+                )
+                .then(|| after.lock().unwrap().take())
+                .flatten();
+                Box::pin(async move {
+                    if down {
+                        return hyperidle_http::Response::new(503);
+                    }
+                    let response = app.answer(request).await;
+                    if let Some(then) = then {
+                        tokio::task::spawn_blocking(then).await.unwrap();
+                    }
+                    response
+                })
             });
             addr
         });
@@ -3038,7 +3029,6 @@ fn only_typed_missing_returns_trigger_the_return_retry_policy() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn return_requires_success_and_durable_ask_link() {
-    use axum::{Json, Router, routing::post};
     use serde_json::json;
     let (db, driver) = tokio_postgres::connect(
         &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
@@ -3048,15 +3038,16 @@ async fn return_requires_success_and_durable_ask_link() {
     .unwrap();
     tokio::spawn(driver);
     db.batch_execute("CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer); INSERT INTO agent_runner_keys VALUES('bot','key',0); CREATE TEMP TABLE review_sessions(id text,review_message_id text UNIQUE,session_id text,created_at text, CONSTRAINT reject CHECK(false));").await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = Router::new().route(
-        "/api/actions/send_message",
-        post(|| async {
-            Json(json!({"ok":true,"data":{"messageId":"m","message":{"id":"m"},"id":"m"}}))
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (addr, server) = crate::tests::stand_in::stand_in(|asked| async move {
+        if asked.path != "/api/actions/send_message" {
+            return hyperidle_http::Response::new(404);
+        }
+        crate::tests::stand_in::reply(
+            200,
+            &json!({"ok":true,"data":{"messageId":"m","message":{"id":"m"},"id":"m"}}),
+        )
+    })
+    .await;
     let db = std::sync::Arc::new(db);
     let actions =
         crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None).unwrap();
@@ -3327,16 +3318,25 @@ fn all_runner_paths_honor_same_base_path() {
     let port = rt.block_on(async move {
         let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
         tokio::spawn(driver);
-        let inner = hyperidle_server::router(
+        let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
             "deployment",
             "1",
         )
         .unwrap();
-        let app = axum::Router::new().nest("/company", inner);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Served under /company and nowhere else.
+        crate::tests::stand_in::serve(listener, std::future::pending(), move |request| {
+            let app = app.clone();
+            Box::pin(async move {
+                let Some(rest) = request.head.target.strip_prefix("/company/") else {
+                    return hyperidle_http::Response::new(404);
+                };
+                request.head.target = format!("/{rest}");
+                app.answer(request).await
+            })
+        });
         port
     });
     let mut ws = Client::connect(&remote, NoTls).unwrap();

@@ -710,64 +710,41 @@ fn inbox_http_statuses_review_thread_and_mark_read_when_notice_fails() {
     let read_srv = read_ids.clone();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let mock_addr = rt.block_on(async {
-        use axum::{Json, routing::post};
-        let app = axum::Router::new()
-            .route(
-                "/api/actions/open_user",
-                post({
-                    let read_srv = read_srv.clone();
-                    move || {
-                        let read = read_srv.lock().unwrap().clone();
-                        let rows: Vec<_> = ["row-400", "row-403"]
-                            .into_iter()
-                            .filter(|id| !read.iter().any(|r| r == id))
-                            .map(|id| json!({"id": id, "reason": "task_run", "objectId": "t1"}))
-                            .collect();
-                        async move {
-                            Json(json!({
-                                "ok": true,
-                                "data": {
-                                    "user": {"id": "bot", "kind": "ai", "role": "agent", "status": "active", "name": "Bot", "teams": []},
-                                    "inbox": rows
-                                }
-                            }))
+        let (addr, _) = crate::tests::stand_in::stand_in(move |asked| {
+            let (status, answer) = match asked.path.as_str() {
+                "/api/actions/open_user" => {
+                    let read = read_srv.lock().unwrap();
+                    let rows: Vec<_> = ["row-400", "row-403"]
+                        .into_iter()
+                        .filter(|id| !read.iter().any(|r| r == id))
+                        .map(|id| json!({"id": id, "reason": "task_run", "objectId": "t1"}))
+                        .collect();
+                    (200, json!({
+                        "ok": true,
+                        "data": {
+                            "user": {"id": "bot", "kind": "ai", "role": "agent", "status": "active", "name": "Bot", "teams": []},
+                            "inbox": rows
+                        }
+                    }))
+                }
+                "/api/actions/open_task" => (
+                    status_srv.load(Ordering::SeqCst),
+                    json!({"ok": false, "problems": [{"code": "denied", "message": "no"}]}),
+                ),
+                "/api/actions/edit_user" => {
+                    if let Some(ids) = asked.json()["inbox"]["read"].as_array() {
+                        let mut guard = read_srv.lock().unwrap();
+                        for id in ids.iter().filter_map(|v| v.as_str()) {
+                            guard.push(id.to_owned());
                         }
                     }
-                }),
-            )
-            .route(
-                "/api/actions/open_task",
-                post({
-                    let status_srv = status_srv.clone();
-                    move || {
-                        let code = status_srv.load(Ordering::SeqCst);
-                        async move {
-                            (
-                                axum::http::StatusCode::from_u16(code).unwrap(),
-                                Json(json!({"ok": false, "problems": [{"code": "denied", "message": "no"}]})),
-                            )
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/api/actions/edit_user",
-                post(move |Json(body): Json<serde_json::Value>| {
-                    let read_srv = read_srv.clone();
-                    async move {
-                        if let Some(ids) = body["inbox"]["read"].as_array() {
-                            let mut guard = read_srv.lock().unwrap();
-                            for id in ids.iter().filter_map(|v| v.as_str()) {
-                                guard.push(id.to_owned());
-                            }
-                        }
-                        Json(json!({"ok": true, "data": {}}))
-                    }
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    (200, json!({"ok": true, "data": {}}))
+                }
+                path => panic!("asked {path}"),
+            };
+            async move { crate::tests::stand_in::reply(status, &answer) }
+        })
+        .await;
         addr
     });
     let mut mem = crate::inbox::Memory::default();

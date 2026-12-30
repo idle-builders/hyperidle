@@ -67,7 +67,7 @@ async fn public_people() {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let (status, rows) = search(addr, "agent", json!({})).await;
     assert_eq!(status, 200, "{rows}");
     let ids = |v: &Value| {
@@ -173,7 +173,7 @@ async fn directory_filters_edges_teams_and_defects() {
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let ids = |v: &Value| {
         v["data"]
             .as_array()

@@ -75,10 +75,10 @@ async fn connect_temp_users() -> (
     (std::sync::Arc::new(tokio::sync::RwLock::new(db)), driver)
 }
 
-async fn spawn_server(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_server(app: hyperidle_server::App) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (addr, server)
 }
 
@@ -443,7 +443,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let app = hyperidle_server::router(inbox.clone(), "deploy", "1.0").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let serve = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let serve = tokio::spawn(hyperidle_server::serve(listener, app));
     let token_for = |key: &'static str| async move {
         let (status, _, body) =
             send(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", key)]).await;

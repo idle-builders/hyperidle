@@ -39,7 +39,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     db.read().await.batch_execute(r#"
 UPDATE users SET key_hash=encode(sha256('agent'),'hex') WHERE id='sys';
 INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at)

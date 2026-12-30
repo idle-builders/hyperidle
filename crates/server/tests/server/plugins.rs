@@ -84,11 +84,11 @@ async fn serve(
     let inbox = hyperidle_server::Inbox::new(db);
     let mut app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
     if let Some(root) = bundles {
-        app = app.layer(axum::Extension(hyperidle_server::BundledPlugins(root)));
+        app = app.bundled(hyperidle_server::BundledPlugins(root));
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (addr, server)
 }
 

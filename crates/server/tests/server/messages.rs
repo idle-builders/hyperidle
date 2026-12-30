@@ -43,7 +43,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
     let send = async |key: &str, input: Value| {
         support::action(addr, "send_message", Some(key), input).await
@@ -506,14 +506,14 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
             .unwrap();
     let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr1 = l1.local_addr().unwrap();
-    let srv1 = tokio::spawn(async move { axum::serve(l1, app1).await.unwrap() });
+    let srv1 = tokio::spawn(hyperidle_server::serve(l1, app1));
 
     let db2 = std::sync::Arc::new(tokio::sync::RwLock::new(connect().await));
     let app2 =
         hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
     let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = l2.local_addr().unwrap();
-    let srv2 = tokio::spawn(async move { axum::serve(l2, app2).await.unwrap() });
+    let srv2 = tokio::spawn(hyperidle_server::serve(l2, app2));
 
     // Approving finishes task, frees non-failing dependents (middle fails), finishes parents, and asks "Confirm shipping?".
     //    First send an older card and a current card on leaf; approving the older card moves nothing.
@@ -882,7 +882,7 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db_drop), "deployment", "1").unwrap();
     let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr_drop = l_drop.local_addr().unwrap();
-    let srv_drop = tokio::spawn(async move { axum::serve(l_drop, app_drop).await.unwrap() });
+    let srv_drop = tokio::spawn(hyperidle_server::serve(l_drop, app_drop));
 
     db.read()
         .await

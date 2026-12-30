@@ -1,9 +1,8 @@
 use crate::sockets;
 use crate::support;
-use axum::{Json, Router, http::StatusCode, routing::get};
 use hyperidle_domain::base64::encode_url;
 use hyperidle_http::websocket::Message;
-use hyperidle_http::{Client, ClientRequest, form_encode};
+use hyperidle_http::{Client, ClientRequest, Response, form_encode};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -17,10 +16,27 @@ use support::raw_path;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
-async fn app(router: Router) -> SocketAddr {
+/// A stand-in's answer to every request: what `say` gives for its path.
+fn stand_in(
+    listener: tokio::net::TcpListener,
+    say: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
+) {
+    tokio::spawn(hyperidle_http::serve(
+        listener,
+        std::future::pending(),
+        move |request| {
+            let (status, body) = say(request.head.path());
+            Box::pin(
+                async move { Response::new(status).body("application/json", body.to_string()) },
+            )
+        },
+    ));
+}
+
+async fn app(router: hyperidle_server::App) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    tokio::spawn(hyperidle_server::serve(l, router));
     addr
 }
 
@@ -101,41 +117,17 @@ impl Idp {
         let fail_keys = Arc::new(AtomicBool::new(false));
         let fd = fail_discovery.clone();
         let fk = fail_keys.clone();
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .route(
-                        "/.well-known/openid-configuration",
-                        get(move || {
-                            let metadata = metadata.clone();
-                            let fd = fd.clone();
-                            async move {
-                                if fd.load(Ordering::Relaxed) {
-                                    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
-                                } else {
-                                    (StatusCode::OK, Json(metadata))
-                                }
-                            }
-                        }),
-                    )
-                    .route(
-                        "/keys",
-                        get(move || {
-                            let keys = keys.clone();
-                            let fk = fk.clone();
-                            async move {
-                                if fk.load(Ordering::Relaxed) {
-                                    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
-                                } else {
-                                    (StatusCode::OK, Json(keys))
-                                }
-                            }
-                        }),
-                    ),
-            )
-            .await
-            .unwrap()
+        stand_in(listener, move |path| {
+            let (body, fail) = match path {
+                "/.well-known/openid-configuration" => (&metadata, &fd),
+                "/keys" => (&keys, &fk),
+                _ => return (404, json!({})),
+            };
+            if fail.load(Ordering::Relaxed) {
+                (500, json!({}))
+            } else {
+                (200, body.clone())
+            }
         });
         Self {
             _dir: dir,
@@ -693,19 +685,9 @@ fn discovery_rejects_redirect() {
             "token_endpoint": format!("{issuer}/token"),
             "jwks_uri": format!("{issuer}/keys"),
         });
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    "/.well-known/openid-configuration",
-                    get(move || {
-                        let body = body.clone();
-                        async move { (StatusCode::FOUND, Json(body)) }
-                    }),
-                ),
-            )
-            .await
-            .unwrap()
+        stand_in(listener, move |path| match path {
+            "/.well-known/openid-configuration" => (302, body.clone()),
+            _ => (404, json!({})),
         });
         let (db, c) = url
             .parse::<tokio_postgres::Config>()

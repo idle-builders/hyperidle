@@ -29,7 +29,7 @@ create temp table tasks(id text, team_id text, owner_agent_id text, title text, 
         "1",
     )
     .unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
     for program in [Program::Claude, Program::Codex] {
         let actions =
             Actions::new(local.clone(), addr, "bot", "session", Some("proof"), None).unwrap();

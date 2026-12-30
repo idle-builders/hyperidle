@@ -1,7 +1,10 @@
 //! What the old `file-watcher` and `writeback-processor` tests proved, and what they left out.
 use super::*;
-use crate::{actions::Actions, worker::writeback::Files};
-use axum::{Json, Router, extract::Path as Name, http::StatusCode, routing::post};
+use crate::{
+    actions::Actions,
+    tests::stand_in::{reply, stand_in},
+    worker::writeback::Files,
+};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -14,16 +17,13 @@ use std::{
 struct Server {
     calls: Vec<Value>,
     /// Answers given in place of the usual ones, oldest first.
-    next: VecDeque<(StatusCode, Value)>,
+    next: VecDeque<(u16, Value)>,
     made: usize,
 }
 
-fn refused(code: &str) -> (StatusCode, Value) {
+fn refused(code: &str) -> (u16, Value) {
     let problems = json!([{"code":code,"message":code}]);
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        json!({"ok":false,"problems":problems}),
-    )
+    (422, json!({"ok":false,"problems":problems}))
 }
 
 /// A working folder against a server that only writes down what it is sent.
@@ -51,34 +51,31 @@ impl Rig {
         .unwrap();
         let server = Arc::new(Mutex::new(Server::default()));
         let held = server.clone();
-        let app = Router::new().route(
-            "/api/actions/{name}",
-            post(move |Name(name): Name<String>, Json(input): Json<Value>| {
-                let mut server = held.lock().unwrap();
-                server.calls.push(input.clone());
-                let (status, reply) = server.next.pop_front().unwrap_or_else(|| {
-                    let data = if name == "search_documents" {
-                        json!([{"id":input["ids"][0],"version":7,"scopeKind":"team","scopeId":"t"}])
-                    } else {
-                        let id = input["id"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                            server.made += 1;
-                            format!("new{}", server.made)
-                        });
-                        json!({"document":{
-                            "id":id,
-                            "version":input["version"].as_i64().unwrap_or(0) + 1,
-                            "scopeKind":input["scopeKind"].as_str().unwrap_or("team"),
-                            "scopeId":"t",
-                        }})
-                    };
-                    (StatusCode::OK, json!({"ok":true,"data":data}))
-                });
-                async move { (status, Json(reply)) }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (addr, _) = stand_in(move |asked| {
+            let name = asked.path.strip_prefix("/api/actions/").unwrap().to_owned();
+            let input = asked.json();
+            let mut server = held.lock().unwrap();
+            server.calls.push(input.clone());
+            let (status, answer) = server.next.pop_front().unwrap_or_else(|| {
+                let data = if name == "search_documents" {
+                    json!([{"id":input["ids"][0],"version":7,"scopeKind":"team","scopeId":"t"}])
+                } else {
+                    let id = input["id"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                        server.made += 1;
+                        format!("new{}", server.made)
+                    });
+                    json!({"document":{
+                        "id":id,
+                        "version":input["version"].as_i64().unwrap_or(0) + 1,
+                        "scopeKind":input["scopeKind"].as_str().unwrap_or("team"),
+                        "scopeId":"t",
+                    }})
+                };
+                (200, json!({"ok":true,"data":data}))
+            });
+            async move { reply(status, &answer) }
+        })
+        .await;
         let db = Arc::new(db);
         let actions = Actions::new(db.clone(), addr, "bot", "s", Some("t1"), None).unwrap();
         let dir = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -137,7 +134,7 @@ impl Rig {
         std::mem::take(&mut self.server.lock().unwrap().calls)
     }
 
-    fn answer(&self, reply: (StatusCode, Value)) {
+    fn answer(&self, reply: (u16, Value)) {
         self.server.lock().unwrap().next.push_back(reply);
     }
 
@@ -319,7 +316,7 @@ async fn folders_are_documents_and_what_is_in_them_takes_their_scope() {
     // An existing folder uses its live scope from search_documents, and an inaccessible one fails.
     let mut files = rig.files(&[("top", "knowledge/Top/")], task());
     rig.answer((
-        StatusCode::OK,
+        200,
         json!({"ok":true,"data":[{"id":"top","version":2,"scopeKind":"factory","scopeId":null}]}),
     ));
     rig.write("knowledge/Top/live.md", "scoped");
@@ -333,7 +330,7 @@ async fn folders_are_documents_and_what_is_in_them_takes_their_scope() {
             }),
         ]
     );
-    rig.answer((StatusCode::OK, json!({"ok":true,"data":[]})));
+    rig.answer((200, json!({"ok":true,"data":[]})));
     rig.write("knowledge/Top/blocked.md", "cannot save");
     assert_eq!(rig.save(&mut files).await, [json!({"ids":["top"]})]);
 }
@@ -437,17 +434,14 @@ async fn a_renamed_folder_is_a_new_one_and_leaves_its_documents_until_written() 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn a_save_the_server_refuses_ends_the_batch_and_forgets_it() {
-    for refusal in [
-        refused("forbidden"),
-        (StatusCode::SERVICE_UNAVAILABLE, json!({})),
-    ] {
+    for refusal in [refused("forbidden"), (503, json!({}))] {
         let rig = Rig::new().await;
         let mut files = rig.files(&[("one", "knowledge/note.md")], None);
         rig.write("knowledge/a.md", "a");
         rig.write("knowledge/note.md", "n");
         rig.write("knowledge/z.md", "z");
         rig.answer((
-            StatusCode::OK,
+            200,
             json!({"ok":true,"data":{"document":{"id":"first","version":1}}}),
         ));
         rig.answer(refusal);
@@ -465,7 +459,7 @@ async fn a_save_the_server_refuses_ends_the_batch_and_forgets_it() {
     let rig = Rig::new().await;
     let mut files = rig.files(&[("one", "knowledge/note.md")], None);
     rig.answer((
-        StatusCode::OK,
+        200,
         json!({"ok":true,"data":{"document":{"id":"first","version":1}}}),
     ));
     rig.answer(refused("forbidden"));
@@ -928,42 +922,26 @@ fn losing_one_agents_key_stops_only_its_saves_and_quitting_does_not_hang_on_a_st
     let release = Arc::new(tokio::sync::Notify::new());
     let hang_release = release.clone();
     let hang_addr = rt.block_on(async {
-        let app = Router::new()
-            .route(
-                "/api/actions/edit_document",
-                post(move || {
-                    let hang = hang_release.clone();
-                    async move {
+        let (addr, _) = stand_in(move |asked| {
+            let hang = hang_release.clone();
+            async move {
+                let data = match asked.path.as_str() {
+                    "/api/health/auth" => return reply(200, &json!({"userId":"bot"})),
+                    "/api/actions/edit_document" => {
                         hang.notified().await;
-                        (StatusCode::OK, Json(json!({"ok":true,"data":{}})))
+                        json!({})
                     }
-                }),
-            )
-            .route(
-                "/api/health/auth",
-                axum::routing::get(|| async { Json(json!({"userId":"bot"})) }),
-            )
-            .route(
-                "/api/actions/open_user",
-                post(|| async {
-                    Json(json!({"ok":true,"data":{"user":{"id":"person","kind":"human","teams":[]}}}))
-                }),
-            )
-            .route(
-                "/api/actions/search_users",
-                post(|| async { Json(json!({"ok":true,"data":[]})) }),
-            )
-            .route(
-                "/api/actions/inbox",
-                post(|| async { Json(json!({"ok":true,"data":[]})) }),
-            )
-            .route(
-                "/api/runner/session",
-                post(|| async { Json(json!({"ok":true,"data":{}})) }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                    "/api/actions/open_user" => {
+                        json!({"user":{"id":"person","kind":"human","teams":[]}})
+                    }
+                    "/api/actions/search_users" | "/api/actions/inbox" => json!([]),
+                    "/api/runner/session" => json!({}),
+                    _ => return hyperidle_http::Response::new(404),
+                };
+                reply(200, &json!({"ok":true,"data":data}))
+            }
+        })
+        .await;
         addr
     });
     let mut local = h.local();

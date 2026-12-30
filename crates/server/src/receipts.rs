@@ -1,9 +1,8 @@
 //! A write whose reply was lost can be sent again. The key and the reply are stored in
 //! the transaction that makes the change, so the second one answers without writing.
 use crate::Failure;
-use axum::Json;
-use axum::http::{HeaderMap, StatusCode};
 use hyperidle_domain::sha::Sha256;
+use hyperidle_http::Headers;
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
 
@@ -14,8 +13,8 @@ pub struct Receipt {
 
 fn refused(code: &str, message: &str) -> Failure {
     (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+        422,
+        json!({"ok":false,"problems":[{"code":code,"message":message}]}),
     )
 }
 
@@ -27,13 +26,13 @@ fn uuid(key: &str) -> bool {
         })
 }
 
-pub fn key(headers: &HeaderMap) -> Result<Option<String>, Failure> {
-    let mut values = headers.get_all("x-hyperidle-write").iter();
+pub fn key(headers: &Headers) -> Result<Option<String>, Failure> {
+    let mut values = headers.all("x-hyperidle-write");
     let Some(value) = values.next() else {
         return Ok(None);
     };
-    match value.to_str() {
-        Ok(key) if uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
+    match crate::visible(value) {
+        Some(key) if uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
         _ => Err(refused(
             "invalid_write_key",
             "The write key must be a UUID.",

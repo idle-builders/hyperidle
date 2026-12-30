@@ -215,40 +215,29 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
     let server = Arc::new(Mutex::new((Value::Null, Value::Null)));
     let addr = {
         let server = server.clone();
-        let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
-            let server = server.clone();
-            async move {
-                let action = uri.path().rsplit('/').next().unwrap().to_owned();
-                let args: Value = serde_json::from_str(&body).unwrap();
-                let (agent, step) = &*server.lock().unwrap();
-                let calls = step["door"].as_array().unwrap();
-                let data = match action.as_str() {
-                    "open_user" => json!({"user": agent, "inbox": [step["row"]]}),
-                    "edit_user" | "edit_task" => json!({}),
-                    _ => calls
-                        .iter()
-                        .find(|call| call["action"] == action && call["args"] == args)
-                        .or_else(|| calls.iter().find(|call| call["action"] == action))
-                        .map_or(Value::Null, |call| call["reply"].clone()),
-                };
-                let reply = if data.is_null() {
-                    json!({"ok": false, "problems": [{"code": "not_found"}]})
-                } else {
-                    json!({"ok": true, "data": data})
-                };
-                let status = if data.is_null() { 422 } else { 200 };
-                (
-                    axum::http::StatusCode::from_u16(status).unwrap(),
-                    axum::Json(reply),
-                )
-            }
-        });
-        runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            addr
-        })
+        let answer = move |asked: crate::tests::stand_in::Asked| {
+            let action = asked.path.rsplit('/').next().unwrap().to_owned();
+            let args = asked.json();
+            let (agent, step) = &*server.lock().unwrap();
+            let calls = step["door"].as_array().unwrap();
+            let data = match action.as_str() {
+                "open_user" => json!({"user": agent, "inbox": [step["row"]]}),
+                "edit_user" | "edit_task" => json!({}),
+                _ => calls
+                    .iter()
+                    .find(|call| call["action"] == action && call["args"] == args)
+                    .or_else(|| calls.iter().find(|call| call["action"] == action))
+                    .map_or(Value::Null, |call| call["reply"].clone()),
+            };
+            let status = if data.is_null() { 422 } else { 200 };
+            let reply = if data.is_null() {
+                json!({"ok": false, "problems": [{"code": "not_found"}]})
+            } else {
+                json!({"ok": true, "data": data})
+            };
+            async move { crate::tests::stand_in::reply(status, &reply) }
+        };
+        runtime.block_on(crate::tests::stand_in::stand_in(answer)).0
     };
 
     let mut wrong = vec![];

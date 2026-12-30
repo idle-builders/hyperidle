@@ -86,7 +86,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let call = async |input: Value| edit(addr, "secret", input).await;
 
     // Subscribe to real WS topics as `me`.
@@ -844,8 +844,7 @@ async fn exercise(url: &str, schema: &str) {
     .unwrap();
     let drop_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let drop_addr = drop_listener.local_addr().unwrap();
-    let drop_server =
-        tokio::spawn(async move { axum::serve(drop_listener, drop_app).await.unwrap() });
+    let drop_server = tokio::spawn(hyperidle_server::serve(drop_listener, drop_app));
     let mut drop_ws = ws_connect(drop_addr, "secret", &["users", "documents"]).await;
     let _ = drain(&mut drop_ws).await;
     // Hold the document advisory lock (104730) on the main connection so archive blocks inside `later()`, then kill drop_db!

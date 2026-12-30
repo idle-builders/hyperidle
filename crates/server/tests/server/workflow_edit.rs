@@ -41,7 +41,7 @@ async fn exercise(url: &str, schema: &str) {
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let edit =
         async |body: Value| support::action(addr, "edit_workflow", Some("secret"), body).await;
     let step = json!({"id":"first","who":{"type":"agent","agentId":"agent"},"schedule":"0 8 * * *","prompt":"Draft notes"});
@@ -173,7 +173,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let act = async |key: &str, body: Value| {
         support::action(addr, "edit_workflow", Some(key), body).await
     };
@@ -711,8 +711,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     let kill_app = hyperidle_server::router(kill_inbox, "deployment", "1").unwrap();
     let kill_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let kill_addr = kill_listener.local_addr().unwrap();
-    let kill_server =
-        tokio::spawn(async move { axum::serve(kill_listener, kill_app).await.unwrap() });
+    let kill_server = tokio::spawn(hyperidle_server::serve(kill_listener, kill_app));
     let mut lock_db = connect().await;
     let lock_tx = lock_db.transaction().await.unwrap();
     lock_tx

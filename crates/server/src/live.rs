@@ -1,14 +1,15 @@
 mod huddles;
 use super::*;
 use crate::tokens::Tokens;
-use axum::extract::{
-    Query, WebSocketUpgrade,
-    rejection::QueryRejection,
-    ws::{Message, WebSocket, rejection::WebSocketUpgradeRejection},
+use hyperidle_http::{
+    Head, Place, Request, Response, form_decode,
+    websocket::{self, Message, WebSocket},
 };
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::sync::broadcast;
+use tokio::{net::TcpStream, time::Instant};
 use tokio_postgres::Client;
 
 #[derive(Clone)]
@@ -155,10 +156,17 @@ fn millis() -> u64 {
     (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000) as u64
 }
 
-pub(super) async fn issue(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(id, hash)): Extension<AuthenticatedUser>,
-) -> Result<Json<Value>, Failure> {
+// What one live connection, which anyone with a key may open, holds at most.
+/// A client sends commands and a huddle's setup, of a few kilobytes.
+const LARGEST_MESSAGE: usize = 1 << 20;
+/// Topics of one connection, and the length of one; a window or a runner follows some dozens.
+const MOST_TOPICS: usize = if cfg!(test) { 2 } else { 4096 };
+const LONGEST_TOPIC: usize = 512;
+/// A ping this often, and the end of a connection that has said nothing for this long.
+const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
+const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 90_000 });
+
+pub(super) fn issue(ws: &Workspace, Person { id, hash, .. }: Person) -> Result<Value, Failure> {
     let (token, expires) = ws
         .inbox
         .tickets
@@ -166,68 +174,101 @@ pub(super) async fn issue(
         .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
         .issue(json!([id, hash]).to_string(), millis())
         .map_err(crate::internal)?;
-    Ok(Json(json!({"token":token,"expiresAt":expires})))
+    Ok(json!({"token":token,"expiresAt":expires}))
 }
 
+/// Whether a browser page that opens this is our own. Our clients name no origin.
+fn own_origin(head: &Head) -> bool {
+    let mut origins = head.headers.all("origin");
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    let host = head.headers.get("host").unwrap_or_default();
+    origins.next().is_none()
+        && [&b"http://"[..], b"https://"].iter().any(|scheme| {
+            origin
+                .strip_prefix(*scheme)
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(host))
+        })
+}
+
+/// Judges who asks, and only then says `101`.
 pub(super) async fn upgrade(
-    State(ws): State<Workspace>,
-    OriginalUri(uri): OriginalUri,
-    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
-    upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
-) -> Result<Response, Failure> {
-    let path = uri.path();
-    let rejected = || {
+    ws: &Workspace,
+    request: &mut Request,
+    sender: Option<Place<String>>,
+) -> Response {
+    let ws = ws.clone();
+    let head = &request.head;
+    let rejected = |status: u16, value: Value| {
         (ws.log)(&format_auth_log(
             &now(),
             "WARN",
             "rejected request: invalid or missing token",
-            json!({"method":"GET","path":path}),
+            json!({"method":"GET","path":head.path()}),
         ));
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"Missing or invalid token","code":"UNAUTHORIZED"})),
+        (status, value)
+    };
+    let no_token = || {
+        rejected(
+            401,
+            json!({"error":"Missing or invalid token","code":"UNAUTHORIZED"}),
         )
     };
-    let Query(params) = query.map_err(|_| rejected())?;
+    // Before the ticket is used up.
+    if !own_origin(head) {
+        let (status, value) = crate::forbidden();
+        return crate::answered(Err(rejected(status, value)));
+    }
+    let params = form_decode(head.query().unwrap_or_default());
     let param = |name: &str| {
         params
             .iter()
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.as_str())
     };
-    let token = param("token")
+    let binding = param("token")
         .filter(|t| !t.is_empty())
-        .ok_or_else(rejected)?;
-    let binding = ws
-        .inbox
-        .tickets
-        .lock()
-        .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
-        .consume(token, millis())
-        .ok_or_else(rejected)?;
-    let (actor, hash): (String, String) = serde_json::from_str(&binding).map_err(|_| rejected())?;
+        .ok_or_else(no_token)
+        .and_then(|token| {
+            ws.inbox
+                .tickets
+                .lock()
+                .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
+                .consume(token, millis())
+                .ok_or_else(no_token)
+        })
+        .and_then(|binding| {
+            serde_json::from_str::<(String, String)>(&binding).map_err(|_| no_token())
+        });
+    let (actor, hash) = match binding {
+        Ok(binding) => binding,
+        Err(failure) => return crate::answered(Err(failure)),
+    };
     let revoked = (!actor.is_empty()).then(|| ws.inbox.revoked.subscribe());
     if !actor.is_empty() {
-        let ok = check_access(&ws, &actor, &hash).await.map_err(|error| {
-            ws.log_db_unavailable(&Method::GET, path);
-            crate::internal(error)
-        })?;
-        if !ok {
-            return Err(rejected());
+        match check_access(&ws, &actor, &hash).await {
+            Ok(true) => {}
+            Ok(false) => return crate::answered(Err(no_token())),
+            Err(error) => {
+                ws.log_db_unavailable("GET", head.path());
+                return crate::answered(Err(crate::internal(error)));
+            }
         }
     }
-    let upgrade = upgrade.map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"WebSocket upgrade required"})),
-        )
-    })?;
+    let Some(answer) = websocket::answer(head) else {
+        return crate::json_response(400, &json!({"error":"WebSocket upgrade required"}));
+    };
     let runner = param("runner") == Some("1");
-    Ok(upgrade.on_upgrade(move |socket| serve(socket, ws, actor, hash, runner, revoked)))
+    Response::switch(answer, move |stream, early| async move {
+        let socket = WebSocket::new(stream, early, true).bounded(LARGEST_MESSAGE);
+        serve(socket, ws, actor, hash, runner, revoked).await;
+        drop(sender);
+    })
 }
 
 async fn serve(
-    mut socket: WebSocket,
+    mut socket: WebSocket<TcpStream>,
     ws: Workspace,
     actor: String,
     hash: String,
@@ -237,7 +278,7 @@ async fn serve(
     if revoked.as_ref().is_some_and(|rx| !rx.is_empty())
         && !check_access(&ws, &actor, &hash).await.unwrap_or(false)
     {
-        let _ = socket.send(Message::Close(None)).await;
+        let _ = socket.close().await;
         return;
     }
     let inbox = &ws.inbox;
@@ -246,16 +287,27 @@ async fn serve(
     let mut events: Option<broadcast::Receiver<Update>> = None;
     let mut subscribed = std::collections::HashMap::<String, u64>::new();
     let mut reply = Some(json!({"type":"connected"}).to_string());
+    let mut ping = tokio::time::interval_at(Instant::now() + PING, PING);
+    let mut heard = Instant::now();
+    // Nothing more is sent to a connection that failed a send or ended without a goodbye.
+    let mut gone = false;
     loop {
         if subscribed.is_empty() {
             events = None;
         }
         if let Some(text) = reply.take()
-            && socket.send(Message::Text(text.into())).await.is_err()
+            && socket.send(Message::Text(text)).await.is_err()
         {
+            gone = true;
             break;
         }
         tokio::select! {
+            _ = ping.tick() => {
+                if heard.elapsed() >= SILENCE || socket.send(Message::Ping(Vec::new())).await.is_err() {
+                    gone = true;
+                    break;
+                }
+            }
             revoked_hash = async {
                 match &mut revoked {
                     Some(rx) => rx.recv().await,
@@ -271,16 +323,22 @@ async fn serve(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
-            frame = socket.recv() => {
+            frame = socket.receive() => {
+                heard = Instant::now();
                 let text = match frame {
-                    Some(Ok(Message::Text(text))) => text,
-                    Some(Ok(Message::Binary(_))) => {
+                    Ok(Message::Text(text)) => text,
+                    Ok(Message::Binary(_)) => {
                         reply = Some("binary".into());
                         continue;
                     }
-                    // After a Close the next read answers it and ends.
-                    None | Some(Err(_)) => break,
-                    _ => continue,
+                    // It is answered before it is returned.
+                    Ok(Message::Close(_)) => break,
+                    Ok(_) => continue,
+                    // What broke a rule is told so; a connection that ended is not.
+                    Err(error) => {
+                        gone = error.kind() != std::io::ErrorKind::InvalidData;
+                        break;
+                    }
                 };
                 let msg: Value = serde_json::from_str(&text).unwrap_or_default();
                 let topic = msg["topic"].as_str().filter(|t| !t.is_empty());
@@ -292,6 +350,12 @@ async fn serve(
                     break;
                 }
                 match (msg["type"].as_str(), topic) {
+                    (Some("subscribe"), Some(requested))
+                        if requested.len() > LONGEST_TOPIC
+                            || (subscribed.len() >= MOST_TOPICS && !subscribed.contains_key(requested)) =>
+                    {
+                        reply = Some(json!({"type":"forbidden","error":"forbidden","topic":requested}).to_string());
+                    }
                     (Some("subscribe"), Some(requested)) => {
                         let mut db = inbox.reader().await;
                         let Ok(tx) = ws.snapshot(&mut db, &actor, &hash).await else { break };
@@ -317,7 +381,7 @@ async fn serve(
                         let (Some("signal"), Some(id), Some(to)) =
                             (kind, msg["huddleId"].as_str(), msg["to"].as_str())
                         else {
-                            reply = Some(text.to_string());
+                            reply = Some(text.clone());
                             continue;
                         };
                         if actor.is_empty() {
@@ -419,7 +483,9 @@ async fn serve(
         }
     }
     drop(_presence);
-    let _ = socket.send(Message::Close(None)).await;
+    if !gone {
+        let _ = socket.close().await;
+    }
 }
 
 async fn check_access(

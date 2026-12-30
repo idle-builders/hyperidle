@@ -1,11 +1,12 @@
 use super::*;
 use crate::login_token::Token;
-use axum::{body::Body, http::HeaderMap};
-use hyperidle_http::{Address, Client, ClientRequest, Config};
+use hyperidle_http::{Address, Client, ClientRequest, Config, Headers, form_decode};
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
 const MAX_PROVIDER_BODY: usize = 256 * 1024;
+/// The one body read before anyone has signed in; a logout token is a few kilobytes.
+const MAX_LOGOUT_BODY: usize = 2 << 20;
 
 struct Provider {
     issuer: String,
@@ -36,33 +37,26 @@ fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
 
 fn bad_provider() -> Failure {
     (
-        StatusCode::BAD_GATEWAY,
-        Json(json!({"error":"The sign-in service did not answer.","code":"INTERNAL_ERROR"})),
+        502,
+        json!({"error":"The sign-in service did not answer.","code":"INTERNAL_ERROR"}),
     )
 }
 
 fn denied() -> Failure {
     (
-        StatusCode::UNAUTHORIZED,
-        Json(
-            json!({"error":"Sign in again. The provider could not verify your account.","code":"UNAUTHORIZED"}),
-        ),
+        401,
+        json!({"error":"Sign in again. The provider could not verify your account.","code":"UNAUTHORIZED"}),
     )
 }
 
 fn invalid(message: &str) -> Failure {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"error":message,"code":"VALIDATION_ERROR"})),
-    )
+    (400, json!({"error":message,"code":"VALIDATION_ERROR"}))
 }
 
 fn needs_team() -> Failure {
     (
-        StatusCode::CONFLICT,
-        Json(
-            json!({"error":"This server is new: name your company.","code":"CONFLICT","details":{"needsTeam":true}}),
-        ),
+        409,
+        json!({"error":"This server is new: name your company.","code":"CONFLICT","details":{"needsTeam":true}}),
     )
 }
 
@@ -71,11 +65,11 @@ fn is_blank(text: &str) -> bool {
         .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let mut values = headers.get_all("authorization").iter();
+fn bearer_token(headers: &Headers) -> Option<&str> {
+    let mut values = headers.all("authorization");
     values
         .next()
-        .and_then(|v| v.to_str().ok())
+        .and_then(visible)
         .and_then(|s| s.strip_prefix("Bearer "))
         .filter(|_| values.next().is_none())
 }
@@ -173,54 +167,40 @@ impl SignIn {
     }
 }
 
-pub(super) fn routes(config: SignIn) -> Router<Workspace> {
-    Router::new()
-        .route("/join", get(discover).post(join))
-        .route(
-            "/auth/backchannel-logout",
-            axum::routing::post(provider_logout).layer(axum::middleware::map_response(
-                async |mut response: axum::response::Response| {
-                    response.headers_mut().insert(
-                        "cache-control",
-                        axum::http::HeaderValue::from_static("no-store"),
-                    );
-                    response
-                },
-            )),
-        )
-        .layer(Extension(config))
-}
-
-async fn discover(Extension(config): Extension<SignIn>) -> Result<Json<Value>, Failure> {
+pub(super) async fn discover(config: &SignIn) -> Result<Value, Failure> {
     let p = config.discover().await?;
-    Ok(Json(
-        json!({"clientId":config.client_id,"authorizationEndpoint":p.auth,"tokenEndpoint":p.token}),
-    ))
+    Ok(json!({"clientId":config.client_id,"authorizationEndpoint":p.auth,"tokenEndpoint":p.token}))
 }
 
 fn claim<'a>(claims: &'a Value, name: &str) -> Option<&'a str> {
     claims[name].as_str().filter(|s| !s.trim().is_empty())
 }
 
-async fn provider_logout(
-    State(ws): State<Workspace>,
-    Extension(config): Extension<SignIn>,
-    form: Result<axum::Form<Vec<(String, String)>>, axum::extract::rejection::FormRejection>,
-) -> Result<StatusCode, Failure> {
+pub(super) async fn provider_logout(
+    ws: &Workspace,
+    config: &SignIn,
+    request: &mut Request,
+) -> Result<(), Failure> {
     let bad = || invalid("Invalid logout token.");
-    let axum::Form(fields) = form.map_err(|_| bad())?;
+    let is_form = request
+        .head
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v.starts_with(b"application/x-www-form-urlencoded"));
+    if !is_form {
+        return Err(bad());
+    }
+    let body = request.body(MAX_LOGOUT_BODY).await.map_err(|_| bad())?;
+    let fields = form_decode(&String::from_utf8_lossy(&body));
     let mut tokens = fields.iter().filter(|(name, _)| name == "logout_token");
     let (_, token) = tokens.next().ok_or_else(bad)?;
     if tokens.next().is_some() {
         return Err(bad());
     }
-    let claims = config.verified(token, true).await.map_err(|err| {
-        if err.0 == StatusCode::UNAUTHORIZED {
-            bad()
-        } else {
-            err
-        }
-    })?;
+    let claims = config
+        .verified(token, true)
+        .await
+        .map_err(|err| if err.0 == 401 { bad() } else { err })?;
     let issued = claims["iat"].as_i64().ok_or_else(bad)?;
     let now =
         (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000_000) as i64;
@@ -261,8 +241,8 @@ async fn provider_logout(
         .await
         .map_err(crate::internal)?;
     let hashes = rows.into_iter().map(|r| r.get(0)).collect();
-    finish_logout(tx, &ws, hashes).await?;
-    Ok(StatusCode::OK)
+    finish_logout(tx, ws, hashes).await?;
+    Ok(())
 }
 
 async fn finish_logout(
@@ -387,15 +367,15 @@ async fn join_tx(
 }
 
 pub(super) async fn sign_out(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(id, hash)): Extension<AuthenticatedUser>,
-    Extension(credential): Extension<Credential>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id,
+        hash,
+        credential,
+    }: Person,
+) -> Result<Value, Failure> {
     if ws.issuer.is_none() || credential != Credential::Device || id.is_empty() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"A shared sign-in is required"})),
-        ));
+        return Err((403, json!({"error":"A shared sign-in is required"})));
     }
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(crate::internal)?;
@@ -413,19 +393,19 @@ pub(super) async fn sign_out(
     {
         return Err(unauthorized());
     }
-    finish_logout(tx, &ws, vec![hash]).await?;
-    Ok(Json(json!({"ok":true})))
+    finish_logout(tx, ws, vec![hash]).await?;
+    Ok(json!({"ok":true}))
 }
 
-async fn join(
-    State(ws): State<Workspace>,
-    Extension(config): Extension<SignIn>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<Json<Value>, Failure> {
-    let token = bearer_token(&headers).ok_or_else(denied)?;
+pub(super) async fn join(
+    ws: &Workspace,
+    config: &SignIn,
+    request: &mut Request,
+) -> Result<Value, Failure> {
+    let token = bearer_token(&request.head.headers).ok_or_else(denied)?;
     let identity = config.verified(token, false).await?;
-    let bytes = axum::body::to_bytes(body, usize::MAX)
+    let bytes = request
+        .body(crate::MAX_BODY)
         .await
         .map_err(|_| invalid("Name your company."))?;
     if identity.get("events").is_some()
@@ -466,13 +446,13 @@ async fn join(
     if stale.is_empty() {
         tx.commit().await.map_err(crate::internal)?;
     } else {
-        finish_logout(tx, &ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
+        finish_logout(tx, ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
     }
     drop(db);
     if let Some(saved) = created {
         saved.publish(&ws.inbox);
     }
-    Ok(Json(json!({"key":key})))
+    Ok(json!({"key":key}))
 }
 
 #[cfg(test)]

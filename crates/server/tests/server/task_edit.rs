@@ -42,7 +42,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let edit = async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
     let root = edit(json!({"title":"Draft","teamId":"t"})).await;
     assert_eq!(root.0, 200, "{root:?}");
@@ -198,7 +198,7 @@ async fn connect_seeded(
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (db, addr, server)
 }
 
@@ -1346,7 +1346,7 @@ fn completion_releases_only_ready_dependents() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
         db.read()
             .await
             .batch_execute(
@@ -1622,7 +1622,7 @@ fn parent_races_over_200_parallel_rounds() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
         // Give system:propagation an API key so shape 3 can race a duplicate ship card
         // with the exact same sender_id and clientKey.
@@ -2021,7 +2021,7 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
         .unwrap();
         let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr_drop = l_drop.local_addr().unwrap();
-        let srv_drop = tokio::spawn(async move { axum::serve(l_drop, app_drop).await.unwrap() });
+        let srv_drop = tokio::spawn(hyperidle_server::serve(l_drop, app_drop));
 
         db.read()
             .await

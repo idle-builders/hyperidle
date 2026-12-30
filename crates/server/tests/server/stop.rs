@@ -39,7 +39,7 @@ async fn only_one_stop_notification() {
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let raw = async |method: &str, url: &str, key: Option<&str>, body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let auth = key.map_or(String::new(), |k| format!("X-API-Key: {k}\r\n"));

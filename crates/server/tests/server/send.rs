@@ -41,7 +41,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     db.read().await.batch_execute(r#"INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title) VALUES('t','["me","other"]','2025','user','me','me','2025','Notes'),('hidden','["other"]','2025','user','other','other','2025',NULL);
  INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key)
  SELECT id,CASE WHEN id='b' THEN 'other' ELSE 'me' END,'t','2025-01-01T00:00:00.000Z','plain','{"text":"Hi"}','client-'||id FROM unnest(array['a','b','c','d','e','f']) id;
@@ -112,7 +112,7 @@ async fn exercise(url: &str, schema: &str) {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener.local_addr().unwrap();
-    let server2 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server2 = tokio::spawn(hyperidle_server::serve(listener, app));
     // There is no version to pass: editing again replaces the text, and `version` is not an input.
     let id = &edit.1["data"]["message"]["id"];
     assert!(edit.1["data"]["message"].get("version").is_none());
@@ -301,7 +301,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
         // 1. A message may be edited into any kind, a plain one into a card too.
         let (st, hijack) = support::action(
@@ -576,7 +576,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
         // 1. system:propagation may post to a DM and a private document thread without joining participants.
         let (st, sys_dm) = support::action(
@@ -768,7 +768,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr1 = listener.local_addr().unwrap();
-        let server1 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server1 = tokio::spawn(hyperidle_server::serve(listener, app));
 
         let (db2, conn2) = url
             .parse::<tokio_postgres::Config>()
@@ -786,7 +786,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
         let mut ws_bot = ws_connect(addr1, "bot-secret", &["user:bot"]).await;
 
