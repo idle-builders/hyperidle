@@ -1,4 +1,4 @@
-use crate::input::{Field, Rule, check};
+use crate::input::{Field, Rule, parse_fields};
 use crate::visibility::{COLUMNS, DOCUMENT};
 use hyperidle_domain::app_page;
 use serde_json::{Value, json};
@@ -36,7 +36,7 @@ pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
         ],
         true,
     );
-    check(SEARCH, &input).map(|()| input)
+    parse_fields(SEARCH, input)
 }
 
 fn app_shows(row: &Value, needle: &str) -> bool {

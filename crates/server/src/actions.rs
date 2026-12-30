@@ -295,9 +295,6 @@ const REPORT: Rule = Object(
         Field("reportId", Uuid, false),
         Field("taskId", Nullable(&Text), false),
         Field("threadId", Nullable(&Text), false),
-        Field("failureReason", Nullable(&Text), false),
-        Field("handoverNotes", Nullable(&Text), false),
-        Field("tokensJson", Nullable(&Text), false),
         Field("state", Enum(&["queued", "running", "ended"]), true),
         Field(
             "outcome",
@@ -305,6 +302,9 @@ const REPORT: Rule = Object(
             false,
         ),
         Field("attempt", Integer { min: 1, max: None }, false),
+        Field("failureReason", Nullable(&Text), false),
+        Field("handoverNotes", Nullable(&Text), false),
+        Field("tokensJson", Nullable(&Text), false),
     ],
     true,
 );
@@ -413,16 +413,15 @@ const USER_SEARCH: Rule = Object(
     &[
         Field("ids", Array(&Text, false), false),
         Field("kind", Enum(&["human", "ai"]), false),
+        Field("teamId", Text, false),
+        Field("name", Nonempty, false),
+        Field("ownerUserId", Text, false),
         Field(
             "status",
             Enum(&["active", "idle", "inactive", "retired"]),
             false,
         ),
-        Field("teamId", Text, false),
-        Field("ownerUserId", Text, false),
-        Field("name", Nonempty, false),
         Field("discipline", Nonempty, false),
-        Field("runs", Boolean, false),
         Field(
             "limit",
             Integer {
@@ -431,6 +430,7 @@ const USER_SEARCH: Rule = Object(
             },
             false,
         ),
+        Field("runs", Boolean, false),
     ],
     true,
 );
@@ -476,10 +476,10 @@ const TASK_SEARCH: Rule = Object(
         Field("parentTaskId", Nullable(&Text), false),
         Field("ownerAgentId", Text, false),
         Field("startedBy", Text, false),
+        Field("state", crate::task_input::TASK_STATES, false),
         Field("teamId", Text, false),
         Field("threadId", Text, false),
         Field("text", Text, false),
-        Field("state", crate::task_input::TASK_STATES, false),
         Field("excludeKilled", Boolean, false),
         Field("limit", Positive, false),
     ],

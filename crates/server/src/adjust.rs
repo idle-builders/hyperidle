@@ -1,14 +1,14 @@
 use crate::{
     changes::{Error, Saved, problem, record_change},
-    input::{Field, check},
+    input::{Field, parse_fields},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use tokio_postgres::Transaction;
 
-pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
+pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
     use crate::input::Rule::*;
-    check(
+    parse_fields(
         Object(
             &[
                 Field("id", Nonempty, false),
@@ -42,12 +42,8 @@ pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
             ],
             true,
         ),
-        &input,
-    )?;
-    if let Some(n) = input["position"].as_f64() {
-        input["position"] = json!(n as i32);
-    }
-    Ok(input)
+        input,
+    )
 }
 pub fn problems(input: &Value) -> Vec<Value> {
     let mut problems = vec![];

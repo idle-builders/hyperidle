@@ -39,8 +39,32 @@ fn literal_issue(expected: &str, path: &[Value]) -> Value {
     })
 }
 
-fn too_big_string(max: usize, path: &[Value]) -> Value {
-    json!({"origin":"string","code":"too_big","maximum":max,"inclusive":true,"path":path,"message":format!("Too big: expected string to have <={max} characters")})
+/// Zod also measures what is not of the asked type but has a length. (Not copied: an object
+/// with a field of that name.)
+fn check_length(
+    input: Option<&Value>,
+    min: usize,
+    max: usize,
+    path: &[Value],
+    issues: &mut Vec<Value>,
+) {
+    let (length, origin, units) = match input {
+        Some(Value::String(s)) => (s.chars().count(), "string", "characters"),
+        Some(Value::Array(a)) => (a.len(), "array", "items"),
+        _ => return,
+    };
+    if length < min {
+        issues.push(
+            json!({"origin":origin,"code":"too_small","minimum":min,"inclusive":true,"path":path,
+            "message":format!("Too small: expected {origin} to have >={min} {units}")}),
+        );
+    }
+    if length > max {
+        issues.push(
+            json!({"origin":origin,"code":"too_big","maximum":max,"inclusive":true,"path":path,
+            "message":format!("Too big: expected {origin} to have <={max} {units}")}),
+        );
+    }
 }
 
 fn invalid_type(expected: &str, input: Option<&Value>, path: &[Value]) -> Value {
@@ -66,28 +90,29 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 validate(*inner, input, path, issues)
             }
         }
-        TextLimit(max, nonempty) => {
-            validate(
-                if nonempty { Nonempty } else { String },
-                input,
-                path,
-                issues,
-            );
-            if input
-                .and_then(Value::as_str)
-                .is_some_and(|s| s.chars().count() > max)
-            {
-                issues.push(too_big_string(max, path));
+        String | Nonempty | TextLimit(..) | ClientKey => {
+            let text = input.and_then(Value::as_str);
+            if text.is_none() {
+                issues.push(invalid_type("string", input, path));
+            }
+            let (min, max) = match rule {
+                Nonempty => (1, usize::MAX),
+                TextLimit(max, required) => (usize::from(required), max),
+                ClientKey => (8, 128),
+                _ => return,
+            };
+            check_length(input, min, max, path, issues);
+            if let (ClientKey, Some(key)) = (rule, text) {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b))
+                {
+                    let pattern = r"/^[A-Za-z0-9_\-:.]+$/";
+                    issues.push(json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":path,"message":format!("Invalid string: must match pattern {pattern}")}));
+                }
             }
         }
-        String | Nonempty => match input.and_then(Value::as_str) {
-            None => issues.push(invalid_type("string", input, path)),
-            Some("") if matches!(rule, Nonempty) => issues.push(json!({
-                "origin": "string", "code": "too_small", "minimum": 1, "inclusive": true,
-                "path": path, "message": "Too small: expected string to have >=1 characters"
-            })),
-            _ => {}
-        },
         True => if input != Some(&Value::Bool(true)){issues.push(json!({"code":"invalid_value","values":[true],"path":path,"message":"Invalid input: expected true"}))},
         Boolean => {
             if input.and_then(Value::as_bool).is_none() {
@@ -155,27 +180,6 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 }));
             }
         }
-        ClientKey => {
-            let Some(key) = input.and_then(Value::as_str) else {
-                issues.push(invalid_type("string", input, path));
-                return;
-            };
-            let length = key.chars().count();
-            if length < 8 {
-                issues.push(json!({"origin":"string","code":"too_small","minimum":8,"inclusive":true,"path":path,"message":"Too small: expected string to have >=8 characters"}));
-            }
-            if length > 128 {
-                issues.push(too_big_string(128, path));
-            }
-            if key.is_empty()
-                || !key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b))
-            {
-                let pattern = r"/^[A-Za-z0-9_\-:.]+$/";
-                issues.push(json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":path,"message":format!("Invalid string: must match pattern {pattern}")}));
-            }
-        }
         Uuid => match input.and_then(Value::as_str) {
             None => issues.push(invalid_type("string", input, path)),
             Some(s) if !is_uuid(s) => issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":path,"message":"Invalid UUID","pattern":UUID_PATTERN})),
@@ -233,25 +237,18 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
             };
             let Some(array) = input.and_then(Value::as_array) else {
                 issues.push(invalid_type("array", input, path));
+                check_length(input, min, max, path, issues);
                 return;
             };
-            if array.len() > max {
-                issues.push(json!({
-                    "origin": "array", "code": "too_big", "maximum": max, "inclusive": true,
-                    "path": path, "message": format!("Too big: expected array to have <={max} items")
-                }));
+            // Oversized arrays skip item checks.
+            if array.len() < min || array.len() > max {
+                check_length(input, min, max, path, issues);
                 return;
             }
             for (index, value) in array.iter().enumerate() {
                 path.push(json!(index));
                 validate(*item, Some(value), path, issues);
                 path.pop();
-            }
-            if array.len() < min {
-                issues.push(json!({
-                    "origin": "array", "code": "too_small", "minimum": min, "inclusive": true,
-                    "path": path, "message": format!("Too small: expected array to have >={min} items")
-                }));
             }
         }
         Integer { min, max } => validate_integer(input, min, true, max, path, issues),
@@ -400,6 +397,22 @@ pub fn by_id(input: Value) -> Result<Value, Vec<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn length_checks_follow_type_errors_when_the_value_has_a_length() {
+        let issues = check(Nonempty, &json!([])).unwrap_err();
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0]["code"], "invalid_type");
+        assert_eq!(
+            issues[1]["message"],
+            "Too small: expected array to have >=1 items"
+        );
+        let issues = check(List(&String, 1, 2), &json!("😀😀😀")).unwrap_err();
+        assert_eq!(
+            issues[1]["message"],
+            "Too big: expected string to have <=2 characters"
+        );
+    }
+
     #[test]
     fn tagged_fields_are_projected_and_bounded() {
         const TYPED: Rule = Discriminated("type", &[("person", Object(&[], false))]);
