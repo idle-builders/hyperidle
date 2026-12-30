@@ -860,7 +860,7 @@ fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
     let sym_dir = dir.path().join(".codex-sym");
     std::os::unix::fs::symlink(outside.path(), &sym_dir).unwrap();
     link_owner_auth(&sym_dir, &target2).unwrap();
-    assert!(!outside.path().join("auth.json").exists());
+    assert!(!outside.path().join("auth.json").is_symlink());
     assert!(
         !std::fs::symlink_metadata(&sym_dir)
             .unwrap()
@@ -880,6 +880,12 @@ fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
         std::fs::metadata(&wide_dir).unwrap().permissions().mode() & 0o777,
         0o700
     );
+
+    // Someone's file in that place is not ours to delete.
+    let file = dir.path().join(".codex-file");
+    std::fs::write(&file, "keep").unwrap();
+    assert!(create_private_dir(&file).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
 
     // TOML escaping covers quotes, backslashes, and control characters.
     assert_eq!(

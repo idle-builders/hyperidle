@@ -632,7 +632,7 @@ pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) {
         std::fs::remove_file(dir)?;
     }
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
