@@ -713,6 +713,10 @@ fn unexpected(cause: impl fmt::Display) -> Failure {
     server_error()
 }
 
+fn refused(problems: Vec<Value>) -> Failure {
+    (422, json!({"ok":false,"problems":problems}))
+}
+
 fn server_error() -> Failure {
     (
         500,

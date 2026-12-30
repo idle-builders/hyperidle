@@ -1,4 +1,4 @@
-use crate::changes::{Error, Saved, alone, problem, record_change};
+use crate::changes::{Effects, Error, alone, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -834,16 +834,12 @@ impl Graph<'_> {
     }
 }
 
-pub struct Written {
-    pub saved: Saved,
-    pub nudges: Vec<(String, String)>,
-}
 pub async fn write(
     tx: &Transaction<'_>,
     actor: &str,
     input: &Value,
     now: &str,
-) -> Result<Written, Error> {
+) -> Result<(Value, Effects), Error> {
     stage(tx, actor, input, now, false).await
 }
 pub async fn stage(
@@ -852,7 +848,7 @@ pub async fn stage(
     input: &Value,
     now: &str,
     internal: bool,
-) -> Result<Written, Error> {
+) -> Result<(Value, Effects), Error> {
     lock_graph(tx).await?;
     let mut graph = Graph {
         tx,
@@ -869,13 +865,11 @@ pub async fn stage(
     if finished {
         graph.finish_parents(&id).await?;
     }
-    Ok(Written {
-        saved: Saved {
-            view,
-            events: graph.events,
-        },
+    let effects = Effects {
+        events: graph.events,
         nudges: graph.nudges,
-    })
+    };
+    Ok((view, effects))
 }
 
 #[cfg(test)]

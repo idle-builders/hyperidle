@@ -59,8 +59,7 @@ impl LogFile {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)?;
         let meta = file.metadata()?;
-        // SAFETY: geteuid has no preconditions and never fails.
-        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } {
+        if !meta.is_file() || meta.uid() != hyperidle_profile::euid() {
             return Err(io::Error::other("Not our log file"));
         }
         file.write_all(bytes)

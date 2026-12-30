@@ -4,6 +4,10 @@ mod log_file;
 use hyperidle_domain::temp::TempFile;
 use hyperidle_domain::uuid::{self, is_uuid};
 use hyperidle_domain::{log, startup::StartFailure};
+use hyperidle_profile::{
+    CONNECTION, HOST_LOCK, HOST_SOCKET, JOINED, KEY, OLD_DATABASES, WORKSPACE_ID, euid, exists,
+    is_private, read_private,
+};
 use hyperidle_storage::{
     Refused, Store, backup,
     cluster::{Cluster, Mode},
@@ -22,7 +26,7 @@ use std::{
             process::CommandExt,
         },
     },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -55,36 +59,16 @@ fn stopping() -> bool {
     STOP.load(Ordering::Relaxed)
 }
 
-fn euid() -> u32 {
-    // SAFETY: geteuid has no preconditions and never fails.
-    unsafe { libc::geteuid() }
-}
-
 fn normalize_profile_path(raw: PathBuf) -> Result<PathBuf> {
     if !raw.is_absolute() {
         return Err("Expected an absolute profile directory".into());
     }
-    if raw.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err("Invalid profile directory".into());
-    }
-    let normalized: PathBuf = raw.components().collect();
-    if normalized == Path::new("/") {
-        return Err("Invalid profile directory".into());
-    }
-    Ok(normalized)
-}
-
-fn exists_lstat(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
-        Err(e) => Err(e.into()),
-    }
+    hyperidle_profile::normalize_path(&raw).map_err(|_| "Invalid profile directory".into())
 }
 
 fn reject_pglite(path: &Path) -> Result<()> {
-    for rel in ["hyperidle-pg", "runner-pg", "runner/runner-pg"] {
-        if exists_lstat(&path.join(rel))? {
+    for rel in OLD_DATABASES {
+        if exists(&path.join(rel))? {
             return Err("Import the existing workspace before starting the Rust host".into());
         }
     }
@@ -93,10 +77,10 @@ fn reject_pglite(path: &Path) -> Result<()> {
 
 fn check_profile_contents(path: &Path) -> Result<()> {
     reject_pglite(path)?;
-    if !exists_lstat(&path.join("workspace-id"))? {
+    if !exists(&path.join(WORKSPACE_ID))? {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            if entry.file_name() != "host.lock" {
+            if entry.file_name() != HOST_LOCK {
                 return Err("Expected empty directory or known profile".into());
             }
         }
@@ -121,27 +105,6 @@ fn ensure_private_dir(path: &Path) -> Result<()> {
     }
 }
 
-fn valid_field(s: &str) -> bool {
-    !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
-}
-
-fn read_private_bounded(path: &Path, max_bytes: u64) -> Result<String> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != euid() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
-        return Err("Expected a private profile file".into());
-    }
-    let mut text = String::new();
-    file.take(max_bytes + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > max_bytes {
-        return Err("Invalid profile file".into());
-    }
-    Ok(text)
-}
-
 fn private_file(path: &Path, make: impl FnOnce() -> Result<String>) -> Result<String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -155,17 +118,7 @@ fn private_file(path: &Path, make: impl FnOnce() -> Result<String>) -> Result<St
         Ok(_) => {}
         Err(e) => return Err(e.into()),
     }
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != euid() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
-        return Err("Expected a private profile file".into());
-    }
-    let mut text = String::new();
-    file.read_to_string(&mut text)?;
-    Ok(text.trim().into())
+    Ok(read_private(path)?.trim().into())
 }
 
 fn probe_socket(sock: &Path) -> Result<bool> {
@@ -245,36 +198,32 @@ impl Profile {
             .write(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path.join("host.lock"))?;
+            .open(path.join(HOST_LOCK))?;
         let lock_meta = lock.metadata()?;
-        if !lock_meta.is_file()
-            || lock_meta.uid() != uid
-            || lock_meta.nlink() != 1
-            || lock_meta.mode() & 0o077 != 0
-        {
+        if !is_private(&lock_meta) {
             return Err("Unsafe host lock".into());
         }
         let lock = hyperidle_profile::Lock(lock);
         lock.0.try_lock().map_err(|_| StartFailure::Locked)?;
         check_profile_contents(&path)?;
 
-        let sock = path.join("host.sock");
+        let sock = path.join(HOST_SOCKET);
         let stale_sock = probe_socket(&sock)?;
 
-        let marker = path.join("workspace-id");
+        let marker = path.join(WORKSPACE_ID);
         let id = private_file(&marker, || Ok(uuid::v4()?))?;
         if !is_uuid(&id) {
             return Err("Invalid workspace-id".into());
         }
 
         let joined = load_joined(&path)?;
-        let key_path = path.join("key");
+        let key_path = path.join(KEY);
         match fs::symlink_metadata(path.join("postgres")) {
             Ok(meta) => {
                 if !meta.is_dir() || meta.uid() != uid {
                     return Err("Invalid postgres directory".into());
                 }
-                if joined.is_none() && !exists_lstat(&key_path)? {
+                if joined.is_none() && !exists(&key_path)? {
                     return Err("Missing original profile key".into());
                 }
             }
@@ -305,7 +254,7 @@ impl Profile {
                 (Some(j.identity), j.key)
             }
             None => {
-                if exists_lstat(&path.join("runner"))? {
+                if exists(&path.join("runner"))? {
                     return Err("Invalid joined profile".into());
                 }
                 (
@@ -319,7 +268,7 @@ impl Profile {
                 )
             }
         };
-        if key.is_empty() || !key.bytes().all(|c| c.is_ascii_graphic()) {
+        if !hyperidle_profile::valid_key(&key) {
             return Err("Invalid profile key".into());
         }
 
@@ -328,7 +277,7 @@ impl Profile {
         }
         ensure_private_dir(&path.join("spaces"))?;
 
-        remove_discovery_file(&path.join("connection.json"))?;
+        remove_discovery_file(&path.join(CONNECTION))?;
         if stale_sock {
             match fs::remove_file(&sock) {
                 Ok(()) => {}
@@ -359,18 +308,18 @@ impl Profile {
         }
         serde_json::to_writer(&mut out.file, &data)?;
         out.file.sync_all()?;
-        out.persist(self.path.join("connection.json"))?;
+        out.persist(self.path.join(CONNECTION))?;
         Ok(())
     }
 
     fn withdraw_discovery(&self) -> Result<()> {
-        remove_discovery_file(&self.path.join("connection.json"))
+        remove_discovery_file(&self.path.join(CONNECTION))
     }
 }
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        for f in ["connection.json", "host.sock"] {
+        for f in [CONNECTION, HOST_SOCKET] {
             let _ = fs::remove_file(self.path.join(f));
         }
     }
@@ -944,13 +893,13 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
         Ok(_) => {}
         Err(e) => return Err(e.into()),
     }
-    if exists_lstat(&path.join("host.lock"))? {
+    if exists(&path.join(HOST_LOCK))? {
         let lock = File::options()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path.join("host.lock"))?;
+            .open(path.join(HOST_LOCK))?;
         let meta = lock.metadata()?;
-        if !meta.is_file() || meta.uid() != uid || meta.nlink() != 1 || meta.mode() & 0o077 != 0 {
+        if !is_private(&meta) {
             return Err("Unsafe host lock".into());
         }
         let lock = hyperidle_profile::Lock(lock);
@@ -958,33 +907,21 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
             .try_lock()
             .map_err(|_| "Stop this profile before signing in again")?;
     }
-    if exists_lstat(&path.join("joined.json"))? {
-        for rel in [
-            "key",
-            "postgres",
-            "hyperidle-pg",
-            "runner-pg",
-            "runner/runner-pg",
-        ] {
-            if exists_lstat(&path.join(rel))? {
-                return Err("Invalid joined profile".into());
+    if exists(&path.join(JOINED))? {
+        hyperidle_profile::reject_local_files(path)?;
+        let read = |name: &str, max: u64| -> Result<String> {
+            let text = std::io::read_to_string(
+                hyperidle_profile::open_private(&path.join(name))?.take(max + 1),
+            )?;
+            if text.len() as u64 > max {
+                return Err("Invalid profile file".into());
             }
-        }
-        let raw = read_private_bounded(&path.join("joined.json"), 16384)?;
+            Ok(text)
+        };
         let meta: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|_| "Invalid joined profile")?;
-        let id = read_private_bounded(&path.join("workspace-id"), 64)?;
-        if id.len() != 36
-            || !is_uuid(&id)
-            || meta.as_object().is_none_or(|o| o.len() != 4)
-            || meta["id"] != id
-        {
+            serde_json::from_str(&read(JOINED, 16384)?).map_err(|_| "Invalid joined profile")?;
+        if !hyperidle_profile::valid_binding(&meta, &read(WORKSPACE_ID, 64)?) {
             return Err("Invalid joined profile".into());
-        }
-        for key in ["address", "team", "person"] {
-            if !meta[key].as_str().is_some_and(valid_field) {
-                return Err("Invalid joined profile".into());
-            }
         }
         if meta["address"] != server {
             return Err("Choose a new profile for another workspace".into());
@@ -2131,6 +2068,16 @@ mod tests {
         // Signed-out profile is still a valid rejoin target for the same canonical address.
         write_private(&rejoin.join("signed-out"), "");
         validate_join_target(&rejoin, "https://team.example").unwrap();
+
+        fs::set_permissions(rejoin.join(JOINED), fs::Permissions::from_mode(0o644)).unwrap();
+        let error = || {
+            validate_join_target(&rejoin, "https://team.example")
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(error(), "Expected a private profile file");
+        write_private(&rejoin.join(KEY), "local");
+        assert_eq!(error(), "Invalid joined profile");
     }
 
     #[test]

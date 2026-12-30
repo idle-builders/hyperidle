@@ -1,5 +1,5 @@
 use crate::{
-    changes::{Error, problem, record_change},
+    changes::{Effects, Error, problem, record_change},
     conversations::{MESSAGE, message},
     send_rules,
     send_target::Target,
@@ -7,11 +7,6 @@ use crate::{
 use serde_json::{Value, json};
 use tokio_postgres::{Row, Transaction};
 
-pub struct Saved {
-    pub data: Value,
-    pub changes: Vec<crate::changes::Event>,
-    pub nudges: Vec<(String, String)>,
-}
 fn fail(code: &str, message: impl AsRef<str>) -> Error {
     problem(json!({"code":code,"message":message.as_ref()}))
 }
@@ -369,7 +364,7 @@ pub async fn write(
     input: &Value,
     run: &Value,
     now: &str,
-) -> Result<Saved, Error> {
+) -> Result<(Value, Effects), Error> {
     let human = tx
         .query_one("SELECT kind FROM users WHERE id=$1", &[&actor])
         .await?
@@ -436,7 +431,7 @@ pub async fn write(
             if r.try_get::<_,&str>(1)?!=kind || !same_body(kind,serde_json::from_str(r.try_get(2)?).unwrap_or_default(),&payload){
                 return Err(fail("idempotency_conflict","clientKey already used with a different payload"))
             }
-            return Ok(Saved{data:output(tx,actor,&thread,r.try_get(0)?).await?,changes:vec![],nudges:vec![]})
+            return Ok((output(tx,actor,&thread,r.try_get(0)?).await?, Effects::default()))
         }
     }
     // What the edited message was. Any message may become any other.
@@ -689,9 +684,9 @@ pub async fn write(
     for task in finished {
         crate::task_edit::finish_parents(tx, &task, now, &mut changes, &mut nudges).await?;
     }
-    Ok(Saved {
-        data,
-        changes,
+    let effects = Effects {
+        events: changes,
         nudges,
-    })
+    };
+    Ok((data, effects))
 }

@@ -91,8 +91,8 @@ impl Graph<'_> {
             &now,
         ));
         if let Some(sent) = follows(self.tx, send).await? {
-            self.events.extend(sent.changes);
-            self.nudges.extend(sent.nudges);
+            self.events.extend(sent.1.events);
+            self.nudges.extend(sent.1.nudges);
         }
         Ok(())
     }

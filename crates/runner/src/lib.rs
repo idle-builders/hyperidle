@@ -1414,7 +1414,6 @@ mod awake;
 pub mod delivery;
 pub mod ownership;
 pub mod queue;
-mod report_queue;
 pub mod sessions;
 
 mod bake;

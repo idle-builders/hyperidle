@@ -220,17 +220,16 @@ pub(crate) mod tests {
         let profile = PathBuf::from(format!("/tmp/hi-ppl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&profile);
         fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
-        fs::write(profile.join("key"), "worker-key").unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
+        crate::local::write_private(profile.join("key"), "worker-key");
         let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        fs::write(
+        crate::local::write_private(
             profile.join("connection.json"),
             format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":{port}}}"#),
-        )
-        .unwrap();
+        );
 
         let user = Arc::new(Mutex::new("u-ada".to_owned()));
         let search_hits = Arc::new(AtomicUsize::new(0));

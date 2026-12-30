@@ -1,9 +1,11 @@
 mod read_input;
 use super::*;
+use crate::changes::Effects;
 use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
 use hyperidle_domain::sort;
 use hyperidle_http::{BodyError, Headers};
+use tokio_postgres::Transaction;
 
 fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
     let received = match value {
@@ -1086,10 +1088,6 @@ pub(super) async fn open_document(
     Ok(json!({"ok":true,"data":data}))
 }
 
-fn refused(problems: Vec<Value>) -> Failure {
-    (422, json!({"ok":false,"problems":problems}))
-}
-
 pub(super) async fn adjust_thread(
     ws: &Workspace,
     Person { id: actor, .. }: Person,
@@ -1103,29 +1101,41 @@ pub(super) async fn adjust_thread(
     if !problems.is_empty() {
         return Err(refused(problems));
     }
+    let receipt = Receipt::new(key, "adjust_thread", &input);
+    let data = write(ws, &actor, receipt, async |tx| {
+        let saved = crate::adjust::write(tx, &actor, &input, &now()).await?;
+        Ok(saved.answer())
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
+}
+
+/// One write. A request answered before under its key is answered the same again; anything
+/// else is `work`'s to do, and what it refuses leaves nothing behind. Commits, lets go of the
+/// writing connection, and only then tells.
+async fn write(
+    ws: &Workspace,
+    actor: &str,
+    receipt: Receipt,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<(Value, Effects), Failure>,
+) -> Result<Value, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(crate::internal)?;
-    let receipt = Receipt::new(key, "adjust_thread", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(json!({"ok":true,"data":data}));
+    if let Some(data) = receipt.seen(&tx, actor).await? {
+        return Ok(data);
     }
-    let saved = match crate::adjust::write(&tx, &actor, &input, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
+    let (data, effects) = match work(&tx).await {
+        Ok(done) => done,
+        Err(failure) => {
             tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
+            return Err(failure);
         }
     };
-    receipt.keep(&tx, &actor, &saved.view).await?;
+    receipt.keep(&tx, actor, &data).await?;
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
-    for event in saved.events {
-        event.publish(&ws.inbox)
-    }
-    Ok(json!({"ok":true,"data":saved.view}))
+    effects.publish(&ws.inbox);
+    Ok(data)
 }
 
 fn run_header(headers: &Headers) -> Value {
@@ -1152,27 +1162,13 @@ pub(super) async fn send_message(
     let input = action_input(headers, body, &actor, |v| {
         crate::send_input::parse(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
-    let saved = match crate::send::write(&tx, &actor, &input, &run, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.changes {
-        event.publish(&ws.inbox)
-    }
-    for (user, id) in saved.nudges {
-        ws.inbox.inserted(user, id)
-    }
-    Ok(json!({"ok":true,"data":saved.data}))
+    // A sent message carries its own key, in its words.
+    let receipt = Receipt::new(None, "send_message", &input);
+    let data = write(ws, &actor, receipt, async |tx| {
+        Ok(crate::send::write(tx, &actor, &input, &run, &now()).await?)
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_document(
@@ -1185,29 +1181,13 @@ pub(super) async fn edit_document(
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::edit(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_document", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(json!({"ok":true,"data":data}));
-    }
-    let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
-        Ok(saved) => saved,
-        Err(err) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match err {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.events {
-        event.publish(&ws.inbox)
-    }
-    Ok(json!({"ok":true,"data":saved.view}))
+    let data = write(ws, &actor, receipt, async |tx| {
+        let saved = crate::document_edit::write(tx, &actor, &input, &run, &now()).await?;
+        Ok(saved.answer())
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_thread(
@@ -1270,32 +1250,12 @@ pub(super) async fn edit_task(
     let input = action_input(headers, body, &actor, |v| {
         crate::task_input::parse(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_task", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(json!({"ok":true,"data":data}));
-    }
-    let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    receipt.keep(&tx, &actor, &saved.saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.saved.events {
-        event.publish(&ws.inbox)
-    }
-    for (agent, id) in saved.nudges {
-        ws.inbox.inserted(agent, id)
-    }
-    Ok(json!({"ok":true,"data":saved.saved.view}))
+    let data = write(ws, &actor, receipt, async |tx| {
+        Ok(crate::task_edit::write(tx, &actor, &input, &now()).await?)
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_workflow(
@@ -1313,14 +1273,8 @@ pub(super) async fn edit_workflow(
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(json!({"ok":true,"data":data}));
     }
-    let failure = |error| match error {
-        crate::changes::Error::Problems(p) => refused(p),
-        crate::changes::Error::Unavailable => server_error(),
-    };
     let (views, effects) =
-        crate::workflow_edit::write(&tx, &actor, &input, std::time::SystemTime::now())
-            .await
-            .map_err(failure)?;
+        crate::workflow_edit::write(&tx, &actor, &input, std::time::SystemTime::now()).await?;
     let views = views.map(Value::Array);
     if let Ok(views) = &views {
         receipt.keep(&tx, &actor, views).await?;
@@ -1329,7 +1283,7 @@ pub(super) async fn edit_workflow(
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     effects.publish(&ws.inbox);
-    Ok(json!({"ok":true,"data":views.map_err(failure)?}))
+    Ok(json!({"ok":true,"data":views?}))
 }
 
 pub(super) async fn search_plugins(
@@ -1444,10 +1398,7 @@ pub(super) async fn edit_plugin(
         }
         Err(e) => {
             tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                changes::Error::Problems(p) => refused(p),
-                changes::Error::Unavailable => server_error(),
-            });
+            return Err(e.into());
         }
     };
     receipt.keep(&tx, &actor, &saved.view).await?;

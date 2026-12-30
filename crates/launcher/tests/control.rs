@@ -464,6 +464,12 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
         format!(r#"{{"workspaceId":"{wid}","bootId":"{boot}","protocol":1,"port":4321}}"#),
     )
     .unwrap();
+    // The host writes it private; the writes below keep that.
+    fs::set_permissions(
+        joined_dir.join("connection.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
     let out = cmd(&joined_dir, "stop").output().unwrap();
     assert!(
         !out.status.success(),
@@ -509,6 +515,10 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
         "stop accepted empty address in joined discovery"
     );
 
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "Account mismatch"
+    );
     stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
     server.join().unwrap();
     drop(lock);

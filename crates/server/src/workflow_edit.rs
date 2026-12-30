@@ -1,4 +1,4 @@
-use crate::changes::{Error, alone, problem};
+use crate::changes::{Effects, Error, alone, problem};
 use serde_json::{Value, json};
 use std::time::SystemTime;
 use tokio_postgres::Transaction;
@@ -17,21 +17,6 @@ async fn allow(tx: &Transaction<'_>, actor: &str, team: &str, path: &str) -> Res
  return Err(fail("forbidden","You are not in this team.",path))
  }
     Ok(())
-}
-#[derive(Default)]
-pub struct Effects {
-    pub events: Vec<crate::changes::Event>,
-    pub nudges: Vec<(String, String)>,
-}
-impl Effects {
-    pub fn publish(self, inbox: &crate::Inbox) {
-        for event in self.events {
-            event.publish(inbox)
-        }
-        for (agent, id) in self.nudges {
-            inbox.inserted(agent, id)
-        }
-    }
 }
 struct Edit<'a> {
     tx: &'a Transaction<'a>,
@@ -177,11 +162,7 @@ pub async fn fire(
             ));
         }
     }
-    let written = crate::task_edit::stage(tx, SYSTEM, &args, now, true).await?;
-    let mut effects = Effects {
-        events: written.saved.events,
-        nudges: written.nudges,
-    };
+    let (view, mut effects) = crate::task_edit::stage(tx, SYSTEM, &args, now, true).await?;
     if let Some(person) = who["userId"].as_str().filter(|_| who["type"] == "person") {
         if let Some(user) = tx
             .query_opt("SELECT name FROM users WHERE id=$1", &[&person])
@@ -189,10 +170,10 @@ pub async fn fire(
         {
             let name: &str = user.try_get(0)?;
             let mention = format!("@{name}");
-            let message = json!({"threadId":written.saved.view["task"]["threadId"],"text":format!("{mention} this step is yours."),"refs":[{"kind":"mention","identityId":person,"displayName":name,"sourceText":mention}]});
+            let message = json!({"threadId":view["task"]["threadId"],"text":format!("{mention} this step is yours."),"refs":[{"kind":"mention","identityId":person,"displayName":name,"sourceText":mention}]});
             match crate::send::write(tx, SYSTEM, &message, &Value::Null, now).await {
-                Ok(sent) => {
-                    effects.events.extend(sent.changes);
+                Ok((_, sent)) => {
+                    effects.events.extend(sent.events);
                     effects.nudges.extend(sent.nudges);
                 }
                 Err(Error::Problems(_)) => {

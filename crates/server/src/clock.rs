@@ -33,17 +33,9 @@ async fn run_step<T, E: From<Error>>(
     fired.map(Some)
 }
 
-/// The callback writes a durable action in the claim transaction.
-/// External delivery must happen after commit.
-pub async fn tick(
-    db: &mut Client,
-    now: SystemTime,
-    fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), Error>,
-) -> Result<usize, Error> {
-    tick_inner(db, now, fire, |()| {}).await
-}
-
-async fn tick_inner<T, E: From<Error>>(
+/// Claims each due step and has `fire` write what it starts in the claim's transaction.
+/// `publish` gets what was written once it is committed.
+async fn tick<T, E: From<Error>>(
     db: &mut Client,
     now: SystemTime,
     mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
@@ -81,25 +73,6 @@ async fn tick_inner<T, E: From<Error>>(
     Ok(count)
 }
 
-/// Stop accepting ticks on shutdown, draining any in-flight transaction.
-pub async fn run_until(
-    db: &mut Client,
-    stop: tokio::sync::oneshot::Receiver<()>,
-    mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), Error>,
-) {
-    cadence(TICK, stop, async || {
-        if tick(db, SystemTime::now(), &mut fire).await.is_err() {
-            hyperidle_domain::log::error(
-                "user.workflow-clock",
-                "workflow clock tick failed",
-                serde_json::Value::Null,
-            );
-        }
-        !db.is_closed()
-    })
-    .await
-}
-
 #[derive(Debug)]
 pub struct TickFailed;
 
@@ -109,7 +82,7 @@ impl crate::Inbox {
         let mut committed = Vec::new();
         let result = {
             let mut db = self.db.write().await;
-            tick_inner(
+            tick(
                 &mut db,
                 now,
                 async |tx, step| {
@@ -149,6 +122,7 @@ impl crate::Inbox {
 
 const TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Stops accepting ticks on shutdown, draining any in-flight one.
 pub(crate) async fn cadence(
     interval: std::time::Duration,
     mut stop: tokio::sync::oneshot::Receiver<()>,
@@ -170,3 +144,6 @@ pub(crate) async fn cadence(
         deadline += Duration::from_secs(intervals.saturating_mul(interval.as_secs()));
     }
 }
+
+#[cfg(test)]
+mod tests;
