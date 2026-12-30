@@ -1,6 +1,6 @@
 //! The huddle this app is in. There is at most one, and it belongs to the app, not to a screen: it
-//! goes on until the person leaves, the connection drops, the microphone does not open, the server
-//! no longer counts them in, or they start or join another. huddle-call.ts.
+//! goes on until the person leaves, the microphone does not open, the server no longer counts them
+//! in or cannot be asked for long after a dropped connection, or they start or join another.
 
 mod speech;
 #[cfg(test)]
@@ -16,11 +16,18 @@ use hyperidle_audio::Call as Page;
 use serde_json::Value;
 use serde_json::{Value as Json, json};
 use speech::{Heard, Speech};
-use std::{path::PathBuf, sync::mpsc::TryRecvError};
+use std::{
+    path::PathBuf,
+    sync::mpsc::TryRecvError,
+    time::{Duration, Instant, SystemTime},
+};
 
 const DROPPED: &str = "The connection dropped, so you left the huddle. Join again.";
 const MIC_OFF: &str = "The microphone is off for HyperIdle. Turn it on in System Settings → \
                        Privacy & Security → Microphone, then join again.";
+/// How long after a dropped connection the call waits to be told that it is still in.
+const LOST_AFTER: Duration = Duration::from_secs(75);
+const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
 
 /// The web page that holds the microphone and talks to the others.
 pub(crate) trait Sound {
@@ -29,6 +36,8 @@ pub(crate) trait Sound {
     fn receive(&self, from: &str, data: &Json);
     fn offer(&self, to: &str);
     fn remove(&self, id: &str);
+    /// Who else is in, each with whether we are the side that makes the offers.
+    fn roster(&self, others: &[(&str, bool)]);
     fn mute(&self, muted: bool);
     fn transcribe(&self, enabled: bool);
 }
@@ -49,6 +58,9 @@ impl Sound for Page {
     fn remove(&self, id: &str) {
         Page::remove(self, id);
     }
+    fn roster(&self, others: &[(&str, bool)]) {
+        Page::roster(self, others);
+    }
     fn mute(&self, muted: bool) {
         Page::mute(self, muted);
     }
@@ -67,6 +79,7 @@ pub(crate) struct Huddle {
     /// Leaves still on their way to the server: the conversation reloads only once each lands.
     leaving: Vec<(String, Pending<Answer>)>,
     call: Option<Call>,
+    offline: Option<app::Session>,
     #[cfg(test)]
     pub(crate) open: Option<Open>,
     #[cfg(test)]
@@ -95,10 +108,34 @@ struct Call {
     /// Who was in before us: we offer to them once the microphone opens.
     already_joined: Vec<String>,
     /// Who is in, as last read; a connection to someone no longer in is closed.
-    members: Vec<String>,
+    members: Vec<(String, String)>,
     roster: Option<Pending<Answer>>,
     /// The conversation changed while its roster was being read.
     changed: bool,
+    /// The live connection dropped and the server has not yet said that we are still in.
+    lost: Option<Lost>,
+}
+
+struct Lost {
+    until: SystemTime,
+    /// The connection is back, so the server can be asked.
+    ask: Option<Instant>,
+    _cancel: std::sync::mpsc::Sender<()>,
+}
+
+impl Call {
+    /// The page repairs links that do not work: it has to know whom to expect.
+    fn tell_roster(&self) {
+        let me = &self.session.user;
+        // Of two people, the one whose id sorts first makes the offers.
+        let others: Vec<(&str, bool)> = self
+            .members
+            .iter()
+            .filter(|(m, _)| m != me)
+            .map(|(m, _)| (m.as_str(), me < m))
+            .collect();
+        self.sound.roster(&others);
+    }
 }
 
 type Answer = Result<Value, Option<String>>;
@@ -131,7 +168,7 @@ fn adjust(thread: &str, huddle: &str, op: &str) -> Ask {
 }
 
 /// Everyone in the huddle message, or nobody once it has ended.
-fn inside(message: &Value) -> Vec<String> {
+fn inside(message: &Value) -> Vec<(String, String)> {
     let Some(payload) = message.get("payload") else {
         return vec![];
     };
@@ -143,7 +180,12 @@ fn inside(message: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|p| p.get("leftAt").is_some_and(Value::is_null))
-        .filter_map(|p| string(p, "id").map(str::to_owned))
+        .filter_map(|p| {
+            Some((
+                string(p, "id")?.to_owned(),
+                string(p, "joinedAt")?.to_owned(),
+            ))
+        })
         .collect()
 }
 
@@ -162,6 +204,7 @@ impl Sound for Silent {
     fn receive(&self, _: &str, _: &Json) {}
     fn offer(&self, _: &str) {}
     fn remove(&self, _: &str) {}
+    fn roster(&self, _: &[(&str, bool)]) {}
     fn mute(&self, _: bool) {}
     fn transcribe(&self, _: bool) {}
 }
@@ -274,7 +317,7 @@ impl State {
             return;
         };
         sound.on_event(wake);
-        self.huddle.call = Some(Call {
+        let call = Call {
             session,
             thread,
             visit,
@@ -283,11 +326,22 @@ impl State {
             mic_open: false,
             muted: false,
             speech: None,
-            already_joined: members.clone(),
+            already_joined: members.iter().map(|(id, _)| id.clone()).collect(),
             members,
             roster: None,
             changed: false,
-        });
+            lost: None,
+        };
+        call.tell_roster();
+        self.huddle.call = Some(call);
+        if self
+            .huddle
+            .offline
+            .as_ref()
+            .is_some_and(|s| s.is_person_of(&self.status))
+        {
+            self.huddle_dropped();
+        }
     }
 
     pub(crate) fn leave_huddle(&mut self) {
@@ -391,11 +445,71 @@ impl State {
         call.roster = navigation::dispatch(commands, &call.session, request);
     }
 
-    /// The call does not outlive its connection; the server takes a person who stays away out.
+    /// Sound goes from person to person, so the call outlives a dropped connection.
     pub(crate) fn huddle_dropped(&mut self) {
-        if self.huddle.call.take().is_some() {
-            self.call_problem(DROPPED.into());
+        self.huddle.offline = self.status.as_ref().ok().cloned();
+        let Some(call) = &mut self.huddle.call else {
+            return;
+        };
+        call.roster = None;
+        if let Some(lost) = &mut call.lost {
+            lost.ask = None;
+            return;
         }
+        let until = SystemTime::now() + LOST_AFTER;
+        let (cancel, stop) = std::sync::mpsc::channel();
+        call.lost = Some(Lost {
+            until,
+            ask: None,
+            _cancel: cancel,
+        });
+        if let Some(wake) = self.wake.clone() {
+            std::thread::spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError::Timeout;
+                while let Ok(left) = until.duration_since(SystemTime::now())
+                    && stop.recv_timeout(left.min(ASK_AGAIN)) == Err(Timeout)
+                {
+                    wake();
+                }
+            });
+        }
+    }
+
+    pub(crate) fn huddle_again(&mut self) {
+        self.huddle.offline = None;
+        let Some(call) = &mut self.huddle.call else {
+            return;
+        };
+        // poll_huddle handles a new address or another person after the live events.
+        if self.status.as_ref().ok() != Some(&call.session) {
+            return;
+        }
+        if let Some(lost) = &mut call.lost {
+            lost.ask = Some(Instant::now() + ASK_AGAIN);
+        }
+        call.roster = None;
+        self.read_roster();
+    }
+
+    /// Ends a call that could not be confirmed, and asks again until then.
+    fn poll_lost(&mut self) -> bool {
+        let Some(call) = &mut self.huddle.call else {
+            return false;
+        };
+        let Some(lost) = &mut call.lost else {
+            return false;
+        };
+        let now = Instant::now();
+        if SystemTime::now() >= lost.until {
+            self.huddle.call = None;
+            self.call_problem(DROPPED.into());
+            return true;
+        }
+        if call.roster.is_none() && lost.ask.is_some_and(|ask| now >= ask) {
+            lost.ask = Some(now + ASK_AGAIN);
+            self.read_roster();
+        }
+        false
     }
 
     pub(crate) fn poll_huddle(&mut self) -> bool {
@@ -410,6 +524,14 @@ impl State {
         {
             self.end_huddle();
             return true;
+        }
+        // A workspace restart changes the address without a socket drop event.
+        if let Some(call) = &mut self.huddle.call
+            && let Ok(session) = &self.status
+            && call.session != *session
+        {
+            call.session = session.clone();
+            self.huddle_dropped();
         }
         let mut changed = false;
         if let Some(joining) = &mut self.huddle.joining
@@ -441,7 +563,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_sound() | self.poll_said() | self.poll_roster()
+        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster()
     }
 
     fn poll_sound(&mut self) -> bool {
@@ -563,18 +685,27 @@ impl State {
             && string(message, "type") == Some("huddle")
         {
             let members = inside(message);
-            if !members.contains(&call.session.user) {
+            if !members.iter().any(|(id, _)| id == &call.session.user) {
                 // Ended or taken out elsewhere: the microphone must not stay on.
                 let thread = call.thread.clone();
+                let lost = call.lost.is_some();
                 self.huddle.call = None;
                 self.refresh_after_send(&thread);
+                if lost {
+                    self.call_problem(DROPPED.into());
+                }
                 return true;
             }
-            call.already_joined.retain(|m| members.contains(m));
-            for gone in call.members.iter().filter(|m| !members.contains(m)) {
+            if call.lost.as_ref().is_some_and(|l| l.ask.is_some()) {
+                call.lost = None;
+            }
+            // Someone may have left and rejoined between reads.
+            for (gone, _) in call.members.iter().filter(|m| !members.contains(m)) {
+                call.already_joined.retain(|id| id != gone);
                 call.sound.remove(gone);
             }
             call.members = members;
+            call.tell_roster();
         }
         if again {
             self.read_roster();

@@ -6,9 +6,12 @@
 "use strict";
 const report=event=>window.webkit?.messageHandlers?.call?.postMessage(JSON.stringify(event));
 const peers=new Map(), waiting=new Map();
+// Who else is in: whether we make the offers to them, and since when their link has not worked.
+const links=new Map(), early=new Map();
 let local, ended=false, muted=false, sequence=Promise.resolve();
 const media={};
 media.config={iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]};
+media.repair={every:2000,after:10000};
 media.capture=()=>navigator.mediaDevices.getUserMedia({video:false,audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
 media.play=stream=>{
   const audio=new Audio();
@@ -20,12 +23,15 @@ media.play=stream=>{
 /*TEST*/
 function remove(id){
   if(typeof id!=="string"||!id)return;
-  const p=peers.get(id);
-  // huddle-call.ts removes only connected peers. Early candidates wait for SDP or hangup.
-  if(!p)return;
-  peers.delete(id);
+  links.delete(id);
+  early.delete(id);
   waiting.delete(id);
-  p.stop?.();p.pc.close();
+  drop(id);
+}
+function drop(id){
+  const p=peers.get(id);
+  peers.delete(id);
+  p?.stop?.();p?.pc.close();
 }
 let speech, requested=false;
 async function updateSpeech(){
@@ -75,6 +81,8 @@ async function updateSpeech(){
 function finish(){
   if(ended)return;
   ended=true;
+  clearInterval(timer);
+  early.clear();
   void updateSpeech();
   const connections=[...peers.values()];
   for(const id of [...peers.keys()])remove(id);
@@ -89,8 +97,9 @@ function setMute(value){
   for(const t of local?.getAudioTracks()??[])t.enabled=!muted;
 }
 window.addEventListener("pagehide",finish);
-function makePeer(id){
-  const pc=new RTCPeerConnection(media.config), p={pc,pendingTrack:null};
+// An offer's mark is repeated by its answer and candidates: what an older attempt left is dropped.
+function makePeer(id,mark){
+  const pc=new RTCPeerConnection(media.config), p={pc,mark,pendingTrack:null};
   for(const track of local.getAudioTracks())pc.addTrack(track,local);
   pc.ontrack=e=>{
     if(e.track.kind!=="audio")return;
@@ -98,17 +107,57 @@ function makePeer(id){
     else p.pendingTrack=e.track;
   };
   pc.onicecandidate=e=>{
-    if(e.candidate&&peers.get(id)===p)report({type:"signal",to:id,data:{type:"candidate",candidate:e.candidate}});
+    if(e.candidate&&peers.get(id)===p)report({type:"signal",to:id,data:{type:"candidate",mark,candidate:e.candidate}});
   };
   return p;
 }
-async function flushCandidates(id,pc){
+async function flushCandidates(id,p){
   const queued=waiting.get(id)||[];
   waiting.delete(id);
   for(const c of queued){
-    if(ended||peers.get(id)?.pc!==pc)return;
-    await pc.addIceCandidate(c).catch(()=>undefined);
+    if(ended||peers.get(id)!==p)return;
+    if(c.mark===p.mark)await p.pc.addIceCandidate(c.candidate).catch(()=>undefined);
   }
+}
+async function offer(id){
+  const replaces=peers.get(id)?.mark;
+  drop(id);
+  waiting.delete(id);
+  const p=makePeer(id,Math.random().toString(36).slice(2,8)), pc=p.pc;
+  peers.set(id,p);
+  const link=links.get(id);
+  if(link)link.since=Date.now();
+  try{
+    const made=await pc.createOffer();
+    if(ended||peers.get(id)!==p)return;
+    await pc.setLocalDescription(made);
+  }catch{
+    if(peers.get(id)===p)peers.delete(id);
+    pc.close();
+    return;
+  }
+  if(ended||peers.get(id)!==p)return;
+  report({type:"signal",to:id,data:{type:pc.localDescription.type,mark:p.mark,replaces,sdp:pc.localDescription}});
+}
+function look(){
+  if(ended||!local)return;
+  const now=Date.now();
+  for(const [id,link] of links){
+    const p=peers.get(id);
+    if(p?.pc.connectionState==="connected")link.since=now;
+    else if(now-link.since>=media.repair.after){
+      link.since=now;
+      if(link.offers)sequence=sequence.then(()=>{
+        if(links.get(id)===link&&peers.get(id)===p&&p?.pc.connectionState!=="connected")return offer(id);
+      }).catch(()=>undefined);
+      else report({type:"signal",to:id,data:{type:"repair",mark:p?.mark}});
+    }
+  }
+}
+function roster(others){
+  const now=Date.now(), known=new Map(links);
+  links.clear();
+  for(const [id,offers] of others)links.set(id,known.get(id)??{offers,since:now});
 }
 async function signal(cmd){
   if(!cmd||typeof cmd!=="object")return;
@@ -116,37 +165,29 @@ async function signal(cmd){
   if(typeof id!=="string"||!id||ended||!local)return;
   let p=peers.get(id), pc=p?.pc;
   if(op==="offer"){
-    if(pc)return;
-    p=makePeer(id);
-    pc=p.pc;
-    peers.set(id,p);
-    try{
-      const offer=await pc.createOffer();
-      if(ended||peers.get(id)!==p)return;
-      await pc.setLocalDescription(offer);
-    }catch{
-      if(peers.get(id)===p)peers.delete(id);
-      pc.close();
-      return;
-    }
-    if(ended||peers.get(id)!==p)return;
-    report({type:"signal",to:id,data:{type:pc.localDescription.type,sdp:pc.localDescription}});
+    if(!pc)await offer(id);
     return;
   }
   if(op!=="signal"||!data||typeof data!=="object")return;
   if(data.type==="candidate"){
     if(typeof data.candidate?.candidate!=="string")return;
-    if(pc?.remoteDescription)await pc.addIceCandidate(data.candidate).catch(()=>undefined);
-    else{
-      const q=waiting.get(id)||[];
-      q.push(data.candidate);
-      waiting.set(id,q);
-    }
+    if(pc?.remoteDescription&&data.mark===p.mark)await pc.addIceCandidate(data.candidate).catch(()=>undefined);
+    else queue(id,data);
+    return;
+  }
+  if(data.type==="repair"){
+    const link=links.get(id);
+    // They ask about our latest attempt, or ours has had its time without connecting.
+    if(link?.offers&&(!p||data.mark===p.mark||(pc.connectionState!=="connected"&&Date.now()-link.since>=media.repair.after)))await offer(id);
     return;
   }
   if(!["offer","answer"].includes(data.type)||data.sdp?.type!==data.type||typeof data.sdp.sdp!=="string")return;
   if(data.type==="offer"){
-    const next=makePeer(id);
+    if(p&&data.mark===p.mark)return;
+    // Only the other end of this link may replace it. Crossed offers favour the repair side.
+    const crossed=pc?.signalingState==="have-local-offer"&&links.get(id)?.offers;
+    if((crossed||pc?.connectionState==="connected")&&data.replaces!==p.mark)return;
+    const next=makePeer(id,data.mark);
     try{
       await next.pc.setRemoteDescription(data.sdp);
     }catch{
@@ -154,46 +195,69 @@ async function signal(cmd){
       return;
     }
     if(ended){next.pc.close();return}
-    const prev=peers.get(id);
-    if(prev){prev.stop?.();prev.pc.close()}
+    drop(id);
     peers.set(id,next);
+    const link=links.get(id);
+    if(link)link.since=Date.now();
     if(next.pendingTrack){
       next.stop=media.play(new MediaStream([next.pendingTrack]));
       next.pendingTrack=null;
     }
-    await flushCandidates(id,next.pc);
+    await flushCandidates(id,next);
     if(ended||peers.get(id)!==next)return;
     try{
       const answer=await next.pc.createAnswer();
       if(ended||peers.get(id)!==next)return;
       await next.pc.setLocalDescription(answer);
     }catch{
-      if(peers.get(id)===next)remove(id);
+      if(peers.get(id)===next)drop(id);
       return;
     }
     if(ended||peers.get(id)!==next)return;
-    report({type:"signal",to:id,data:{type:next.pc.localDescription.type,sdp:next.pc.localDescription}});
+    report({type:"signal",to:id,data:{type:next.pc.localDescription.type,mark:next.mark,sdp:next.pc.localDescription}});
   }else{
-    if(pc?.signalingState!=="have-local-offer")return;
+    if(pc?.signalingState!=="have-local-offer"||data.mark!==p.mark)return;
     try{
       await pc.setRemoteDescription(data.sdp);
     }catch{
       return;
     }
-    await flushCandidates(id,pc);
+    await flushCandidates(id,p);
   }
+}
+function queue(id,data){
+  const q=waiting.get(id)??[];
+  // The newest: the latest attempt's.
+  if(q.push(data)>64)q.shift();
+  waiting.set(id,q);
 }
 window.dispatchCall=function dispatchCall(cmd){
   if(!cmd||typeof cmd!=="object")return;
   if(cmd.op==="end")return finish();
   if(cmd.op==="speech"){requested=Boolean(cmd.enabled);return updateSpeech()}
   if(cmd.op==="mute")return setMute(cmd.muted);
+  if(ended)return;
+  if(!local){
+    if(cmd.op==="remove")return remove(cmd.peer);
+    if(cmd.op==="roster")return roster(cmd.others);
+    if(cmd.op==="signal"){
+      if(cmd.data?.type==="offer")early.set(cmd.peer,cmd);
+      if(cmd.data?.type==="candidate"&&typeof cmd.data.candidate?.candidate==="string")queue(cmd.peer,cmd.data);
+      return;
+    }
+  }
+  if(cmd.op==="roster"){sequence=sequence.then(()=>roster(cmd.others)).catch(()=>undefined);return}
   sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>undefined);
 };
-sequence=Promise.resolve().then(media.capture).then(stream=>{
+const timer=setInterval(look,media.repair.every);
+sequence=Promise.resolve().then(media.capture).then(async stream=>{
   if(ended){for(const t of stream.getTracks())t.stop();return}
   local=stream;
   if(muted)for(const t of local.getAudioTracks())t.enabled=false;
+  for(const link of links.values())link.since=Date.now();
+  for(const cmd of early.values())await signal(cmd);
+  early.clear();
+  if(ended)return;
   void updateSpeech();
   report({type:"ready"});
 }).catch(e=>{if(ended)return;report({type:"microphone_failed",name:String(e?.name??""),message:String(e?.message??e)});finish()});

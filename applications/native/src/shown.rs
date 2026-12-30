@@ -131,6 +131,7 @@ impl State {
                     let _ = (from, huddle, data);
                 }
                 live::Event::Dropped => {
+                    again = false;
                     #[cfg(target_os = "macos")]
                     self.huddle_dropped();
                     // The workspace may have restarted elsewhere, or signed this person out.
@@ -155,7 +156,7 @@ impl State {
         }
         self.asked_reread();
         #[cfg(target_os = "macos")]
-        self.read_roster();
+        self.huddle_again();
         for (part, _) in self.parts() {
             self.reread_part(part);
         }
