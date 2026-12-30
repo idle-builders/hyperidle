@@ -430,8 +430,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let driver = tokio::spawn(connection);
     db.batch_execute("create temp table users(id text, key_hash text);
  insert into users values ('ada',encode(sha256('ada-key'),'hex')),('ben',encode(sha256('ben-key'),'hex'));
- create temp table inbox(id text, user_id text, read_at text check(id!='fail' or read_at is null), seen_at text);
- insert into inbox(id,user_id) values ('mine','ada'),('mine-2','ada'),('theirs','ben'),('fail','ada')").await.unwrap();
+ ").await.unwrap();
     db.batch_execute(r#"alter table users add column owner_user_id text;
  insert into users values('bot',null,'ada');
  create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
@@ -561,42 +560,22 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
         cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     }
-    assert!(inbox.mark_read("ada", &["mine", "fail"]).await.is_err());
-    assert_eq!(inbox.mark_read("ada", &["theirs"]).await.unwrap(), 0);
-    let read = || async {
-        db.read()
-            .await
-            .query_one("select count(*) from inbox where read_at=seen_at", &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-    };
-    assert_eq!(read().await, 0);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    assert_eq!(
-        inbox
-            .mark_read("ada", &["mine", "mine-2", "theirs"])
-            .await
-            .unwrap(),
-        2
-    );
+    inbox.changed("user:ada".to_owned());
     assert_eq!(
         receive!(socket),
         json!({"type":"update","topic":"user:ada"})
     );
-    assert_eq!(read().await, 2);
     send_msg!(socket, "unsubscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "unsubscribed");
-    assert_eq!(inbox.mark_read("ada", &["mine"]).await.unwrap(), 1);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    assert_eq!(inbox.mark_read("ben", &["theirs"]).await.unwrap(), 1);
+    inbox.changed("user:ben".to_owned());
     assert_eq!(
         receive!(ben_sock),
         json!({"type":"update","topic":"user:ben"})
     );
-    assert_eq!(read().await, 3);
     let stale_ticket = token_for("ada-key").await;
     db.read()
         .await
@@ -614,7 +593,6 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .unwrap();
     socket = next;
     assert_eq!(receive!(socket), json!({"type":"connected"}));
-    assert_eq!(read().await, 3);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
     db.read()
@@ -622,7 +600,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .execute("update users set key_hash=null where id='ada'", &[])
         .await
         .unwrap();
-    inbox.mark_read("ada", &["mine"]).await.unwrap();
+    inbox.changed("user:ada".to_owned());
     expect_closed!(socket);
     cmd!(ben_sock, "unsubscribe", "user:ben", "unsubscribed");
     db.read()

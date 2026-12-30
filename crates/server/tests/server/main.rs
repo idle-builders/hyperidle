@@ -10,7 +10,6 @@ mod terminate;
 
 mod adjust_thread;
 mod cleanup;
-mod clock;
 mod conversations;
 mod delivery;
 mod directory;

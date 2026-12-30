@@ -1,7 +1,15 @@
-use hyperidle_server::clock::{run_until, tick};
+use super::{TICK, cadence};
 use std::time::{Duration, SystemTime};
 use tokio::sync::{mpsc, oneshot};
 use tokio_postgres::{Client, NoTls, Transaction};
+
+async fn tick(
+    db: &mut Client,
+    now: SystemTime,
+    fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), tokio_postgres::Error>,
+) -> Result<usize, tokio_postgres::Error> {
+    super::tick(db, now, fire, |()| {}).await
+}
 
 async fn connect() -> Client {
     let (db, conn) = tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
@@ -362,10 +370,15 @@ async fn cadence_and_drain() {
     let (entered, mut received) = mpsc::channel(4);
     let (release, mut gate) = mpsc::channel(4);
     let clock = async {
-        run_until(&mut db, stop, async |tx, step| {
-            entered.send(()).await.unwrap();
-            gate.recv().await.unwrap();
-            record(tx, step).await
+        cadence(TICK, stop, async || {
+            tick(&mut db, SystemTime::now(), async |tx, step| {
+                entered.send(()).await.unwrap();
+                gate.recv().await.unwrap();
+                record(tx, step).await
+            })
+            .await
+            .unwrap();
+            true
         })
         .await;
     };
