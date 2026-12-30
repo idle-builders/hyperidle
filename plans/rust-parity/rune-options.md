@@ -22,9 +22,9 @@ On this Mac, enabling each option separately against the previous native manifes
 |---|---|
 | `png` `jpeg` `gif` `webp` `bmp` `svg` | Review pictures |
 | `desktop-shell` (brought by `macos-standard-menus`) | Startup and crash boxes, opening links and folders |
-| `accessibility`, `text-edit` (with `text-selection`), `virtual-list`, `layer-effects`, `uber-shaders`, `woff2`, `metal-backend` | Screen reader, fields, long lists, blur and shadows, the app's fonts, drawing |
+| `accessibility`, `text-edit` (with `text-selection`), `virtual-list`, `layer-effects`, `woff2`, `metal-backend` | Screen reader, fields, long lists, blur and shadows, the app's fonts, drawing |
 
-Rune also enables `full-runtime` for the window, `text-full` for fonts, `a11y-tree` for accessibility and `icons` for SVG. `desktop-shell` brings `animated-icons`, `app-drag`, `css-grid`, `terminal-grid` and `memory-inspect` together. They cannot be disabled separately while keeping the Mac menus and folder picker.
+Rune also enables `full-runtime` for the window, `text-full` for fonts, `a11y-tree` for accessibility and `icons` for SVG. `desktop-shell` brings `uber-shaders`, `animated-icons`, `app-drag`, `css-grid`, `terminal-grid` and `memory-inspect` together. They cannot be disabled separately while keeping the Mac menus and folder picker.
 
 ## Left off
 
