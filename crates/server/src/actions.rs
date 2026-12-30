@@ -1,23 +1,17 @@
 mod read_input;
 use super::*;
 use crate::changes::Effects;
+use crate::input::Rule::{
+    Array, Boolean, Datetime, Enum, Integer, Nonempty, Nullable, Object, Positive, String as Text,
+    Uuid,
+};
+use crate::input::{Field, Rule, check};
 use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
 use hyperidle_domain::sort;
 use hyperidle_http::{BodyError, Headers};
 use tokio_postgres::Transaction;
 
-fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
-    let received = match value {
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    json!({"code":"invalid_type","expected":expected,"path":path,"message":format!("Invalid input: expected {expected}, received {received}")})
-}
 fn validation(issues: Vec<Value>) -> Failure {
     (
         400,
@@ -65,7 +59,7 @@ pub(super) async fn list_requests(
         return Err(no_person());
     }
     let input = action_body(headers, body)?;
-    request_input(&input)?;
+    check(REQUEST_SEARCH, &input).map_err(validation)?;
     let result = crate::requests::list(
         &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
@@ -77,102 +71,60 @@ pub(super) async fn list_requests(
     Ok(json!({"ok":true,"data":data}))
 }
 
-fn is_iso_datetime(s: &str) -> bool {
-    s.as_bytes().get(10) == Some(&b'T')
-        && !s.ends_with('z')
-        && s.as_bytes().get(17..19) != Some(b"60")
-        && hyperidle_domain::dates::parse_rfc3339(s).is_some()
+const REQUEST_SEARCH: Rule = Object(
+    &[
+        Field(
+            "limit",
+            Integer {
+                min: 1,
+                max: Some(50),
+            },
+            false,
+        ),
+        Field(
+            "before",
+            Object(
+                &[
+                    Field("createdAt", Datetime, true),
+                    Field("messageId", Nonempty, true),
+                ],
+                true,
+            ),
+            false,
+        ),
+    ],
+    true,
+);
+
+fn checked(rule: Rule, input: Value) -> Result<Value, Failure> {
+    check(rule, &input).map_err(validation)?;
+    Ok(input)
 }
 
-fn request_input(input: &Value) -> Result<(), Failure> {
-    let Some(m) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), input)]));
-    };
-    let mut issues = vec![];
-    if let Some(v) = m.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => issues.push(json!({"code":"invalid_type","expected":"int","format":"safeint","path":["limit"],"message":"Invalid input: expected int, received number"})),
-            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 50. => issues.push(json!({"origin":"number","code":"too_big","maximum":50,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=50"})),
-            _ => {}
-        }
-    }
-    if let Some(c) = m.get("before") {
-        if let Some(obj) = c.as_object() {
-            for key in ["createdAt", "messageId"] {
-                let path = json!(["before", key]);
-                match obj.get(key) {
-                    None => issues.push(json!({"code":"invalid_type","expected":"string","path":path,"message":"Invalid input: expected string, received undefined"})),
-                    Some(Value::String(s)) if key == "createdAt" => {
-                        if !is_iso_datetime(s) {
-                            issues.push(json!({"code":"invalid_format","origin":"string","format":"datetime","message":"Invalid ISO datetime","path":path}));
-                        }
-                    }
-                    Some(Value::String(s)) => {
-                        if s.is_empty() {
-                            issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":path,"message":"Too small: expected string to have >=1 characters"}));
-                        }
-                    }
-                    Some(v) => issues.push(invalid_type("string", path, v)),
-                }
-            }
-            let n = issues.len();
-            check_keys(obj, &["createdAt", "messageId"], &mut issues);
-            if n < issues.len() {
-                issues[n]["path"] = json!(["before"])
-            }
-        } else {
-            issues.push(invalid_type("object", json!(["before"]), c))
-        }
-    }
-    check_keys(m, &["limit", "before"], &mut issues);
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(validation(issues))
-    }
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
+
+const WORKFLOW_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("teamIds", Array(&Text, false), false),
+        Field("agentId", Text, false),
+    ],
+    true,
+);
+
 fn parse_search(input: Value) -> Result<Search, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    let input = checked(WORKFLOW_SEARCH, input)?;
+    let list = |field: &str| {
+        let items = input[field].as_array()?;
+        Some(items.iter().filter_map(text).collect())
     };
-    let mut issues = Vec::new();
-    let mut list = |field: &str| {
-        let value = map.get(field)?;
-        let Some(items) = value.as_array() else {
-            issues.push(invalid_type("array", json!([field]), value));
-            return None;
-        };
-        let mut out = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            if let Some(s) = item.as_str() {
-                out.push(s.to_owned())
-            } else {
-                issues.push(invalid_type("string", json!([field, i]), item));
-            }
-        }
-        Some(out)
-    };
-    let ids = list("ids");
-    let team_ids = list("teamIds");
-    let agent_id = map.get("agentId").and_then(|v| match v.as_str() {
-        Some(s) => Some(s.to_owned()),
-        None => {
-            issues.push(invalid_type("string", json!(["agentId"]), v));
-            None
-        }
-    });
-    check_keys(map, &["ids", "teamIds", "agentId"], &mut issues);
-    if issues.is_empty() {
-        Ok(Search {
-            ids,
-            team_ids,
-            agent_id,
-        })
-    } else {
-        Err(validation(issues))
-    }
+    Ok(Search {
+        ids: list("ids"),
+        team_ids: list("teamIds"),
+        agent_id: text(&input["agentId"]),
+    })
 }
 
 pub(super) async fn search_workflows(
@@ -195,21 +147,6 @@ pub(super) async fn search_workflows(
     Ok(json!({"ok":true,"data":rows}))
 }
 
-fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &mut Vec<Value>) {
-    let keys: Vec<_> = map
-        .keys()
-        .filter(|k| !allowed.contains(&k.as_str()))
-        .collect();
-    if !keys.is_empty() {
-        let plural = if keys.len() > 1 { "s" } else { "" };
-        let names = keys
-            .iter()
-            .map(|k| serde_json::to_string(k).expect("string"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized key{plural}: {names}")}));
-    }
-}
 pub(super) async fn read_message(
     ws: &Workspace,
     Person {
@@ -270,79 +207,34 @@ fn action_input<T>(
     }
     Ok(search)
 }
-fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    let mut string = |name: &str| {
-        map.get(name).and_then(|v| {
-            if !v.is_string() {
-                issues.push(invalid_type("string", json!([name]), v));
-            }
-            v.as_str().map(str::to_owned)
-        })
-    };
-    let task_id = string("taskId");
-    let thread_id = string("threadId");
-    let agent_id = string("agentId");
-    let state=map.get("state").and_then(|v|match v.as_str(){
- Some(s @ ("queued"|"running"|"ended"))=>Some(s.to_owned()),
- _=>{
-issues.push(json!({
-"code":"invalid_value",
-"values":["queued","running","ended"],"path":["state"],"message":"Invalid option: expected one of \"queued\"|\"running\"|\"ended\""}));
-None
-}
- });
-    let with_handover_notes = match map.get("withHandoverNotes") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(v) => {
-            issues.push(invalid_type("boolean", json!(["withHandoverNotes"]), v));
-            false
-        }
-    };
-    let mut limit = 50;
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["limit"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => issues.push(json!({
-"origin":"number","code":"too_small","minimum":1,
-"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 100. => issues.push(json!({
-"origin":"number","code":"too_big","maximum":100,
-"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=100"})),
-            Some(n) => limit = n as usize,
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "taskId",
-            "threadId",
-            "agentId",
-            "state",
-            "withHandoverNotes",
+const SESSION_SEARCH: Rule = Object(
+    &[
+        Field("taskId", Text, false),
+        Field("threadId", Text, false),
+        Field("agentId", Text, false),
+        Field("state", Enum(&["queued", "running", "ended"]), false),
+        Field("withHandoverNotes", Boolean, false),
+        Field(
             "limit",
-        ],
-        &mut issues,
-    );
-    if !issues.is_empty() {
-        return Err(validation(issues));
-    }
+            Integer {
+                min: 1,
+                max: Some(100),
+            },
+            false,
+        ),
+    ],
+    true,
+);
+
+fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
+    let input = checked(SESSION_SEARCH, input)?;
     Ok(crate::sessions::Search {
-        task_id,
-        thread_id,
-        agent_id,
-        state,
-        with_handover_notes,
-        limit,
+        task_id: text(&input["taskId"]),
+        thread_id: text(&input["threadId"]),
+        agent_id: text(&input["agentId"]),
+        state: text(&input["state"]),
+        with_handover_notes: input["withHandoverNotes"] == true,
+        limit: input["limit"].as_f64().map_or(50, |n| n as usize),
     })
 }
 
@@ -362,27 +254,8 @@ pub(super) async fn search_sessions(
     Ok(json!({"ok":true,"data":rows}))
 }
 fn id_input(input: Value) -> Result<String, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    let id = match map.get("id") {
-        Some(Value::String(s)) => s.as_str(),
-        Some(v) => {
-            issues.push(invalid_type("string", json!(["id"]), v));
-            ""
-        }
-        None => {
-            issues.push(json!({"code":"invalid_type","expected":"string","path":["id"],"message":"Invalid input: expected string, received undefined"}));
-            ""
-        }
-    };
-    check_keys(map, &["id"], &mut issues);
-    if issues.is_empty() {
-        Ok(id.into())
-    } else {
-        Err(validation(issues))
-    }
+    let input = checked(Object(&[Field("id", Text, true)], true), input)?;
+    Ok(text(&input["id"]).unwrap_or_default())
 }
 
 pub(super) async fn stop_session(
@@ -416,105 +289,25 @@ pub(super) async fn stop_session(
     Ok(json!({"ok":true,"data":null}))
 }
 
-const UUID_PATTERN: &str = "/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/";
-
-fn report_uuid(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                *c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-        && (matches!(b[14], b'1'..=b'8')
-            && matches!(b[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-            || s == "00000000-0000-0000-0000-000000000000"
-            || s == "ffffffff-ffff-ffff-ffff-ffffffffffff")
-}
-
-fn report_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    for name in [
-        "id",
-        "reportId",
-        "taskId",
-        "threadId",
-        "failureReason",
-        "handoverNotes",
-        "tokensJson",
-    ] {
-        match map.get(name){
- None if name=="id"=>issues.push(json!({"code":"invalid_type","expected":"string","path":[name],"message":"Invalid input: expected string, received undefined"})),
- None=>{},
- Some(Value::Null) if !matches!(name,"id"|"reportId")=>{},
- Some(Value::String(s)) if name=="reportId" && !report_uuid(s)=>issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":[name],"message":"Invalid UUID","pattern":UUID_PATTERN})),
- Some(v) if !v.is_string()=>issues.push(invalid_type("string",json!([name]),v)),
- _=>{}
- }
-    }
-    for (name, options) in [
-        ("state", &["queued", "running", "ended"][..]),
-        ("outcome", &["completed", "failed", "stopped", "paused"][..]),
-    ] {
-        if name == "outcome" && input[name].is_null() {
-            continue;
-        }
-        if !input[name].as_str().is_some_and(|s| options.contains(&s)) {
-            let choices = options
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join("|");
-            issues.push(json!({"code":"invalid_value","values":options,"path":[name],"message":format!("Invalid option: expected one of {choices}")}));
-        }
-    }
-    if let Some(v) = map.get("attempt") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["attempt"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["attempt"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) => {
-                if n < -9007199254740991. {
-                    issues.push(json!({"origin":"int","code":"too_small","minimum":-9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too small: expected int to be >=-9007199254740991"}));
-                }
-                if n < 1. {
-                    issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["attempt"],"message":"Too small: expected number to be >=1"}));
-                } else if n > 9007199254740991. {
-                    issues.push(json!({"origin":"int","code":"too_big","maximum":9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too big: expected int to be <=9007199254740991"}));
-                }
-            }
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "id",
-            "reportId",
-            "taskId",
-            "threadId",
-            "state",
+const REPORT: Rule = Object(
+    &[
+        Field("id", Text, true),
+        Field("reportId", Uuid, false),
+        Field("taskId", Nullable(&Text), false),
+        Field("threadId", Nullable(&Text), false),
+        Field("state", Enum(&["queued", "running", "ended"]), true),
+        Field(
             "outcome",
-            "attempt",
-            "failureReason",
-            "handoverNotes",
-            "tokensJson",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+            Nullable(&Enum(&["completed", "failed", "stopped", "paused"])),
+            false,
+        ),
+        Field("attempt", Integer { min: 1, max: None }, false),
+        Field("failureReason", Nullable(&Text), false),
+        Field("handoverNotes", Nullable(&Text), false),
+        Field("tokensJson", Nullable(&Text), false),
+    ],
+    true,
+);
 
 pub(super) async fn edit_session(
     ws: &Workspace,
@@ -525,7 +318,7 @@ pub(super) async fn edit_session(
     }: Person,
     Sent { headers, body }: Sent<'_>,
 ) -> Result<Value, Failure> {
-    let input = action_input(headers, body, &actor, report_input)?;
+    let input = action_input(headers, body, &actor, |v| checked(REPORT, v))?;
     // The body may have arrived after ownership changed. Lock the credential
     // through commit so a late start cannot outlive the old runner.
     let mut db = ws.inbox.db.write().await;
@@ -576,32 +369,17 @@ fn action_body(headers: &Headers, body: Result<Vec<u8>, BodyError>) -> Result<Va
     serde_json::from_slice(&bytes).map_err(crate::internal)
 }
 
+const PROFILE: Rule = Object(
+    &[
+        Field("id", Nonempty, false),
+        Field("unread", Boolean, false),
+    ],
+    true,
+);
+
 fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    if let Some(v) = map.get("id") {
-        match v.as_str(){
- None=>issues.push(invalid_type("string",json!(["id"]),v)),
- Some("")=>issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["id"],"message":"Too small: expected string to have >=1 characters"})),
- _=>{}
- }
-    }
-    if let Some(v) = map.get("unread")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["unread"]), v));
-    }
-    check_keys(map, &["id", "unread"], &mut issues);
-    if issues.is_empty() {
-        Ok((
-            input["id"].as_str().map(str::to_owned),
-            input["unread"] == true,
-        ))
-    } else {
-        Err(validation(issues))
-    }
+    let input = checked(PROFILE, input)?;
+    Ok((text(&input["id"]), input["unread"] == true))
 }
 
 pub(super) async fn open_user(
@@ -631,85 +409,31 @@ pub(super) async fn open_user(
     };
     Ok(json!({"ok":true,"data":data}))
 }
-fn directory_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    if let Some(ids) = map.get("ids") {
-        if let Some(items) = ids.as_array() {
-            for (i, item) in items.iter().enumerate() {
-                if !item.is_string() {
-                    issues.push(invalid_type("string", json!(["ids", i]), item));
-                }
-            }
-        } else {
-            issues.push(invalid_type("array", json!(["ids"]), ids));
-        }
-    }
-    for (field, options) in [
-        ("kind", &["human", "ai"][..]),
-        ("status", &["active", "idle", "inactive", "retired"][..]),
-    ] {
-        if let Some(v) = map.get(field)
-            && !v.as_str().is_some_and(|s| options.contains(&s))
-        {
-            let choices = options
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join("|");
-            issues.push(json!({"code":"invalid_value","values":options,"path":[field],"message":format!("Invalid option: expected one of {choices}")}));
-        }
-    }
-    for name in ["teamId", "ownerUserId", "name", "discipline"] {
-        if let Some(v) = map.get(name) {
-            if !v.is_string() {
-                issues.push(invalid_type("string", json!([name]), v));
-            } else if matches!(name, "name" | "discipline") && v == "" {
-                issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":[name],"message":"Too small: expected string to have >=1 characters"}));
-            }
-        }
-    }
-    if let Some(v) = map.get("runs")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["runs"]), v));
-    }
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["limit"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 500. => issues.push(json!({"origin":"number","code":"too_big","maximum":500,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=500"})),
-            _ => {}
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "ids",
-            "kind",
-            "teamId",
-            "name",
-            "ownerUserId",
+const USER_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("kind", Enum(&["human", "ai"]), false),
+        Field("teamId", Text, false),
+        Field("name", Nonempty, false),
+        Field("ownerUserId", Text, false),
+        Field(
             "status",
-            "discipline",
+            Enum(&["active", "idle", "inactive", "retired"]),
+            false,
+        ),
+        Field("discipline", Nonempty, false),
+        Field(
             "limit",
-            "runs",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+            Integer {
+                min: 1,
+                max: Some(500),
+            },
+            false,
+        ),
+        Field("runs", Boolean, false),
+    ],
+    true,
+);
 
 pub(super) async fn search_users(
     ws: &Workspace,
@@ -718,7 +442,7 @@ pub(super) async fn search_users(
     }: Person,
     Sent { headers, body }: Sent<'_>,
 ) -> Result<Value, Failure> {
-    let input = action_input(headers, body, &actor, directory_input)?;
+    let input = action_input(headers, body, &actor, |v| checked(USER_SEARCH, v))?;
     let mut rows = crate::directory::rows(
         &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
@@ -745,110 +469,23 @@ pub(super) async fn search_users(
     Ok(json!({"ok":true,"data":rows}))
 }
 
-fn task_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    for name in ["ids", "excludeIds"] {
-        if let Some(v) = map.get(name) {
-            if let Some(items) = v.as_array() {
-                for (i, item) in items.iter().enumerate() {
-                    if !item.is_string() {
-                        issues.push(invalid_type("string", json!([name, i]), item));
-                    }
-                }
-            } else {
-                issues.push(invalid_type("array", json!([name]), v));
-            }
-        }
-    }
-    for name in [
-        "parentTaskId",
-        "ownerAgentId",
-        "startedBy",
-        "teamId",
-        "threadId",
-        "text",
-    ] {
-        if let Some(v) = map.get(name)
-            && !(v.is_string() || (name == "parentTaskId" && v.is_null()))
-        {
-            issues.push(invalid_type("string", json!([name]), v));
-        }
-    }
-    use hyperidle_domain::transitions::TaskState::*;
-    let states = [
-        Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
-    ]
-    .map(|s| s.as_str());
-    if let Some(v) = map.get("state")
-        && !v.as_str().is_some_and(|s| states.contains(&s))
-    {
-        let choices = states
-            .iter()
-            .map(|s| format!("{s:?}"))
-            .collect::<Vec<_>>()
-            .join("|");
-        issues.push(json!({"code":"invalid_value","values":states,"path":["state"],"message":format!("Invalid option: expected one of {choices}")}));
-    }
-    if let Some(v) = map.get("excludeKilled")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["excludeKilled"]), v));
-    }
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number",json!(["limit"]),v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int",json!(["limit"]),v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => {
-                if n < -9_007_199_254_740_991. {
-                    issues.push(json!({
-                        "origin":"int","code":"too_small","minimum":-9_007_199_254_740_991i64,
-                        "note":"Integers must be within the safe integer range.",
-                        "inclusive":true,"path":["limit"],"message":"Too small: expected int to be >=-9007199254740991"
-                    }));
-                }
-                issues.push(json!({
-                    "origin":"number","code":"too_small","minimum":0,"inclusive":false,
-                    "path":["limit"],"message":"Too small: expected number to be >0"
-                }));
-            }
-            Some(n) if n > 9_007_199_254_740_991. => issues.push(json!({
-                "origin":"int","code":"too_big","maximum":9_007_199_254_740_991i64,
-                "note":"Integers must be within the safe integer range.",
-                "inclusive":true,"path":["limit"],"message":"Too big: expected int to be <=9007199254740991"
-            })),
-            _ => {}
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "ids",
-            "excludeIds",
-            "parentTaskId",
-            "ownerAgentId",
-            "startedBy",
-            "state",
-            "teamId",
-            "threadId",
-            "text",
-            "excludeKilled",
-            "limit",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+const TASK_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("excludeIds", Array(&Text, false), false),
+        Field("parentTaskId", Nullable(&Text), false),
+        Field("ownerAgentId", Text, false),
+        Field("startedBy", Text, false),
+        Field("state", crate::task_input::TASK_STATES, false),
+        Field("teamId", Text, false),
+        Field("threadId", Text, false),
+        Field("text", Text, false),
+        Field("excludeKilled", Boolean, false),
+        Field("limit", Positive, false),
+    ],
+    true,
+);
+
 pub(super) async fn search_tasks(
     ws: &Workspace,
     Person {
@@ -856,7 +493,7 @@ pub(super) async fn search_tasks(
     }: Person,
     Sent { headers, body }: Sent<'_>,
 ) -> Result<Value, Failure> {
-    let input = action_input(headers, body, &actor, task_input)?;
+    let input = action_input(headers, body, &actor, |v| checked(TASK_SEARCH, v))?;
     let mut db = ws.inbox.reader().await;
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
     let mut tasks = crate::task_rows::rows(tx.client(), &input)

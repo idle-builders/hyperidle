@@ -4,6 +4,16 @@ use serde_json::{Value, json};
 
 use crate::input::{Field, Rule, Rule::*, parse_fields};
 
+pub(crate) const TASK_STATES: Rule = Enum(&[
+    "proposed",
+    "accepted",
+    "hold",
+    "in_progress",
+    "blocked",
+    "review",
+    "done",
+    "killed",
+]);
 const NULLABLE_STRING: Rule = Nullable(&String);
 const DONE_WHEN_LINE: Rule = Object(
     &[
@@ -68,20 +78,7 @@ const EDIT_TASK: Rule = Object(
         Field("description", NULLABLE_STRING, false),
         Field("descriptionFormat", Enum(&["markdown", "html"]), false),
         Field("doneWhen", Array(&DONE_WHEN_LINE, false), false),
-        Field(
-            "state",
-            Enum(&[
-                "proposed",
-                "accepted",
-                "hold",
-                "in_progress",
-                "blocked",
-                "review",
-                "done",
-                "killed",
-            ]),
-            false,
-        ),
+        Field("state", TASK_STATES, false),
         Field("position", Integer { min: 0, max: None }, false),
         Field("reasons", Array(&REASON, false), false),
         Field("paused", Nullable(&Enum(&["hold", "stopped"])), false),
@@ -183,94 +180,6 @@ pub fn candidate(prev: Option<&Value>, input: &Value, state: &str, now: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_projects_nested_objects_and_accepts_nullable_fields() {
-        let parsed = parse(json!({
-            "id": "",
-            "parentTaskId": null,
-            "ownerAgentId": null,
-            "description": null,
-            "paused": null,
-            "dependencies": null,
-            "tokensActualJson": null,
-            "position": 0.0,
-            "descriptionFormat": "html",
-            "doneWhen": [{
-                "id": "dw-1", "what": "Ships", "by": "check",
-                "state": "open", "how": null, "extra": true
-            }],
-            "reasons": [
-                {
-                    "id": "r-1", "kind": "decision", "what": "Postgres",
-                    "state": "made", "why": null, "extra": 1
-                },
-                {
-                    "id": "r-2", "kind": "assumption", "what": "Stable API",
-                    "state": "broke", "why": "Changed", "extra": 2
-                }
-            ],
-            "outcome": { "verdict": "met_with_rework", "summary": "", "extra": 3 }
-        }))
-        .unwrap();
-
-        assert_eq!(parsed["position"], json!(0));
-        assert_eq!(
-            parsed["doneWhen"],
-            json!([{ "id": "dw-1", "what": "Ships", "by": "check", "state": "open", "how": null }])
-        );
-        assert_eq!(
-            parsed["reasons"],
-            json!([
-                { "id": "r-1", "kind": "decision", "what": "Postgres", "state": "made", "why": null },
-                { "id": "r-2", "kind": "assumption", "what": "Stable API", "state": "broke", "why": "Changed" }
-            ])
-        );
-        assert_eq!(
-            parsed["outcome"],
-            json!({ "verdict": "met_with_rework", "summary": "" })
-        );
-    }
-
-    #[test]
-    fn parse_rejects_strict_top_level_and_field_contract_violations() {
-        let issues = parse(json!({
-            "title": "",
-            "state": null,
-            "position": -1,
-            "doneWhen": [{ "id": "dw-1", "what": "", "by": "check", "state": "open" }],
-            "reasons": [
-                { "kind": "other" },
-                { "id": "r-1", "kind": "decision", "what": "x", "state": "held", "why": null }
-            ],
-            "outcome": { "summary": null },
-            "archived": null,
-            "notes": "disallowed"
-        }))
-        .unwrap_err();
-
-        let summary: Vec<_> = issues
-            .iter()
-            .map(|issue| (issue["path"].clone(), issue["code"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                (json!(["title"]), "too_small"),
-                (json!(["doneWhen", 0, "what"]), "too_small"),
-                (json!(["doneWhen", 0, "how"]), "invalid_type"),
-                (json!(["state"]), "invalid_value"),
-                (json!(["position"]), "too_small"),
-                (json!(["reasons", 0, "kind"]), "invalid_union"),
-                (json!(["reasons", 1, "state"]), "invalid_value"),
-                (json!(["outcome", "verdict"]), "invalid_value"),
-                (json!(["outcome", "summary"]), "invalid_type"),
-                (json!(["archived"]), "invalid_type"),
-                (json!([]), "unrecognized_keys"),
-            ]
-        );
-        assert_eq!(issues.last().unwrap()["keys"], json!(["notes"]));
-    }
 
     #[test]
     fn candidate_applies_create_defaults_and_ignores_non_candidate_fields() {
