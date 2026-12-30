@@ -201,11 +201,11 @@ impl Load {
     }
 }
 
-/// The data, or the reason for a refusal. `None` when the server did not answer: the old
-/// screens then stay as they are, since their `fetch` throws and nothing catches it.
 /// Far above any conversation, but a server cannot fill the memory.
 const MOST: usize = 256 * 1024 * 1024;
 
+/// The data, or the reason for a refusal. `None` when the server did not answer: the old
+/// screens then stay as they are, since their `fetch` throws and nothing catches it.
 fn call(request: &Request) -> Answer {
     let response = CLIENT.send(request).ok()?;
     let reason = response.reason().to_owned();
