@@ -448,7 +448,7 @@ fn a_call_that_cannot_be_confirmed_in_time_or_is_over_ends_with_the_sentence() {
         } else {
             // A second drop does not start the time over.
             let lost = app.rt.state.huddle.call.as_mut().unwrap().lost.as_mut();
-            lost.unwrap().until = Instant::now();
+            lost.unwrap().until = SystemTime::now();
             app.rt.update(|s, _| s.huddle_dropped());
         }
         until(&mut app, "over", |app| !app.rt.state.huddle.active());
@@ -509,13 +509,68 @@ fn starting_another_ends_the_first_only_once_the_server_has_let_you_in() {
 fn another_person_or_a_closed_window_ends_the_call() {
     let mut app = open(&[]);
     start(&mut app);
+    app.rt.state.huddle_dropped();
     app.rt.state.status.as_mut().unwrap().user = "someone else".into();
+    app.rt.state.huddle_again();
     app.rt.update(|s, _| assert!(s.poll_huddle()));
     assert!(!app.rt.state.huddle.active() && told().contains(&"1 closed".into()));
     let mut app = open(&[]);
     start(&mut app);
     app.rt.state.end_huddle();
     assert!(told().contains(&"1 closed".into()));
+}
+
+#[test]
+fn a_new_join_between_roster_reads_replaces_the_old_link() {
+    let mut app = open(&[huddle("h1", false, &[("maya", false)])]);
+    join(&mut app);
+    let message = huddle("h1", false, &[("maya", false), ("u", false)]).replace(
+        &format!(r#""maya","joinedAt":"{AT}""#),
+        r#""maya","joinedAt":"later""#,
+    );
+    app.answer("read_message", &format!(r#"{{"message":{message}}}"#));
+    app.rt.state.read_roster();
+    app.work();
+    app.poll();
+    assert!(told().contains(&"1 remove maya".into()));
+    assert!(app.rt.state.huddle.active());
+}
+
+#[test]
+fn a_join_that_lands_while_offline_is_also_on_the_clock() {
+    let mut app = open(&[]);
+    app.rt.state.huddle_dropped();
+    start(&mut app);
+    assert!(!confirmed(&app));
+    roster_answer(&app, &[("u", false)]);
+    app.rt.state.huddle_again();
+    until(&mut app, "confirmed", confirmed);
+}
+
+#[test]
+fn a_restart_without_a_drop_still_needs_a_fresh_roster() {
+    let mut app = open(&[]);
+    start(&mut app);
+    roster_answer(&app, &[("u", false)]);
+    app.rt.state.read_roster();
+    app.work();
+    app.rt.state.status.as_mut().unwrap().link.boot.push('2');
+    app.poll();
+    assert!(!confirmed(&app));
+    app.rt.state.huddle_again();
+    app.work();
+    app.rt
+        .state
+        .huddle
+        .call
+        .as_mut()
+        .unwrap()
+        .lost
+        .as_mut()
+        .unwrap()
+        .until = SystemTime::now();
+    app.poll();
+    assert!(!app.rt.state.huddle.active());
 }
 
 #[test]

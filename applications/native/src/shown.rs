@@ -131,6 +131,7 @@ impl State {
                     let _ = (from, huddle, data);
                 }
                 live::Event::Dropped => {
+                    again = false;
                     #[cfg(target_os = "macos")]
                     self.huddle_dropped();
                     // The workspace may have restarted elsewhere, or signed this person out.

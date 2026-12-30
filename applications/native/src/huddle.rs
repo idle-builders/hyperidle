@@ -19,7 +19,7 @@ use speech::{Heard, Speech};
 use std::{
     path::PathBuf,
     sync::mpsc::TryRecvError,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const DROPPED: &str = "The connection dropped, so you left the huddle. Join again.";
@@ -79,6 +79,7 @@ pub(crate) struct Huddle {
     /// Leaves still on their way to the server: the conversation reloads only once each lands.
     leaving: Vec<(String, Pending<Answer>)>,
     call: Option<Call>,
+    offline: Option<app::Session>,
     #[cfg(test)]
     pub(crate) open: Option<Open>,
     #[cfg(test)]
@@ -107,7 +108,7 @@ struct Call {
     /// Who was in before us: we offer to them once the microphone opens.
     already_joined: Vec<String>,
     /// Who is in, as last read; a connection to someone no longer in is closed.
-    members: Vec<String>,
+    members: Vec<(String, String)>,
     roster: Option<Pending<Answer>>,
     /// The conversation changed while its roster was being read.
     changed: bool,
@@ -116,10 +117,10 @@ struct Call {
 }
 
 struct Lost {
-    until: Instant,
+    until: SystemTime,
     /// The connection is back, so the server can be asked.
-    back: bool,
-    ask: Instant,
+    ask: Option<Instant>,
+    _cancel: std::sync::mpsc::Sender<()>,
 }
 
 impl Call {
@@ -130,8 +131,8 @@ impl Call {
         let others: Vec<(&str, bool)> = self
             .members
             .iter()
-            .filter(|m| *m != me)
-            .map(|m| (m.as_str(), me < m))
+            .filter(|(m, _)| m != me)
+            .map(|(m, _)| (m.as_str(), me < m))
             .collect();
         self.sound.roster(&others);
     }
@@ -167,7 +168,7 @@ fn adjust(thread: &str, huddle: &str, op: &str) -> Ask {
 }
 
 /// Everyone in the huddle message, or nobody once it has ended.
-fn inside(message: &Value) -> Vec<String> {
+fn inside(message: &Value) -> Vec<(String, String)> {
     let Some(payload) = message.get("payload") else {
         return vec![];
     };
@@ -179,7 +180,12 @@ fn inside(message: &Value) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter(|p| p.get("leftAt").is_some_and(Value::is_null))
-        .filter_map(|p| string(p, "id").map(str::to_owned))
+        .filter_map(|p| {
+            Some((
+                string(p, "id")?.to_owned(),
+                string(p, "joinedAt")?.to_owned(),
+            ))
+        })
         .collect()
 }
 
@@ -311,7 +317,7 @@ impl State {
             return;
         };
         sound.on_event(wake);
-        self.huddle.call = Some(Call {
+        let call = Call {
             session,
             thread,
             visit,
@@ -320,14 +326,21 @@ impl State {
             mic_open: false,
             muted: false,
             speech: None,
-            already_joined: members.clone(),
+            already_joined: members.iter().map(|(id, _)| id.clone()).collect(),
             members,
             roster: None,
             changed: false,
             lost: None,
-        });
-        if let Some(call) = &self.huddle.call {
-            call.tell_roster();
+        };
+        call.tell_roster();
+        self.huddle.call = Some(call);
+        if self
+            .huddle
+            .offline
+            .as_ref()
+            .is_some_and(|s| s.is_person_of(&self.status))
+        {
+            self.huddle_dropped();
         }
     }
 
@@ -434,32 +447,47 @@ impl State {
 
     /// Sound goes from person to person, so the call outlives a dropped connection.
     pub(crate) fn huddle_dropped(&mut self) {
+        self.huddle.offline = self.status.as_ref().ok().cloned();
         let Some(call) = &mut self.huddle.call else {
             return;
         };
-        let now = Instant::now();
-        let until = call.lost.as_ref().map_or(now + LOST_AFTER, |l| l.until);
+        call.roster = None;
+        if let Some(lost) = &mut call.lost {
+            lost.ask = None;
+            return;
+        }
+        let until = SystemTime::now() + LOST_AFTER;
+        let (cancel, stop) = std::sync::mpsc::channel();
         call.lost = Some(Lost {
             until,
-            back: false,
-            ask: now,
+            ask: None,
+            _cancel: cancel,
         });
-        self.wake_in(until.saturating_duration_since(now));
+        if let Some(wake) = self.wake.clone() {
+            std::thread::spawn(move || {
+                use std::sync::mpsc::RecvTimeoutError::Timeout;
+                while let Ok(left) = until.duration_since(SystemTime::now())
+                    && stop.recv_timeout(left.min(ASK_AGAIN)) == Err(Timeout)
+                {
+                    wake();
+                }
+            });
+        }
     }
 
-    /// The connection is back.
     pub(crate) fn huddle_again(&mut self) {
-        if let Some(call) = &mut self.huddle.call
-            && let Some(lost) = &mut call.lost
-        {
-            lost.back = true;
-            // The workspace may be reached at another address now, and an answer on its way
-            // may be from before the drop.
-            if let Ok(session) = &self.status {
-                call.session = session.clone();
-            }
-            call.roster = None;
+        self.huddle.offline = None;
+        let Some(call) = &mut self.huddle.call else {
+            return;
+        };
+        // poll_huddle handles a new address or another person after the live events.
+        if self.status.as_ref().ok() != Some(&call.session) {
+            return;
         }
+        if let Some(lost) = &mut call.lost {
+            lost.ask = Some(Instant::now() + ASK_AGAIN);
+        }
+        call.roster = None;
         self.read_roster();
     }
 
@@ -472,27 +500,16 @@ impl State {
             return false;
         };
         let now = Instant::now();
-        if now >= lost.until {
+        if SystemTime::now() >= lost.until {
             self.huddle.call = None;
             self.call_problem(DROPPED.into());
             return true;
         }
-        if lost.back && call.roster.is_none() && now >= lost.ask {
-            lost.ask = now + ASK_AGAIN;
+        if call.roster.is_none() && lost.ask.is_some_and(|ask| now >= ask) {
+            lost.ask = Some(now + ASK_AGAIN);
             self.read_roster();
-            self.wake_in(ASK_AGAIN);
         }
         false
-    }
-
-    /// Polls once `after` has passed, though nothing else happens.
-    fn wake_in(&self, after: Duration) {
-        if let Some(wake) = self.wake.clone() {
-            std::thread::spawn(move || {
-                std::thread::sleep(after);
-                wake();
-            });
-        }
     }
 
     pub(crate) fn poll_huddle(&mut self) -> bool {
@@ -507,6 +524,14 @@ impl State {
         {
             self.end_huddle();
             return true;
+        }
+        // A workspace restart changes the address without a socket drop event.
+        if let Some(call) = &mut self.huddle.call
+            && let Ok(session) = &self.status
+            && call.session != *session
+        {
+            call.session = session.clone();
+            self.huddle_dropped();
         }
         let mut changed = false;
         if let Some(joining) = &mut self.huddle.joining
@@ -538,7 +563,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_sound() | self.poll_said() | self.poll_roster() | self.poll_lost()
+        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster()
     }
 
     fn poll_sound(&mut self) -> bool {
@@ -660,7 +685,7 @@ impl State {
             && string(message, "type") == Some("huddle")
         {
             let members = inside(message);
-            if !members.contains(&call.session.user) {
+            if !members.iter().any(|(id, _)| id == &call.session.user) {
                 // Ended or taken out elsewhere: the microphone must not stay on.
                 let thread = call.thread.clone();
                 let lost = call.lost.is_some();
@@ -671,11 +696,12 @@ impl State {
                 }
                 return true;
             }
-            if call.lost.as_ref().is_some_and(|l| l.back) {
+            if call.lost.as_ref().is_some_and(|l| l.ask.is_some()) {
                 call.lost = None;
             }
-            call.already_joined.retain(|m| members.contains(m));
-            for gone in call.members.iter().filter(|m| !members.contains(m)) {
+            // Someone may have left and rejoined between reads.
+            for (gone, _) in call.members.iter().filter(|m| !members.contains(m)) {
+                call.already_joined.retain(|id| id != gone);
                 call.sound.remove(gone);
             }
             call.members = members;

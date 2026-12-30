@@ -476,7 +476,7 @@ fn verify_waiting_candidates() {
     let script = include_str!("tone.inc").replace("FREQ", "440")
         + r#"
         window.checkQueue=()=>sequence.then(()=>{
-          report({type:"signal",data:{type:"offer",sdp:"x".repeat(70000)},count:waiting.get("late")?.length});
+          report({type:"signal",data:{type:"offer",sdp:"x".repeat(70000)},count:waiting.size});
           finish();
           report({type:"remaining",count:waiting.size});
         });"#;
@@ -492,7 +492,7 @@ fn verify_waiting_candidates() {
     let mut received = false;
     until("candidate queue cleared", &[&call], |_, event| {
         if event["type"] == "signal" {
-            assert_eq!(event["count"], 300);
+            assert_eq!(event["count"], 0);
             assert_eq!(event["data"]["sdp"].as_str().unwrap().len(), 70000);
             received = true;
         }
@@ -913,12 +913,18 @@ fn verify_healthy_links_are_left_alone() {
     mesh.sound("setup", Duration::from_secs(20));
     mesh.run_for(Duration::from_secs(1));
     let before = mesh.said.len();
+    let offer = mesh.said.iter().find(|s| s.2["type"] == "offer").unwrap();
+    mesh.calls[offer.1].receive(PEOPLE[offer.0].0, &offer.2);
     cut.set(true);
     mesh.gap = Duration::ZERO;
     mesh.silent = [0; 3];
     mesh.run_for(Duration::from_secs(20));
     cut.set(false);
     mesh.run_for(Duration::from_secs(3));
+    assert!(mesh.sent(before, "answer").is_empty());
+    for (i, j) in [(0, 1), (1, 0)] {
+        assert!(mesh.heard[i][j].unwrap().elapsed() < Duration::from_millis(1500));
+    }
     assert!(mesh.gap < Duration::from_millis(1500), "gap {:?}", mesh.gap);
     assert_eq!(mesh.silent, [0; 3]);
     assert!(mesh.sent(before, "offer").is_empty() && mesh.sent(before, "repair").is_empty());
@@ -970,7 +976,7 @@ fn verify_broken_links_are_repaired() {
         println!("closed on {sides:?}: sound again after {took:?}");
     }
 
-    // The offer that the one asked for gets lost as well.
+    // The first request for repair is lost.
     let lose = std::rc::Rc::new(std::cell::Cell::new(false));
     let armed = lose.clone();
     let mut mesh = Mesh::new(2, QUICK, move |_, _, data| {
@@ -1013,6 +1019,7 @@ fn verify_a_late_answer_changes_nothing() {
     });
     mesh.sound("setup", Duration::from_secs(20));
     mesh.cut(0, 1);
+    mesh.run_for(Duration::from_millis(300));
     mesh.sound("first repair", Duration::from_secs(12));
     let old = mesh
         .said
