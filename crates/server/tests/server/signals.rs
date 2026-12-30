@@ -335,16 +335,11 @@ fn a_huddle_flood_or_signal_burst_does_not_starve_or_disconnect_others() {
         for f in flooders {
             f.abort();
         }
-        let _ = support::action(
-            a,
-            "adjust_thread",
-            Some("ada"),
-            json!({"id":"c1","message":{"id":call,"huddle":"join"}}),
-        )
-        .await;
 
         // 2. A burst of 1 MiB signals during a brief read pause must not disconnect the receiver
-        //    nor starve another user's writes.
+        //    nor starve another user's writes. In another call: the server may still be reading
+        //    that Ada leaves the first one.
+        let call = start(a, "c2").await;
         let room = (1 << 20) - signal(&call, "bob", &json!("")).to_string().len();
         let big = signal(&call, "bob", &json!("x".repeat(room)));
         let mut ada1 = window(a, "ada", &call).await;
@@ -359,12 +354,15 @@ fn a_huddle_flood_or_signal_burst_does_not_starve_or_disconnect_others() {
             );
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
+        let mut heard = 0;
         while let Ok(res) = tokio::time::timeout(Duration::from_millis(300), bob.receive()).await {
             assert!(
                 !matches!(res, Ok(Message::Close(_)) | Err(_)),
                 "peer signal burst closed victim websocket: {res:?}"
             );
+            heard += 1;
         }
+        assert!(heard > 0, "nothing of the burst arrived");
         say(&mut ada1, signal(&call, "bob", &json!({"alive":1}))).await;
         assert_eq!(
             sockets::next_ws(&mut bob).await,
