@@ -51,6 +51,37 @@ async fn exercise(url: &str, schema: &str) {
         .await
     };
     assert_eq!(get("%20").await.0, 400);
+
+    // A search waiting for a reader must give up its place when its window closes.
+    {
+        use tokio::{
+            io::AsyncWriteExt,
+            time::{Duration, timeout},
+        };
+        let held = db.read().await;
+        let mut window = tokio::net::TcpStream::connect(addr).await.unwrap();
+        window
+            .write_all(
+                b"GET /api/search?q=notes HTTP/1.1\r\nHost: localhost\r\nX-API-Key: secret\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let wait = Duration::from_secs(2);
+        timeout(wait, async {
+            while db.try_read().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("search never queued");
+        drop(window);
+        drop(
+            timeout(wait, db.read())
+                .await
+                .expect("abandoned search still queued"),
+        );
+        drop(held);
+    }
     db.read().await.batch_execute(r###"
  INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title) VALUES
  ('a','["me"]','2025','team','t','me','2025','Notes'),

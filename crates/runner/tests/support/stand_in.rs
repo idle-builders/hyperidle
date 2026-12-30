@@ -14,6 +14,7 @@ pub struct Asked {
 #[allow(dead_code)]
 impl Asked {
     pub fn json(&self) -> Value {
+        assert_eq!(self.header("content-type"), "application/json");
         serde_json::from_slice(&self.body).unwrap()
     }
 
@@ -50,8 +51,17 @@ where
     let server = serve(listener, std::future::pending(), move |request| {
         let answer = answer.clone();
         Box::pin(async move {
+            let path = request.head.path();
+            let method = request.head.method.as_str();
+            if !match path {
+                "/api/health/auth" => method == "GET",
+                "/redirect-target" => matches!(method, "POST" | "GET"),
+                _ => method == "POST",
+            } {
+                return Response::new(405);
+            }
             let asked = Asked {
-                path: request.head.path().to_owned(),
+                path: path.to_owned(),
                 body: request.body(16 << 20).await.unwrap(),
                 headers: std::mem::take(&mut request.head.headers),
             };

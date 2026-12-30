@@ -81,6 +81,7 @@ async fn a_call_dropped_half_way_is_still_carried_out() {
         while !sent.ends_with(b"{}") {
             assert_ne!(stream.read_buf(&mut sent).await.unwrap(), 0);
         }
+        assert!(sent.starts_with(b"POST /api/actions/edit_task HTTP/1.1\r\n"));
         got_it.notify_one();
         go_on.notified().await;
         let closed = tokio::time::timeout(Duration::from_millis(50), stream.read_u8()).await;
@@ -317,6 +318,7 @@ async fn agent_calls() {
 
     // Second session filing the same review_message_id keeps the first link (ON CONFLICT DO NOTHING).
     let (ask_addr, ask_server) = stand_in(|asked| {
+        assert_eq!(asked.path, "/api/actions/send_message");
         let input = asked.json();
         let id = input["id"].as_str().unwrap_or("ask");
         let answer = json!({"ok": true, "data": {"message": {"id": id}}});

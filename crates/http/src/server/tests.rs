@@ -238,6 +238,12 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
     let server = start().await;
     let mut idle = server.connect("").await;
     let mut half = server.connect("GET / HT").await;
+    let mut upload = server
+        .connect(
+            "POST /e HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\nx",
+        )
+        .await;
+    upload.read_exact(&mut [0; 25]).await.unwrap();
     let mut busy = server
         .connect(&(post("/slow", "x") + &last("/never")))
         .await;
@@ -249,7 +255,10 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
         answers(&rest(&mut busy).await),
         [(200, "/slow 1".to_owned())]
     );
-    server.ended.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), server.ended)
+        .await
+        .expect("stop waited for an unfinished upload")
+        .unwrap();
     assert!(TcpStream::connect(server.address).await.is_err());
 }
 

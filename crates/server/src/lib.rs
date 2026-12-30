@@ -244,6 +244,7 @@ pub struct App {
     trust_proxy: bool,
     /// It listens on this computer only and nobody signs in: a person's own Mac.
     local_only: bool,
+    connections: usize,
     /// Requests under way and live connections of each sender a trusted proxy names.
     forwarded: Arc<Places<String>>,
 }
@@ -308,6 +309,7 @@ fn router_with_log(
         sign_in,
         trust_proxy: std::env::var("HYPERIDLE_TRUST_PROXY").as_deref() == Ok("true"),
         local_only: false,
+        connections: CONNECTIONS,
         forwarded: Arc::new(Places::new(usize::MAX, PER_ADDRESS)),
     })
 }
@@ -324,7 +326,7 @@ pub async fn serve_until(listener: TcpListener, mut app: App, stop: impl Future<
         && !app.trust_proxy
         && listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
     let limits = Limits {
-        connections: CONNECTIONS,
+        connections: app.connections,
         // Behind a proxy every connection is the proxy's: senders are counted where it names them.
         per_address: if app.trust_proxy {
             CONNECTIONS
@@ -366,6 +368,28 @@ fn answered(answer: Result<Value, Failure>) -> Response {
 }
 
 impl App {
+    /// A Mac service can inherit just 256 open files. Leave room for the database,
+    /// plugin files and logs even when the hard limit is low.
+    pub fn reserve_files(mut self) -> Self {
+        const RESERVE: usize = 64;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // Both calls borrow this structure only for the call.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+            let current = limit.rlim_cur;
+            limit.rlim_cur = limit.rlim_max.min((CONNECTIONS + RESERVE) as libc::rlim_t);
+            if current < limit.rlim_cur
+                && unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0
+            {
+                limit.rlim_cur = current;
+            }
+            self.connections = (limit.rlim_cur as usize).saturating_sub(RESERVE).max(1);
+        }
+        self
+    }
+
     /// Where the plugins that ship with the server are.
     pub fn bundled(mut self, plugins: BundledPlugins) -> Self {
         self.ws.bundles = Some(plugins);
@@ -436,7 +460,10 @@ impl App {
         };
         answered(match (method, route) {
             ("GET", "/health/auth") => Ok(auth_health(&who.id)),
-            ("GET", "/search") => find::get(ws, who, request.head.query()).await,
+            ("GET", "/search") => tokio::select! {
+                result = find::get(ws, who, request.head.query()) => result,
+                _ = request.disconnected() => return Response::new(408),
+            },
             ("POST", "/start") if self.sign_in.is_none() => {
                 start::create(ws, who, sent(request).await).await
             }

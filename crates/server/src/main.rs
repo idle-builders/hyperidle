@@ -203,6 +203,7 @@ async fn serve(
     let installed = setting("HYPERIDLE_INSTALLED_PLUGINS_DIR")
         .map_or_else(|| "installed-plugins".into(), PathBuf::from);
     app = app
+        .reserve_files()
         .bundled(BundledPlugins(bundled))
         .storage(hyperidle_server::PluginStorage {
             base: std::path::absolute(installed).ok(),

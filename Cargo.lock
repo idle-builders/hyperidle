@@ -465,6 +465,7 @@ dependencies = [
  "hyperidle-domain",
  "hyperidle-http",
  "hyperidle-storage",
+ "libc",
  "native-tls",
  "postgres",
  "postgres-native-tls",

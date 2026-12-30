@@ -185,6 +185,7 @@ pub struct Request {
     body: Decoder,
     /// The client waits to be told to send its body.
     expects_continue: bool,
+    stop: watch::Receiver<()>,
 }
 
 /// The head only: the bytes read may hold secrets.
@@ -195,6 +196,14 @@ impl fmt::Debug for Request {
 }
 
 impl Request {
+    /// Wait for EOF without consuming a body or the next request. If there is more
+    /// input, leave it alone and let the handler finish.
+    pub async fn disconnected(&self) {
+        if !self.buf.is_empty() || matches!(self.stream.peek(&mut [0]).await, Ok(1..)) {
+            std::future::pending().await
+        }
+    }
+
     /// The whole body, if it is at most `limit` bytes. It can be read once.
     pub async fn body(&mut self, limit: usize) -> Result<Vec<u8>, BodyError> {
         if self
@@ -247,11 +256,13 @@ impl Request {
             }
             // A body comes in larger pieces than a head.
             self.buf.reserve(8 * READ);
-            if !matches!(
-                tokio::time::timeout(wait, read(&mut self.stream, &mut self.buf)).await,
-                Ok(Ok(1..))
-            ) {
-                return Err(BodyError::Broken);
+            tokio::select! {
+                _ = self.stop.changed() => return Err(BodyError::Broken),
+                got = tokio::time::timeout(wait, read(&mut self.stream, &mut self.buf)) => {
+                    if !matches!(got, Ok(Ok(1..))) {
+                        return Err(BodyError::Broken);
+                    }
+                }
             }
         }
     }
@@ -440,6 +451,7 @@ async fn connection<H>(
         buf: Vec::new(),
         body: Decoder::new(crate::message::Framing::Length(0)),
         expects_continue: false,
+        stop: stop.clone(),
     };
     // Waited for once per connection, not anew for every request, which all would queue for.
     let mut waiting = stop.clone();
