@@ -41,7 +41,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     db.read().await.batch_execute(r#"INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title) VALUES('t','["me","other"]','2025','user','me','me','2025','Notes'),('hidden','["other"]','2025','user','other','other','2025',NULL);
  INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key)
  SELECT id,CASE WHEN id='b' THEN 'other' ELSE 'me' END,'t','2025-01-01T00:00:00.000Z','plain','{"text":"Hi"}','client-'||id FROM unnest(array['a','b','c','d','e','f']) id;
@@ -112,7 +112,7 @@ async fn exercise(url: &str, schema: &str) {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener.local_addr().unwrap();
-    let server2 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server2 = tokio::spawn(hyperidle_server::serve(listener, app));
     // There is no version to pass: editing again replaces the text, and `version` is not an input.
     let id = &edit.1["data"]["message"]["id"];
     assert!(edit.1["data"]["message"].get("version").is_none());
@@ -301,7 +301,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
         // 1. A message may be edited into any kind, a plain one into a card too.
         let (st, hijack) = support::action(
@@ -338,11 +338,9 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{r1}");
-        let message = next_ws(&mut ws_tasks).await;
-        assert_eq!(message["topic"], "task:task_run");
-        assert_eq!(message["kind"], "thread.message");
-        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
-        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
+        for topic in ["task:task_run", "tasks", "task:task_run"] {
+            told(&mut ws_tasks, topic).await;
+        }
 
         let (st, r2) = support::action(
             addr,
@@ -352,11 +350,9 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         )
         .await;
         assert_eq!(st, 200, "{r2}");
-        let message = next_ws(&mut ws_tasks).await;
-        assert_eq!(message["topic"], "task:task_run");
-        assert_eq!(message["kind"], "thread.message");
-        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "tasks");
-        assert_eq!(next_ws(&mut ws_tasks).await["topic"], "task:task_run");
+        for topic in ["task:task_run", "tasks", "task:task_run"] {
+            told(&mut ws_tasks, topic).await;
+        }
         let r2_id = r2["data"]["message"]["id"].as_str().unwrap();
         let diff_row = db
             .read()
@@ -415,24 +411,22 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             .read()
             .await
             .query_one(
-                "SELECT id, reason, object_id, key FROM inbox WHERE user_id='run_owner' AND reason='task_stop'",
+                "SELECT reason, object_id, key FROM inbox WHERE user_id='run_owner' AND reason='task_stop'",
                 &[],
             )
             .await
             .unwrap();
-        assert_eq!(stop_row.get::<_, &str>(1), "task_stop");
-        assert_eq!(stop_row.get::<_, &str>(2), "task_run");
+        assert_eq!(stop_row.get::<_, &str>(0), "task_stop");
+        assert_eq!(stop_row.get::<_, &str>(1), "task_run");
         assert!(
             stop_row
-                .get::<_, &str>(3)
+                .get::<_, &str>(2)
                 .starts_with("task-stop:task_run:")
         );
-        let nudge = next_ws(&mut ws_run).await;
-        assert_eq!(nudge["kind"], "inbox");
-        assert_eq!(nudge["data"]["id"], stop_row.get::<_, &str>(0));
+        told(&mut ws_run, "user:run_owner").await;
 
-        let wake:String=db.read().await.query_one("SELECT id FROM inbox WHERE user_id='bot' AND reason='task_run' AND object_id='next'",&[]).await.unwrap().get(0);
-        assert_eq!(next_ws(&mut ws_bot).await["data"]["id"], wake);
+        db.read().await.query_one("SELECT id FROM inbox WHERE user_id='bot' AND reason='task_run' AND object_id='next'",&[]).await.unwrap();
+        told(&mut ws_bot, "user:bot").await;
 
         // 5. Agent-submitted review approved by human: runnable agent resumes -> task moves to in_progress (not done) + review_answered nudge.
         let (st, bot_rev) = support::action(
@@ -463,8 +457,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
             .unwrap();
         assert_eq!(task_agent.get::<_, &str>(0), "in_progress");
         assert_eq!(task_agent.get::<_, &str>(1), "met");
-        let bot_nudge = next_ws(&mut ws_bot).await;
-        assert_eq!(bot_nudge["kind"], "inbox");
+        told(&mut ws_bot, "user:bot").await;
 
         // 6. A task that waits on a dependency cannot go back to work. The verdict
         // and the withdrawal stay all the same, and only the task edit is refused.
@@ -502,7 +495,7 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         assert_eq!(st, 200, "{rej}");
         assert_eq!(task_dep().await, ("review".into(), Some(rejected.clone())));
         // The task still waited on the card, so its asker was told it was answered.
-        assert_eq!(next_ws(&mut ws_bot).await["kind"], "inbox");
+        told(&mut ws_bot, "user:bot").await;
 
         let withdrawn = card().await;
         let (st, wd) = support::action(
@@ -576,7 +569,7 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
         // 1. system:propagation may post to a DM and a private document thread without joining participants.
         let (st, sys_dm) = support::action(
@@ -673,18 +666,8 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         assert_eq!(st, 200, "{sent}");
         let msg_id = sent["data"]["message"]["id"].as_str().unwrap();
 
-        let t_evt = next_ws(&mut ws_thread).await;
-        assert_eq!(t_evt["kind"], "thread.message");
-        assert_eq!(t_evt["data"]["after"]["payload"]["text"], "top secret body");
-
-        let g_evt = next_ws(&mut ws_global).await;
-        assert_eq!(g_evt["kind"], "thread.message");
-        assert!(g_evt["data"]["before"].is_null());
-        assert_eq!(
-            g_evt["data"]["after"],
-            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me","members":["other","me"]})
-        );
-        assert!(!g_evt.to_string().contains("top secret body"));
+        told(&mut ws_thread, "thread:team_thr").await;
+        told(&mut ws_global, "conversations").await;
 
         let (st, edited) = support::action(
             addr,
@@ -695,27 +678,8 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         .await;
         assert_eq!(st, 200, "{edited}");
 
-        let t_edit = next_ws(&mut ws_thread).await;
-        assert_eq!(
-            t_edit["data"]["before"]["payload"]["text"],
-            "top secret body"
-        );
-        assert_eq!(
-            t_edit["data"]["after"]["payload"]["text"],
-            "edited secret body"
-        );
-
-        let g_edit = next_ws(&mut ws_global).await;
-        assert_eq!(g_edit["kind"], "thread.message");
-        assert_eq!(
-            g_edit["data"]["before"],
-            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me"})
-        );
-        assert_eq!(
-            g_edit["data"]["after"],
-            json!({"threadId":"team_thr","messageId":msg_id,"senderId":"me"})
-        );
-        assert!(!g_edit.to_string().contains("secret body"));
+        told(&mut ws_thread, "thread:team_thr").await;
+        told(&mut ws_global, "conversations").await;
 
         server.abort();
     });
@@ -768,7 +732,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
                 .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr1 = listener.local_addr().unwrap();
-        let server1 = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server1 = tokio::spawn(hyperidle_server::serve(listener, app));
 
         let (db2, conn2) = url
             .parse::<tokio_postgres::Config>()
@@ -786,7 +750,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
         let mut ws_bot = ws_connect(addr1, "bot-secret", &["user:bot"]).await;
 
@@ -876,7 +840,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
             .unwrap()
             .get(0);
         assert_eq!(ready_attempts, 1);
-        let ready_wake: String = db
+        db
             .read()
             .await
             .query_one(
@@ -885,9 +849,8 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
                 &[],
             )
             .await
-            .unwrap()
-            .get(0);
-        assert_eq!(next_ws(&mut ws_bot).await["data"]["id"], ready_wake);
+            .unwrap();
+        told(&mut ws_bot, "user:bot").await;
         expect_no_ws(&mut ws_bot).await;
 
         // Competing connections: review approval on 'ra' racing with edit_task done on 'rb' releases 'join_wait' once.

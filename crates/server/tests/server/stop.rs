@@ -1,10 +1,9 @@
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
@@ -40,7 +39,7 @@ async fn only_one_stop_notification() {
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let raw = async |method: &str, url: &str, key: Option<&str>, body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let auth = key.map_or(String::new(), |k| format!("X-API-Key: {k}\r\n"));
@@ -88,23 +87,19 @@ async fn only_one_stop_notification() {
 
     macro_rules! recv {
         ($ws:expr) => {{
-            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), $ws.next())
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), $ws.receive())
                 .await
                 .unwrap()
-                .unwrap()
                 .unwrap();
-            serde_json::from_str::<Value>(msg.to_text().unwrap()).unwrap()
+            serde_json::from_str::<Value>(crate::sockets::text(&msg)).unwrap()
         }};
     }
     let open_ws = async |user: &str| {
-        let tok = post(user, "auth/ws-token", json!({})).await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}",
-            tok["token"].as_str().unwrap()
-        );
-        let (mut ws, _) = connect_async(url).await.unwrap();
+        let mut ws = crate::sockets::connect(addr, "/api/ws", user)
+            .await
+            .unwrap();
         let sub =
-            Message::text(json!({"type":"subscribe","topic":format!("user:{user}")}).to_string());
+            Message::Text(json!({"type":"subscribe","topic":format!("user:{user}")}).to_string());
         assert_eq!(recv!(ws)["type"], "connected");
         ws.send(sub.clone()).await.unwrap();
         assert_eq!(recv!(ws)["type"], "subscribed");
@@ -136,7 +131,7 @@ async fn only_one_stop_notification() {
     let dup = post("owner", path, json!({"id":"live"})).await;
     let update = recv!(ws);
     let q_id = "select id from inbox where user_id='agent' and reason='stop' and key='stop-session:live' and object_id='live' and read_at is null";
-    let id: String = db.read().await.query_one(q_id, &[]).await.unwrap().get(0);
+    db.read().await.query_one(q_id, &[]).await.unwrap();
     ws.send(subscribe).await.unwrap();
     let agent_barrier = recv!(ws);
     other_ws.send(other_sub).await.unwrap();
@@ -180,10 +175,7 @@ async fn only_one_stop_notification() {
             json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
         )
     );
-    assert_eq!(
-        update,
-        json!({"topic":"user:agent","type":"update","kind":"inbox","data":{"id":id}})
-    );
+    assert_eq!(update, json!({"topic":"user:agent","type":"update"}));
     assert_eq!(
         (&agent_barrier["type"], &other_barrier["type"]),
         (&json!("subscribed"), &json!("subscribed"))

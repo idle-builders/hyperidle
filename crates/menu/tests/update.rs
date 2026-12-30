@@ -1,9 +1,9 @@
 #![cfg(target_os = "macos")]
 //! Against a small server of our own and bundles signed ad hoc. A requirement by identifier
 //! stands in for the one a release's certificate gives. Nothing here reaches the network.
+use hyperidle_domain::sha::{Sha512, hex};
 use hyperidle_menu::update::{self, Updater, check_on, interval, released};
 use serde_json::Value;
-use sha2::{Digest, Sha512};
 use std::{
     cell::RefCell,
     fs,
@@ -111,10 +111,7 @@ impl Server {
     fn release(&self, tag: &str, zip: &[u8]) -> Value {
         let version = tag.trim_start_matches('v');
         let name = format!("HyperIdle-{version}-arm64.zip");
-        let sum: String = Sha512::digest(zip)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let sum = hex(Sha512::digest(zip));
         let feed = serde_json::json!({
             "version": version, "zipName": name, "size": zip.len(), "sha512": sum,
         });
@@ -588,7 +585,15 @@ fn only_an_app_signed_like_the_running_one_and_as_promised_is_kept() {
 }
 
 fn beside(world: &World) -> PathBuf {
-    world.app.parent().unwrap().join(".Test.app.update")
+    world.app.parent().unwrap().join(".Test.app.update.a1B2c3")
+}
+
+fn nothing_beside(world: &World) -> bool {
+    let folder = fs::read_dir(world.app.parent().unwrap()).unwrap();
+    folder.into_iter().all(|entry| {
+        let name = entry.unwrap().file_name();
+        !name.to_string_lossy().starts_with(".Test.app")
+    })
 }
 
 #[test]
@@ -596,8 +601,12 @@ fn installs_the_loaded_update_in_the_apps_place() {
     let world = World::new("1.0.0");
     world.load("1.1.0");
     // A part of an app from an install that was cut short.
-    fs::create_dir_all(beside(&world).join("Contents")).unwrap();
+    fs::create_dir_all(beside(&world).join("Test.app/Contents")).unwrap();
+    fs::create_dir(world.app.with_file_name(".Test.app.update")).unwrap();
+    let not_ours = world.app.with_file_name(".Test.app.update-backup");
+    fs::create_dir(&not_ours).unwrap();
     world.install();
+    fs::remove_dir(&not_ours).unwrap();
     assert_eq!(world.said(), [""; 0]);
     assert_eq!(world.installed(), "1.1.0");
     let rule = format!("-R=identifier \"{ID}\"");
@@ -606,7 +615,7 @@ fn installs_the_loaded_update_in_the_apps_place() {
         &["--verify", "--deep", "--strict", &rule, path(&world.app)],
     );
     assert!(!Updater::waiting(&world.support()));
-    assert!(!beside(&world).exists());
+    assert!(nothing_beside(&world));
 }
 
 #[test]
@@ -616,12 +625,12 @@ fn an_update_already_installed_leaves_nothing_behind() {
     bundle(&staged, "1.1.0");
     fs::write(staged.join("receipt"), "1.1.0 -").unwrap();
     // The old app, left by a process that ended right after the exchange.
-    bundle(&beside(&world), "1.0.0");
+    bundle(&beside(&world).join("Test.app"), "1.0.0");
     let original = fs::metadata(&world.app).unwrap().ino();
     world.install();
     assert_eq!(fs::metadata(&world.app).unwrap().ino(), original);
     assert_eq!(world.installed(), "1.1.0");
-    assert!(!staged.exists() && !beside(&world).exists());
+    assert!(!staged.exists() && nothing_beside(&world));
 }
 
 #[test]
@@ -663,7 +672,7 @@ fn leaves_the_old_app_working_when_it_cannot_be_replaced() {
         } else if what != "moved away" {
             assert_eq!(world.installed(), "1.0.0", "{what}");
         }
-        assert!(!beside(&world).exists(), "{what}");
+        assert!(nothing_beside(&world), "{what}");
     }
 }
 
@@ -786,4 +795,82 @@ fn a_handmade_stage_cannot_skip_signature_verification() {
     assert_eq!(world.installed(), "1.0.0");
     assert!(world.failed());
     assert!(!Updater::waiting(&world.support()));
+}
+
+#[test]
+fn rejects_unbounded_feed_size_before_downloading() {
+    let world = World::new("1.0.0");
+    let tag = "v1.1.0";
+    let name = "HyperIdle-1.1.0-arm64.zip";
+    let feed = serde_json::json!({
+        "version": "1.1.0",
+        "zipName": name,
+        "size": 50_000_000_000u64,
+        "sha512": "0".repeat(128),
+    });
+    world.server.set(
+        &format!("/{tag}/{FEED}"),
+        Answer::Body(feed.to_string().into_bytes()),
+    );
+    world.server.set(
+        &format!("/{tag}/{name}"),
+        Answer::Body(b"should-not-fetch".to_vec()),
+    );
+    world.server.latest(&serde_json::json!({
+        "tag_name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+            {"name": FEED, "browser_download_url": format!("{}/{tag}/{FEED}", world.server.at)},
+            {"name": name, "browser_download_url": format!("{}/{tag}/{name}", world.server.at)},
+        ],
+    }));
+    world.round();
+    assert!(world.failed());
+    let took = world.server.took();
+    assert!(
+        !took.iter().any(|path| path.ends_with(".zip")),
+        "downloaded zip despite absurd feed.size: {took:?}"
+    );
+}
+
+#[test]
+fn stages_install_privately_and_ignores_preplanted_beside_symlink() {
+    let world = World::new("1.0.0");
+    world.load("1.1.0");
+    let victim = world.temp.path().join("victim");
+    fs::create_dir(&victim).unwrap();
+    // Simulate another local user planting a symlink at the old predictable `.Test.app.update` path
+    // during the wait_for_exit window before replace() runs.
+    let program = world.app.join("Contents/MacOS/held");
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    sign(&world.app, ID);
+    let mut child = Command::new(&program)
+        .args(["--exact", "held", "--nocapture"])
+        .env("HI_UPDATE_HELD", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(said.any(|line| line.unwrap().ends_with("here")));
+    let child = RefCell::new(child);
+    let link = world.app.with_file_name(".Test.app.update");
+    let wait = |pid: i32| {
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let mut child = child.borrow_mut();
+        drop(child.stdin.take());
+        update::wait_for_exit(pid);
+    };
+    let log = |line: &str| world.said.borrow_mut().push(line.into());
+    let mut updater = Updater::new(&world.support(), &world.app, &log).unwrap();
+    updater.wait = &wait;
+    updater.install();
+    child.into_inner().wait().unwrap();
+    assert_eq!(
+        fs::read_dir(&victim).unwrap().count(),
+        0,
+        "ditto followed pre-planted beside symlink into victim dir!"
+    );
+    assert_eq!(world.installed(), "1.1.0", "{:?}", world.said());
 }

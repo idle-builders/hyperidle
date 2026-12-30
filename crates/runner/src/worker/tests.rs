@@ -1,10 +1,12 @@
 use super::support;
+use support::post;
 
 use crate::CancellationToken;
 use crate::{
     Turn, queue,
     worker::{Error, TurnRequest, Worker},
 };
+use hyperidle_http::{Client as HttpClient, Config};
 use hyperidle_storage::{Store, keys::*};
 use postgres::{Client, NoTls};
 use serde_json::json;
@@ -45,7 +47,11 @@ struct Harness {
     spaces: hyperidle_domain::temp::TempDir,
     /// Paths the server answers with 503.
     broken: Arc<Mutex<Vec<&'static str>>>,
+    /// Runs once, after the server has applied the next report or edit of a person, before it answers.
+    applied: Applied,
 }
+
+type Applied = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 impl Harness {
     /// Stops the workspace server, which goes on answering for a moment after it is told to.
@@ -70,6 +76,8 @@ impl Harness {
         let remote_clone = remote.clone();
         let broken: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let gate = broken.clone();
+        let applied: Applied = Arc::default();
+        let after = applied.clone();
         let addr = rt.block_on(async move {
             let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
             tokio::spawn(driver);
@@ -78,27 +86,28 @@ impl Harness {
                 "deployment",
                 "1",
             )
-            .unwrap()
-            .layer(axum::middleware::from_fn(
-                move |req: axum::extract::Request, next: axum::middleware::Next| {
-                    let down = gate.lock().unwrap().contains(&req.uri().path());
-                    async move {
-                        if down {
-                            return axum::response::IntoResponse::into_response(
-                                axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            );
-                        }
-                        next.run(req).await
-                    }
-                },
-            ));
+            .unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(stop_clone.cancelled_owned())
-                    .await
-                    .unwrap()
+            crate::tests::stand_in::serve(listener, stop_clone.cancelled_owned(), move |request| {
+                let app = app.clone();
+                let down = gate.lock().unwrap().contains(&request.head.path());
+                let then = matches!(
+                    request.head.path(),
+                    "/api/actions/edit_session" | "/api/actions/edit_user"
+                )
+                .then(|| after.lock().unwrap().take())
+                .flatten();
+                Box::pin(async move {
+                    if down {
+                        return hyperidle_http::Response::new(503);
+                    }
+                    let response = app.answer(request).await;
+                    if let Some(then) = then {
+                        tokio::task::spawn_blocking(then).await.unwrap();
+                    }
+                    response
+                })
             });
             addr
         });
@@ -111,6 +120,7 @@ impl Harness {
             local,
             spaces: hyperidle_domain::temp::TempDir::new().unwrap(),
             broken,
+            applied,
         }
     }
 
@@ -146,8 +156,10 @@ impl Harness {
     }
 }
 
+mod lost_lock;
 mod notices;
 mod steer;
+mod wakes;
 mod writeback;
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
@@ -1318,12 +1330,11 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": stop_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": stop_sess}),
+    );
 
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
@@ -2170,12 +2181,11 @@ fn handover_notes_across_retries_stop_and_handoff() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": stop_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": stop_sess}),
+    );
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
         db.query_one("SELECT state FROM sessions WHERE id=$1", &[&stop_sess])
@@ -2258,12 +2268,11 @@ fn handover_notes_across_retries_stop_and_handoff() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": race_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": race_sess}),
+    );
     // Let tick pick up user_done stop before releasing the turn to return Ok(Turn).
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
@@ -2512,13 +2521,12 @@ fn live_inbox_wakes_and_releases_presence() {
 }
 
 #[test]
-fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
-    use futures_util::{SinkExt, StreamExt};
+fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_a_stalled_opening() {
+    use hyperidle_http::websocket::{self, Message};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -2533,45 +2541,16 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
+            while let Ok((stream, _)) = listener.accept().await {
                 let ws_attempts = ws_attempts_srv.clone();
                 let agent_flag = agent_flag_srv.clone();
                 let person_flag = person_flag_srv.clone();
                 tokio::spawn(async move {
-                    let mut peek = [0u8; 2048];
-                    let Ok(n) = stream.peek(&mut peek).await else {
+                    let Ok((head, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
-                    let head = String::from_utf8_lossy(&peek[..n]);
-                    if head.starts_with("POST /api/auth/ws-token") {
-                        let mut req_buf = [0u8; 2048];
-                        let _ = stream.read(&mut req_buf).await;
-                        let req = String::from_utf8_lossy(&req_buf);
-                        let is_agent = req.contains("bot-key");
-                        let token = if is_agent { "agent_tok" } else { "person_tok" };
-                        let body = format!(r#"{{"token":"{token}"}}"#);
-                        let resp = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = stream.write_all(resp.as_bytes()).await;
-                        return;
-                    }
-                    let mut uri = String::new();
-                    let Ok(mut ws) = accept_hdr_async(
-                        stream,
-                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            uri = req.uri().to_string();
-                            Ok(resp)
-                        },
-                    )
-                    .await
-                    else {
-                        return;
-                    };
-                    let is_agent = uri.contains("token=agent_tok");
-                    let has_runner = uri.contains("runner=1");
+                    let is_agent = head.headers.get("x-api-key") == Some(b"bot-key");
+                    let has_runner = head.target.contains("runner=1");
                     if is_agent && has_runner {
                         agent_flag.store(true, Ordering::SeqCst);
                     }
@@ -2579,15 +2558,15 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
                         person_flag.store(true, Ordering::SeqCst);
                     }
                     let _ = ws
-                        .send(Message::text(json!({"type":"connected"}).to_string()))
+                        .send(Message::Text(json!({"type":"connected"}).to_string()))
                         .await;
-                    if let Some(Ok(Message::Text(text))) = ws.next().await
+                    if let Ok(Message::Text(text)) = ws.receive().await
                         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
                     {
                         let topic = v["topic"].as_str().unwrap_or_default();
                         if is_agent && ws_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"forbidden","error":"forbidden","topic":topic})
                                         .to_string(),
                                 ))
@@ -2596,11 +2575,11 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
                             tokio::time::sleep(Duration::from_secs(10)).await;
                         } else {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":topic}).to_string(),
                                 ))
                                 .await;
-                            while ws.next().await.is_some() {}
+                            while ws.receive().await.is_ok() {}
                         }
                     }
                 });
@@ -2629,7 +2608,7 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
     );
     drop(live);
 
-    // 2. HTTP 401 on ws-token must wake ready promptly so worker checks ownership.
+    // 2. A 401 must wake ready promptly so worker checks ownership.
     let auth_hits = Arc::new(AtomicUsize::new(0));
     let auth_hits_srv = auth_hits.clone();
     let addr_401 = rt.block_on(async move {
@@ -2660,10 +2639,10 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
             .await
             .is_ok()
     });
-    assert!(woke, "401 on ws-token must wake worker immediately");
+    assert!(woke, "a 401 must wake worker immediately");
     drop(live_401);
 
-    // 3. Stalled ws-token endpoint must not block runtime shutdown / drop.
+    // 3. A stalled opening must not block runtime shutdown / drop.
     let stalled_accepted = Arc::new(AtomicBool::new(false));
     let stalled_accepted_srv = stalled_accepted.clone();
     let stall_rt = tokio::runtime::Runtime::new().unwrap();
@@ -2693,7 +2672,7 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
     drop(stall_rt);
     assert!(
         drop_start.elapsed() < Duration::from_secs(1),
-        "dropping Live + Runtime blocked on stalled ws-token for {:?}",
+        "dropping Live + Runtime blocked on a stalled opening for {:?}",
         drop_start.elapsed()
     );
 }
@@ -2894,12 +2873,11 @@ fn shutdown_releases_presence_before_draining_turns() {
 
 #[test]
 fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
-    use futures_util::{SinkExt, StreamExt};
+    use hyperidle_http::websocket::{self, Message};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -2971,29 +2949,29 @@ fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
                         let _ = stream.write_all(resp.as_bytes()).await;
                         return;
                     }
-                    let Ok(mut ws) = accept_async(stream).await else {
+                    let Ok((_, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
                     let attempt = ws_count.fetch_add(1, Ordering::SeqCst);
-                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                    if let Ok(Message::Text(_)) = ws.receive().await {
                         if attempt == 0 {
                             // Hung subscribe: hold open without sending subscribed.
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         } else if attempt == 1 {
                             // Subscribe succeeds, then stop polling so incoming Pings get no Pong!
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":"users"}).to_string(),
                                 ))
                                 .await;
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         } else {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":"users"}).to_string(),
                                 ))
                                 .await;
-                            while ws.next().await.is_some() {}
+                            while ws.receive().await.is_ok() {}
                         }
                     }
                 });
@@ -3031,7 +3009,6 @@ fn only_typed_missing_returns_trigger_the_return_retry_policy() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn return_requires_success_and_durable_ask_link() {
-    use axum::{Json, Router, routing::post};
     use serde_json::json;
     let (db, driver) = tokio_postgres::connect(
         &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
@@ -3041,15 +3018,16 @@ async fn return_requires_success_and_durable_ask_link() {
     .unwrap();
     tokio::spawn(driver);
     db.batch_execute("CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer); INSERT INTO agent_runner_keys VALUES('bot','key',0); CREATE TEMP TABLE review_sessions(id text,review_message_id text UNIQUE,session_id text,created_at text, CONSTRAINT reject CHECK(false));").await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = Router::new().route(
-        "/api/actions/send_message",
-        post(|| async {
-            Json(json!({"ok":true,"data":{"messageId":"m","message":{"id":"m"},"id":"m"}}))
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (addr, server) = crate::tests::stand_in::stand_in(|asked| async move {
+        if asked.path != "/api/actions/send_message" {
+            return hyperidle_http::Response::new(404);
+        }
+        crate::tests::stand_in::reply(
+            200,
+            &json!({"ok":true,"data":{"messageId":"m","message":{"id":"m"},"id":"m"}}),
+        )
+    })
+    .await;
     let db = std::sync::Arc::new(db);
     let actions =
         crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None).unwrap();
@@ -3072,25 +3050,22 @@ async fn return_requires_success_and_durable_ask_link() {
 
 #[test]
 fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
-    use futures_util::{SinkExt, StreamExt};
+    use hyperidle_http::websocket::{self, Message};
     use std::io::{BufRead, BufReader, Write};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_hdr_async, connect_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
-    // 1. Base path + no redirects on both ws-token mint and WebSocket upgrade.
+    // 1. Base path, and a redirect is not followed with the key.
     let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     redirect_target.set_nonblocking(true).unwrap();
     let target_addr = redirect_target.local_addr().unwrap();
 
-    let mint_hits = Arc::new(AtomicUsize::new(0));
     let ws_hits = Arc::new(AtomicUsize::new(0));
     let seen_ws_uri = Arc::new(Mutex::new(String::new()));
-    let mint_hits_srv = mint_hits.clone();
     let ws_hits_srv = ws_hits.clone();
     let seen_ws_uri_srv = seen_ws_uri.clone();
 
@@ -3099,43 +3074,15 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
-                let mint_hits = mint_hits_srv.clone();
                 let ws_hits = ws_hits_srv.clone();
                 let seen_ws_uri = seen_ws_uri_srv.clone();
                 tokio::spawn(async move {
-                    let mut peek = [0u8; 2048];
-                    let Ok(n) = stream.peek(&mut peek).await else {
-                        return;
-                    };
-                    let head = String::from_utf8_lossy(&peek[..n]);
-                    if head.starts_with("POST ") {
-                        let mut buf = [0u8; 2048];
-                        let _ = stream.read(&mut buf).await;
-                        let req = String::from_utf8_lossy(&buf);
-                        assert!(
-                            req.starts_with("POST /company/api/auth/ws-token HTTP/1.1"),
-                            "unexpected mint request: {req}"
-                        );
-                        let resp = if mint_hits.fetch_add(1, Ordering::SeqCst) == 0 {
-                            format!(
-                                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal-mint\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            )
-                        } else {
-                            let body = r#"{"token":"base_tok"}"#;
-                            format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            )
-                        };
-                        let _ = stream.write_all(resp.as_bytes()).await;
-                        return;
-                    }
                     if ws_hits.fetch_add(1, Ordering::SeqCst) == 0 {
                         let mut buf = [0u8; 2048];
                         let _ = stream.read(&mut buf).await;
                         let req = String::from_utf8_lossy(&buf);
                         assert!(
-                            req.starts_with("GET /company/api/ws?token=base_tok&runner=1 HTTP/1.1"),
+                            req.starts_with("GET /company/api/ws?runner=1 HTTP/1.1"),
                             "unexpected ws redirect request: {req}"
                         );
                         let resp = format!(
@@ -3144,31 +3091,23 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
                         let _ = stream.write_all(resp.as_bytes()).await;
                         return;
                     }
-                    let uri_capture = seen_ws_uri.clone();
-                    let Ok(mut ws) = accept_hdr_async(
-                        stream,
-                        move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                              resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            *uri_capture.lock().unwrap() = req.uri().to_string();
-                            Ok(resp)
-                        },
-                    )
-                    .await
-                    else {
+                    let Ok((head, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
-                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                    assert_eq!(head.headers.get("x-api-key"), Some(&b"person-key"[..]));
+                    *seen_ws_uri.lock().unwrap() = head.target;
+                    if let Ok(Message::Text(_)) = ws.receive().await {
                         let _ = ws
-                            .send(Message::text(
+                            .send(Message::Text(
                                 json!({"type":"subscribed","topic":"users"}).to_string(),
                             ))
                             .await;
                         let _ = ws
-                            .send(Message::text(
+                            .send(Message::Text(
                                 json!({"type":"update","topic":"users"}).to_string(),
                             ))
                             .await;
-                        while ws.next().await.is_some() {}
+                        while ws.receive().await.is_ok() {}
                     }
                 });
             }
@@ -3191,7 +3130,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     });
     assert_eq!(
         seen_ws_uri.lock().unwrap().as_str(),
-        "/company/api/ws?token=base_tok&runner=1"
+        "/company/api/ws?runner=1"
     );
     assert!(
         rt.block_on(async {
@@ -3207,7 +3146,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
     ));
 
-    // 2. System TLS trust on HTTPS mint and WSS connect, plus trusted HTTPS mint with base path.
+    // 2. System TLS trust on WSS, and a trusted WSS opening with base path.
     let identity = native_tls::Identity::from_pkcs8(
         include_bytes!("../../../server/tests/certificates/localhost.pem"),
         include_bytes!("../../../server/tests/certificates/key.pem"),
@@ -3222,58 +3161,49 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     let wss_sni = Arc::new(Mutex::new(false));
     let wss_sni_srv = wss_sni.clone();
     let tls_task = std::thread::spawn(move || {
-        // Attempt 1: default reqwest system TLS trust must reject self-signed cert.
-        let (tcp, _) = tls_listener.accept().unwrap();
-        assert!(tls.accept(tcp).is_err());
-
-        // Attempt 2: custom-trusted reqwest client succeeds over HTTPS + base path.
-        let (tcp, _) = tls_listener.accept().unwrap();
-        let mut incoming = BufReader::new(tls.accept(tcp).unwrap());
-        let mut head = String::new();
-        while !head.ends_with("\r\n\r\n") {
-            assert!(incoming.read_line(&mut head).unwrap() > 0);
-        }
-        assert!(head.starts_with("POST /company/api/auth/ws-token HTTP/1.1"));
-        assert!(head.to_ascii_lowercase().contains("x-api-key: person-key"));
-        let body = r#"{"token":"tls_tok"}"#;
-        write!(
-            incoming.get_mut(),
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        incoming.get_mut().flush().unwrap();
-
-        // Attempt 3: default WSS connect_async uses TLS (with SNI) and rejects self-signed cert.
+        // Attempt 1: the system's TLS trust rejects the self-signed cert, asked for by name.
         let (tcp, _) = tls_listener.accept().unwrap();
         // The name the client asks for stands in the clear in its first message.
         let mut hello = [0; 4096];
         let read = tcp.peek(&mut hello).unwrap();
         *wss_sni_srv.lock().unwrap() = hello[..read].windows(9).any(|w| w == b"localhost");
         assert!(tls.accept(tcp).is_err());
+
+        // Attempt 2: a client that trusts our authority succeeds over WSS + base path.
+        let (tcp, _) = tls_listener.accept().unwrap();
+        let mut incoming = BufReader::new(tls.accept(tcp).unwrap());
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert!(incoming.read_line(&mut head).unwrap() > 0);
+        }
+        assert!(head.starts_with("GET /company/api/ws HTTP/1.1"));
+        write!(
+            incoming.get_mut(),
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        incoming.get_mut().flush().unwrap();
     });
 
-    assert!(matches!(
-        rt.block_on(super::live::mint(&tls_server, "person-key", None)),
-        super::live::Mint::Unavailable
-    ));
-    let trusted_client = reqwest::Client::builder()
-        .tls_backend_native()
-        .no_proxy()
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .tls_certs_only([reqwest::Certificate::from_pem(include_bytes!(
-            "../../../server/tests/certificates/ca.pem"
-        ))
-        .unwrap()])
+    let open = |client: &HttpClient| {
+        let request = hyperidle_http::ClientRequest::get(tls_server.ws("ws"));
+        rt.block_on(websocket::connect(client, request))
+    };
+    assert!(open(&HttpClient::default()).is_err());
+    let ca = include_bytes!("../../../server/tests/certificates/ca.pem");
+    let trusted = native_tls::TlsConnector::builder()
+        .disable_built_in_roots(true)
+        .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
         .build()
         .unwrap();
+    let trusted_client = HttpClient::new(Config {
+        tls: Some(trusted),
+        ..Config::default()
+    });
     assert!(matches!(
-        rt.block_on(super::live::mint_with(&trusted_client, &tls_server, "person-key", None)),
-        super::live::Mint::Token(ref t) if t == "tls_tok"
+        open(&trusted_client),
+        Err(hyperidle_http::Error::Refused(401))
     ));
-    let wss_url = format!("{}?token=tls_tok&runner=1", tls_server.ws("ws"));
-    assert!(rt.block_on(connect_async(wss_url)).is_err());
     tls_task.join().unwrap();
     assert!(*wss_sni.lock().unwrap());
 
@@ -3328,16 +3258,25 @@ fn all_runner_paths_honor_same_base_path() {
     let port = rt.block_on(async move {
         let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
         tokio::spawn(driver);
-        let inner = hyperidle_server::router(
+        let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
             "deployment",
             "1",
         )
         .unwrap();
-        let app = axum::Router::new().nest("/company", inner);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        // Served under /company and nowhere else.
+        crate::tests::stand_in::serve(listener, std::future::pending(), move |request| {
+            let app = app.clone();
+            Box::pin(async move {
+                let Some(rest) = request.head.target.strip_prefix("/company/") else {
+                    return hyperidle_http::Response::new(404);
+                };
+                request.head.target = format!("/{rest}");
+                app.answer(request).await
+            })
+        });
         port
     });
     let mut ws = Client::connect(&remote, NoTls).unwrap();
@@ -5082,4 +5021,54 @@ fn a_quitting_runner_saves_edits_notes_and_session_end_before_hosts_limit() {
     assert_eq!(sess.get::<_, &str>(0), "ended");
     assert_eq!(sess.get::<_, Option<&str>>(1), Some("stopped"));
     assert_eq!(sess.get::<_, Option<&str>>(2), Some("handover before quit"));
+}
+
+/// A huge frame ends the connection, and a server that answers and closes at once is waited for
+/// longer each time.
+#[test]
+fn a_misbehaving_live_server_is_left_and_retried_more_slowly() {
+    use hyperidle_http::websocket::{self, Message};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let opened = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let times = opened.clone();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    rt.spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let times = times.clone();
+            tokio::spawn(async move {
+                let (_, mut ws) = websocket::accept(stream).await.unwrap();
+                let first = {
+                    let mut times = times.lock().unwrap();
+                    times.push(Instant::now());
+                    times.len() == 1
+                };
+                let _ = ws.receive().await;
+                let answer = json!({"type":"subscribed","topic":"users"}).to_string();
+                let _ = ws.send(Message::Text(answer)).await;
+                if first {
+                    let _ = ws.send(Message::Text("x".repeat(4 << 20))).await;
+                    std::future::pending::<()>().await;
+                }
+                let _ = ws.close().await;
+            });
+        }
+    });
+    let mut live = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_secs(5),
+        initial_delay: Duration::from_millis(30),
+        max_delay: Duration::from_millis(200),
+        ping: Duration::from_secs(30),
+    });
+    live.sync(&rt, addr, "person-key", &[]);
+    wait_until(Duration::from_secs(10), || {
+        opened.lock().unwrap().len() >= 5
+    });
+    live.stop(&rt);
+    let opened = opened.lock().unwrap();
+    // 30, 60, 120 and 200 milliseconds between them.
+    assert!(opened[4] - opened[0] >= Duration::from_millis(410));
 }

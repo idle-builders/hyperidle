@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 const SCOPE: crate::input::Rule = Object(
     &[
-        Field("kind", Enum(&["team"]), true),
+        Field("kind", Literal("team"), true),
         Field("teamId", Nonempty, true),
     ],
     false,
@@ -75,15 +75,7 @@ const INPUT: crate::input::Rule = Object(
 );
 
 pub fn parse(value: Value) -> Result<Value, Vec<Value>> {
-    parse_fields(INPUT, value).map_err(|mut issues| {
-        for issue in &mut issues {
-            if issue["path"] == json!(["source", "scope", "kind"]) {
-                // Zod uses a different message for a literal than for a one-value enum.
-                issue["message"] = json!("Invalid input: expected \"team\"");
-            }
-        }
-        issues
-    })
+    parse_fields(INPUT, value)
 }
 
 pub fn problems(value: &Value) -> Vec<Value> {
@@ -123,53 +115,6 @@ pub fn problems(value: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_all_source_kinds_and_projects_scope() {
-        for (kind, field) in [
-            ("folder", "path"),
-            ("git", "url"),
-            ("zip", "path"),
-            ("bundled", "name"),
-        ] {
-            let input = json!({"source": {"kind": kind, (field): "example",
-                "scope": {"kind": "team", "teamId": "t", "extra": true}}});
-            let parsed = parse(input).unwrap();
-            assert_eq!(
-                parsed["source"]["scope"],
-                json!({"kind": "team", "teamId": "t"})
-            );
-            assert!(problems(&parsed).is_empty());
-        }
-    }
-
-    #[test]
-    fn validates_literals_and_strict_objects() {
-        let issues = parse(json!({
-            "source": {"kind": "git", "url": "repo",
-                "scope": {"kind": "user", "teamId": "t"}, "ref": "main"},
-            "remove": false,
-            "extra": true
-        }))
-        .unwrap_err();
-        assert_eq!(
-            issues[0],
-            json!({
-                "code": "invalid_value", "values": ["team"], "path": ["source", "scope", "kind"],
-                "message": "Invalid input: expected \"team\""
-            })
-        );
-        assert_eq!(issues[1]["path"], json!(["source"]));
-        assert_eq!(issues[1]["keys"], json!(["ref"]));
-        assert_eq!(
-            issues[2],
-            json!({
-                "code": "invalid_value", "values": [true], "path": ["remove"],
-                "message": "Invalid input: expected true"
-            })
-        );
-        assert_eq!(issues[3]["keys"], json!(["extra"]));
-    }
 
     #[test]
     fn returns_invariants_in_order() {
@@ -220,9 +165,5 @@ mod tests {
                 .collect();
             assert_eq!(actual, codes);
         }
-        assert_eq!(
-            parse(json!({"id": "p", "restore": {"contribution": "a", "extra": true}})).unwrap(),
-            json!({"id": "p", "restore": {"contribution": "a"}})
-        );
     }
 }

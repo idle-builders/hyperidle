@@ -33,6 +33,5 @@
 {"case":"outside api unknown","steps":[{"body":{"notJson":"404 Not Found"},"request":{"as":"none","path":"/nope"},"status":404}]},
 {"case":"api root","steps":[{"body":{"code":"NOT_FOUND","error":"Not found"},"request":{"as":"finn","path":"/api"},"status":404}]},
 {"case":"health by POST","steps":[{"body":{"code":"NOT_FOUND","error":"Not found"},"request":{"as":"finn","method":"POST","path":"/api/health"},"status":404}]},
-{"case":"health trailing slash","steps":[{"body":{"code":"NOT_FOUND","error":"Not found"},"request":{"as":"finn","path":"/api/health/"},"status":404}]},
-{"case":"ws token by GET","steps":[{"body":{"code":"NOT_FOUND","error":"Not found"},"request":{"as":"finn","path":"/api/auth/ws-token"},"status":404}]}
+{"case":"health trailing slash","steps":[{"body":{"code":"NOT_FOUND","error":"Not found"},"request":{"as":"finn","path":"/api/health/"},"status":404}]}
 ]

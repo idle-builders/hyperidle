@@ -1,13 +1,6 @@
 use super::*;
 use tokio_postgres::Error;
 
-pub(super) struct Signal {
-    pub from: String,
-    pub to: String,
-    pub huddle_id: String,
-    pub frame: Value,
-}
-
 fn live(payload: &str) -> Option<Value> {
     let raw: Value = serde_json::from_str(payload).ok()?;
     if raw["redacted"] == true {
@@ -63,7 +56,7 @@ impl Inbox {
     }
 
     pub(super) async fn leave_huddles(&self, actor: &str) -> Result<(), Error> {
-        let reconnected = || self.connections.lock().unwrap().contains_key(actor);
+        let reconnected = || self.has(actor);
         if reconnected() {
             return Ok(());
         }

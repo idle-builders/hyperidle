@@ -36,7 +36,7 @@ update tasks set created_at='2025',updated_at='2026',description_format='markdow
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let call_raw = async |action: &str, key: Option<&str>, raw_body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let auth = key
@@ -154,7 +154,7 @@ insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,positio
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let raw = async |method: &str, headers: &[(&str, &str)], body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let mut req = format!("{method} /api/actions/search_tasks HTTP/1.1\r\nHost: localhost\r\n");
@@ -377,7 +377,7 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let raw = async |method: &str, headers: &[(&str, &str)], body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let mut req = format!("{method} /api/actions/open_task HTTP/1.1\r\nHost: localhost\r\n");

@@ -32,9 +32,43 @@ pub async fn alone<T, E>(
     .await?;
     Ok(done)
 }
+impl From<Error> for crate::Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Problems(problems) => crate::refused(problems),
+            Error::Unavailable => crate::server_error(),
+        }
+    }
+}
 pub struct Saved {
     pub view: Value,
     pub events: Vec<crate::changes::Event>,
+}
+impl Saved {
+    pub fn answer(self) -> (Value, Effects) {
+        let effects = Effects {
+            events: self.events,
+            nudges: vec![],
+        };
+        (self.view, effects)
+    }
+}
+/// What there is to tell once a change is committed.
+#[derive(Default)]
+pub struct Effects {
+    pub events: Vec<Event>,
+    /// Who got something in their inbox.
+    pub nudges: Vec<String>,
+}
+impl Effects {
+    pub fn publish(self, inbox: &crate::Inbox) {
+        for event in self.events {
+            event.publish(inbox)
+        }
+        for agent in self.nudges {
+            inbox.inserted(agent)
+        }
+    }
 }
 pub async fn record_change(
     object: &str,
@@ -168,32 +202,43 @@ async fn task_topics(
 pub struct Event {
     topics: Vec<String>,
     pub data: Value,
-    pub notices: Vec<(String, String)>,
+    pub notices: Vec<String>,
 }
 impl Event {
+    /// An agent that came or changed with something else. The runner that will hold it listens
+    /// for people, not yet for this one.
+    pub fn agent(id: &str, now: &str) -> Self {
+        Self {
+            topics: vec![],
+            data: json!({"object":"user","objectId":id,"kind":"user.changed","at":now}),
+            notices: vec![],
+        }
+    }
     pub fn publish(self, inbox: &crate::Inbox) {
         let event = self.data;
-        if !self.topics.is_empty() {
-            let data = json!({"id":event["id"],"object":event["object"],"objectId":event["objectId"],"actor":event["actor"],"at":event["at"]});
-            for topic in self.topics {
-                inbox.payload(topic, event["kind"].as_str().unwrap(), data.clone());
-            }
+        let id = event["objectId"].as_str().unwrap_or_default();
+        let thread = (event["object"] == "thread").then(|| id.to_owned());
+        for topic in self.topics {
+            inbox.publish(topic, thread.clone());
         }
         match event["object"].as_str() {
-            Some("document") => inbox.document(event),
-            Some("thread") => inbox.thread(event),
+            Some("document") => {
+                inbox.changed(format!("document:{id}"));
+                inbox.changed("documents".into());
+            }
+            Some("thread") => {
+                inbox.changed(format!("thread:{id}"));
+                inbox.publish("conversations".into(), thread);
+            }
             // Every list of people, and the person's own page.
             Some("user") => {
-                let data = json!({"id":event["id"],"objectId":event["objectId"],"at":event["at"]});
-                let own = format!("user:{}", event["objectId"].as_str().unwrap());
-                for topic in ["users".into(), own] {
-                    inbox.payload(topic, event["kind"].as_str().unwrap(), data.clone());
-                }
+                inbox.changed("users".into());
+                inbox.changed(format!("user:{id}"));
             }
             _ => {}
         }
-        for (person, id) in self.notices {
-            inbox.inserted(person, id)
+        for person in self.notices {
+            inbox.inserted(person)
         }
     }
 }

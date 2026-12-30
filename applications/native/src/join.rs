@@ -139,7 +139,7 @@ fn run_sign_in(
             None => {
                 let start = Login::start(&server, |url| {
                     Command::new("/usr/bin/open")
-                        .arg(url.as_str())
+                        .arg(url)
                         .status()
                         .is_ok_and(|s| s.success())
                         .then_some(())

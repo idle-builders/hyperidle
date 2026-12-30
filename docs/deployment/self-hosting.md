@@ -72,7 +72,7 @@ deploy/bin/service install
 
 ## A server you run yourself
 
-Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` and `HYPERIDLE_INSTALLED_PLUGINS_DIR` if you move it out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. Restart it after a failure: losing the database connection makes the server exit.
+Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` and `HYPERIDLE_INSTALLED_PLUGINS_DIR` if you move it out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
 
 ## Signing in
 
@@ -164,7 +164,7 @@ The server speaks plain HTTP. Serve it behind HTTPS with a proxy or a tunnel; wi
 </VirtualHost>
 ```
 
-The example allows WebSockets to stay idle for 24 hours so quiet calls survive the ordinary HTTP timeout. Keep query strings out of access logs. WebSocket URLs contain short-lived tickets. Test the Apache configuration before reloading it. Check `https://studio.example.org/api/health` for status `ok` and the expected version. Then join from a Mac and confirm live updates.
+The example allows WebSockets to stay idle for 24 hours so quiet calls survive the ordinary HTTP timeout. Test the Apache configuration before reloading it. Check `https://studio.example.org/api/health` for status `ok` and the expected version. Then join from a Mac and confirm live updates.
 
 ## Rehearse on a Mac
 

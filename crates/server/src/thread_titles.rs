@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use tokio_postgres::{Error, GenericClient};
 
@@ -14,50 +15,39 @@ fn has_title(title: &str) -> bool {
         .any(|c| c != '\u{feff}' && (!c.is_whitespace() || c == '\u{85}'))
 }
 
-/// Resolve titles for threads the caller has already checked in this snapshot.
-pub async fn titles(
-    db: &impl GenericClient,
-    actor: &str,
-    ids: &[String],
-) -> Result<HashMap<String, String>, Error> {
-    let mut result = HashMap::new();
-    if ids.is_empty() {
-        return Ok(result);
-    }
-
+/// Gives each thread its `computedTitle`. The caller has checked them in this snapshot.
+pub async fn add(db: &impl GenericClient, actor: &str, threads: &mut [Value]) -> Result<(), Error> {
     let mut unresolved = Vec::new();
     let mut document_ids = Vec::new();
     let mut team_ids = Vec::new();
     let mut participant_ids = HashSet::new();
-    for row in db
-        .query(
-            "SELECT id, title, host_kind, host_id, participants FROM threads WHERE id = ANY($1)",
-            &[&ids],
-        )
-        .await?
-    {
-        let id: String = row.try_get("id")?;
-        let kind: String = row.try_get("host_kind")?;
-        let host: String = row.try_get("host_id")?;
+    for thread in threads {
+        let text = |key: &str| thread[key].as_str().unwrap_or_default().to_owned();
+        let (id, kind, host) = (text("id"), text("hostKind"), text("hostId"));
+        // Every document's, titled or not: the limit below counts them all.
         if kind == "document" {
             document_ids.push(host.clone());
         }
-        let participants: Vec<String> = serde_json::from_str(row.try_get("participants")?)
-            .ok()
-            .filter(|parts: &Vec<String>| parts.iter().all(|part| !part.is_empty()))
-            .unwrap_or_default();
+        let participants: Vec<String> = thread["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| part.as_str().map(str::to_owned))
+            .collect();
         participant_ids.extend(participants.iter().cloned());
-        let stored: Option<String> = row.try_get("title")?;
-        if let Some(title) = stored.filter(|title| has_title(title)) {
-            result.insert(id, title);
+        if let Some(title) = thread["title"].as_str().filter(|title| has_title(title)) {
+            thread["computedTitle"] = json!(title);
             continue;
         }
         if kind == "team" {
             team_ids.push(id.clone());
         }
-        unresolved.push((id, kind, host, participants));
+        unresolved.push((thread, id, kind, host, participants));
     }
 
+    if unresolved.is_empty() {
+        return Ok(());
+    }
     let mut identities = HashMap::new();
     if !participant_ids.is_empty() {
         let participant_ids: Vec<_> = participant_ids.into_iter().collect();
@@ -121,7 +111,7 @@ pub async fn titles(
     let owned = |identity: Option<&Identity>| {
         identity.and_then(|entry| entry.owner.as_deref()) == Some(actor)
     };
-    for (id, kind, host, participants) in unresolved {
+    for (thread, id, kind, host, participants) in unresolved {
         let title = if participants.len() == 2 && kind == "agent" && owned(identities.get(&host)) {
             "Assistant".into()
         } else if participants.len() == 2
@@ -156,9 +146,9 @@ pub async fn titles(
                 [first, second, rest @ ..] => format!("{first}, {second} +{}", rest.len()),
             }
         };
-        result.insert(id, title);
+        thread["computedTitle"] = json!(title);
     }
-    Ok(result)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -176,14 +166,13 @@ mod tests {
         let tx = db.transaction().await.unwrap();
         tx.batch_execute(
             r#"
-            CREATE TEMP TABLE threads (id text, title text, host_kind text, host_id text, participants text);
             CREATE TEMP TABLE users (id text, name text, owner_user_id text, run bool, status text);
             CREATE TEMP TABLE documents (id text, title text, parent_kind text, scope_kind text, scope_id text, slot text, updated_at text DEFAULT '1');
             CREATE TEMP TABLE tasks (id text, title text, thread_id text, parent_task_id text, position int, created_at text);
             INSERT INTO users VALUES
                 ('me','Me',NULL,false,'active'), ('bot','Bot','me',false,'active'),
                 ('old','A retired run',NULL,true,'retired'), ('z','Zed',NULL,false,'retired'),
-                ('blank','','me',false,'active');
+                ('blank','','me',false,'active'), ('other','Other','me',false,'active');
             INSERT INTO documents VALUES
                 ('private','Secret',NULL,'user','z','ordinary'),
                 ('owned','Owned',NULL,'user','bot','ordinary'),
@@ -193,49 +182,79 @@ mod tests {
                 ('root','Root','task',NULL,1,'1'),
                 ('other','Other','task',NULL,1,'2'),
                 ('cross','Cross-thread child','cross','root',0,'1');
-            INSERT INTO threads VALUES
-                ('stored','  Saved  ','agent','bot','["me","bot"]'),
-                ('assistant',NULL,'agent','bot','["me","bot"]'),
-                ('dm',NULL,'user','me','["me","old"]'),
-                ('blank',NULL,'user','me','["me","blank"]'),
-                ('unknown',NULL,'user','me','["me","absent"]'),
-                ('private',NULL,'document','private','[]'),
-                ('owned',NULL,'document','owned','[]'),
-                ('artifact',NULL,'document','artifact','[]'),
-                ('missing',NULL,'document','missing','[]'),
-                ('task','   ','team','team','["me","z"]'),
-                ('cross',NULL,'team','team','[]'),
-                ('group',NULL,'team','team','["z","old","me","bot"]'),
-                ('malformed',NULL,'team','team','["me",""]');
             "#,
         )
         .await
         .unwrap();
-        let expected = [
-            ("stored", "  Saved  "),
-            ("assistant", "Assistant"),
-            ("dm", "A retired run"),
-            ("blank", "Assistant"),
-            ("unknown", "Unknown participant"),
-            ("private", "Deleted document"),
-            ("owned", "Owned"),
-            ("artifact", ""),
-            ("missing", "Deleted document"),
-            ("task", "Root"),
-            ("cross", "Cross-thread child"),
-            ("group", "Bot, Me +1"),
-            ("malformed", "Untitled conversation"),
+        // id, stored title, host kind, host, members, and the title it gets.
+        let rows: &[(&str, Option<&str>, &str, &str, &[&str], &str)] = &[
+            (
+                "stored",
+                Some("  Saved  "),
+                "agent",
+                "bot",
+                &["me", "other"],
+                "  Saved  ",
+            ),
+            (
+                "assistant",
+                None,
+                "agent",
+                "bot",
+                &["me", "bot"],
+                "Assistant",
+            ),
+            ("left", None, "agent", "other", &["me", "z"], "Assistant"),
+            ("dm", None, "user", "me", &["me", "old"], "A retired run"),
+            ("blank", None, "user", "me", &["me", "blank"], "Assistant"),
+            (
+                "unknown",
+                None,
+                "user",
+                "me",
+                &["me", "absent"],
+                "Unknown participant",
+            ),
+            (
+                "private",
+                None,
+                "document",
+                "private",
+                &[],
+                "Deleted document",
+            ),
+            ("owned", None, "document", "owned", &[], "Owned"),
+            ("artifact", None, "document", "artifact", &[], ""),
+            (
+                "missing",
+                None,
+                "document",
+                "missing",
+                &[],
+                "Deleted document",
+            ),
+            ("task", Some("   "), "team", "team", &["me", "z"], "Root"),
+            ("cross", None, "team", "team", &[], "Cross-thread child"),
+            (
+                "group",
+                None,
+                "team",
+                "team",
+                &["z", "old", "me", "bot"],
+                "Bot, Me +1",
+            ),
+            ("nobody", None, "team", "team", &[], "Untitled conversation"),
         ];
-        let mut ids: Vec<_> = expected.iter().map(|(id, _)| id.to_string()).collect();
-        ids.push("absent".into());
-        assert_eq!(
-            titles(&tx, "me", &ids).await.unwrap(),
-            expected
-                .into_iter()
-                .map(|(id, title)| (id.into(), title.into()))
-                .collect()
-        );
-        assert!(titles(&tx, "me", &[]).await.unwrap().is_empty());
+        let mut threads: Vec<Value> = rows
+            .iter()
+            .map(|(id, title, kind, host, members, _)| {
+                json!({"id":id,"title":title,"hostKind":kind,"hostId":host,"members":members})
+            })
+            .collect();
+        add(&tx, "me", &mut threads).await.unwrap();
+        for (thread, row) in threads.iter().zip(rows) {
+            assert_eq!(thread["computedTitle"], row.5, "{}", row.0);
+        }
         tx.rollback().await.unwrap();
     }
 }

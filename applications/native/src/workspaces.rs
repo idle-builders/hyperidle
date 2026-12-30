@@ -35,7 +35,7 @@ pub fn unstarted(profile: &Path) -> bool {
         .symlink_metadata()
         .is_ok_and(|m| m.is_file())
         && !profile.join("workspace-name").is_file()
-        && !profile.join("joined.json").is_file()
+        && !profile.join(hyperidle_profile::JOINED).is_file()
 }
 
 pub fn started(profile: &Path) -> std::io::Result<bool> {
@@ -68,7 +68,7 @@ fn label(profile: &Path) -> Option<String> {
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() <= limit)
     };
-    if !regular("workspace-id", 64) {
+    if !regular(hyperidle_profile::WORKSPACE_ID, 64) {
         return None;
     }
     crate::local::marker(profile)?;
@@ -81,7 +81,7 @@ fn label(profile: &Path) -> Option<String> {
         return Some(format!("{address} · {folder}"));
     }
     if !profile
-        .join("key")
+        .join(hyperidle_profile::KEY)
         .symlink_metadata()
         .is_ok_and(|m| m.is_file() && m.len() > 0 && m.len() <= 65536)
     {

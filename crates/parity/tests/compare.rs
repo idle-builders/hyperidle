@@ -10,6 +10,7 @@ use hyperidle_domain::{
     dates::{DAY, from_unix_nanos, parse_rfc3339, unix_nanos, utc},
     log::timestamp,
 };
+use hyperidle_http::{Client, ClientRequest as Request};
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Map, Value, json};
@@ -105,7 +106,7 @@ fn moment(text: &str) -> Option<SystemTime> {
 }
 
 /// Sends the steps of a case in order, carrying named values from answer to answer.
-async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case) -> Vec<Answer> {
+async fn play(client: &Client, address: &str, root: &Path, case: &Case) -> Vec<Answer> {
     let _ = fs::remove_dir_all(root.join("case"));
     let mut saved: Vec<(String, String)> = Vec::new();
     let mut answers = Vec::new();
@@ -131,7 +132,16 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
             Some(action) => ("POST", format!("/api/actions/{action}")),
             None => ("GET", fill(step["path"].as_str().unwrap())),
         };
-        let method = step["method"].as_str().unwrap_or(method);
+        let method = match step["method"].as_str().unwrap_or(method) {
+            "GET" => "GET",
+            "POST" => "POST",
+            "PUT" => "PUT",
+            "PATCH" => "PATCH",
+            "DELETE" => "DELETE",
+            "HEAD" => "HEAD",
+            "OPTIONS" => "OPTIONS",
+            other => panic!("unknown method {other}"),
+        };
         // Too long to write out: each named place in the input is a text repeated.
         let mut input = step.get("input").cloned();
         for (pointer, long) in step["long"].as_object().into_iter().flatten() {
@@ -142,8 +152,7 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
             *input.as_mut().unwrap().pointer_mut(pointer).unwrap() = text.into();
         }
         let send = async || {
-            let mut request =
-                client.request(method.parse().unwrap(), format!("http://{address}{path}"));
+            let mut request = Request::new(method, format!("http://{address}{path}"));
             let key: Option<String> = match step["as"].as_str().unwrap() {
                 "finn" => Some(FINN_KEY.to_owned()),
                 "maya" => Some(MAYA_KEY.to_owned()),
@@ -169,9 +178,10 @@ async fn play(client: &reqwest::Client, address: &str, root: &Path, case: &Case)
                     .header("Content-Type", "application/json")
                     .body(fill(&input.to_string()));
             }
-            let response = request.send().await.unwrap();
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap();
+            let response = client.send(&request).await.unwrap();
+            let status = response.status();
+            let text = response.bytes(usize::MAX).await.unwrap();
+            let text = String::from_utf8_lossy(&text);
             let body = serde_json::from_str(&text).unwrap_or_else(|_| json!({"notJson": text}));
             Answer { status, body }
         };
@@ -359,9 +369,9 @@ impl Smooth<'_> {
         None
     }
 
-    /// The socket token and its end are new each time. Neither server orders
-    /// `follows` (so PostgreSQL flips updated rows between index and seq scans),
-    /// and the old one does not order workflows (new ones land anywhere).
+    /// Neither server orders `follows` (so PostgreSQL flips updated rows between
+    /// index and seq scans), and the old one does not order workflows (new ones
+    /// land anywhere).
     fn field(&mut self, key: &str, value: &Value) -> Value {
         match (key, value) {
             ("follows", Value::Array(list)) => {
@@ -397,14 +407,6 @@ impl Smooth<'_> {
                     )
                 });
                 list.into_iter().map(|v| self.value(v)).collect()
-            }
-            ("token", Value::String(token)) if token.len() > 40 => {
-                json!(format!("<token of {}>", token.len()))
-            }
-            ("expiresAt", Value::Number(end)) => {
-                let now = unix_nanos(self.started) / 1_000_000;
-                let ahead = (end.as_f64().unwrap() - now as f64) / 10_000.0;
-                json!(format!("<now+{}s>", ahead.round() * 10.0))
             }
             _ => self.value(value),
         }
@@ -655,7 +657,7 @@ fn record_share(old: &Path, cases: &[&Case]) -> Vec<Vec<Value>> {
     let demo = Demo::new();
     let known = known_ids(&demo.world);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let client = reqwest::Client::new();
+    let client = Client::default();
     let mut server = OldServer::start(old, &demo);
     let mut recorded = Vec::new();
     for case in cases {
@@ -988,7 +990,7 @@ fn compare_worker(
     drop(sync_db);
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let http = reqwest::Client::new();
+    let http = Client::default();
     runtime.block_on(async {
         let (db, connection) = url
             .parse::<tokio_postgres::Config>()
@@ -1006,19 +1008,19 @@ fn compare_worker(
         // As the host starts it.
         let app = hyperidle_server::router(inbox.clone(), TEAM_KEY, version)
             .unwrap()
-            .layer(axum::Extension(hyperidle_server::BundledPlugins(
+            .bundled(hyperidle_server::BundledPlugins(
                 crate_dir().join("../../plugins"),
-            )))
-            .layer(axum::Extension(hyperidle_server::PluginStorage {
+            ))
+            .storage(hyperidle_server::PluginStorage {
                 base: Some(demo.root.join("installed-plugins")),
                 shared: false,
-            }));
+            });
         inbox.end_abandoned_huddles().await.unwrap();
         let (stop_clock, clock) = tokio::sync::oneshot::channel();
         let (stop_events, events) = tokio::sync::oneshot::channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let serve = async { axum::serve(listener, app).await.unwrap() };
+        let serve = async { hyperidle_server::serve(listener, app).await };
         let work = async {
             let mut results = Vec::new();
             loop {

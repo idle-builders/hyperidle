@@ -1,38 +1,26 @@
 mod read_input;
 use super::*;
+use crate::changes::Effects;
+use crate::input::Rule::{
+    Array, Boolean, Datetime, Enum, Integer, Nonempty, Nullable, Object, Positive, String as Text,
+    Uuid,
+};
+use crate::input::{Field, Rule, check};
 use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
-use axum::{
-    body::Bytes,
-    extract::rejection::BytesRejection,
-    http::{HeaderMap, header},
-};
+use hyperidle_domain::sort;
+use hyperidle_http::{BodyError, Headers};
+use tokio_postgres::Transaction;
 
-fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
-    let received = match value {
-        Value::String(_) => "string",
-        Value::Number(_) => "number",
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
-    };
-    json!({"code":"invalid_type","expected":expected,"path":path,"message":format!("Invalid input: expected {expected}, received {received}")})
-}
 fn validation(issues: Vec<Value>) -> Failure {
     (
-        StatusCode::BAD_REQUEST,
-        Json(
-            json!({"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":issues}}),
-        ),
+        400,
+        json!({"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":issues}}),
     )
 }
 /// The media types the old server read a body from.
-fn is_json_content_type(headers: &HeaderMap) -> bool {
-    let Some(raw) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    else {
+fn is_json_content_type(headers: &Headers) -> bool {
+    let Some(raw) = headers.get("content-type").and_then(crate::visible) else {
         return false;
     };
     let raw = raw.to_ascii_lowercase();
@@ -61,184 +49,128 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 }
 
 pub(super) async fn list_requests(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     if actor.is_empty() {
         return Err(no_person());
     }
     let input = action_body(headers, body)?;
-    request_input(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::requests::list(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    check(REQUEST_SEARCH, &input).map_err(validation)?;
+    let result = crate::requests::list(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+    )
+    .await;
     let data = result.map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
-fn is_iso_datetime(s: &str) -> bool {
-    s.as_bytes().get(10) == Some(&b'T')
-        && !s.ends_with('z')
-        && s.as_bytes().get(17..19) != Some(b"60")
-        && hyperidle_domain::dates::parse_rfc3339(s).is_some()
+const REQUEST_SEARCH: Rule = Object(
+    &[
+        Field(
+            "limit",
+            Integer {
+                min: 1,
+                max: Some(50),
+            },
+            false,
+        ),
+        Field(
+            "before",
+            Object(
+                &[
+                    Field("createdAt", Datetime, true),
+                    Field("messageId", Nonempty, true),
+                ],
+                true,
+            ),
+            false,
+        ),
+    ],
+    true,
+);
+
+fn checked(rule: Rule, input: Value) -> Result<Value, Failure> {
+    check(rule, &input).map_err(validation)?;
+    Ok(input)
 }
 
-fn request_input(input: &Value) -> Result<(), Failure> {
-    let Some(m) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), input)]));
-    };
-    let mut issues = vec![];
-    if let Some(v) = m.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => issues.push(json!({"code":"invalid_type","expected":"int","format":"safeint","path":["limit"],"message":"Invalid input: expected int, received number"})),
-            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 50. => issues.push(json!({"origin":"number","code":"too_big","maximum":50,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=50"})),
-            _ => {}
-        }
-    }
-    if let Some(c) = m.get("before") {
-        if let Some(obj) = c.as_object() {
-            for key in ["createdAt", "messageId"] {
-                let path = json!(["before", key]);
-                match obj.get(key) {
-                    None => issues.push(json!({"code":"invalid_type","expected":"string","path":path,"message":"Invalid input: expected string, received undefined"})),
-                    Some(Value::String(s)) if key == "createdAt" => {
-                        if !is_iso_datetime(s) {
-                            issues.push(json!({"code":"invalid_format","origin":"string","format":"datetime","message":"Invalid ISO datetime","path":path}));
-                        }
-                    }
-                    Some(Value::String(s)) => {
-                        if s.is_empty() {
-                            issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":path,"message":"Too small: expected string to have >=1 characters"}));
-                        }
-                    }
-                    Some(v) => issues.push(invalid_type("string", path, v)),
-                }
-            }
-            let n = issues.len();
-            check_keys(obj, &["createdAt", "messageId"], &mut issues);
-            if n < issues.len() {
-                issues[n]["path"] = json!(["before"])
-            }
-        } else {
-            issues.push(invalid_type("object", json!(["before"]), c))
-        }
-    }
-    check_keys(m, &["limit", "before"], &mut issues);
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(validation(issues))
-    }
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
 }
+
+const WORKFLOW_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("teamIds", Array(&Text, false), false),
+        Field("agentId", Text, false),
+    ],
+    true,
+);
+
 fn parse_search(input: Value) -> Result<Search, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
+    let input = checked(WORKFLOW_SEARCH, input)?;
+    let list = |field: &str| {
+        let items = input[field].as_array()?;
+        Some(items.iter().filter_map(text).collect())
     };
-    let mut issues = Vec::new();
-    let mut list = |field: &str| {
-        let value = map.get(field)?;
-        let Some(items) = value.as_array() else {
-            issues.push(invalid_type("array", json!([field]), value));
-            return None;
-        };
-        let mut out = Vec::new();
-        for (i, item) in items.iter().enumerate() {
-            if let Some(s) = item.as_str() {
-                out.push(s.to_owned())
-            } else {
-                issues.push(invalid_type("string", json!([field, i]), item));
-            }
-        }
-        Some(out)
-    };
-    let ids = list("ids");
-    let team_ids = list("teamIds");
-    let agent_id = map.get("agentId").and_then(|v| match v.as_str() {
-        Some(s) => Some(s.to_owned()),
-        None => {
-            issues.push(invalid_type("string", json!(["agentId"]), v));
-            None
-        }
-    });
-    check_keys(map, &["ids", "teamIds", "agentId"], &mut issues);
-    if issues.is_empty() {
-        Ok(Search {
-            ids,
-            team_ids,
-            agent_id,
-        })
-    } else {
-        Err(validation(issues))
-    }
+    Ok(Search {
+        ids: list("ids"),
+        team_ids: list("teamIds"),
+        agent_id: text(&input["agentId"]),
+    })
 }
 
 pub(super) async fn search_workflows(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let search = action_input(headers, body, &actor, parse_search)?;
-    let rows = crate::workflows::search(&*ws.inbox.db.read().await, &actor, search)
-        .await
-        .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":rows})))
+    let rows = crate::workflows::search(
+        ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?
+            .client(),
+        &actor,
+        search,
+    )
+    .await
+    .map_err(crate::internal)?;
+    Ok(json!({"ok":true,"data":rows}))
 }
 
-fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &mut Vec<Value>) {
-    let keys: Vec<_> = map
-        .keys()
-        .filter(|k| !allowed.contains(&k.as_str()))
-        .collect();
-    if !keys.is_empty() {
-        let plural = if keys.len() > 1 { "s" } else { "" };
-        let names = keys
-            .iter()
-            .map(|k| serde_json::to_string(k).expect("string"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        issues.push(json!({"code":"unrecognized_keys","keys":keys,"path":[],"message":format!("Unrecognized key{plural}: {names}")}));
-    }
-}
 pub(super) async fn read_message(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     use crate::reads::ResultBody::*;
     if actor.is_empty() {
         return Err(no_person());
     }
     let input = action_body(headers, body)?;
     read_input::parse(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::reads::read(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let result = crate::reads::read(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+    )
+    .await;
     let fail = |code: &str, message: &str| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+            422,
+            json!({"ok":false,"problems":[{"code":code,"message":message}]}),
         )
     };
     let data = match result.map_err(crate::internal)? {
@@ -252,21 +184,19 @@ pub(super) async fn read_message(
             "Message exceeds the read size limit.",
         ));
     }
-    Ok(Json(body))
+    Ok(body)
 }
 
 fn no_person() -> Failure {
     (
-        StatusCode::FORBIDDEN,
-        Json(
-            json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
-        ),
+        403,
+        json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
     )
 }
 
 fn action_input<T>(
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    headers: &Headers,
+    body: Result<Vec<u8>, BodyError>,
     actor: &str,
     parse: impl FnOnce(Value) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
@@ -277,137 +207,75 @@ fn action_input<T>(
     }
     Ok(search)
 }
-fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    let mut string = |name: &str| {
-        map.get(name).and_then(|v| {
-            if !v.is_string() {
-                issues.push(invalid_type("string", json!([name]), v));
-            }
-            v.as_str().map(str::to_owned)
-        })
-    };
-    let task_id = string("taskId");
-    let thread_id = string("threadId");
-    let agent_id = string("agentId");
-    let state=map.get("state").and_then(|v|match v.as_str(){
- Some(s @ ("queued"|"running"|"ended"))=>Some(s.to_owned()),
- _=>{
-issues.push(json!({
-"code":"invalid_value",
-"values":["queued","running","ended"],"path":["state"],"message":"Invalid option: expected one of \"queued\"|\"running\"|\"ended\""}));
-None
-}
- });
-    let with_handover_notes = match map.get("withHandoverNotes") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(v) => {
-            issues.push(invalid_type("boolean", json!(["withHandoverNotes"]), v));
-            false
-        }
-    };
-    let mut limit = 50;
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["limit"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => issues.push(json!({
-"origin":"number","code":"too_small","minimum":1,
-"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 100. => issues.push(json!({
-"origin":"number","code":"too_big","maximum":100,
-"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=100"})),
-            Some(n) => limit = n as usize,
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "taskId",
-            "threadId",
-            "agentId",
-            "state",
-            "withHandoverNotes",
+const SESSION_SEARCH: Rule = Object(
+    &[
+        Field("taskId", Text, false),
+        Field("threadId", Text, false),
+        Field("agentId", Text, false),
+        Field("state", Enum(&["queued", "running", "ended"]), false),
+        Field("withHandoverNotes", Boolean, false),
+        Field(
             "limit",
-        ],
-        &mut issues,
-    );
-    if !issues.is_empty() {
-        return Err(validation(issues));
-    }
+            Integer {
+                min: 1,
+                max: Some(100),
+            },
+            false,
+        ),
+    ],
+    true,
+);
+
+fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
+    let input = checked(SESSION_SEARCH, input)?;
     Ok(crate::sessions::Search {
-        task_id,
-        thread_id,
-        agent_id,
-        state,
-        with_handover_notes,
-        limit,
+        task_id: text(&input["taskId"]),
+        thread_id: text(&input["threadId"]),
+        agent_id: text(&input["agentId"]),
+        state: text(&input["state"]),
+        with_handover_notes: input["withHandoverNotes"] == true,
+        limit: input["limit"].as_f64().map_or(50, |n| n as usize),
     })
 }
 
 pub(super) async fn search_sessions(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let search = action_input(headers, body, &actor, session_input)?;
-    let rows = crate::sessions::search(&*ws.inbox.db.read().await, &actor, search)
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let rows = crate::sessions::search(tx.client(), &actor, search)
         .await
         .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":rows})))
+    Ok(json!({"ok":true,"data":rows}))
 }
 fn id_input(input: Value) -> Result<String, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    let id = match map.get("id") {
-        Some(Value::String(s)) => s.as_str(),
-        Some(v) => {
-            issues.push(invalid_type("string", json!(["id"]), v));
-            ""
-        }
-        None => {
-            issues.push(json!({"code":"invalid_type","expected":"string","path":["id"],"message":"Invalid input: expected string, received undefined"}));
-            ""
-        }
-    };
-    check_keys(map, &["id"], &mut issues);
-    if issues.is_empty() {
-        Ok(id.into())
-    } else {
-        Err(validation(issues))
-    }
+    let input = checked(Object(&[Field("id", Text, true)], true), input)?;
+    Ok(text(&input["id"]).unwrap_or_default())
 }
 
 pub(super) async fn stop_session(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     use crate::stop::Outcome::*;
     let id = action_input(headers, body, &actor, id_input)?;
     let problem = |code: &str, message: &str| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+            422,
+            json!({"ok":false,"problems":[{"code":code,"message":message}]}),
         )
     };
     match crate::stop::request(&*ws.inbox.db.read().await, &actor, &id, &now())
         .await
         .map_err(crate::internal)?
     {
-        Inserted { agent, inbox_id } => ws.inbox.inserted(agent, inbox_id),
+        Inserted { agent, .. } => ws.inbox.inserted(agent),
         Unchanged => {}
         MissingSession => return Err(problem("not_found", "Session not found.")),
         MissingAgent => return Err(problem("not_found", "Agent not found.")),
@@ -418,117 +286,39 @@ pub(super) async fn stop_session(
             ));
         }
     }
-    Ok(Json(json!({"ok":true,"data":null})))
+    Ok(json!({"ok":true,"data":null}))
 }
 
-const UUID_PATTERN: &str = "/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/";
-
-fn report_uuid(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                *c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
-        && (matches!(b[14], b'1'..=b'8')
-            && matches!(b[19].to_ascii_lowercase(), b'8' | b'9' | b'a' | b'b')
-            || s == "00000000-0000-0000-0000-000000000000"
-            || s == "ffffffff-ffff-ffff-ffff-ffffffffffff")
-}
-
-fn report_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    for name in [
-        "id",
-        "reportId",
-        "taskId",
-        "threadId",
-        "failureReason",
-        "handoverNotes",
-        "tokensJson",
-    ] {
-        match map.get(name){
- None if name=="id"=>issues.push(json!({"code":"invalid_type","expected":"string","path":[name],"message":"Invalid input: expected string, received undefined"})),
- None=>{},
- Some(Value::Null) if !matches!(name,"id"|"reportId")=>{},
- Some(Value::String(s)) if name=="reportId" && !report_uuid(s)=>issues.push(json!({"code":"invalid_format","format":"uuid","origin":"string","path":[name],"message":"Invalid UUID","pattern":UUID_PATTERN})),
- Some(v) if !v.is_string()=>issues.push(invalid_type("string",json!([name]),v)),
- _=>{}
- }
-    }
-    for (name, options) in [
-        ("state", &["queued", "running", "ended"][..]),
-        ("outcome", &["completed", "failed", "stopped", "paused"][..]),
-    ] {
-        if name == "outcome" && input[name].is_null() {
-            continue;
-        }
-        if !input[name].as_str().is_some_and(|s| options.contains(&s)) {
-            let choices = options
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join("|");
-            issues.push(json!({"code":"invalid_value","values":options,"path":[name],"message":format!("Invalid option: expected one of {choices}")}));
-        }
-    }
-    if let Some(v) = map.get("attempt") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["attempt"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["attempt"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) => {
-                if n < -9007199254740991. {
-                    issues.push(json!({"origin":"int","code":"too_small","minimum":-9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too small: expected int to be >=-9007199254740991"}));
-                }
-                if n < 1. {
-                    issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["attempt"],"message":"Too small: expected number to be >=1"}));
-                } else if n > 9007199254740991. {
-                    issues.push(json!({"origin":"int","code":"too_big","maximum":9007199254740991_i64,"note":"Integers must be within the safe integer range.","inclusive":true,"path":["attempt"],"message":"Too big: expected int to be <=9007199254740991"}));
-                }
-            }
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "id",
-            "reportId",
-            "taskId",
-            "threadId",
-            "state",
+const REPORT: Rule = Object(
+    &[
+        Field("id", Text, true),
+        Field("reportId", Uuid, false),
+        Field("taskId", Nullable(&Text), false),
+        Field("threadId", Nullable(&Text), false),
+        Field("state", Enum(&["queued", "running", "ended"]), true),
+        Field(
             "outcome",
-            "attempt",
-            "failureReason",
-            "handoverNotes",
-            "tokensJson",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+            Nullable(&Enum(&["completed", "failed", "stopped", "paused"])),
+            false,
+        ),
+        Field("attempt", Integer { min: 1, max: None }, false),
+        Field("failureReason", Nullable(&Text), false),
+        Field("handoverNotes", Nullable(&Text), false),
+        Field("tokensJson", Nullable(&Text), false),
+    ],
+    true,
+);
 
 pub(super) async fn edit_session(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    Extension(credential): Extension<Credential>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let input = action_input(headers, body, &actor, report_input)?;
+    ws: &Workspace,
+    Person {
+        id: actor,
+        hash,
+        credential,
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let input = action_input(headers, body, &actor, |v| checked(REPORT, v))?;
     // The body may have arrived after ownership changed. Lock the credential
     // through commit so a late start cannot outlive the old runner.
     let mut db = ws.inbox.db.write().await;
@@ -554,10 +344,8 @@ pub(super) async fn edit_session(
         .map_err(crate::internal)?
     else {
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"forbidden","message":"You may only manage your own sessions."}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"forbidden","message":"You may only manage your own sessions."}]}),
         ));
     };
     drop(db);
@@ -569,56 +357,43 @@ pub(super) async fn edit_session(
             }
         }
     }
-    Ok(Json(json!({"ok":true,"data":session})))
+    Ok(json!({"ok":true,"data":session}))
 }
 
-fn action_body(headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Result<Value, Failure> {
+fn action_body(headers: &Headers, body: Result<Vec<u8>, BodyError>) -> Result<Value, Failure> {
     if !is_json_content_type(&headers) {
         return Ok(json!({}));
     }
     // Malformed JSON was an unexpected failure to the old server.
-    let bytes = body.map_err(crate::internal)?;
+    let bytes = body.map_err(|error| crate::unexpected(format_args!("{error:?}")))?;
     serde_json::from_slice(&bytes).map_err(crate::internal)
 }
 
+const PROFILE: Rule = Object(
+    &[
+        Field("id", Nonempty, false),
+        Field("unread", Boolean, false),
+    ],
+    true,
+);
+
 fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    if let Some(v) = map.get("id") {
-        match v.as_str(){
- None=>issues.push(invalid_type("string",json!(["id"]),v)),
- Some("")=>issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":["id"],"message":"Too small: expected string to have >=1 characters"})),
- _=>{}
- }
-    }
-    if let Some(v) = map.get("unread")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["unread"]), v));
-    }
-    check_keys(map, &["id", "unread"], &mut issues);
-    if issues.is_empty() {
-        Ok((
-            input["id"].as_str().map(str::to_owned),
-            input["unread"] == true,
-        ))
-    } else {
-        Err(validation(issues))
-    }
+    let input = checked(PROFILE, input)?;
+    Ok((text(&input["id"]), input["unread"] == true))
 }
 
 pub(super) async fn open_user(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     // First start uses the unbound deployment key to discover that no profile exists.
     let (target, unread) = profile_input(action_body(headers, body)?)?;
     let Some(data) = crate::profile::open(
-        &*ws.inbox.db.read().await,
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
         &actor,
         target.as_deref(),
         unread,
@@ -628,108 +403,55 @@ pub(super) async fn open_user(
     else {
         let id = target.unwrap_or_default();
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"not_found","message":format!("No user with id '{id}'."),"path":"id"}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"not_found","message":format!("No user with id '{id}'."),"path":"id"}]}),
         ));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
-fn directory_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = vec![];
-    if let Some(ids) = map.get("ids") {
-        if let Some(items) = ids.as_array() {
-            for (i, item) in items.iter().enumerate() {
-                if !item.is_string() {
-                    issues.push(invalid_type("string", json!(["ids", i]), item));
-                }
-            }
-        } else {
-            issues.push(invalid_type("array", json!(["ids"]), ids));
-        }
-    }
-    for (field, options) in [
-        ("kind", &["human", "ai"][..]),
-        ("status", &["active", "idle", "inactive", "retired"][..]),
-    ] {
-        if let Some(v) = map.get(field)
-            && !v.as_str().is_some_and(|s| options.contains(&s))
-        {
-            let choices = options
-                .iter()
-                .map(|s| format!("{s:?}"))
-                .collect::<Vec<_>>()
-                .join("|");
-            issues.push(json!({"code":"invalid_value","values":options,"path":[field],"message":format!("Invalid option: expected one of {choices}")}));
-        }
-    }
-    for name in ["teamId", "ownerUserId", "name", "discipline"] {
-        if let Some(v) = map.get(name) {
-            if !v.is_string() {
-                issues.push(invalid_type("string", json!([name]), v));
-            } else if matches!(name, "name" | "discipline") && v == "" {
-                issues.push(json!({"origin":"string","code":"too_small","minimum":1,"inclusive":true,"path":[name],"message":"Too small: expected string to have >=1 characters"}));
-            }
-        }
-    }
-    if let Some(v) = map.get("runs")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["runs"]), v));
-    }
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number", json!(["limit"]), v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int", json!(["limit"]), v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => issues.push(json!({"origin":"number","code":"too_small","minimum":1,"inclusive":true,"path":["limit"],"message":"Too small: expected number to be >=1"})),
-            Some(n) if n > 500. => issues.push(json!({"origin":"number","code":"too_big","maximum":500,"inclusive":true,"path":["limit"],"message":"Too big: expected number to be <=500"})),
-            _ => {}
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "ids",
-            "kind",
-            "teamId",
-            "name",
-            "ownerUserId",
+const USER_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("kind", Enum(&["human", "ai"]), false),
+        Field("teamId", Text, false),
+        Field("name", Nonempty, false),
+        Field("ownerUserId", Text, false),
+        Field(
             "status",
-            "discipline",
+            Enum(&["active", "idle", "inactive", "retired"]),
+            false,
+        ),
+        Field("discipline", Nonempty, false),
+        Field(
             "limit",
-            "runs",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+            Integer {
+                min: 1,
+                max: Some(500),
+            },
+            false,
+        ),
+        Field("runs", Boolean, false),
+    ],
+    true,
+);
 
 pub(super) async fn search_users(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let input = action_input(headers, body, &actor, directory_input)?;
-    let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
-        .await
-        .map_err(crate::internal)?;
-    let collator = icu_collator::Collator::try_new(Default::default(), Default::default())
-        .map_err(crate::internal)?;
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let input = action_input(headers, body, &actor, |v| checked(USER_SEARCH, v))?;
+    let mut rows = crate::directory::rows(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &input,
+    )
+    .await
+    .map_err(crate::internal)?;
     rows.sort_by(|a, b| {
-        collator.compare(
+        sort::names(
             a["name"].as_str().unwrap_or_default(),
             b["name"].as_str().unwrap_or_default(),
         )
@@ -744,137 +466,53 @@ pub(super) async fn search_users(
         });
     rows.truncate(limit);
     ws.inbox.add_presence(&mut rows);
-    Ok(Json(json!({"ok":true,"data":rows})))
+    Ok(json!({"ok":true,"data":rows}))
 }
 
-fn task_input(input: Value) -> Result<Value, Failure> {
-    let Some(map) = input.as_object() else {
-        return Err(validation(vec![invalid_type("object", json!([]), &input)]));
-    };
-    let mut issues = Vec::new();
-    for name in ["ids", "excludeIds"] {
-        if let Some(v) = map.get(name) {
-            if let Some(items) = v.as_array() {
-                for (i, item) in items.iter().enumerate() {
-                    if !item.is_string() {
-                        issues.push(invalid_type("string", json!([name, i]), item));
-                    }
-                }
-            } else {
-                issues.push(invalid_type("array", json!([name]), v));
-            }
-        }
-    }
-    for name in [
-        "parentTaskId",
-        "ownerAgentId",
-        "startedBy",
-        "teamId",
-        "threadId",
-        "text",
-    ] {
-        if let Some(v) = map.get(name)
-            && !(v.is_string() || (name == "parentTaskId" && v.is_null()))
-        {
-            issues.push(invalid_type("string", json!([name]), v));
-        }
-    }
-    use hyperidle_domain::transitions::TaskState::*;
-    let states = [
-        Proposed, Accepted, Hold, InProgress, Blocked, Review, Done, Killed,
-    ]
-    .map(|s| s.as_str());
-    if let Some(v) = map.get("state")
-        && !v.as_str().is_some_and(|s| states.contains(&s))
-    {
-        let choices = states
-            .iter()
-            .map(|s| format!("{s:?}"))
-            .collect::<Vec<_>>()
-            .join("|");
-        issues.push(json!({"code":"invalid_value","values":states,"path":["state"],"message":format!("Invalid option: expected one of {choices}")}));
-    }
-    if let Some(v) = map.get("excludeKilled")
-        && !v.is_boolean()
-    {
-        issues.push(invalid_type("boolean", json!(["excludeKilled"]), v));
-    }
-    if let Some(v) = map.get("limit") {
-        match v.as_f64() {
-            None => issues.push(invalid_type("number",json!(["limit"]),v)),
-            Some(n) if n.fract() != 0. => {
-                let mut issue = invalid_type("int",json!(["limit"]),v);
-                issue["format"] = json!("safeint");
-                issues.push(issue);
-            }
-            Some(n) if n < 1. => {
-                if n < -9_007_199_254_740_991. {
-                    issues.push(json!({
-                        "origin":"int","code":"too_small","minimum":-9_007_199_254_740_991i64,
-                        "note":"Integers must be within the safe integer range.",
-                        "inclusive":true,"path":["limit"],"message":"Too small: expected int to be >=-9007199254740991"
-                    }));
-                }
-                issues.push(json!({
-                    "origin":"number","code":"too_small","minimum":0,"inclusive":false,
-                    "path":["limit"],"message":"Too small: expected number to be >0"
-                }));
-            }
-            Some(n) if n > 9_007_199_254_740_991. => issues.push(json!({
-                "origin":"int","code":"too_big","maximum":9_007_199_254_740_991i64,
-                "note":"Integers must be within the safe integer range.",
-                "inclusive":true,"path":["limit"],"message":"Too big: expected int to be <=9007199254740991"
-            })),
-            _ => {}
-        }
-    }
-    check_keys(
-        map,
-        &[
-            "ids",
-            "excludeIds",
-            "parentTaskId",
-            "ownerAgentId",
-            "startedBy",
-            "state",
-            "teamId",
-            "threadId",
-            "text",
-            "excludeKilled",
-            "limit",
-        ],
-        &mut issues,
-    );
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(validation(issues))
-    }
-}
+const TASK_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("excludeIds", Array(&Text, false), false),
+        Field("parentTaskId", Nullable(&Text), false),
+        Field("ownerAgentId", Text, false),
+        Field("startedBy", Text, false),
+        Field("state", crate::task_input::TASK_STATES, false),
+        Field("teamId", Text, false),
+        Field("threadId", Text, false),
+        Field("text", Text, false),
+        Field("excludeKilled", Boolean, false),
+        Field("limit", Positive, false),
+    ],
+    true,
+);
+
 pub(super) async fn search_tasks(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let input = action_input(headers, body, &actor, task_input)?;
-    let db = ws.inbox.db.read().await;
-    let mut tasks = crate::task_rows::rows(&db, &input)
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let input = action_input(headers, body, &actor, |v| checked(TASK_SEARCH, v))?;
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let mut tasks = crate::task_rows::rows(tx.client(), &input)
         .await
         .map_err(crate::internal)?;
-    crate::task_search::annotate(&db, &actor, &mut tasks)
+    crate::task_search::annotate(tx.client(), &actor, &mut tasks)
         .await
         .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":tasks})))
+    Ok(json!({"ok":true,"data":tasks}))
 }
 
 pub(super) async fn edit_user(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::user_input::parse(v).map_err(validation)
     })?;
@@ -891,28 +529,29 @@ pub(super) async fn edit_user(
 }
 
 pub(super) async fn claim_agent(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
     save_user(ws, actor, hash, json!({"id":id,"key":"new"}), true, None).await
 }
 
 async fn save_user(
-    ws: Workspace,
+    ws: &Workspace,
     actor: String,
     hash: String,
     input: Value,
     automatic: bool,
     key: Option<String>,
-) -> Result<Json<Value>, Failure> {
+) -> Result<Value, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_user", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let device = if ws.issuer.is_some() && input["id"].is_string() && input["key"] == "new" {
         // Take the same table lock order as logout, then hold the session until commit.
@@ -953,7 +592,7 @@ async fn save_user(
             .map_err(crate::internal)?;
         if eligible.is_none() {
             tx.rollback().await.map_err(crate::internal)?;
-            return Ok(Json(json!({"ok":true,"data":{"key":null}})));
+            return Ok(json!({"ok":true,"data":{"key":null}}));
         }
     }
     let saved = match crate::user_edit::write(&tx, &actor, &input, &now()).await {
@@ -987,39 +626,45 @@ async fn save_user(
     if failed {
         return Err(server_error());
     }
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_task(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
-    let Some(data) = crate::task_view::open(&*ws.inbox.db.read().await, &actor, &id)
-        .await
-        .map_err(crate::internal)?
+    let Some(data) = crate::task_view::open(
+        ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?
+            .client(),
+        &actor,
+        &id,
+    )
+    .await
+    .map_err(crate::internal)?
     else {
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"not_found","message":format!("Task {id} not found")}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"not_found","message":format!("Task {id} not found")}]}),
         ));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn search_documents(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let titles_only = headers
         .get("x-hyperidle-document-view")
-        .is_some_and(|v| v == "titles");
+        .is_some_and(|v| v == b"titles");
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::parse(v).map_err(validation)
     })?;
@@ -1047,19 +692,24 @@ pub(super) async fn search_documents(
             }
         }
     } else {
-        crate::document_rows::search(&*ws.inbox.db.read().await, &actor, &input, titles_only)
-            .await
-            .map_err(crate::internal)?
+        crate::document_rows::search(
+            &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+                .await?,
+            &actor,
+            &input,
+            titles_only,
+        )
+        .await
+        .map_err(crate::internal)?
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_document(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| {
         crate::input::by_id(v).map_err(validation)
     })?;
@@ -1072,23 +722,15 @@ pub(super) async fn open_document(
                 json!({"code":"not_found","message":format!("Document {id} not found")}),
             ])
         })?;
-    Ok(Json(json!({"ok":true,"data":data})))
-}
-
-fn refused(problems: Vec<Value>) -> Failure {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"ok":false,"problems":problems})),
-    )
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn adjust_thread(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::adjust::parse(v).map_err(validation)
     })?;
@@ -1096,37 +738,49 @@ pub(super) async fn adjust_thread(
     if !problems.is_empty() {
         return Err(refused(problems));
     }
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "adjust_thread", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
-    }
-    let saved = match crate::adjust::write(&tx, &actor, &input, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.events {
-        event.publish(&ws.inbox)
-    }
-    Ok(Json(json!({"ok":true,"data":saved.view})))
+    let data = write(ws, &actor, receipt, async |tx| {
+        let saved = crate::adjust::write(tx, &actor, &input, &now()).await?;
+        Ok(saved.answer())
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
-fn run_header(headers: &HeaderMap) -> Value {
-    let mut runs = headers.get_all("x-hyperidle-run").iter();
+/// One write. A request answered before under its key is answered the same again; anything
+/// else is `work`'s to do, and what it refuses leaves nothing behind. Commits, lets go of the
+/// writing connection, and only then tells.
+async fn write(
+    ws: &Workspace,
+    actor: &str,
+    receipt: Receipt,
+    work: impl AsyncFnOnce(&Transaction<'_>) -> Result<(Value, Effects), Failure>,
+) -> Result<Value, Failure> {
+    let mut db = ws.inbox.db.write().await;
+    let tx = db.transaction().await.map_err(crate::internal)?;
+    if let Some(data) = receipt.seen(&tx, actor).await? {
+        return Ok(data);
+    }
+    let (data, effects) = match work(&tx).await {
+        Ok(done) => done,
+        Err(failure) => {
+            tx.rollback().await.map_err(crate::internal)?;
+            return Err(failure);
+        }
+    };
+    receipt.keep(&tx, actor, &data).await?;
+    tx.commit().await.map_err(crate::internal)?;
+    drop(db);
+    effects.publish(&ws.inbox);
+    Ok(data)
+}
+
+fn run_header(headers: &Headers) -> Value {
+    let mut runs = headers.all("x-hyperidle-run");
     let Some(raw) = runs
         .next()
         .filter(|_| runs.next().is_none())
-        .and_then(|h| serde_json::from_slice::<Value>(h.as_bytes()).ok())
+        .and_then(|h| serde_json::from_slice::<Value>(h).ok())
     else {
         return Value::Null;
     };
@@ -1137,170 +791,116 @@ fn run_header(headers: &HeaderMap) -> Value {
     json!({"sessionId": session_id, "taskId": field("taskId"), "threadId": field("threadId")})
 }
 pub(super) async fn send_message(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let run = run_header(&headers);
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let run = run_header(headers);
     let input = action_input(headers, body, &actor, |v| {
         crate::send_input::parse(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
-    let saved = match crate::send::write(&tx, &actor, &input, &run, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.changes {
-        event.publish(&ws.inbox)
-    }
-    for (user, id) in saved.nudges {
-        ws.inbox.inserted(user, id)
-    }
-    Ok(Json(json!({"ok":true,"data":saved.data})))
+    // A sent message carries its own key, in its words.
+    let receipt = Receipt::new(None, "send_message", &input);
+    let data = write(ws, &actor, receipt, async |tx| {
+        Ok(crate::send::write(tx, &actor, &input, &run, &now()).await?)
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_document(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let run = run_header(&headers);
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let run = run_header(headers);
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::edit(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_document", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
-    }
-    let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
-        Ok(saved) => saved,
-        Err(err) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match err {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.events {
-        event.publish(&ws.inbox)
-    }
-    Ok(Json(json!({"ok":true,"data":saved.view})))
+    let data = write(ws, &actor, receipt, async |tx| {
+        let saved = crate::document_edit::write(tx, &actor, &input, &run, &now()).await?;
+        Ok(saved.answer())
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_thread(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    conversations(ws, actor, headers, body, true).await
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    conversations(ws, actor, hash, headers, body, true).await
 }
 
 pub(super) async fn search_threads(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    conversations(ws, actor, headers, body, false).await
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    conversations(ws, actor, hash, headers, body, false).await
 }
 
 async fn conversations(
-    ws: Workspace,
+    ws: &Workspace,
     actor: String,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    hash: String,
+    headers: &Headers,
+    body: Result<Vec<u8>, BodyError>,
     open: bool,
-) -> Result<Json<Value>, Failure> {
+) -> Result<Value, Failure> {
     let parse = if open {
         crate::input::by_id
     } else {
         crate::conversations::parse
     };
     let input = action_input(headers, body, &actor, |v| parse(v).map_err(validation))?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let data = crate::conversations::search(&tx, &actor, &input, open).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let data = crate::conversations::search(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+        open,
+    )
+    .await;
     let Some(data) = data.map_err(crate::internal)? else {
         return Err(refused(vec![json!({
             "code": "not_found",
             "message": format!("Thread {} not found", input["id"].as_str().unwrap())
         })]));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_task(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::task_input::parse(v).map_err(validation)
     })?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_task", &input);
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
-    }
-    let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                crate::changes::Error::Problems(p) => refused(p),
-                crate::changes::Error::Unavailable => server_error(),
-            });
-        }
-    };
-    receipt.keep(&tx, &actor, &saved.saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    for event in saved.saved.events {
-        event.publish(&ws.inbox)
-    }
-    for (agent, id) in saved.nudges {
-        ws.inbox.inserted(agent, id)
-    }
-    Ok(Json(json!({"ok":true,"data":saved.saved.view})))
+    let data = write(ws, &actor, receipt, async |tx| {
+        Ok(crate::task_edit::write(tx, &actor, &input, &now()).await?)
+    })
+    .await?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_workflow(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::workflow_input::parse(v).map_err(validation)
     })?;
@@ -1308,16 +908,10 @@ pub(super) async fn edit_workflow(
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_workflow", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
-    let failure = |error| match error {
-        crate::changes::Error::Problems(p) => refused(p),
-        crate::changes::Error::Unavailable => server_error(),
-    };
     let (views, effects) =
-        crate::workflow_edit::write(&tx, &actor, &input, std::time::SystemTime::now())
-            .await
-            .map_err(failure)?;
+        crate::workflow_edit::write(&tx, &actor, &input, std::time::SystemTime::now()).await?;
     let views = views.map(Value::Array);
     if let Ok(views) = &views {
         receipt.keep(&tx, &actor, views).await?;
@@ -1326,24 +920,25 @@ pub(super) async fn edit_workflow(
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     effects.publish(&ws.inbox);
-    Ok(Json(json!({"ok":true,"data":views.map_err(failure)?})))
+    Ok(json!({"ok":true,"data":views?}))
 }
 
 pub(super) async fn search_plugins(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    bundles: Option<Extension<BundledPlugins>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| {
         plugins::parse(v).map_err(validation)
     })?;
-    let db = ws.inbox.db.read().await;
-    let rows = plugins::installed(&*db, &actor)
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let rows = plugins::installed(&tx, &actor)
         .await
         .map_err(crate::internal)?;
-    let teams = db
+    let teams = tx
         .query("SELECT team_id FROM user_teams WHERE user_id=$1", &[&actor])
         .await
         .map_err(crate::internal)?
@@ -1351,24 +946,21 @@ pub(super) async fn search_plugins(
         .map(|row| row.try_get::<_, String>(0))
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::internal)?;
+    drop(tx);
     drop(db);
-    let data = tokio::task::spawn_blocking(move || {
-        plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
-    })
-    .await
-    .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    let bundles = ws.bundles.clone();
+    let data = tokio::task::spawn_blocking(move || plugins::list(rows, &input, &teams, bundles))
+        .await
+        .map_err(crate::internal)?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_plugin(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    bundles: Option<Extension<BundledPlugins>>,
-    storage: Option<Extension<PluginStorage>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         plugin_input::parse(v).map_err(validation)
     })?;
@@ -1395,7 +987,7 @@ pub(super) async fn edit_plugin(
     drop(tx);
     drop(db);
     let snapshot = if let Some(source) = input.get("source") {
-        if source["kind"] != "bundled" && storage.as_ref().is_some_and(|s| s.0.shared) {
+        if source["kind"] != "bundled" && ws.storage.as_ref().is_some_and(|s| s.shared) {
             return Err(failed(
                 "On a shared server only bundled plugins can be installed.".into(),
             ));
@@ -1415,15 +1007,14 @@ pub(super) async fn edit_plugin(
         {
             return Err(unknown_team(team));
         }
-        let config = storage.map(|s| s.0).unwrap_or_default();
+        let config = ws.storage.clone().unwrap_or_default();
+        let bundles = ws.bundles.clone();
         let source = source.clone();
         Some(
-            tokio::task::spawn_blocking(move || {
-                plugin_files::stage(config, source, bundles.map(|b| b.0))
-            })
-            .await
-            .map_err(crate::internal)?
-            .map_err(failed)?,
+            tokio::task::spawn_blocking(move || plugin_files::stage(config, source, bundles))
+                .await
+                .map_err(crate::internal)?
+                .map_err(failed)?,
         )
     } else {
         None
@@ -1444,10 +1035,7 @@ pub(super) async fn edit_plugin(
         }
         Err(e) => {
             tx.rollback().await.map_err(crate::internal)?;
-            return Err(match e {
-                changes::Error::Problems(p) => refused(p),
-                changes::Error::Unavailable => server_error(),
-            });
+            return Err(e.into());
         }
     };
     receipt.keep(&tx, &actor, &saved.view).await?;
@@ -1460,12 +1048,12 @@ pub(super) async fn edit_plugin(
 }
 
 /// Answers with the plugin and whether its source is still there right now.
-async fn installed(mut view: Value) -> Result<Json<Value>, Failure> {
+async fn installed(mut view: Value) -> Result<Value, Failure> {
     let data = tokio::task::spawn_blocking(move || {
         plugins::decorate(&mut view);
         view
     })
     .await
     .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }

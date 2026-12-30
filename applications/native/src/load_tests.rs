@@ -277,11 +277,37 @@ fn reads_run_side_by_side_and_only_their_topics_reload_them() {
     assert!(first.poll() && second.poll());
     first.changed("documents");
     first.changed("tasks");
+    assert!(!first.poll());
     reply(server.next().2, "200 OK", TWO);
     window.ended(2);
     assert!(first.poll());
     assert_eq!(data(&first).as_deref(), Some("[2]"));
     assert!(server.requests.try_recv().is_err());
+}
+
+#[test]
+fn changes_during_a_read_make_one_more_read_after_it_even_a_failed_one() {
+    let (server, window) = (Server::new(), Window::new());
+    let mut load = window.load(&server);
+    for answer in [Some(ONE), None] {
+        let running = server.next().2;
+        load.changed("tasks");
+        load.changed("tasks");
+        assert!(!load.poll(), "nothing has answered");
+        assert!(server.requests.try_recv().is_err(), "a second read");
+        match answer {
+            Some(body) => reply(running, "200 OK", body),
+            None => drop(running),
+        }
+        window.woken.recv_timeout(LIMIT).expect("woken");
+        assert!(!load.poll());
+        assert_eq!(data(&load), None);
+        assert!(load.pending());
+    }
+    reply(server.next().2, "200 OK", TWO);
+    window.answer(&mut load);
+    assert_eq!(data(&load).as_deref(), Some("[2]"));
+    assert!(!load.pending());
 }
 
 #[test]

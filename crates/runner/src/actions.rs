@@ -1,4 +1,5 @@
 use crate::{Server, Tools};
+use hyperidle_http::{Client as HttpClient, ClientRequest};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio_postgres::Client;
@@ -11,7 +12,7 @@ pub struct Actions {
     agent: String,
     pub(crate) context: Value,
     catalog: Arc<Vec<Value>>,
-    http: ureq::Agent,
+    http: HttpClient,
 }
 
 fn error(code: &str, message: impl Into<String>) -> Value {
@@ -100,7 +101,7 @@ impl Actions {
         thread: Option<&str>,
     ) -> Result<Self, serde_json::Error> {
         let catalog = Arc::new(serde_json::from_str(include_str!("actions.json"))?);
-        let http = crate::server::http(Duration::from_secs(30));
+        let http = HttpClient::new(crate::server::config(Duration::from_secs(30)));
         Ok(Self {
             gate: crate::returns::Gate::new(task, thread.is_some_and(|s| !s.is_empty()), agent),
             local,
@@ -148,38 +149,32 @@ impl Actions {
         let ask = name == "send_message"
             && (args.get("review").is_some_and(|v| !v.is_null())
                 || args.get("questionnaire").is_some_and(|v| !v.is_null()));
-        let url = self.addr.api(&format!("actions/{name}"));
+        let path = format!("actions/{name}");
+        let request = ClientRequest::action(&self.addr.0, &path, &key, &args)
+            .header("X-HyperIdle-Run", self.context.to_string());
         let http = self.http.clone();
-        let context = self.context.to_string();
-        let body = args.to_string();
-        let data = tokio::task::spawn_blocking(move || {
-            let mut response = http
-                .post(url)
-                .header("X-API-Key", key)
-                .header("Content-Type", "application/json")
-                .header("X-HyperIdle-Run", context)
-                .send(body.as_str())
-                .map_err(|_| unavailable())?;
-            let status = response.status().as_u16();
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(32 * 1024 * 1024)
-                .read_to_vec()
-                .map_err(|_| unavailable())?;
-            let mut reply: Value = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-            match (status, reply.get("ok").and_then(Value::as_bool)) {
-                (200, Some(true)) => reply
-                    .as_object_mut()
-                    .and_then(|obj| obj.remove("data"))
-                    .ok_or_else(unavailable),
-                (422 | 403, Some(false)) => Err(parse_refusal(&reply)),
-                (400, None) => Err(format_validation_error(&reply).unwrap_or_else(unavailable)),
-                _ => Err(unavailable()),
-            }
+        // A task of its own: a run stopped half way drops this call, and the server still does
+        // the work it was asked for.
+        let (status, body) = tokio::spawn(async move {
+            let response = http.send(&request).await?;
+            let status = response.status();
+            Ok::<_, hyperidle_http::Error>((status, response.bytes(32 * 1024 * 1024).await?))
         })
         .await
-        .map_err(|_| unavailable())??;
+        .map_err(|_| unavailable())?
+        .map_err(|_| unavailable())?;
+        let mut reply: Value = serde_json::from_slice(&body).map_err(|_| unavailable())?;
+        let data = match (status, reply.get("ok").and_then(Value::as_bool)) {
+            (200, Some(true)) => reply
+                .as_object_mut()
+                .and_then(|obj| obj.remove("data"))
+                .ok_or_else(unavailable)?,
+            (422 | 403, Some(false)) => return Err(parse_refusal(&reply)),
+            (400, None) => {
+                return Err(format_validation_error(&reply).unwrap_or_else(unavailable));
+            }
+            _ => return Err(unavailable()),
+        };
         if ask
             && let Some(id) = data
                 .get("message")
@@ -196,9 +191,9 @@ impl Actions {
             self.local
                 .execute(
                     "INSERT INTO review_sessions(id,review_message_id,session_id,created_at) \
-                     VALUES(gen_random_uuid()::text,$1,$2,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+                     VALUES(gen_random_uuid()::text,$1,$2,$3) \
                      ON CONFLICT(review_message_id) DO NOTHING",
-                    &[&id, &session],
+                    &[&id, &session, &crate::ownership::now()],
                 )
                 .await
                 .map_err(|_| unavailable())?;

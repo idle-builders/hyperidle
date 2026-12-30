@@ -1,9 +1,9 @@
 use crate::sockets;
 use crate::support;
 
+use hyperidle_domain::sha::{Sha256, hex};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use sockets::{expect_no_ws, next_ws, ws_connect};
+use sockets::{expect_no_ws, told, ws_connect};
 use std::net::SocketAddr;
 use support::{action, raw_path};
 
@@ -28,7 +28,7 @@ async fn serve(
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "secret", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (db, addr, server)
 }
 
@@ -274,7 +274,7 @@ async fn exercise_first_start(url: &str, schema: &str) {
     assert_eq!(ok.1, json!({"threadId": thread_id}));
 
     // Health key binding resolves to the new founder; only SHA-256 hash is stored.
-    let expected_hash = format!("{:x}", Sha256::digest(b"secret"));
+    let expected_hash = hex(Sha256::digest(b"secret"));
     let health = raw_path(a, "GET", "/api/health/auth", &[("X-API-Key", "secret")], "").await;
     assert_eq!(health.0, 200);
     let user_id = health.1["userId"].as_str().unwrap().to_owned();
@@ -376,21 +376,10 @@ async fn exercise_first_start(url: &str, schema: &str) {
     let thread_after_raw: &str = thread_change.get(1);
     assert!(!thread_after_raw.contains("secret") && !thread_after_raw.contains(&expected_hash));
 
-    // WS watcher on server `a` gets user.created on users and title-stripped conversations event
-    // when server `a` won (live broadcast is per-server inbox); never leaks title or key.
+    // A watcher on server `a` hears of both when server `a` won: delivery is per server.
     if a_won {
-        let u_evt = next_ws(&mut watch_ws).await;
-        assert_eq!(
-            (&u_evt["topic"], &u_evt["kind"], &u_evt["data"]["objectId"]),
-            (&json!("users"), &json!("user.created"), &json!(user_id))
-        );
-        let t_evt = next_ws(&mut watch_ws).await;
-        assert_eq!(t_evt["topic"], "conversations");
-        assert_eq!(t_evt["kind"], "thread.created");
-        assert!(t_evt["data"]["after"].get("title").is_none());
-        let wire = t_evt.to_string();
-        assert!(!wire.contains("Getting started"));
-        assert!(!wire.contains("secret") && !wire.contains(&expected_hash));
+        told(&mut watch_ws, "users").await;
+        told(&mut watch_ws, "conversations").await;
     }
 
     // open_user returns the founder profile without leaking key or hash.

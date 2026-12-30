@@ -1,21 +1,18 @@
 //! A write whose reply was lost can be sent again. The key and the reply are stored in
 //! the transaction that makes the change, so the second one answers without writing.
 use crate::Failure;
-use axum::Json;
-use axum::http::{HeaderMap, StatusCode};
+use hyperidle_domain::sha::Sha256;
+use hyperidle_http::Headers;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio_postgres::Transaction;
 
-pub struct Receipt {
-    key: Option<String>,
-    request: Vec<u8>,
-}
+/// The key and what was asked under it. Without a key there is neither.
+pub struct Receipt(Option<(String, Vec<u8>)>);
 
 fn refused(code: &str, message: &str) -> Failure {
     (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+        422,
+        json!({"ok":false,"problems":[{"code":code,"message":message}]}),
     )
 }
 
@@ -27,13 +24,13 @@ fn uuid(key: &str) -> bool {
         })
 }
 
-pub fn key(headers: &HeaderMap) -> Result<Option<String>, Failure> {
-    let mut values = headers.get_all("x-hyperidle-write").iter();
+pub fn key(headers: &Headers) -> Result<Option<String>, Failure> {
+    let mut values = headers.all("x-hyperidle-write");
     let Some(value) = values.next() else {
         return Ok(None);
     };
-    match value.to_str() {
-        Ok(key) if uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
+    match crate::visible(value) {
+        Some(key) if uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
         _ => Err(refused(
             "invalid_write_key",
             "The write key must be a UUID.",
@@ -45,12 +42,11 @@ impl Receipt {
     pub fn new(key: Option<String>, action: &str, input: &Value) -> Self {
         // A new runner secret is shown once and never stored.
         let key = key.filter(|_| input["key"] != "new");
-        let request = Sha256::digest(format!("{action}\n{input}")).to_vec();
-        Self { key, request }
+        Self(key.map(|key| (key, Sha256::digest(format!("{action}\n{input}")).to_vec())))
     }
 
     pub async fn seen(&self, tx: &Transaction<'_>, actor: &str) -> Result<Option<Value>, Failure> {
-        let Some(key) = &self.key else {
+        let Some((key, request)) = &self.0 else {
             return Ok(None);
         };
         let row = tx
@@ -63,7 +59,7 @@ impl Receipt {
         let Some(row) = row else {
             return Ok(None);
         };
-        if row.get::<_, Vec<u8>>(0) != self.request {
+        if &row.get::<_, Vec<u8>>(0) != request {
             return Err(refused(
                 "write_key_reused",
                 "This write key belongs to a different change.",
@@ -80,7 +76,7 @@ impl Receipt {
         actor: &str,
         reply: &Value,
     ) -> Result<(), Failure> {
-        let Some(key) = &self.key else {
+        let Some((key, request)) = &self.0 else {
             return Ok(());
         };
         tx.execute(
@@ -91,7 +87,7 @@ impl Receipt {
         .map_err(crate::internal)?;
         tx.execute(
             "INSERT INTO write_receipts(user_id,key,request,reply) VALUES($1,$2::text::uuid,$3,$4)",
-            &[&actor, key, &self.request, &reply.to_string()],
+            &[&actor, key, request, &reply.to_string()],
         )
         .await
         .map_err(crate::internal)?;

@@ -74,7 +74,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
     let call =
         async |input: Value| support::action(addr, "adjust_thread", Some("secret"), input).await;
@@ -177,10 +177,7 @@ async fn exercise(url: &str, schema: &str) {
         empty["data"]["members"],
         json!([{"id":"me","name":"Me","discipline":"eng","isAgent":false}])
     );
-    let created_empty = next_ws(&mut global).await;
-    assert_eq!(created_empty["kind"], "thread.created");
-    assert!(created_empty["data"]["before"].is_null());
-    assert!(created_empty["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
 
     let max_title = "🚲".repeat(512);
     let (st, max_res) = call(json!({
@@ -192,9 +189,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(st, 200, "{max_res}");
     assert_eq!(max_res["data"]["thread"]["title"], max_title);
     assert_eq!(max_res["data"]["thread"]["position"], 2147483647);
-    let max_evt = next_ws(&mut global).await;
-    assert_eq!(max_evt["kind"], "thread.created");
-    assert!(max_evt["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
 
     // Create private DM with deduped members and verify audit row + global socket title redaction.
     let (st, v) =
@@ -204,10 +199,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(view["thread"]["members"], json!(["me", "other"]));
     assert_eq!(view["thread"]["computedTitle"], "Private");
     let id = view["thread"]["id"].as_str().unwrap().to_owned();
-    let created_ws = next_ws(&mut global).await;
-    assert_eq!(created_ws["kind"], "thread.created");
-    assert_eq!(created_ws["data"]["objectId"], id);
-    assert!(created_ws["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
     let audit_row = db
         .read()
         .await
@@ -315,15 +307,9 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(v["data"]["thread"]["position"], 2);
     assert!(v["data"]["messages"][3]["resolvedAt"].is_string());
     assert_eq!(count().await, before_noops + 1);
-    let event = next_ws(&mut member).await;
-    assert_eq!(event["data"]["before"]["title"], "Private");
-    assert_eq!(event["data"]["after"]["title"], "Edited");
-    let summary = next_ws(&mut global).await;
-    assert_eq!(summary["kind"], "thread.changed");
-    assert_eq!(summary["data"]["id"], event["data"]["id"]);
-    for side in ["before", "after"] {
-        assert!(summary["data"][side].get("title").is_none());
-    }
+    let room = format!("thread:{id}");
+    told(&mut member, &room).await;
+    told(&mut global, "conversations").await;
 
     // Float position matching current int (2.0 == 2) is a no-op.
     assert_eq!(call(json!({"id":id,"position":2.0})).await.0, 200);
@@ -335,12 +321,7 @@ async fn exercise(url: &str, schema: &str) {
     let (st, reopened) = call(json!({"id":id,"message":{"id":"comment","resolved":false}})).await;
     assert_eq!(st, 200, "{reopened}");
     assert!(reopened["data"]["messages"][3]["resolvedAt"].is_null());
-    let msg_evt = next_ws(&mut member).await;
-    assert_eq!(msg_evt["data"]["before"], json!({"id": id}));
-    assert_eq!(
-        msg_evt["data"]["after"]["message"],
-        json!({"messageId": "comment", "resolvedAt": null})
-    );
+    told(&mut member, &room).await;
     let _ = next_ws(&mut global).await;
 
     let (st, applied) = call(json!({"id":id,"message":{"id":"proposal","change":"applied"}})).await;
@@ -682,7 +663,7 @@ async fn exercise(url: &str, schema: &str) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
-    let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+    let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
     let block_tx = locker.transaction().await.unwrap();
     block_tx
@@ -888,8 +869,7 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap();
     let member_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let member_addr = member_listener.local_addr().unwrap();
-    let member_server =
-        tokio::spawn(async move { axum::serve(member_listener, member_app).await.unwrap() });
+    let member_server = tokio::spawn(hyperidle_server::serve(member_listener, member_app));
     let gate = locker.transaction().await.unwrap();
     gate.query_one("SELECT id FROM threads WHERE id=$1 FOR UPDATE", &[&room])
         .await

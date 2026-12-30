@@ -1,26 +1,83 @@
 use super::*;
 use crate::local::Endpoint;
 use crate::work::tests::serve;
+use hyperidle_http::{request_head, websocket::Reader};
 use std::{
-    net::TcpListener,
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-type Peer = WebSocket<TcpStream>;
+/// The server's side of a socket, for a test that waits.
+struct Peer<S = TcpStream> {
+    stream: S,
+    /// The path and query the client asked for.
+    target: String,
+    key: Vec<u8>,
+    reader: Reader,
+    input: Vec<u8>,
+}
 
-/// A real server: it answers the token request from `tokens`, then accepts (or refuses) the socket.
+impl<S: Read + Write> Peer<S> {
+    fn accept(mut stream: S) -> Option<Self> {
+        let mut input = Vec::new();
+        let (head, length) = loop {
+            if let Some(found) = request_head(&input).ok()? {
+                break found;
+            }
+            let mut piece = [0; 1024];
+            let length = stream.read(&mut piece).ok().filter(|n| *n > 0)?;
+            input.extend_from_slice(&piece[..length]);
+        };
+        stream
+            .write_all(websocket::answer(&head)?.as_bytes())
+            .ok()?;
+        input.drain(..length);
+        Some(Self {
+            stream,
+            key: head.headers.get("x-api-key").unwrap_or_default().to_vec(),
+            target: head.target,
+            reader: Reader::new(true),
+            input,
+        })
+    }
+
+    fn read(&mut self) -> io::Result<Message> {
+        loop {
+            let (used, message) = self.reader.read(&self.input).map_err(io::Error::other)?;
+            self.input.drain(..used);
+            if let Some(message) = message {
+                return Ok(message);
+            }
+            if used == 0 {
+                let mut piece = [0; 16 * 1024];
+                let length = self.stream.read(&mut piece)?;
+                if length == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                self.input.extend_from_slice(&piece[..length]);
+            }
+        }
+    }
+
+    fn send(&mut self, message: Message) -> io::Result<()> {
+        let mut frame = Vec::new();
+        websocket::write(&mut frame, &message, None);
+        self.stream.write_all(&frame)?;
+        self.stream.flush()
+    }
+}
+
+/// A real server: it accepts the socket, or refuses it with the next status of `refusals`.
 struct Server {
     link: Connection,
     peers: Receiver<Peer>,
-    tokens: Arc<Mutex<Vec<(u16, &'static str)>>>,
-    refuse_ws: Arc<AtomicUsize>,
+    refusals: Arc<Mutex<Vec<u16>>>,
     asked: Arc<AtomicUsize>,
 }
-
-const GOOD: &str = r#"{"token":"ticket"}"#;
 
 fn server() -> Server {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -31,52 +88,29 @@ fn server() -> Server {
         key: "key".into(),
     };
     let (out, peers) = mpsc::channel();
-    let tokens = Arc::new(Mutex::new(Vec::<(u16, &'static str)>::new()));
-    let refuse_ws = Arc::new(AtomicUsize::new(0));
+    let refusals = Arc::new(Mutex::new(Vec::<u16>::new()));
     let asked = Arc::new(AtomicUsize::new(0));
-    let (answers, refuse, count) = (tokens.clone(), refuse_ws.clone(), asked.clone());
-    serve(listener, move |stream| {
-        let mut start = [0; 4];
-        if stream.peek(&mut start).is_err() {
-            return;
-        }
-        if &start == b"POST" {
-            let mut stream = stream;
+    let (answers, count) = (refusals.clone(), asked.clone());
+    serve(listener, move |mut stream| {
+        count.fetch_add(1, Ordering::SeqCst);
+        let refusal = {
+            let mut answers = answers.lock().unwrap();
+            (!answers.is_empty()).then(|| answers.remove(0))
+        };
+        if let Some(status) = refusal {
             crate::people::tests::read_http_request(&mut stream);
-            count.fetch_add(1, Ordering::SeqCst);
-            let (status, body) = {
-                let mut answers = answers.lock().unwrap();
-                if answers.is_empty() {
-                    (200, GOOD)
-                } else {
-                    answers.remove(0)
-                }
-            };
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             );
-        } else {
-            if refuse
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
-                let mut stream = stream;
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-            } else if let Ok(ws) = tungstenite::accept(stream) {
-                let _ = out.send(ws);
-            }
+        } else if let Some(ws) = Peer::accept(stream) {
+            let _ = out.send(ws);
         }
     });
     Server {
         link,
         peers,
-        tokens,
-        refuse_ws,
+        refusals,
         asked,
     }
 }
@@ -87,7 +121,7 @@ impl Server {
     }
     fn peer(&self) -> Peer {
         let peer = self.peers.recv_timeout(Duration::from_secs(3)).unwrap();
-        peer.get_ref()
+        peer.stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         peer
@@ -99,12 +133,15 @@ fn topics(names: &[&str]) -> BTreeSet<String> {
 }
 
 fn heard(peer: &mut Peer) -> String {
-    peer.read().unwrap().into_text().unwrap().to_string()
+    match peer.read().unwrap() {
+        Message::Text(text) => text,
+        other => panic!("not text: {other:?}"),
+    }
 }
 
 fn tick(socket: &mut Socket, now: Instant) -> Vec<Event> {
     let mut events = Vec::new();
-    socket.tick(now, &mut |_, e| events.push(e));
+    socket.tick(|| now, &mut |_, e| events.push(e));
     events
 }
 
@@ -117,6 +154,14 @@ fn told(socket: &mut Socket, now: Instant) -> Vec<Event> {
         }
     }
     panic!("nothing was said");
+}
+
+/// Answers the subscriptions of one connection.
+fn answer(peer: &mut Peer, names: &[&str]) {
+    for name in names {
+        assert_eq!(heard(peer), sub("subscribe", name));
+        peer.send(Message::Text(sub("subscribed", name))).unwrap();
+    }
 }
 
 fn listening(server: &Server, names: &[&str]) -> Socket {
@@ -138,6 +183,10 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
     let now = Instant::now();
     assert!(tick(&mut socket, now).is_empty());
     let mut peer = server.peer();
+    assert_eq!(
+        (peer.target.as_str(), &peer.key[..]),
+        ("/api/ws", &b"key"[..])
+    );
     assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
     for frame in [
         "null",
@@ -147,11 +196,11 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
         r#"{"type":"subscribed","topic":"tasks"}"#,
         r#"{"type":"update","topic":"tasks"}"#,
     ] {
-        peer.send(Message::text(frame)).unwrap();
+        peer.send(Message::Text(frame.into())).unwrap();
     }
     assert_eq!(told(&mut socket, now), [Event::Changed("tasks".into())]);
-    peer.send(Message::text(
-        r#"{"type":"signal","from":"ben","huddleId":"h","data":{"a":1}}"#,
+    peer.send(Message::Text(
+        r#"{"type":"signal","from":"ben","huddleId":"h","data":{"a":1}}"#.into(),
     ))
     .unwrap();
     assert_eq!(
@@ -191,16 +240,12 @@ fn a_dropped_socket_is_retried_later_and_later_then_reads_everything_again() {
     tick(&mut socket, now);
     drop(server.peer());
     assert_eq!(told(&mut socket, now), [Event::Dropped]);
-    // Every further try fails: refused token (401, 503), bad JSON, non-string token, expired WS token.
-    server.tokens.lock().unwrap().extend([
-        (401, r#"{"error":"nope"}"#),
-        (503, ""),
-        (200, "{"),
-        (200, r#"{"token":{}}"#),
-        (200, "{}"),
-        (200, GOOD), // WS upgrade refuses this expired token
-    ]);
-    server.refuse_ws.store(1, Ordering::SeqCst);
+    // Every further try fails.
+    server
+        .refusals
+        .lock()
+        .unwrap()
+        .extend([401, 503, 200, 400, 500, 401]);
     for (tries, wait) in [1, 2, 4, 8, 15, 15].into_iter().enumerate() {
         assert_eq!(socket.retry, Some(now + Duration::from_secs(wait)));
         assert!(tick(&mut socket, now + Duration::from_millis(wait * 1000 - 1)).is_empty());
@@ -210,14 +255,61 @@ fn a_dropped_socket_is_retried_later_and_later_then_reads_everything_again() {
         assert_eq!(server.asked.load(Ordering::SeqCst), tries + 2);
     }
     now += Duration::from_secs(15);
-    assert_eq!(tick(&mut socket, now), [Event::Again]);
-    assert_eq!(heard(&mut server.peer()), sub("subscribe", "tasks"));
+    assert!(tick(&mut socket, now).is_empty());
+    answer(&mut server.peer(), &["tasks"]);
+    assert_eq!(told(&mut socket, now), [Event::Again]);
+}
+
+#[test]
+fn what_was_missed_is_read_again_only_once_every_subscription_is_answered() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks", "thread:a"]);
+    let mut now = Instant::now();
+    tick(&mut socket, now);
+    drop(server.peer());
+    assert_eq!(told(&mut socket, now), [Event::Dropped]);
+    now += Duration::from_secs(1);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    assert_eq!(heard(&mut peer), sub("subscribe", "thread:a"));
+    assert!(tick(&mut socket, now).is_empty());
+    socket.apply(
+        Order::Topics(topics(&["tasks", "thread:b"])),
+        &mut |_, _| {},
+    );
+    assert!(tick(&mut socket, now).is_empty());
+    assert_eq!(heard(&mut peer), sub("subscribe", "thread:b"));
+    assert_eq!(heard(&mut peer), sub("unsubscribe", "thread:a"));
+    peer.send(Message::Text(sub("forbidden", "thread:a")))
+        .unwrap();
+    assert!(tick(&mut socket, now).is_empty());
+    peer.send(Message::Text(sub("subscribed", "thread:b")))
+        .unwrap();
+    assert_eq!(told(&mut socket, now), [Event::Again]);
+
+    // A connection that lasted is retried soon. A server that never answers is a dead connection,
+    // and the reading is still owed.
+    // The laptop sleeps until the peer has already gone.
+    now += WAIT;
+    drop(peer);
+    assert_eq!(told(&mut socket, now), [Event::Dropped]);
+    now += Duration::from_secs(1);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut silent = server.peer();
+    assert!(tick(&mut socket, now + WAIT - Duration::from_millis(1)).is_empty());
+    assert_eq!(tick(&mut socket, now + WAIT), [Event::Dropped]);
+    drop(silent.read());
+    now += WAIT + Duration::from_secs(15);
+    assert!(tick(&mut socket, now).is_empty());
+    answer(&mut server.peer(), &["tasks", "thread:b"]);
+    assert_eq!(told(&mut socket, now), [Event::Again]);
 }
 
 #[test]
 fn leaving_every_topic_closes_cancels_the_retry_and_starts_afresh() {
     let server = server();
-    server.tokens.lock().unwrap().push((503, ""));
+    server.refusals.lock().unwrap().push(503);
     let mut socket = listening(&server, &["tasks"]);
     let now = Instant::now();
     tick(&mut socket, now);
@@ -232,7 +324,7 @@ fn leaving_every_topic_closes_cancels_the_retry_and_starts_afresh() {
     assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
     socket.apply(Order::Topics(topics(&[])), &mut |_, _| {});
     tick(&mut socket, now);
-    assert!(peer.read().unwrap().is_close());
+    assert!(matches!(peer.read().unwrap(), Message::Close(_)));
     socket.apply(Order::Topics(topics(&["tasks"])), &mut |_, _| {});
     assert!(tick(&mut socket, now).is_empty());
 }
@@ -246,13 +338,14 @@ fn reconnect_nudge_that_unsubscribes_last_listener_resets_fresh_connection() {
     drop(server.peer());
     assert_eq!(told(&mut socket, now), [Event::Dropped]);
     now += Duration::from_secs(1);
-    assert_eq!(tick(&mut socket, now), [Event::Again]);
+    assert!(tick(&mut socket, now).is_empty());
     let mut second = server.peer();
-    assert_eq!(heard(&mut second), sub("subscribe", "tasks"));
+    answer(&mut second, &["tasks"]);
+    assert_eq!(told(&mut socket, now), [Event::Again]);
     // The reconnect nudge unsubscribes the last listener, closing the socket.
     socket.apply(Order::Topics(topics(&[])), &mut |_, _| {});
     tick(&mut socket, now);
-    assert!(second.read().unwrap().is_close());
+    assert!(matches!(second.read().unwrap(), Message::Close(_)));
     // A later fresh listener must NOT receive a spurious reconnect nudge on initial open.
     socket.apply(Order::Topics(topics(&["tasks"])), &mut |_, _| {});
     assert!(tick(&mut socket, now).is_empty());
@@ -270,11 +363,11 @@ fn another_person_gets_a_new_socket_and_nothing_from_the_old_one() {
         Order::Who(2, Some((server.link.clone(), "ben".into()))),
         &mut |_, _| {},
     );
-    let _ = old.send(Message::text(r#"{"type":"update","topic":"tasks"}"#));
+    let _ = old.send(Message::Text(r#"{"type":"update","topic":"tasks"}"#.into()));
     assert!(tick(&mut socket, now).is_empty());
     let mut new = server.peer();
     assert_eq!(heard(&mut new), sub("subscribe", "tasks"));
-    new.send(Message::text(r#"{"type":"update","topic":"users"}"#))
+    new.send(Message::Text(r#"{"type":"update","topic":"users"}"#.into()))
         .unwrap();
     assert_eq!(told(&mut socket, now), [Event::Changed("users".into())]);
 
@@ -317,8 +410,9 @@ fn a_restarted_workspace_is_connected_at_once_and_read_again() {
     second.link.boot = "b2".into();
     socket.apply(Order::Who(1, second.who()), &mut |_, _| {});
     // Subscribes BEFORE emitting Again.
-    assert_eq!(tick(&mut socket, now), [Event::Again]);
-    assert_eq!(heard(&mut second.peer()), sub("subscribe", "tasks"));
+    assert!(tick(&mut socket, now).is_empty());
+    answer(&mut second.peer(), &["tasks"]);
+    assert_eq!(told(&mut socket, now), [Event::Again]);
 }
 
 #[test]
@@ -330,6 +424,9 @@ fn half_open_connection_drops_after_ping_without_pong() {
     let mut peer = server.peer();
     assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
 
+    peer.send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    assert!(tick(&mut socket, now).is_empty());
     // Silence shorter than PING keeps the socket open.
     now += Duration::from_secs(29);
     assert!(tick(&mut socket, now).is_empty());
@@ -354,8 +451,9 @@ fn half_open_connection_drops_after_ping_without_pong() {
 
     // Next retry connects cleanly and reads everything again.
     now += Duration::from_secs(1);
-    assert_eq!(tick(&mut socket, now), [Event::Again]);
-    assert_eq!(heard(&mut server.peer()), sub("subscribe", "tasks"));
+    assert!(tick(&mut socket, now).is_empty());
+    answer(&mut server.peer(), &["tasks"]);
+    assert_eq!(told(&mut socket, now), [Event::Again]);
 }
 
 #[test]
@@ -379,38 +477,15 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
             tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             tls_cfg.accept(tcp)
         };
-        // 1. Untrusted client fails TLS handshake on ws-token POST.
+        // 1. Untrusted client fails TLS handshake.
         assert!(accept_tls().is_err());
 
-        // 2. Trusted client requests POST /company/api/auth/ws-token.
-        let mut http = accept_tls().unwrap();
-        let req = crate::transport::read_post(&mut http);
-        assert!(req.starts_with("POST /company/api/auth/ws-token "));
-        write!(
-            http,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{GOOD}",
-            GOOD.len()
-        )
-        .unwrap();
-        http.flush().unwrap();
-        drop(http);
-
-        // 3. Trusted client upgrades GET /company/api/ws?token=ticket over wss://.
-        let ws_stream = accept_tls().unwrap();
-        let mut path = String::new();
-        let mut ws = tungstenite::accept_hdr(
-            ws_stream,
-            |req: &tungstenite::handshake::server::Request,
-             resp: tungstenite::handshake::server::Response| {
-                path = req.uri().to_string();
-                Ok(resp)
-            },
-        )
-        .unwrap();
-        assert_eq!(path, "/company/api/ws?token=ticket");
+        // 2. Trusted client upgrades GET /company/api/ws over wss://.
+        let mut ws = Peer::accept(accept_tls().unwrap()).unwrap();
+        assert_eq!(ws.target, "/company/api/ws");
         assert_eq!(
-            ws.read().unwrap().into_text().unwrap().to_string(),
-            sub("subscribe", "documents")
+            ws.read().unwrap(),
+            Message::Text(sub("subscribe", "documents"))
         );
         // Wait > READ (50ms) so the client experiences a real TLS read timeout before our frame.
         thread::sleep(Duration::from_millis(80));
@@ -418,7 +493,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
             r#"{{"type":"update","topic":"documents","data":"{}"}}"#,
             "y".repeat(128 * 1024)
         );
-        ws.send(Message::text(big)).unwrap();
+        ws.send(Message::Text(big)).unwrap();
         let _ = ready_rx.recv_timeout(Duration::from_secs(3));
     });
 
@@ -437,7 +512,6 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
         .build()
         .unwrap();
     let mut trusted = Socket {
-        client: crate::transport::client_with_root(ca),
         tls: Some(tls),
         ..Socket::default()
     };
@@ -588,4 +662,148 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
     });
     assert_eq!(rt.state.reader.thread_id(), None);
     assert!(!rt.state.topics().contains("thread:ada-private-thread"));
+}
+
+#[test]
+fn a_failed_signal_drops_the_socket_once_even_with_more_orders_waiting() {
+    let (stream, peer) = tokio::io::duplex(1);
+    drop(peer);
+    let mut socket = Socket::default();
+    socket.ws = Some(WebSocket::new(Box::new(stream), vec![], false));
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        socket.apply(Order::Send("signal".into()), &mut |_, event| {
+            events.push(event)
+        });
+    }
+    assert_eq!(events, [Event::Dropped]);
+}
+
+#[test]
+fn the_wait_begins_when_connecting_has_failed() {
+    let server = server();
+    server.refusals.lock().unwrap().push(503);
+    let mut socket = listening(&server, &["tasks"]);
+    let failed = Instant::now() + WAIT;
+    let mut times = [failed - WAIT, failed].into_iter();
+    socket.tick(|| times.next().unwrap(), &mut |_, _| {});
+    assert_eq!(socket.retry, Some(failed + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_silent_first_subscription_is_retried() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks"]);
+    let now = Instant::now();
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer = server.peer();
+    assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
+    assert_eq!(tick(&mut socket, now + WAIT), [Event::Dropped]);
+    let next = now + WAIT + Duration::from_secs(1);
+    assert!(tick(&mut socket, next).is_empty());
+    let mut retry = server.peer();
+    assert_eq!(heard(&mut retry), sub("subscribe", "tasks"));
+    assert_eq!(tick(&mut socket, next + WAIT), [Event::Dropped]);
+    assert_eq!(socket.retry, Some(next + WAIT + Duration::from_secs(2)));
+}
+
+#[test]
+fn a_misbehaving_server_is_left_and_retried_more_slowly() {
+    let srv = server();
+    let mut socket = listening(&srv, &["tasks", "thread:a"]);
+    let mut now = Instant::now();
+    // Initial open
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer = srv.peer();
+    assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer), sub("subscribe", "thread:a"));
+
+    // Hostile server sends 2 bogus "subscribed" frames for OTHER topics / missing topic!
+    peer.send(Message::Text(
+        r#"{"type":"subscribed","topic":"bogus"}"#.into(),
+    ))
+    .unwrap();
+    peer.send(Message::Text(r#"{"type":"subscribed"}"#.into()))
+        .unwrap();
+    // Tick twice to read both bogus answers.
+    let _ = tick(&mut socket, now);
+    let _ = tick(&mut socket, now);
+    // Neither "tasks" nor "thread:a" was answered: after WAIT, socket MUST drop!
+    now += WAIT;
+    assert_eq!(
+        tick(&mut socket, now),
+        [Event::Dropped],
+        "bogus 'subscribed' for wrong/missing topic must not satisfy pending subscriptions"
+    );
+    drop(peer);
+
+    // Reconnect: hostile server sends TWO "subscribed" for "tasks" and NEVER answers "thread:a"!
+    now += Duration::from_secs(1);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer2 = srv.peer();
+    assert_eq!(heard(&mut peer2), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer2), sub("subscribe", "thread:a"));
+    peer2
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    peer2
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    let _ = tick(&mut socket, now);
+    let _ = tick(&mut socket, now);
+    // Duplicate answer for "tasks" must NOT clear "thread:a" or emit Again!
+    now += WAIT;
+    assert_eq!(
+        tick(&mut socket, now),
+        [Event::Dropped],
+        "duplicate 'subscribed' for one topic must not satisfy another pending topic"
+    );
+    drop(peer2);
+
+    // Reconnect: hostile server sends an oversized 4 MiB text frame -> must drop, not buffer 64 MiB!
+    now += Duration::from_secs(15);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer3 = srv.peer();
+    assert_eq!(heard(&mut peer3), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer3), sub("subscribe", "thread:a"));
+    peer3
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    peer3
+        .send(Message::Text(sub("subscribed", "thread:a")))
+        .unwrap();
+    assert_eq!(told(&mut socket, now), [Event::Again]);
+    let huge = format!(r#"{{"type":"update","topic":"{}"}}"#, "x".repeat(4 << 20));
+    let writer = thread::spawn(move || {
+        let _ = peer3.send(Message::Text(huge));
+    });
+    assert_eq!(
+        told(&mut socket, now),
+        [Event::Dropped],
+        "oversized 4 MiB frame from hostile server must drop socket"
+    );
+    let _ = writer.join();
+
+    // Immediate subscribe+close storm from a hostile server must back off, not spin at 1s.
+    let storm_srv = server();
+    let mut storm = listening(&storm_srv, &["tasks"]);
+    let mut t = Instant::now();
+    for expected_wait in [1u64, 2, 4, 8, 15] {
+        assert!(tick(&mut storm, t).is_empty());
+        let mut p = storm_srv.peer();
+        assert_eq!(heard(&mut p), sub("subscribe", "tasks"));
+        p.send(Message::Text(sub("subscribed", "tasks"))).unwrap();
+        drop(p);
+        let events = told(&mut storm, t);
+        // Either Again then Dropped, or Dropped directly.
+        if !events.contains(&Event::Dropped) {
+            assert_eq!(told(&mut storm, t), [Event::Dropped]);
+        }
+        assert_eq!(
+            storm.retry,
+            Some(t + Duration::from_secs(expected_wait)),
+            "hostile immediate subscribe+close storm must back off to {expected_wait}s"
+        );
+        t += Duration::from_secs(expected_wait);
+    }
 }

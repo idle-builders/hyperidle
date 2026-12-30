@@ -63,12 +63,8 @@ impl Program {
 
 fn say(h: &Harness, key: &str, mut body: serde_json::Value) -> String {
     body["threadId"] = json!("solo");
-    let mut reply = ureq::post(format!("http://{}/api/actions/send_message", h.addr))
-        .header("X-API-Key", key)
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-        .unwrap();
-    let text = reply.body_mut().read_to_string().unwrap();
+    let url = format!("http://{}/api/actions/send_message", h.addr);
+    let text = post(url, key, &body);
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(v["ok"], true, "{text}");
     v["data"]["message"]["id"].as_str().unwrap().to_owned()
@@ -363,11 +359,11 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
     going(&mut worker, 2);
     // Both runs share callingThreadId = "th": message goes to the newest (index 1).
     let mut body = json!({"text": "@bot to newest", "threadId": "th"});
-    let _ = ureq::post(format!("http://{}/api/actions/send_message", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-        .unwrap();
+    post(
+        format!("http://{}/api/actions/send_message", h.addr),
+        "person-key",
+        &body,
+    );
     tick_until(&mut worker, || !seen.lock().unwrap().is_empty());
     assert_eq!(seen.lock().unwrap().len(), 1);
     assert_eq!(seen.lock().unwrap()[0].0, 1);
@@ -378,11 +374,11 @@ fn two_live_runs_in_one_conversation_route_to_the_newest_then_fall_back_when_it_
         worker.active[1].turn.is_finished()
     });
     body["text"] = json!("@bot to older");
-    let _ = ureq::post(format!("http://{}/api/actions/send_message", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-        .unwrap();
+    post(
+        format!("http://{}/api/actions/send_message", h.addr),
+        "person-key",
+        &body,
+    );
     tick_until(&mut worker, || seen.lock().unwrap().len() > 1);
     let got = seen.lock().unwrap().clone();
     assert_eq!(got.len(), 2);

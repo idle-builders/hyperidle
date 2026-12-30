@@ -1,4 +1,4 @@
-use icu_collator::Collator;
+use hyperidle_domain::sort;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -67,13 +67,11 @@ fn resolve_text(
             ))
         })
         .collect();
-    let collator = Collator::try_new(Default::default(), Default::default())
-        .expect("compiled collation data supports the default locale");
     pool.sort_by(|a, b| {
         members
             .contains(b.0)
             .cmp(&members.contains(a.0))
-            .then_with(|| collator.compare(a.0, b.0))
+            .then_with(|| sort::names(a.0, b.0))
     });
     let mut names = HashMap::new();
     for &(id, name, _) in &pool {

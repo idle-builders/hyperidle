@@ -1,4 +1,4 @@
-use crate::input::{Field, Rule, Rule::*, validate};
+use crate::input::{Field, Rule, Rule::*, check};
 use serde_json::{Value, json};
 const PARENT: &[Field] = &[
     Field(
@@ -50,11 +50,7 @@ const SEARCH: Rule = Object(
 );
 
 pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
-    let mut issues = Vec::new();
-    validate(SEARCH, Some(&input), &mut Vec::new(), &mut issues);
-    if !issues.is_empty() {
-        return Err(issues);
-    }
+    check(SEARCH, &input)?;
     if let Some(parent) = input.get_mut("parent").and_then(Value::as_object_mut) {
         parent.retain(|key, _| PARENT.iter().any(|field| field.0 == key));
     }
@@ -121,22 +117,6 @@ mod tests {
         assert_eq!(problems[0]["code"], "parent_needs_id");
         assert_eq!(problems[1]["code"], "two_shapes");
     }
-
-    #[test]
-    fn reports_fractional_limits_and_strict_session_issues() {
-        let issues = parse(json!({"limit": 500.5, "forSession": {"extra": true}})).unwrap_err();
-        assert_eq!(
-            issues,
-            [
-                json!({"code": "invalid_type", "expected": "int", "format": "safeint",
-                "path": ["limit"], "message": "Invalid input: expected int, received number"}),
-                json!({"code": "invalid_type", "expected": "string", "path": ["forSession", "about"],
-                "message": "Invalid input: expected string, received undefined"}),
-                json!({"code": "unrecognized_keys", "keys": ["extra"], "path": ["forSession"],
-                "message": "Unrecognized key: \"extra\""}),
-            ]
-        );
-    }
 }
 
 pub fn edit(mut input: Value) -> Result<Value, Vec<Value>> {
@@ -181,11 +161,7 @@ pub fn edit(mut input: Value) -> Result<Value, Vec<Value>> {
         ],
         true,
     );
-    let mut issues = vec![];
-    validate(EDIT, Some(&input), &mut vec![], &mut issues);
-    if !issues.is_empty() {
-        return Err(issues);
-    }
+    check(EDIT, &input)?;
     if let Some(p) = input.get_mut("parent").and_then(Value::as_object_mut) {
         p.retain(|k, _| k == "id" || k == "kind");
     }

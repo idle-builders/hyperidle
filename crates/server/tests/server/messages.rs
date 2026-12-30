@@ -1,6 +1,7 @@
 //! Editing, answering, repeating and waking, as the old server does them.
 use crate::sockets;
 use crate::support;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use sockets::*;
 use tokio::net::TcpListener;
@@ -42,7 +43,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
     let send = async |key: &str, input: Value| {
         support::action(addr, "send_message", Some(key), input).await
@@ -505,14 +506,14 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
             .unwrap();
     let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr1 = l1.local_addr().unwrap();
-    let srv1 = tokio::spawn(async move { axum::serve(l1, app1).await.unwrap() });
+    let srv1 = tokio::spawn(hyperidle_server::serve(l1, app1));
 
     let db2 = std::sync::Arc::new(tokio::sync::RwLock::new(connect().await));
     let app2 =
         hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
     let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = l2.local_addr().unwrap();
-    let srv2 = tokio::spawn(async move { axum::serve(l2, app2).await.unwrap() });
+    let srv2 = tokio::spawn(hyperidle_server::serve(l2, app2));
 
     // Approving finishes task, frees non-failing dependents (middle fails), finishes parents, and asks "Confirm shipping?".
     //    First send an older card and a current card on leaf; approving the older card moves nothing.
@@ -593,31 +594,26 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     assert_eq!(states.get::<_, i64>(6), 0);
     assert_eq!(states.get::<_, i64>(7), 0);
     // Zero WS frames for dep2.
-    while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-        tokio::time::timeout(
-            std::time::Duration::from_millis(120),
-            futures_util::StreamExt::next(&mut ws_tasks),
-        )
-        .await
+    while let Ok(Ok(Message::Text(txt))) =
+        tokio::time::timeout(std::time::Duration::from_millis(120), ws_tasks.receive()).await
     {
         assert!(!txt.contains("dep2"), "refused step leaked WS frame: {txt}");
     }
-    let mut woken_objs = vec![];
     for _ in 0..2 {
-        let frame = next_ws(&mut ws_bot).await;
-        let obj: String = db
-            .read()
-            .await
-            .query_one(
-                "SELECT object_id FROM inbox WHERE id=$1",
-                &[&frame["data"]["id"].as_str().unwrap()],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        woken_objs.push(obj);
+        told(&mut ws_bot, "user:bot").await;
     }
-    woken_objs.sort();
+    let woken_objs: Vec<String> = db
+        .read()
+        .await
+        .query(
+            "SELECT object_id FROM inbox WHERE user_id='bot' ORDER BY object_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     assert_eq!(woken_objs, ["dep1", "dep3"]);
     expect_no_ws(&mut ws_bot).await;
     db.read()
@@ -747,12 +743,8 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
         .get(0);
     assert_eq!(after_done_changes, before_done_changes);
     // Drain thread.message updates on task:done-task (none should be task.changed).
-    while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-        tokio::time::timeout(
-            std::time::Duration::from_millis(120),
-            futures_util::StreamExt::next(&mut ws_done),
-        )
-        .await
+    while let Ok(Ok(Message::Text(txt))) =
+        tokio::time::timeout(std::time::Duration::from_millis(120), ws_done.receive()).await
     {
         assert!(
             !txt.contains("\"task.changed\""),
@@ -889,7 +881,7 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db_drop), "deployment", "1").unwrap();
     let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr_drop = l_drop.local_addr().unwrap();
-    let srv_drop = tokio::spawn(async move { axum::serve(l_drop, app_drop).await.unwrap() });
+    let srv_drop = tokio::spawn(hyperidle_server::serve(l_drop, app_drop));
 
     db.read()
         .await

@@ -1,3 +1,4 @@
+use hyperidle_http::{Blocking, ClientRequest, Config};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -107,12 +108,15 @@ fn start(root: &Path) -> (Host, Value) {
 
 fn api(root: &Path, v: &Value, path: &str, input: Value) -> Value {
     let key = fs::read_to_string(root.join("key")).unwrap();
-    let mut res = ureq::post(format!("http://127.0.0.1:{}/api/{path}", v["port"]))
+    let url = format!("http://127.0.0.1:{}/api/{path}", v["port"]);
+    let request = ClientRequest::post(url)
         .header("X-API-Key", key.trim())
-        .header("Content-Type", "application/json")
-        .send(input.to_string().as_str())
+        .json(input);
+    let res = Blocking::new(Config::default())
+        .send(&request, 16 << 20)
         .unwrap();
-    serde_json::from_slice(&res.body_mut().read_to_vec().unwrap()).unwrap()
+    assert!(res.status < 400, "{path}: {}", res.status);
+    serde_json::from_slice(&res.body).unwrap()
 }
 
 fn write_private(path: &Path, content: &str) {

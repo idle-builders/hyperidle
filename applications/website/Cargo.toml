@@ -6,6 +6,6 @@ publish.workspace = true
 
 [dependencies]
 hyperidle-domain = { path = "../../crates/domain" }
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+hyperidle-editor = { path = "../../crates/editor" }
 
 [dev-dependencies]

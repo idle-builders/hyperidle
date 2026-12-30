@@ -7,7 +7,7 @@ pub async fn stage(
     tx: &Transaction<'_>,
     change: &Value,
     woke: Option<&str>,
-) -> Result<Vec<(String, String)>, Error> {
+) -> Result<Vec<String>, Error> {
     let actor = change["actor"].as_str().unwrap();
     let id = change["objectId"].as_str().unwrap();
     let at = change["at"].as_str().unwrap();
@@ -73,7 +73,7 @@ pub async fn stage(
     )
     INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,follow_id,created_at)
     SELECT gen_random_uuid()::text,user_id,'follow','change:'||$7,$1,$7,id,$2 FROM selected
-    ON CONFLICT(user_id,key) DO NOTHING RETURNING user_id,id");
+    ON CONFLICT(user_id,key) DO NOTHING RETURNING user_id");
     let change_id = change["id"].as_str().unwrap();
     let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
         &id, &at, &actor, &event, &reasons, &people, &change_id, &woke,
@@ -84,6 +84,6 @@ pub async fn stage(
     tx.query(&sql, &args)
         .await?
         .into_iter()
-        .map(|r| Ok((r.try_get(0)?, r.try_get(1)?)))
+        .map(|r| r.try_get(0))
         .collect()
 }

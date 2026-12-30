@@ -1,5 +1,5 @@
 use crate::support;
-use axum::{body::Body, extract::Request, middleware, response::Response};
+use hyperidle_http::{Client as Http, ClientRequest};
 use hyperidle_runner::ownership::{Error, Owner};
 use hyperidle_storage::{Store, keys::*};
 use postgres::{Client, NoTls};
@@ -125,7 +125,7 @@ fn competing_devices() {
             .unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
             addr
         })
     };
@@ -325,31 +325,37 @@ fn discover_filters_and_validation_guards() {
             "deployment",
             "1",
         )
-        .unwrap()
-        .layer(middleware::from_fn(
-            move |req: Request, next: middleware::Next| {
-                let recorded = recorded.clone();
-                async move {
-                    let is_claim = req.uri().path() == "/api/runner/claim";
-                    let (parts, body) = req.into_parts();
-                    let bytes = axum::body::to_bytes(body, 1024 * 1024).await.unwrap();
-                    if is_claim {
-                        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                        recorded
-                            .lock()
-                            .unwrap()
-                            .push(v["id"].as_str().unwrap().to_owned());
-                    }
-                    let res: Response = next
-                        .run(Request::from_parts(parts, Body::from(bytes)))
-                        .await;
-                    res
-                }
-            },
-        ));
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let real = listener.local_addr().unwrap();
+        tokio::spawn(hyperidle_server::serve(listener, app.clone()));
+        // In front of it: a claim's body is noted and sent on, a body being read only once.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        support::stand_in::serve(listener, std::future::pending(), move |request| {
+            let (app, recorded) = (app.clone(), recorded.clone());
+            Box::pin(async move {
+                if request.head.path() != "/api/runner/claim" {
+                    return app.answer(request).await;
+                }
+                let bytes = request.body(1024 * 1024).await.unwrap();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push(v["id"].as_str().unwrap().to_owned());
+                let mut on = ClientRequest::post(format!("http://{real}/api/runner/claim"));
+                for name in ["x-api-key", "content-type"] {
+                    if let Some(value) = request.head.headers.get(name) {
+                        on = on.header(name, std::str::from_utf8(value).unwrap());
+                    }
+                }
+                let answer = Http::default().send(&on.body(bytes)).await.unwrap();
+                let status = answer.status();
+                let body = answer.bytes(1 << 20).await.unwrap();
+                hyperidle_http::Response::new(status).body("application/json", body)
+            })
+        });
         addr
     });
 

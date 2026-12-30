@@ -1,3 +1,4 @@
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio::{
@@ -7,12 +8,7 @@ use tokio::{
 
 async fn raw(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
     let mut socket = TcpStream::connect(addr).await.unwrap();
-    let route = if body.is_empty() {
-        "auth/ws-token"
-    } else {
-        "actions/search_users"
-    };
-    let mut req = format!("{method} /api/{route} HTTP/1.1\r\nHost: localhost\r\n");
+    let mut req = format!("{method} /api/actions/search_users HTTP/1.1\r\nHost: localhost\r\n");
     for (name, value) in headers {
         req.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -66,7 +62,7 @@ async fn public_people() {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let (status, rows) = search(addr, "agent", json!({})).await;
     assert_eq!(status, 200, "{rows}");
     let ids = |v: &Value| {
@@ -102,18 +98,12 @@ async fn public_people() {
     }
     assert_eq!(search(addr, "deploy", json!({})).await.0, 403);
     assert_eq!(search(addr, "wrong", json!({})).await.0, 401);
-    use futures_util::{SinkExt, StreamExt};
     let open = async |runner: bool| {
-        let body = raw(addr, "POST", &[("X-API-Key", "agent")], "").await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}&runner={}",
-            body["token"].as_str().unwrap(),
-            u8::from(runner)
-        );
-        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        let hello = socket.next().await.unwrap().unwrap();
+        let path = format!("/api/ws?runner={}", u8::from(runner));
+        let mut socket = crate::sockets::connect(addr, &path, "agent").await.unwrap();
+        let hello = socket.receive().await.unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(hello.to_text().unwrap()).unwrap()["type"],
+            serde_json::from_str::<Value>(crate::sockets::text(&hello)).unwrap()["type"],
             "connected"
         );
         socket
@@ -128,44 +118,17 @@ async fn public_people() {
     let mut browser = open(false).await;
     check(true, false).await;
     browser
-        .send(tokio_tungstenite::tungstenite::Message::text(
-            r#"{"type":"subscribe","topic":"users"}"#,
+        .send(Message::Text(
+            r#"{"type":"subscribe","topic":"users"}"#.into(),
         ))
         .await
         .unwrap();
-    assert!(
-        browser
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .to_text()
-            .unwrap()
-            .contains("subscribed")
-    );
+    assert!(crate::sockets::text(&browser.receive().await.unwrap()).contains("subscribed"));
     let mut runner = open(true).await;
-    assert!(
-        browser
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .to_text()
-            .unwrap()
-            .contains("update")
-    );
+    assert!(crate::sockets::text(&browser.receive().await.unwrap()).contains("update"));
     check(true, true).await;
-    runner.close(None).await.unwrap();
-    assert!(
-        browser
-            .next()
-            .await
-            .unwrap()
-            .unwrap()
-            .to_text()
-            .unwrap()
-            .contains("update")
-    );
+    runner.close().await.unwrap();
+    assert!(crate::sockets::text(&browser.receive().await.unwrap()).contains("update"));
     check(true, false).await;
     server.abort();
 }
@@ -173,8 +136,6 @@ async fn public_people() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn directory_filters_edges_teams_and_defects() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
     let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let (db, conn) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
         .await
@@ -202,7 +163,7 @@ async fn directory_filters_edges_teams_and_defects() {
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let ids = |v: &Value| {
         v["data"]
             .as_array()
@@ -266,13 +227,10 @@ async fn directory_filters_edges_teams_and_defects() {
 
     // Presence: owner runner lights run1 only (not named bot); revocation clears before Close.
     let open = async |key: &str| {
-        let tok = raw(addr, "POST", &[("X-API-Key", key)], "").await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}&runner=1",
-            tok["token"].as_str().unwrap()
-        );
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        let _ = ws.next().await.unwrap().unwrap();
+        let mut ws = crate::sockets::connect(addr, "/api/ws?runner=1", key)
+            .await
+            .unwrap();
+        let _ = ws.receive().await.unwrap();
         ws
     };
     let _bob = open("bob-key").await;
@@ -290,13 +248,12 @@ async fn directory_filters_edges_teams_and_defects() {
     let q = "update users set key_hash=null where id='ada'";
     db.read().await.execute(q, &[]).await.unwrap();
     ada_ws
-        .send(Message::text(r#"{"type":"subscribe","topic":"users"}"#))
+        .send(Message::Text(
+            r#"{"type":"subscribe","topic":"users"}"#.into(),
+        ))
         .await
         .unwrap();
-    assert!(matches!(
-        ada_ws.next().await,
-        None | Some(Ok(Message::Close(_)))
-    ));
+    assert!(matches!(ada_ws.receive().await, Ok(Message::Close(_))));
     assert_eq!(
         search(addr, "bob-key", json!({"ids":["run1"]})).await.1["data"][0]["runnerConnected"],
         false

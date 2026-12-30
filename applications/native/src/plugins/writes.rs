@@ -4,6 +4,7 @@ use crate::load::{self, Answer};
 use crate::local::json;
 use crate::reader::string;
 use crate::route::{Page, Removed, Route};
+use crate::transport::Request;
 use crate::{
     State,
     app::Session,
@@ -11,7 +12,6 @@ use crate::{
     transport,
 };
 use rune::Tx;
-use rune_http::Request;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -20,16 +20,12 @@ const PATIENCE: Duration = Duration::from_secs(300);
 
 /// Sends one `edit_plugin` beside all other requests, so that none waits for a slow one.
 pub(crate) fn edit(session: &Session, wake: Option<rune::Waker>, input: &Value) -> Pending<Answer> {
-    let request = Request::post(format!("{}/api/actions/edit_plugin", session.link.endpoint))
-        .header("X-API-Key", &session.link.key)
-        .header("Content-Type", "application/json")
-        .timeout(PATIENCE)
-        .body(input.to_string().into_bytes());
+    let link = &session.link;
+    let request =
+        Request::action(&link.endpoint, "actions/edit_plugin", &link.key, input).timeout(PATIENCE);
     navigation::apart(wake, move || {
         let reply = transport::send(&transport::client(), &request).ok()?;
-        let reason = reply.reason().to_owned();
-        let bytes = reply.read_to_end_limited(8 * 1024 * 1024).ok()?;
-        answer(&reason, &bytes)
+        answer(&reply.reason, &reply.body)
     })
 }
 

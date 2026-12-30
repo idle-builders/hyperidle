@@ -62,7 +62,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     db.read().await.batch_execute("INSERT INTO documents(id,title,body,format,status,updated_by,created_at,updated_at,scope_kind,scope_id,parent_kind,parent_id,slot,discipline,confidence,meta)
 SELECT id,id,'body','markdown',status,'me','2025','2025-01-01T00:00:00.000Z',scope,owner,parent_kind,parent,slot,discipline,confidence,meta FROM (VALUES
 ('root','factory',null,null,null,'ordinary',null,'active',null,null),

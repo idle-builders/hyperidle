@@ -608,6 +608,8 @@ fn launch() -> Result<(), &'static str> {
         window_state::keeper(|k| k.close())
     })
     .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()));
+    #[cfg(target_os = "macos")]
+    let app = app.on_frame_drawn(pane::frost);
     let app = menus::items()
         .into_iter()
         .fold(app, |app, item| app.menu_item(item));

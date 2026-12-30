@@ -1,10 +1,9 @@
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn http(
     addr: std::net::SocketAddr,
@@ -56,7 +55,7 @@ async fn apply_once() {
         hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let call = async |actor: &str, input: &Value| {
         http(
             addr,
@@ -107,24 +106,15 @@ async fn apply_once() {
         .unwrap();
 
     // Subscribe over WS to sessions:running, task:t, task:t2, thread:th, and user:bot.
-    let (st, tok) = http(addr, "/api/auth/ws-token", Some("bot"), "{}").await;
-    assert_eq!(st, 200);
-    let (mut ws, _) = connect_async(format!(
-        "ws://{addr}/api/ws?token={}",
-        tok["token"].as_str().unwrap()
-    ))
-    .await
-    .unwrap();
-    let next_ws = async |ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<TcpStream>,
-    >|
-           -> Value {
-        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+    let mut ws = crate::sockets::connect(addr, "/api/ws", "bot")
+        .await
+        .unwrap();
+    let next_ws = async |ws: &mut crate::sockets::Ws| -> Value {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.receive())
             .await
             .expect("ws frame")
-            .unwrap()
             .unwrap();
-        serde_json::from_str(msg.to_text().unwrap()).unwrap()
+        serde_json::from_str(crate::sockets::text(&msg)).unwrap()
     };
     assert_eq!(next_ws(&mut ws).await, json!({"type":"connected"}));
     for topic in [
@@ -135,7 +125,7 @@ async fn apply_once() {
         "user:bot",
     ] {
         ws.send(Message::Text(
-            json!({"type":"subscribe","topic":topic}).to_string().into(),
+            json!({"type":"subscribe","topic":topic}).to_string(),
         ))
         .await
         .unwrap();

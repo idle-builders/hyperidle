@@ -2,17 +2,18 @@
 //! connection subscribes by difference and says which of them changed.
 
 use crate::local::{Connection, json};
-use rune_http::{Client, Request};
+use hyperidle_http::{
+    Client, ClientRequest, Config,
+    websocket::{self, Message, WebSocket},
+};
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
-    io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    collections::{BTreeSet, HashMap},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tokio::{runtime::Runtime, time::timeout};
 
 const RETRY: [u64; 5] = [1, 2, 4, 8, 15];
 const WAIT: Duration = Duration::from_secs(8);
@@ -20,6 +21,8 @@ const WAIT: Duration = Duration::from_secs(8);
 const READ: Duration = Duration::from_millis(50);
 /// Silence before a WebSocket ping checks whether a half-open connection is still alive.
 const PING: Duration = Duration::from_secs(30);
+/// Largest frame taken from the server, which passes on a huddle's signal of up to 1 MiB.
+const MAX_SERVER_FRAME: usize = 2 << 20;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -132,30 +135,42 @@ fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
         }
-        socket.tick(Instant::now(), &mut emit);
+        socket.tick(Instant::now, &mut emit);
     }
 }
 
 struct Socket {
-    client: Client,
+    /// Instead of the system's authorities.
     tls: Option<native_tls::TlsConnector>,
+    /// Runs the socket on this thread.
+    runtime: Runtime,
     epoch: u64,
     who: Who,
     topics: BTreeSet<String>,
     subscribed: BTreeSet<String>,
-    ws: Option<WebSocket<Stream>>,
+    ws: Option<WebSocket>,
     failures: usize,
     retry: Option<Instant>,
     was_open: bool,
+    /// Subscriptions sent on this connection and not yet answered, counted by topic.
+    owed: HashMap<String, usize>,
+    opened: Instant,
+    waiting_since: Option<Instant>,
+    again: bool,
     heard: Instant,
     pinged: Option<Instant>,
 }
 
 impl Default for Socket {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
-            client: crate::transport::client(),
-            tls: native_tls::TlsConnector::new().ok(),
+            tls: None,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .expect("a runtime for the live connection"),
             epoch: 0,
             who: None,
             topics: BTreeSet::new(),
@@ -164,7 +179,11 @@ impl Default for Socket {
             failures: 0,
             retry: None,
             was_open: false,
-            heard: Instant::now(),
+            owed: HashMap::new(),
+            opened: now,
+            waiting_since: None,
+            again: false,
+            heard: now,
             pinged: None,
         }
     }
@@ -176,8 +195,9 @@ impl Socket {
         self.failures = 0;
         self.pinged = None;
         if let Some(mut ws) = self.ws.take() {
-            let _ = ws.close(None);
-            let _ = ws.flush();
+            let _ = self
+                .runtime
+                .block_on(async { timeout(WAIT, ws.close()).await });
             true
         } else {
             false
@@ -195,8 +215,8 @@ impl Socket {
             }
             Order::Topics(topics) => self.topics = topics,
             Order::Send(frame) => {
-                if let Some(ws) = &mut self.ws {
-                    let _ = ws.send(Message::text(frame));
+                if self.ws.is_some() && !self.send(Message::Text(frame)) {
+                    self.drop_socket(Instant::now(), emit);
                 }
             }
             Order::Reconnect => {
@@ -205,6 +225,14 @@ impl Socket {
                 }
             }
         }
+    }
+
+    /// Whether it went out in time; `false` without a connection.
+    fn send(&mut self, message: Message) -> bool {
+        let Some(ws) = &mut self.ws else { return false };
+        self.runtime
+            .block_on(async { timeout(WAIT, ws.send(message)).await })
+            .is_ok_and(|sent| sent.is_ok())
     }
 
     fn later(&mut self, now: Instant) {
@@ -221,38 +249,43 @@ impl Socket {
     }
 
     fn sync_topics(&mut self) -> bool {
-        let Some(ws) = &mut self.ws else { return false };
-        let changes: Vec<_> = self
-            .topics
-            .difference(&self.subscribed)
-            .map(|t| ("subscribe", t))
+        if self.ws.is_none() {
+            return false;
+        }
+        let added: Vec<String> = self.topics.difference(&self.subscribed).cloned().collect();
+        let changes: Vec<_> = added
+            .iter()
+            .map(|t| ("subscribe", t.as_str()))
             .chain(
                 self.subscribed
                     .difference(&self.topics)
-                    .map(|t| ("unsubscribe", t)),
+                    .map(|t| ("unsubscribe", t.as_str())),
             )
             .map(|(kind, topic)| {
-                crate::reader::object([("type", kind.into()), ("topic", topic.as_str().into())])
-                    .to_string()
+                crate::reader::object([("type", kind.into()), ("topic", topic.into())]).to_string()
             })
             .collect();
         let ok = changes
             .into_iter()
-            .try_for_each(|frame| ws.send(Message::text(frame)))
-            .is_ok();
+            .all(|frame| self.send(Message::Text(frame)));
+        for topic in added {
+            *self.owed.entry(topic).or_default() += 1;
+        }
         if ok {
             self.subscribed.clone_from(&self.topics);
         }
         ok
     }
 
-    /// Connects when due, brings the subscriptions up to date and reads one frame.
-    fn tick(&mut self, now: Instant, emit: &mut dyn FnMut(u64, Event)) {
+    /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting
+    /// takes a while: what follows it is counted from its end.
+    fn tick(&mut self, mut clock: impl FnMut() -> Instant, emit: &mut dyn FnMut(u64, Event)) {
         if self.who.is_none() || self.topics.is_empty() {
             self.close();
             self.was_open = false;
             return;
         }
+        let mut now = clock();
         let opened = self.ws.is_none();
         if opened {
             if self.retry.is_some_and(|at| now < at) {
@@ -261,55 +294,93 @@ impl Socket {
             self.ws = self
                 .who
                 .as_ref()
-                .and_then(|(link, _)| dial(&self.client, self.tls.as_ref(), link));
+                .and_then(|(link, _)| dial(&self.runtime, self.tls.as_ref(), link));
+            now = clock();
             if self.ws.is_none() {
                 return self.later(now);
             }
             self.retry = None;
-            self.failures = 0;
+            self.waiting_since = None;
             self.subscribed.clear();
+            self.owed.clear();
+            self.opened = now;
             self.heard = now;
+            self.again = std::mem::replace(&mut self.was_open, true);
+        }
+        // After sleep the first read may already see a closed connection.
+        if self.owed.is_empty() && now.saturating_duration_since(self.opened) >= WAIT {
+            self.failures = 0;
         }
         if !self.sync_topics() {
-            return self.drop_socket(now, emit);
+            return self.drop_socket(clock(), emit);
         }
-        // Only once subscribed: nothing that changes from here on is missed.
-        if opened && std::mem::replace(&mut self.was_open, true) {
-            emit(self.epoch, Event::Again);
+        if !self.owed.is_empty() {
+            self.waiting_since.get_or_insert(now);
         }
         let Some(ws) = &mut self.ws else { return };
-        match ws.read() {
-            Ok(Message::Close(_)) => self.drop_socket(now, emit),
-            Ok(msg) => {
+        let read = self
+            .runtime
+            .block_on(async { timeout(READ, ws.receive()).await });
+        match read {
+            Ok(Ok(Message::Close(_)) | Err(_)) => self.drop_socket(now, emit),
+            Ok(Ok(msg)) => {
                 self.heard = now;
                 self.pinged = None;
-                if let Message::Text(text) = msg
-                    && let Some(event) = event(&text)
-                {
-                    emit(self.epoch, event);
+                if let Message::Text(text) = msg {
+                    if let Some(topic) = answered_topic(&text) {
+                        if let Some(count) = self.owed.get_mut(&topic) {
+                            *count -= 1;
+                            if *count == 0 {
+                                self.owed.remove(&topic);
+                            }
+                            self.waiting_since = (!self.owed.is_empty()).then_some(now);
+                        }
+                    } else if let Some(event) = event(&text) {
+                        emit(self.epoch, event);
+                    }
                 }
             }
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
+            // Nothing arrived in this round.
+            Err(_) => {
                 if let Some(at) = self.pinged {
                     if now.saturating_duration_since(at) >= WAIT {
                         self.drop_socket(now, emit);
                     }
                 } else if now.saturating_duration_since(self.heard) >= PING {
-                    if ws.send(Message::Ping(vec![].into())).is_ok() {
+                    if self.send(Message::Ping(Vec::new())) {
                         self.pinged = Some(now);
                     } else {
                         self.drop_socket(now, emit);
                     }
                 }
             }
-            Err(_) => self.drop_socket(now, emit),
+        }
+        // Only once every subscription is answered: nothing that changes from here on is missed.
+        if self.ws.is_none() {
+            return;
+        }
+        if self.owed.is_empty() {
+            if std::mem::take(&mut self.again) {
+                emit(self.epoch, Event::Again);
+            }
+        } else if self
+            .waiting_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= WAIT)
+        {
+            self.drop_socket(now, emit);
         }
     }
+}
+
+/// The topic a subscription answer names, if the frame is one.
+fn answered_topic(text: &str) -> Option<String> {
+    let frame = json(text)?;
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("subscribed" | "forbidden")
+    )
+    .then(|| frame.get("topic")?.as_str().map(str::to_owned))
+    .flatten()
 }
 
 /// What a frame says. Anything else is ignored.
@@ -334,79 +405,22 @@ fn event(text: &str) -> Option<Event> {
 }
 
 fn dial(
-    client: &Client,
+    runtime: &Runtime,
     tls: Option<&native_tls::TlsConnector>,
     link: &Connection,
-) -> Option<WebSocket<Stream>> {
-    let reply = client
-        .send(
-            &Request::post(format!("{}/api/auth/ws-token", link.endpoint))
-                .header("X-API-Key", &link.key)
-                .header("Content-Type", "application/json")
-                .body(b"{}".to_vec())
-                .timeout(WAIT),
-        )
-        .ok()?;
-    if reply.status() != 200 {
-        return None;
-    }
-    let body = reply.read_to_end_limited(64 * 1024).ok()?;
-    let data = json(std::str::from_utf8(&body).ok()?)?;
-    let token = data.get("token")?.as_str().filter(|t| !t.is_empty())?;
+) -> Option<WebSocket> {
     let base = link.endpoint.to_string();
-    let url = format!(
-        "ws{}/api/ws?token={}",
-        base.strip_prefix("http")?,
-        crate::percent::encode(token)
-    );
-    let uri: tungstenite::http::Uri = url.parse().ok()?;
-    let secure = uri.scheme_str() == Some("wss");
-    let host = uri.host()?.trim_matches(['[', ']']);
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let tcp = (host, port)
-        .to_socket_addrs()
-        .ok()?
-        .find_map(|address| TcpStream::connect_timeout(&address, WAIT).ok())?;
-    tcp.set_read_timeout(Some(WAIT)).ok()?;
-    tcp.set_write_timeout(Some(WAIT)).ok()?;
-    let timer = tcp.try_clone().ok()?;
-    let stream = if secure {
-        Stream::Tls(Box::new(tls?.connect(host, tcp).ok()?))
-    } else {
-        Stream::Plain(tcp)
-    };
-    let (ws, _) = tungstenite::client(url.as_str(), stream).ok()?;
-    timer.set_read_timeout(Some(READ)).ok()?;
-    Some(ws)
-}
-
-enum Stream {
-    Plain(TcpStream),
-    Tls(Box<native_tls::TlsStream<TcpStream>>),
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
+    let url = format!("ws{}/api/ws", base.strip_prefix("http")?);
+    let client = Client::new(Config {
+        timeout: Some(WAIT),
+        tls: tls.cloned(),
+        ..Config::default()
+    });
+    let request = ClientRequest::get(url).header("X-API-Key", &link.key);
+    runtime
+        .block_on(websocket::connect(&client, request))
+        .ok()
+        .map(|ws| ws.bounded(MAX_SERVER_FRAME))
 }
 
 #[cfg(test)]

@@ -7,9 +7,10 @@ use crate::local::Endpoint;
 use crate::reader::{parse_iso_ms, string};
 use crate::route::{self, Page, Route};
 use crate::sidebar_lists::{
-    Clock, Names, Paused, age, compare_words, month_and_day, need_words, pause_words, short_name,
+    Clock, Names, Paused, age, month_and_day, need_words, pause_words, short_name,
 };
 use crate::workflows::words::{agent_trigger, event_words, filled, first_cased, list};
+use hyperidle_domain::sort;
 use hyperidle_domain::{PERSON_REASONS, needs};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -88,7 +89,7 @@ pub fn disciplines_of<'a>(rows: impl IntoIterator<Item = &'a Value>) -> Vec<Stri
             by_key.push((key, said));
         }
     }
-    by_key.sort_by(|a, b| compare_words(&a.0, &b.0));
+    by_key.sort_by(|a, b| sort::names(&a.0, &b.0));
     by_key
         .into_iter()
         .map(|(_, said)| said.to_owned())
@@ -169,7 +170,7 @@ pub fn crew_of<'a>(users: &'a [Value], team: &str, you: &str) -> Crew<'a> {
     people.sort_by(|a, b| {
         (text(a, "id") == you)
             .cmp(&(text(b, "id") == you))
-            .then_with(|| compare_words(text(a, "name"), text(b, "name")))
+            .then_with(|| sort::names(text(a, "name"), text(b, "name")))
     });
     let agents: Vec<&Value> = here()
         .filter(|u| text(u, "kind") == "ai" && !flag(u, "run"))
@@ -260,7 +261,7 @@ pub fn next_run(workflows: &[Value], agent: &str, now_ms: i64) -> Option<(String
             !null(step, "schedule") && !null(step, "nextRunAt") && !flag(workflow, "paused")
         })
         .map(|(workflow, step)| (workflow, text(step, "nextRunAt")))
-        .min_by(|a, b| compare_words(a.1, b.1))?;
+        .min_by(|a, b| sort::names(a.1, b.1))?;
     if at.is_empty() {
         return None;
     }
@@ -669,12 +670,12 @@ pub fn default_runner_name<'a>(id: Option<&str>, users: &'a [Value]) -> Option<&
 pub fn lives(endpoint: &Endpoint) -> Pair {
     let server = match endpoint {
         Endpoint::Local(_) => None,
-        Endpoint::Joined { base, .. } => rune_http::Url::parse(base).ok(),
+        Endpoint::Joined { base, .. } => crate::transport::address(base),
     };
     // As `location.host`: the port only when it is not the usual one.
     let host = server
-        .filter(|url| !["localhost", "127.0.0.1", "::1"].contains(&url.host()))
-        .map(|url| url.host_header());
+        .filter(|url| !["localhost", "127.0.0.1", "::1"].contains(&url.bare_host()))
+        .map(|url| url.host_port());
     match host {
         None => Pair::new(
             "Lives on this computer",
@@ -828,7 +829,7 @@ pub fn told_rows(follows: &[Value]) -> Vec<&Value> {
         let other = |f: &&Value| !PERSON_REASONS.contains(&text(f, "event"));
         other(a)
             .cmp(&other(b))
-            .then_with(|| compare_words(reason_words(a), reason_words(b)))
+            .then_with(|| sort::names(reason_words(a), reason_words(b)))
     });
     told
 }

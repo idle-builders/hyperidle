@@ -34,7 +34,7 @@ async fn sessions_only_visible_before_limit() {
     .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let call_raw = async |key: Option<&str>, raw_body: &str| {
         let mut s = TcpStream::connect(addr).await.unwrap();
         let auth = key

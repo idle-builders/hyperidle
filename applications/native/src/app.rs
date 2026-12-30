@@ -1,10 +1,10 @@
+use crate::transport::Client;
 use crate::{
     api,
     draft::{Record, Scope},
     local::{Connection, connection},
     send::{Receipt, deliver},
 };
-use rune_http::Client;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, RecvTimeoutError, Sender},
@@ -224,11 +224,10 @@ mod tests {
     const BOOT2: &str = "6ea761a5-412b-4ce3-b486-d8ca0bfba719";
 
     fn write_ready(profile: &Path, boot: &str, port: u16) {
-        fs::write(
+        crate::local::write_private(
             profile.join("connection.json"),
             format!(r#"{{"workspaceId":"{ID}","bootId":"{boot}","protocol":1,"port":{port}}}"#),
-        )
-        .unwrap();
+        );
     }
 
     fn http(status: &str, body: &str) -> Vec<u8> {
@@ -289,8 +288,8 @@ mod tests {
         let profile = std::env::temp_dir().join(format!("hi-app-{}", std::process::id()));
         let _ = fs::remove_dir_all(&profile);
         fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
-        fs::write(profile.join("key"), "test-key").unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
+        crate::local::write_private(profile.join("key"), "test-key");
         let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

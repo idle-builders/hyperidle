@@ -1,18 +1,49 @@
 //! Base64 as RFC 4648 writes it.
+const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The standard alphabet, with padding.
+pub fn encode(bytes: impl AsRef<[u8]>) -> String {
+    let mut out = with(STANDARD, bytes.as_ref());
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
+    out
+}
+
 /// The URL alphabet, without padding.
 pub fn encode_url(bytes: impl AsRef<[u8]>) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = bytes.as_ref();
+    with(URL, bytes.as_ref())
+}
+
+fn with(alphabet: &[u8; 64], bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let mut word = [0; 4];
         word[1..=chunk.len()].copy_from_slice(chunk);
         let bits = u32::from_be_bytes(word);
         for i in 0..=chunk.len() {
-            out.push(ALPHABET[(bits >> (18 - 6 * i)) as usize & 63] as char);
+            out.push(alphabet[(bits >> (18 - 6 * i)) as usize & 63] as char);
         }
     }
     out
+}
+
+/// The URL alphabet, without padding. As strict as [`decode`].
+pub fn decode_url(text: impl AsRef<[u8]>) -> Option<Vec<u8>> {
+    let mut standard = Vec::with_capacity(text.as_ref().len() + 3);
+    for &byte in text.as_ref() {
+        standard.push(match byte {
+            b'-' => b'+',
+            b'_' => b'/',
+            b'+' | b'/' | b'=' => return None,
+            byte => byte,
+        });
+    }
+    while !standard.len().is_multiple_of(4) {
+        standard.push(b'=');
+    }
+    decode(standard)
 }
 
 /// The standard alphabet. Refuses missing or extra padding, stray bits and every other byte.
@@ -66,6 +97,21 @@ mod tests {
     }
 
     #[test]
+    fn url_text_is_read_only_without_padding_and_stray_bits() {
+        for (text, bytes) in [
+            ("", &b""[..]),
+            ("Zg", b"f"),
+            ("Zm9vYmE", b"fooba"),
+            ("-_-_", &[0xfb, 0xff, 0xbf]),
+        ] {
+            assert_eq!(decode_url(text).as_deref(), Some(bytes), "{text}");
+        }
+        for text in ["Zg==", "Zg=", "Z", "Zh", "+/+/", "Zm9v\n", "Zm 9"] {
+            assert_eq!(decode_url(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
     fn known_values_are_read_and_anything_loose_is_refused() {
         for (text, bytes) in [
             ("", &b""[..]),
@@ -78,6 +124,7 @@ mod tests {
             ("+/+/", &[0xfb, 0xff, 0xbf]),
         ] {
             assert_eq!(decode(text).as_deref(), Some(bytes), "{text}");
+            assert_eq!(encode(bytes), text);
         }
         for text in [
             "Zg", "Zg=", "Zg===", "Zm8", "Zm9v=", "Zm9v====", "=", "====", "Z===", "Zm9vZ", "Zh==",

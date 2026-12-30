@@ -1,10 +1,20 @@
 use crate::Server;
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::{
+    Client, ClientRequest, Error,
+    websocket::{self, Message},
+};
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+/// Largest frame taken from the server. A huddle's signal of up to 1 MiB goes to every connection
+/// of a person, the runner's too.
+const MAX_SERVER_FRAME: usize = 2 << 20;
 
 #[derive(Clone, Copy)]
 pub(super) struct Timings {
@@ -24,8 +34,17 @@ impl Default for Timings {
     }
 }
 
+/// What the next look is for. Wakes that come before it merge, and none is lost.
+#[derive(Default)]
+pub(super) struct Due {
+    /// Keys, agents and every inbox.
+    pub all: bool,
+    pub agents: HashSet<String>,
+}
+
 pub(super) struct Live {
     pub ready: Arc<Notify>,
+    pub due: Arc<Mutex<Due>>,
     timings: Timings,
     sockets: HashMap<String, (String, JoinHandle<()>)>,
 }
@@ -38,6 +57,7 @@ impl Live {
     pub fn with_timings(timings: Timings) -> Self {
         Self {
             ready: Arc::default(),
+            due: Arc::default(),
             timings,
             sockets: HashMap::new(),
         }
@@ -88,6 +108,7 @@ impl Live {
                 topic.clone(),
                 runner_presence,
                 self.ready.clone(),
+                self.due.clone(),
                 self.timings,
             ));
             self.sockets.insert(topic, (key.to_owned(), task));
@@ -115,118 +136,65 @@ impl Drop for Live {
     }
 }
 
-pub(super) enum Mint {
-    Token(String),
-    Unauthorized,
-    Unavailable,
-}
-
-pub(super) async fn mint_with(
-    client: &reqwest::Client,
-    addr: &Server,
-    key: &str,
-    agent: Option<&str>,
-) -> Mint {
-    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
-        return Mint::Unauthorized;
-    }
-    let mut response = match client
-        .post(addr.api("auth/ws-token"))
-        .header("X-API-Key", key)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(err) => {
-            hyperidle_domain::log::warn(
-                "runner",
-                "ws-token fetch failed; will retry with backoff",
-                json!({"agentId": agent, "error": err.without_url().to_string()}),
-            );
-            return Mint::Unavailable;
-        }
-    };
-    let status = response.status().as_u16();
-    match status {
-        401 => return Mint::Unauthorized,
-        200 => {}
-        _ => {
-            hyperidle_domain::log::warn(
-                "runner",
-                "ws-token request failed; will retry with backoff",
-                json!({"agentId": agent, "status": status}),
-            );
-            return Mint::Unavailable;
-        }
-    }
-    if response.content_length().is_some_and(|n| n > 4096) {
-        return Mint::Unavailable;
-    }
-    let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(bytes)) if body.len().saturating_add(bytes.len()) <= 4096 => {
-                body.extend_from_slice(&bytes)
-            }
-            Ok(None) => break,
-            _ => return Mint::Unavailable,
-        }
-    }
-    let Ok(data) = serde_json::from_slice::<Value>(&body) else {
-        return Mint::Unavailable;
-    };
-    let Some(token) = data["token"].as_str().filter(|t| {
-        !t.is_empty()
-            && t.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-    }) else {
-        return Mint::Unavailable;
-    };
-    Mint::Token(token.to_owned())
-}
-
-pub(super) async fn mint(addr: &Server, key: &str, agent: Option<&str>) -> Mint {
-    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
-        return Mint::Unauthorized;
-    }
-    let Ok(client) = crate::server::client() else {
-        return Mint::Unavailable;
-    };
-    mint_with(&client, addr, key, agent).await
-}
-
 async fn listen(
     addr: Server,
     key: String,
     topic: String,
     runner_presence: bool,
     ready: Arc<Notify>,
+    due: Arc<Mutex<Due>>,
     timings: Timings,
 ) {
     let agent = topic.strip_prefix("user:");
+    // A socket that connected, closed or was refused may have missed anything.
+    let all = || {
+        due.lock().unwrap().all = true;
+        ready.notify_one();
+    };
+    // An event names its agent; one about people may change what this computer runs.
+    let update = || match agent {
+        Some(agent) => {
+            due.lock().unwrap().agents.insert(agent.to_owned());
+            ready.notify_one();
+        }
+        None => all(),
+    };
     let mut delay = timings.initial_delay;
     loop {
         let attempt = async {
-            let token = match mint(&addr, &key, agent).await {
-                Mint::Token(token) => token,
-                Mint::Unauthorized => {
-                    ready.notify_one();
+            // A key that no server can be sent is one that opens nothing.
+            if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control())
+            {
+                all();
+                return None;
+            }
+            let mut url = addr.ws("ws");
+            if runner_presence {
+                url.push_str("?runner=1")
+            }
+            // Straight to the server, a connection each time.
+            let request = ClientRequest::get(url).header("X-API-Key", key.as_str());
+            let mut ws = match websocket::connect(&Client::default(), request).await {
+                Ok(ws) => ws.bounded(MAX_SERVER_FRAME),
+                Err(Error::Refused(401)) => {
+                    all();
                     return None;
                 }
-                Mint::Unavailable => return None,
+                Err(error) => {
+                    hyperidle_domain::log::warn(
+                        "runner",
+                        "live connection failed; will retry with backoff",
+                        json!({"agentId": agent, "error": error.to_string()}),
+                    );
+                    return None;
+                }
             };
-            let mut url = addr.ws("ws");
-            url.push_str(&format!("?token={token}"));
-            if runner_presence {
-                url.push_str("&runner=1")
-            }
-            let (mut ws, _) = connect_async(url).await.ok()?;
-            ws.send(Message::text(
+            ws.send(Message::Text(
                 json!({"type":"subscribe","topic":topic}).to_string(),
             ))
             .await
             .ok()?;
-            while let Some(Ok(frame)) = ws.next().await {
+            while let Ok(frame) = ws.receive().await {
                 match frame {
                     Message::Text(text) => {
                         let Ok(msg) = serde_json::from_str::<Value>(&text) else {
@@ -237,7 +205,7 @@ async fn listen(
                         }
                         match msg["type"].as_str() {
                             Some("subscribed") => return Some(ws),
-                            Some("update") => ready.notify_one(),
+                            Some("update") => update(),
                             Some("error" | "forbidden") => return None,
                             _ => {}
                         }
@@ -252,16 +220,16 @@ async fn listen(
             None
         };
         if let Ok(Some(mut ws)) = tokio::time::timeout(timings.connect, attempt).await {
-            delay = timings.initial_delay;
-            ready.notify_one();
+            let opened = tokio::time::Instant::now();
+            all();
             let mut ping =
                 tokio::time::interval_at(tokio::time::Instant::now() + timings.ping, timings.ping);
             ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut awaiting_pong = false;
             loop {
                 tokio::select! {
-                    frame = ws.next() => {
-                        let Some(Ok(frame)) = frame else { break };
+                    frame = ws.receive() => {
+                        let Ok(frame) = frame else { break };
                         match frame {
                             Message::Text(text) => {
                                 let Ok(msg) = serde_json::from_str::<Value>(&text) else {
@@ -271,7 +239,7 @@ async fn listen(
                                     continue;
                                 }
                                 match msg["type"].as_str() {
-                                    Some("update") => ready.notify_one(),
+                                    Some("update") => update(),
                                     Some("error" | "forbidden") => break,
                                     _ => {}
                                 }
@@ -298,7 +266,7 @@ async fn listen(
                         if !matches!(
                             tokio::time::timeout(
                                 timings.connect,
-                                ws.send(Message::Ping(Default::default())),
+                                ws.send(Message::Ping(Vec::new())),
                             )
                             .await,
                             Ok(Ok(()))
@@ -309,7 +277,10 @@ async fn listen(
                     }
                 }
             }
-            ready.notify_one();
+            if opened.elapsed() >= timings.connect {
+                delay = timings.initial_delay;
+            }
+            all();
         }
         tokio::time::sleep(delay).await;
         delay = delay.saturating_mul(2).min(timings.max_delay);

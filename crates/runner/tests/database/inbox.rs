@@ -1,5 +1,4 @@
 use crate::support;
-use axum::{body::Body, extract::Request, http::StatusCode, middleware, response::Response};
 use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{delivery::flush, inbox::pickup, ownership::Error};
 use hyperidle_storage::{Store, keys::*, reports::load_pending_reports};
@@ -26,7 +25,7 @@ struct Harness {
 
 fn start_with_hook<F>(tag: &str, hook: F) -> Harness
 where
-    F: Fn(&str) -> Option<StatusCode> + Send + Sync + 'static,
+    F: Fn(&str) -> Option<u16> + Send + Sync + 'static,
 {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
@@ -37,7 +36,6 @@ where
     let local = temp.prepare(&url, &format!("{tag}_local"), Store::Runner, "runner-db");
     let db = Client::connect(&local, NoTls).unwrap();
     let ws = Client::connect(&remote, NoTls).unwrap();
-    let hook = Arc::new(hook);
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
         let (pg, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
@@ -47,25 +45,20 @@ where
             "deployment",
             "1",
         )
-        .unwrap()
-        .layer(middleware::from_fn(
-            move |req: Request, next: middleware::Next| {
-                let hook = hook.clone();
-                async move {
-                    if let Some(status) = hook(req.uri().path()) {
-                        return Response::builder()
-                            .status(status)
-                            .header("content-type", "application/json")
-                            .body(Body::from(r#"{"ok":false,"error":"injected"}"#))
-                            .unwrap();
-                    }
-                    next.run(req).await
-                }
-            },
-        ));
+        .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        support::stand_in::serve(listener, std::future::pending(), move |request| {
+            let (app, injected) = (app.clone(), hook(request.head.path()));
+            Box::pin(async move {
+                match injected {
+                    Some(status) => {
+                        support::stand_in::reply(status, &json!({"ok": false, "error": "injected"}))
+                    }
+                    None => app.answer(request).await,
+                }
+            })
+        });
         addr
     });
     Harness {
@@ -176,7 +169,7 @@ fn task_pickup() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     assert!(pickup(&mut db, addr, "bot", now, &mut Default::default()).is_err());
@@ -837,7 +830,7 @@ fn context_permissions_private_thread_and_handover_unavailable() {
     let fail_sessions_hook = fail_sessions.clone();
     let mut h = start_with_hook("ctx", move |path| {
         if path == "/api/actions/search_sessions" && fail_sessions_hook.load(Ordering::SeqCst) {
-            Some(StatusCode::SERVICE_UNAVAILABLE)
+            Some(503)
         } else {
             None
         }
@@ -995,7 +988,7 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
     let fail_path = Arc::new(std::sync::Mutex::new("/api/actions/open_thread"));
     let fail_path_hook = fail_path.clone();
     let mut h = start_with_hook("stale_thread", move |path| {
-        (path == *fail_path_hook.lock().unwrap()).then_some(StatusCode::UNAUTHORIZED)
+        (path == *fail_path_hook.lock().unwrap()).then_some(401)
     });
     persist_agent_runner_key(&mut h.db, "bot", "secret", NOW).unwrap();
     h.ws.batch_execute(

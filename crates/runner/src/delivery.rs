@@ -1,31 +1,27 @@
 use crate::CancellationToken;
 use crate::Server;
-use crate::report_queue::{self, Delivery};
+use hyperidle_http::{Blocking, ClientRequest};
 use hyperidle_storage::reports::*;
 use postgres::{Client, Error};
 use serde_json::Value;
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 /// Matches the TS `reportDoor` request timeout (`AbortSignal.timeout(5_000)`).
 const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_REPLY_BYTES: u64 = 1024 * 1024;
+const MAX_REPLY_BYTES: usize = 1024 * 1024;
 const FLUSH_LOCK_KEY: i32 = 106_514;
 
-fn build_http(timeout: Duration) -> ureq::Agent {
+fn build_http(timeout: Duration) -> Blocking {
     crate::server::http(timeout)
 }
 
-fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Value) -> bool {
+fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value) -> bool {
     let addr = addr.into();
     if !addr.allowed() {
         return false;
     }
-    let mut response = match http
-        .post(addr.api("actions/edit_session"))
-        .header("X-API-Key", key)
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-    {
+    let request = ClientRequest::action(&addr.0, "actions/edit_session", key, body);
+    let response = match http.open(&request) {
         Ok(response) => response,
         Err(err) => {
             hyperidle_domain::log::error(
@@ -40,7 +36,7 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
             return false;
         }
     };
-    let status = response.status().as_u16();
+    let status = response.status();
     if !matches!(status, 200 | 403 | 422) {
         hyperidle_domain::log::error(
             "runner",
@@ -53,12 +49,7 @@ fn send_report(http: &ureq::Agent, addr: impl Into<Server>, key: &str, body: &Va
         );
         return false;
     }
-    let Ok(bytes) = response
-        .body_mut()
-        .with_config()
-        .limit(MAX_REPLY_BYTES)
-        .read_to_vec()
-    else {
+    let Ok(bytes) = response.read_to_end_limited(MAX_REPLY_BYTES) else {
         return false;
     };
     let Ok(reply) = serde_json::from_slice::<Value>(&bytes) else {
@@ -115,42 +106,53 @@ impl Drop for AdvisoryLockGuard<'_> {
     }
 }
 
-struct Local<'a> {
-    db: &'a mut Client,
+/// Delivers in the queue's order. A report that stays holds back the later ones of its session.
+fn deliver(
+    db: &mut Client,
     addr: Server,
-    http: ureq::Agent,
-    now: &'a str,
-    cancel: &'a CancellationToken,
-}
-
-impl Delivery for Local<'_> {
-    type Error = Error;
-
-    fn stopping(&self) -> bool {
-        self.cancel.is_cancelled()
-    }
-
-    fn key_for(&mut self, agent: &str) -> Result<Option<String>, Error> {
-        self.db
+    rows: &[PendingSessionReport],
+    now: &str,
+    cancel: &CancellationToken,
+) -> Result<(), Error> {
+    let http = build_http(REPORT_TIMEOUT);
+    let mut blocked_sessions = HashSet::new();
+    for row in rows {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let session = row.session_id.as_str();
+        if blocked_sessions.contains(session) {
+            continue;
+        }
+        if row.next_retry_at.as_str() > now {
+            blocked_sessions.insert(session);
+            continue;
+        }
+        let key = db
             .query_opt(
                 "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
-                &[&agent],
+                &[&row.agent_id],
             )?
-            .map(|row| row.try_get(0))
-            .transpose()
+            .map(|found| found.try_get::<_, String>(0))
+            .transpose()?;
+        let Some(key) = key.filter(|key| !key.trim().is_empty()) else {
+            blocked_sessions.insert(session);
+            continue;
+        };
+        if let Ok(Value::Object(mut body)) = serde_json::from_str(&row.payload_json) {
+            body.remove("agentId");
+            body.remove("sessionId");
+            body.insert("id".into(), Value::String(row.session_id.clone()));
+            body.insert("reportId".into(), Value::String(row.report_id.clone()));
+            if send_report(&http, addr.clone(), &key, &Value::Object(body)) {
+                delete_pending_report(db, row.sequence)?;
+                continue;
+            }
+        }
+        record_pending_report_failure(db, row.sequence, row.attempt_count, now)?;
+        blocked_sessions.insert(session);
     }
-
-    fn send(&mut self, key: &str, body: &Value) -> bool {
-        send_report(&self.http, self.addr.clone(), key, body)
-    }
-
-    fn remove(&mut self, sequence: i32) -> Result<(), Error> {
-        delete_pending_report(self.db, sequence)
-    }
-
-    fn failure(&mut self, sequence: i32, attempt_count: i32) -> Result<(), Error> {
-        record_pending_report_failure(self.db, sequence, attempt_count, self.now)
-    }
+    Ok(())
 }
 
 /// Flush on a dedicated blocking connection. Each acknowledgment commits independently.
@@ -174,18 +176,7 @@ pub fn flush(
         }
         // A retry can come due while the queue loads.
         let now = clock(lock.db)?;
-        let http = build_http(REPORT_TIMEOUT);
-        report_queue::deliver(
-            &rows,
-            &now,
-            &mut Local {
-                db: lock.db,
-                addr,
-                http,
-                now: &now,
-                cancel,
-            },
-        )
+        deliver(lock.db, addr, &rows, &now, cancel)
     })();
     let unlock = lock.release();
     result.and(unlock)

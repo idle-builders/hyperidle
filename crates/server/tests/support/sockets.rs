@@ -1,39 +1,46 @@
-use super::support::raw_path;
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::{
+    Client, ClientRequest,
+    websocket::{self, Message, WebSocket},
+};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, time::Duration};
-use tokio::net::TcpStream;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
-pub type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub type Ws = WebSocket;
+
+/// Opens `path` of the server, with `key` in the head unless it is empty.
+pub async fn connect(addr: SocketAddr, path: &str, key: &str) -> Result<Ws, hyperidle_http::Error> {
+    let mut request = ClientRequest::get(format!("ws://{addr}{path}"));
+    if !key.is_empty() {
+        request = request.header("X-API-Key", key);
+    }
+    websocket::connect(&Client::default(), request).await
+}
+
+pub fn text(message: &Message) -> &str {
+    match message {
+        Message::Text(text) => text,
+        other => panic!("not text: {other:?}"),
+    }
+}
+
 pub async fn next_ws(ws: &mut Ws) -> Value {
-    let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let msg = tokio::time::timeout(Duration::from_secs(2), ws.receive())
         .await
         .expect("ws frame")
-        .expect("ws open")
         .expect("ws ok");
-    serde_json::from_str(msg.to_text().unwrap()).unwrap()
+    serde_json::from_str(text(&msg)).unwrap()
+}
+
+/// The next frame says that `topic` changed, and nothing more.
+pub async fn told(ws: &mut Ws, topic: &str) {
+    assert_eq!(next_ws(ws).await, json!({"type":"update","topic":topic}));
 }
 
 pub async fn ws_connect(addr: SocketAddr, key: &str, topics: &[&str]) -> Ws {
-    let (st, tok) = raw_path(
-        addr,
-        "POST",
-        "/api/auth/ws-token",
-        &[("Content-Type", "application/json"), ("X-API-Key", key)],
-        "{}",
-    )
-    .await;
-    assert_eq!(st, 200, "{tok}");
-    let (mut ws, _) = connect_async(format!(
-        "ws://{addr}/api/ws?token={}",
-        tok["token"].as_str().unwrap()
-    ))
-    .await
-    .unwrap();
+    let mut ws = connect(addr, "/api/ws", key).await.unwrap();
     assert_eq!(next_ws(&mut ws).await, json!({"type":"connected"}));
     for topic in topics {
         ws.send(Message::Text(
-            json!({"type":"subscribe","topic":topic}).to_string().into(),
+            json!({"type":"subscribe","topic":topic}).to_string(),
         ))
         .await
         .unwrap();
@@ -46,6 +53,6 @@ pub async fn ws_connect(addr: SocketAddr, key: &str, topics: &[&str]) -> Ws {
 }
 
 pub async fn expect_no_ws(ws: &mut Ws) {
-    let got = tokio::time::timeout(Duration::from_millis(120), ws.next()).await;
+    let got = tokio::time::timeout(Duration::from_millis(120), ws.receive()).await;
     assert!(got.is_err(), "unexpected WS frame: {got:?}");
 }

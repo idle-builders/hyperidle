@@ -181,7 +181,7 @@ impl Panel {
         if let (Some(sel), Some(users)) = (picked_part.as_deref(), &mut open.users)
             && topic.strip_prefix("task:") == Some(sel)
         {
-            users.reload();
+            users.reload_later();
         }
         for load in open.loads() {
             load.changed(topic);

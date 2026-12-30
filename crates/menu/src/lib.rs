@@ -220,16 +220,11 @@ fn socket(root: &Path) -> PathBuf {
     root.join("menu-bar.sock")
 }
 
-fn euid() -> u32 {
-    // SAFETY: geteuid has no preconditions.
-    unsafe { libc::geteuid() }
-}
-
 fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0 as libc::uid_t, 0 as libc::gid_t);
     // SAFETY: valid open socket fd and initialized out-pointers.
     let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &raw mut uid, &raw mut gid) == 0 };
-    ok && uid == euid()
+    ok && uid == hyperidle_profile::euid()
 }
 
 struct Kqueue(libc::c_int);
@@ -314,7 +309,7 @@ impl Drop for Kqueue {
 }
 
 fn host_pid(profile: &Path) -> Option<i32> {
-    let stream = UnixStream::connect(profile.join("host.sock")).ok()?;
+    let stream = hyperidle_profile::host_socket(profile).ok()?;
     let pid = peer_pid(&stream)?;
     (pid != std::process::id() as i32).then_some(pid)
 }
@@ -327,7 +322,7 @@ impl Icon {
         opts.custom_flags(libc::O_NOFOLLOW);
         let lock = opts.open(root.join("menu-bar.lock")).ok()?;
         let meta = lock.metadata().ok()?;
-        if !meta.is_file() || meta.uid() != euid() {
+        if !meta.is_file() || meta.uid() != hyperidle_profile::euid() {
             return None;
         }
         let lock = Lock(lock);

@@ -552,3 +552,221 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
         assert_rejected(stale, "migrations required");
     });
 }
+
+/// Runs the built server on a migrated workspace with one person in it.
+fn started(exercise: impl AsyncFn(Process, SocketAddr, tokio_postgres::Client, String)) {
+    support::migrated(async |url, db| {
+        let config = format!("{url} dbname={db}");
+        let (client, conn) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        let mut cmd = command();
+        cmd.arg("--loopback").env("DATABASE_URL", &config);
+        let (process, addr) = Process::spawn(&mut cmd);
+        let (status, start) = support::raw_path(
+            addr,
+            "POST",
+            "/api/start",
+            &[
+                ("X-API-Key", "test-deployment"),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"name":"Ada","company":"Example"}"#,
+        )
+        .await;
+        assert_eq!(status, 200, "{start}");
+        let thread = start["threadId"].as_str().unwrap().to_owned();
+        exercise(process, addr, client, thread).await;
+    });
+}
+
+async fn answered(addr: SocketAddr, name: &str, input: serde_json::Value) -> serde_json::Value {
+    let call = support::action(addr, name, Some("test-deployment"), input);
+    let (status, body) = tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .unwrap_or_else(|_| panic!("{name} waited"));
+    assert_eq!(status, 200, "{name}: {body}");
+    body["data"].clone()
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_send_does_not_wait_for_a_read_and_is_read_back_at_once() {
+    started(async |_process, addr, client, thread| {
+        // Only the plugin search reads this table, so it stays on its reading connection.
+        client
+            .batch_execute("BEGIN; LOCK TABLE plugins IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let held = tokio::spawn(answered(addr, "search_plugins", json!({})));
+        wait_for_readers(&client, 1).await;
+
+        let topic = format!("thread:{thread}");
+        let mut ws = sockets::ws_connect(addr, "test-deployment", &[&topic]).await;
+        for n in 0..5 {
+            let text = format!("note {n}");
+            answered(addr, "send_message", json!({"threadId":thread,"text":text})).await;
+            let at_once = answered(addr, "open_thread", json!({"id":thread})).await;
+            assert!(at_once.to_string().contains(&text), "{at_once}");
+            assert_eq!(sockets::next_ws(&mut ws).await["topic"], topic.as_str());
+            let on_event = answered(addr, "open_thread", json!({"id":thread})).await;
+            assert!(on_event.to_string().contains(&text), "{on_event}");
+        }
+        assert!(!held.is_finished());
+        client.batch_execute("ROLLBACK").await.unwrap();
+        held.await.unwrap();
+    });
+}
+
+/// A reading connection refuses every write, so each read has to be asked for here: one that
+/// writes fails, though it passes where one connection does everything.
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn every_read_answers_on_a_reading_connection() {
+    started(async |_process, addr, _client, thread| {
+        let task = answered(
+            addr,
+            "edit_task",
+            json!({"title":"Look","teamId":
+            answered(addr, "search_users", json!({})).await[0]["teams"][0]["id"].clone()}),
+        )
+        .await;
+        let message = answered(
+            addr,
+            "send_message",
+            json!({"threadId":thread,"text":"needle"}),
+        )
+        .await["message"]["id"]
+            .clone();
+        for (name, input) in [
+            ("search_threads", json!({})),
+            ("search_threads", json!({"text":"needle"})),
+            ("open_thread", json!({"id":thread})),
+            ("search_tasks", json!({})),
+            ("open_task", json!({"id":task["task"]["id"]})),
+            ("search_documents", json!({})),
+            ("search_sessions", json!({})),
+            ("search_sessions", json!({"threadId":thread})),
+            ("search_workflows", json!({})),
+            ("search_plugins", json!({})),
+            ("open_user", json!({})),
+        ] {
+            answered(addr, name, input).await;
+        }
+        for (method, path, body) in [
+            ("GET", "/api/search?q=needle", String::new()),
+            (
+                "POST",
+                "/api/reads/read_message",
+                json!({"threadId":thread,"messageId":message}).to_string(),
+            ),
+            ("POST", "/api/reads/list_requests", "{}".into()),
+        ] {
+            let headers = [
+                ("X-API-Key", "test-deployment"),
+                ("Content-Type", "application/json"),
+            ];
+            let (status, reply) = support::raw_path(addr, method, path, &headers, &body).await;
+            assert_eq!(status, 200, "{path}: {reply}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_lost_reading_connection_ends_the_server() {
+    started(async |mut process, _addr, client, _thread| {
+        let readers = client
+            .query(
+                "SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+                 AND query='SET default_transaction_read_only=on' ORDER BY backend_start",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(readers.len(), 2);
+        client
+            .execute(
+                "SELECT pg_terminate_backend($1)",
+                &[&readers[1].get::<_, i32>(0)],
+            )
+            .await
+            .unwrap();
+        let (exit, stderr) = process.wait_exit().await;
+        assert!(!exit.success());
+        assert!(stderr.contains("Workspace disconnected"), "{stderr:?}");
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn queued_read_cannot_use_a_revoked_key() {
+    started(async |_process, addr, client, thread| {
+        client
+            .batch_execute("BEGIN; LOCK TABLE plugins IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let held = [0, 1].map(|_| tokio::spawn(answered(addr, "search_plugins", json!({}))));
+        wait_for_readers(&client, 2).await;
+        client
+            .batch_execute("SET LOCAL stats_fetch_consistency='none'")
+            .await
+            .unwrap();
+        let before: std::time::SystemTime = client
+            .query_one("SELECT clock_timestamp()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        // Wait for authentication on the writer before revoking the key. The server's own work there
+        // can hide it from us; then another read is asked for.
+        let mut reads = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            for round in 0.. {
+                if round % 20 == 0 {
+                    reads.push(tokio::spawn(support::action(
+                        addr,
+                        "open_thread",
+                        Some("test-deployment"),
+                        json!({"id":thread}),
+                    )));
+                }
+                if client.query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                     AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT key_hash, min(id), false FROM users WHERE key_hash=%')",
+                    &[&before],
+                ).await.unwrap().get::<_,bool>(0) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        client.batch_execute("UPDATE users SET key_hash=encode(sha256('replacement'),'hex') WHERE key_hash=encode(sha256('test-deployment'),'hex'); COMMIT").await.unwrap();
+        for read in reads {
+            let (status, body) = read.await.unwrap();
+            assert_eq!(status, 401, "{body}");
+        }
+        for h in held {
+            h.await.unwrap();
+        }
+    });
+}
+
+async fn wait_for_readers(client: &tokio_postgres::Client, count: i64) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while client
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='plugins'::regclass",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            != count
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

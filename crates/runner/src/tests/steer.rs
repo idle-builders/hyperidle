@@ -344,6 +344,27 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     }
     let (status, _, body) = post(&bearer).await;
     assert_eq!((status, body.as_str()), (200, ""));
+    // Evil Host, evil Origin, and duplicate Authorization headers are rejected on return-status.
+    for raw in [
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: evil.test\r\nAuthorization: {bearer}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.test\r\nAuthorization: {bearer}\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+        format!(
+            "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: {bearer}\r\nAuthorization: Bearer wrong\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{{}}"
+        ),
+    ] {
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await.unwrap();
+        assert!(
+            reply.starts_with("HTTP/1.1 403") || reply.starts_with("HTTP/1.1 401"),
+            "{raw:?} => {reply}"
+        );
+    }
     let addr = addr.to_owned();
     bridge.stop().await;
     assert!(

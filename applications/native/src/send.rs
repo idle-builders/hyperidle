@@ -1,5 +1,5 @@
 use crate::local::{Connection, json};
-use rune_http::{Client, Request};
+use crate::transport::{Client, Request};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -34,27 +34,17 @@ pub fn deliver(
         fields.push(("text".into(), text.into()));
         "actions/send_message"
     };
-    let request = Request::post(format!("{}/api/{path}", link.endpoint))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(
-            Value::Object(fields.into_iter().collect())
-                .to_string()
-                .into_bytes(),
-        );
-    let Ok(response) = crate::transport::send(client, &request) else {
+    let body = Value::Object(fields.into_iter().collect());
+    let request =
+        Request::action(&link.endpoint, path, &link.key, body).timeout(Duration::from_secs(5));
+    let Ok(reply) = crate::transport::send(client, &request) else {
         return Receipt::Unknown;
     };
-    let status = response.status();
-    let reason = response.reason().to_owned();
+    let (status, reason) = (reply.status, reply.reason);
     if !matches!(status, 200 | 400 | 401 | 403 | 404 | 409 | 422) {
         return Receipt::Unknown;
     }
-    let root = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .ok()
-        .and_then(|bytes| json(std::str::from_utf8(&bytes).ok()?));
+    let root = std::str::from_utf8(&reply.body).ok().and_then(json);
     let Some(root) = root else {
         return Receipt::Unknown;
     };
@@ -181,7 +171,6 @@ fn refusal(root: &Value, lookup: bool) -> Option<Receipt> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_http::{ClientConfig, ProxyConfig};
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -218,7 +207,7 @@ mod tests {
             endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         };
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let client = crate::transport::client();
         thread::scope(|scope| {
             let server = scope.spawn(move || {
                 listener.set_nonblocking(true).unwrap();

@@ -1,4 +1,4 @@
-use crate::changes::{Error, Saved, alone, problem, record_change};
+use crate::changes::{Effects, Error, alone, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -21,7 +21,7 @@ struct Graph<'a> {
     actor: &'a str,
     now: &'a str,
     events: Vec<crate::changes::Event>,
-    nudges: Vec<(String, String)>,
+    nudges: Vec<String>,
 }
 pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
     // Parent and dependency checks span multiple rows. Serialize graph edits within this workspace.
@@ -41,7 +41,7 @@ pub async fn from_message(
     input: &Value,
     now: &str,
     events: &mut Vec<crate::changes::Event>,
-    nudges: &mut Vec<(String, String)>,
+    nudges: &mut Vec<String>,
 ) -> Result<Option<String>, Error> {
     lock_graph(tx).await?;
     let mut graph = Graph {
@@ -64,7 +64,7 @@ pub async fn finish_parents(
     id: &str,
     now: &str,
     events: &mut Vec<crate::changes::Event>,
-    nudges: &mut Vec<(String, String)>,
+    nudges: &mut Vec<String>,
 ) -> Result<(), Error> {
     let mut graph = Graph {
         tx,
@@ -221,10 +221,10 @@ impl Graph<'_> {
         change: Option<&str>,
     ) -> Result<(), Error> {
         let reason = if stop { "task_stop" } else { "task_run" };
-        if let Some(row)=self.tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at)
+        if self.tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at)
  SELECT gen_random_uuid()::text,id,$2,$3,$4,$5,$6 FROM users WHERE id=$1 AND kind='ai' AND ($7 OR (role<>'system' AND status IN ('active','idle'))) ON CONFLICT(user_id,key) DO NOTHING RETURNING id",
- &[&agent,&reason,&key,&task,&change,&self.now,&stop]).await?{
- self.nudges.push((agent.into(),row.try_get(0)?));
+ &[&agent,&reason,&key,&task,&change,&self.now,&stop]).await?.is_some(){
+ self.nudges.push(agent.into());
  }
         Ok(())
     }
@@ -736,18 +736,19 @@ impl Graph<'_> {
                     "startRun",
                 )));
             }
-            next["ownerAgentId"] = json!(
-                crate::program_run::create(
-                    self.tx,
-                    self.actor,
-                    field(&next, "teamId"),
-                    input["program"].as_str().unwrap_or("claude"),
-                    input["discipline"].as_str(),
-                    field(&next, "sourceDocumentId"),
-                    self.now
-                )
-                .await?
-            );
+            let agent = crate::program_run::create(
+                self.tx,
+                self.actor,
+                field(&next, "teamId"),
+                input["program"].as_str().unwrap_or("claude"),
+                input["discipline"].as_str(),
+                field(&next, "sourceDocumentId"),
+                self.now,
+            )
+            .await?;
+            self.events
+                .push(crate::changes::Event::agent(&agent, self.now));
+            next["ownerAgentId"] = json!(agent);
         }
         next["threadId"] = json!(self.thread(&prev, &input, &next).await?);
         let event = self.persist(&input, &prev, &mut next).await?;
@@ -833,16 +834,12 @@ impl Graph<'_> {
     }
 }
 
-pub struct Written {
-    pub saved: Saved,
-    pub nudges: Vec<(String, String)>,
-}
 pub async fn write(
     tx: &Transaction<'_>,
     actor: &str,
     input: &Value,
     now: &str,
-) -> Result<Written, Error> {
+) -> Result<(Value, Effects), Error> {
     stage(tx, actor, input, now, false).await
 }
 pub async fn stage(
@@ -851,7 +848,7 @@ pub async fn stage(
     input: &Value,
     now: &str,
     internal: bool,
-) -> Result<Written, Error> {
+) -> Result<(Value, Effects), Error> {
     lock_graph(tx).await?;
     let mut graph = Graph {
         tx,
@@ -868,13 +865,11 @@ pub async fn stage(
     if finished {
         graph.finish_parents(&id).await?;
     }
-    Ok(Written {
-        saved: Saved {
-            view,
-            events: graph.events,
-        },
+    let effects = Effects {
+        events: graph.events,
         nudges: graph.nudges,
-    })
+    };
+    Ok((view, effects))
 }
 
 #[cfg(test)]

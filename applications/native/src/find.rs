@@ -7,6 +7,7 @@ use crate::design::content::collapse_space;
 use crate::design::controls::FieldBinding;
 use crate::design::controls::{self, seg_button};
 use crate::design::{palette, surfaces};
+use crate::transport::{Client, Request};
 use crate::{
     State,
     local::{Connection, json},
@@ -15,7 +16,6 @@ use crate::{
     route::{AppRef, Route},
 };
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
-use rune_http::{Client, Request};
 use serde_json::Value;
 use std::{collections::HashSet, ops::Range};
 

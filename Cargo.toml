@@ -22,16 +22,8 @@ opt-level = 1
 [profile.dev.package]
 syn.opt-level = 0
 serde_derive.opt-level = 0
-thiserror-impl.opt-level = 0
-zerofrom-derive.opt-level = 0
-zerovec-derive.opt-level = 0
-yoke-derive.opt-level = 0
-zeroize_derive.opt-level = 0
 async-trait.opt-level = 0
 tokio-macros.opt-level = 0
-futures-macro.opt-level = 0
-displaydoc.opt-level = 0
-synstructure.opt-level = 0
 cc.opt-level = 0
 
 # What ships is optimised across all crates at once: a fifth smaller, at the price of a slower

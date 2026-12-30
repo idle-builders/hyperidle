@@ -265,10 +265,15 @@ pub(crate) fn scheme_is(url: &str, scheme: &str) -> bool {
 pub struct Preview {
     pub(crate) web: Retained<Web>,
     pub(crate) heard: Option<Retained<Heard>>,
-    _delegate: Retained<Delegate>,
+    delegate: Retained<Delegate>,
 }
 
 impl Preview {
+    /// Frost the parts of the page covered by glass, in CSS pixels.
+    pub fn glass(&self, areas: Vec<[f32; 5]>, blur: (f32, f32)) {
+        self.delegate.glass(&self.web, areas, blur);
+    }
+
     /// Puts the page inside the AppKit view behind `host`, filling it. `None` off the main thread,
     /// for any other kind of handle, for an address that is neither `data:` nor http(s), or when
     /// the view cannot be made.
@@ -295,7 +300,7 @@ impl Preview {
             Some(Self {
                 web,
                 heard,
-                _delegate: delegate,
+                delegate,
             })
         })
     }

@@ -361,6 +361,7 @@ pub(super) struct DelegateIvars {
     live: bool,
     main_loads: Cell<u8>,
     srcdoc_loads: Cell<u8>,
+    glass: RefCell<Glass>,
 }
 
 /// A page that did not load, in the log as the old window wrote it.
@@ -488,6 +489,10 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, web_view: &WKWebView, _navigation: *mut AnyObject) {
+            let glass = self.ivars().glass.borrow();
+            if !glass.areas.is_empty() {
+                glass.paint(web_view);
+            }
             crate::still::loaded(web_view);
         }
 
@@ -538,12 +543,49 @@ define_class!(
     }
 );
 
+#[derive(Default, PartialEq)]
+struct Glass {
+    areas: Vec<[f32; 5]>,
+    blur: (f32, f32),
+}
+
+impl Glass {
+    fn paint(&self, web: &WKWebView) {
+        // Only the outer shell changes. The sandboxed page keeps running underneath.
+        let (sigma, saturation) = self.blur;
+        let areas = serde_json::json!(self.areas);
+        let script = format!(
+            r#"document.querySelectorAll(".glass").forEach(el=>el.remove());
+        for(const [x,y,w,h,r] of {areas}){{
+            const el=document.createElement("div");
+            el.className="glass";
+            el.style.cssText=`position:fixed;pointer-events:none;left:${{x}}px;top:${{y}}px;width:${{w}}px;height:${{h}}px;border-radius:${{r}}px;-webkit-backdrop-filter:blur({sigma}px) saturate({saturation})`;
+            document.body.append(el);
+        }}"#
+        );
+        // SAFETY: main-thread WebKit, no result requested.
+        unsafe {
+            let _: () = msg_send![web, evaluateJavaScript: &*NSString::from_str(&script), completionHandler: core::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
 impl Delegate {
+    pub(super) fn glass(&self, web: &WKWebView, areas: Vec<[f32; 5]>, blur: (f32, f32)) {
+        let mut old = self.ivars().glass.borrow_mut();
+        let next = Glass { areas, blur };
+        if *old != next && !(old.areas.is_empty() && next.areas.is_empty()) {
+            next.paint(web);
+            *old = next;
+        }
+    }
+
     fn new(mtm: MainThreadMarker, live: bool) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(DelegateIvars {
             live,
             main_loads: Cell::new(0),
             srcdoc_loads: Cell::new(0),
+            glass: RefCell::default(),
         });
         // SAFETY: NSObject init on the main thread.
         unsafe { msg_send![super(this), init] }
@@ -808,10 +850,15 @@ pub(crate) fn follow_zoom(web: &Retained<Web>) {
 /// An app running inside another view, which sizes it, in the sealed view. Dropping it takes the web view away.
 pub struct Embedded {
     pub(super) web: Retained<Web>,
-    _delegate: Retained<Delegate>,
+    delegate: Retained<Delegate>,
 }
 
 impl Embedded {
+    /// Frost the parts of the page covered by glass, in CSS pixels.
+    pub fn glass(&self, areas: Vec<[f32; 5]>, blur: (f32, f32)) {
+        self.delegate.glass(&self.web, areas, blur);
+    }
+
     /// Puts `html` inside the AppKit view behind `host`, filling it. `None` off the main thread,
     /// for any other kind of handle, or when the sealed view cannot be made.
     pub fn open(host: WindowHandle<'_>, html: &str) -> Option<Self> {
@@ -824,10 +871,7 @@ impl Embedded {
         );
         follow_zoom(&web);
         host.addSubview(&web);
-        Some(Self {
-            web,
-            _delegate: delegate,
-        })
+        Some(Self { web, delegate })
     }
 }
 

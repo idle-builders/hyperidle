@@ -1,4 +1,5 @@
 //! One program turn in a runner-owned space. A bridge lives across resumed turns.
+use hyperidle_http::{BodyError, Request, Response};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,7 +29,7 @@ pub struct Bridge {
     url: String,
     token: String,
     cancel: CancellationToken,
-    server: JoinHandle<io::Result<()>>,
+    server: JoinHandle<()>,
 }
 impl Bridge {
     pub async fn start<T: Tools>(tools: T) -> io::Result<Self> {
@@ -44,38 +45,21 @@ impl Bridge {
         let path = format!("/api/mcp/{token}");
         let url = format!("http://{}{path}", listener.local_addr()?);
         let cancel = CancellationToken::new();
-        let stop = cancel.child_token();
-        let mut app = axum::Router::new()
-            .route(
-                &path,
-                // Any other method is answered with 405.
-                axum::routing::post(move |headers, body| mcp_route(tools.clone(), headers, body))
-                    .layer(axum::extract::DefaultBodyLimit::max(mcp::MAX_BODY)),
-            )
-            .route_layer(axum::middleware::from_fn(move |request, next| {
-                guard_mcp(stop.clone(), request, next)
-            }));
-        if let Some(gate) = gate {
-            let bearer = format!("Bearer {token}");
-            app = app.route(
-                &format!("{path}/return-status"),
-                axum::routing::post(move |headers: axum::http::HeaderMap| async move {
-                    let allowed = headers
-                        .get(axum::http::header::AUTHORIZATION)
-                        .is_some_and(|sent| sent.as_bytes() == bearer.as_bytes());
-                    if !allowed {
-                        return (axum::http::StatusCode::UNAUTHORIZED, "Unauthorized".into());
-                    }
-                    let message = gate.push(returns::TOOL_PREFIX).unwrap_or_default();
-                    (axum::http::StatusCode::OK, message)
-                }),
-            );
-        }
-        let server = tokio::spawn(
-            axum::serve(listener, app)
-                .with_graceful_shutdown(cancel.clone().cancelled_owned())
-                .into_future(),
-        );
+        let routes = Arc::new(Routes {
+            tools,
+            returns: gate.map(|gate| (format!("{path}/return-status"), gate)),
+            bearer: format!("Bearer {token}"),
+            path,
+            stop: cancel.child_token(),
+        });
+        let server = tokio::spawn(hyperidle_http::serve(
+            listener,
+            cancel.clone().cancelled_owned(),
+            move |request| {
+                let routes = routes.clone();
+                Box::pin(async move { routes.answer(request).await })
+            },
+        ));
         Ok(Self {
             url,
             token,
@@ -105,50 +89,106 @@ impl Drop for Bridge {
     }
 }
 
-/// Lets only this computer's programs in, and ends what is open when the bridge stops.
-async fn guard_mcp(
+/// What a bridge's server answers: the tools, and the route of the Stop hook if it has one.
+struct Routes<T> {
+    path: String,
+    tools: T,
+    /// The route's path and the run's gate.
+    returns: Option<(String, returns::Gate)>,
+    bearer: String,
     stop: CancellationToken,
-    request: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> axum::response::Response {
-    use axum::{http::StatusCode, response::IntoResponse};
-    let headers = request.headers();
-    let text = |name| headers.get(name).map(|v| v.to_str().unwrap_or_default());
-    // Keeps a web page out, also one whose domain resolves here.
-    if !text("host").is_some_and(mcp::own_host)
-        || text("origin").is_some_and(|o| !o.strip_prefix("http://").is_some_and(mcp::own_host))
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    // Stop even while the program is still sending its body.
-    tokio::select! {
-        biased;
-        _ = stop.cancelled() => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        response = next.run(request) => response,
-    }
 }
 
-/// Hands a POST to the MCP server.
-async fn mcp_route<T: Tools>(
-    tools: T,
-    headers: axum::http::HeaderMap,
-    body: axum::body::Bytes,
-) -> axum::response::Response {
-    use axum::{http::StatusCode, response::IntoResponse};
-    let version = headers.get("mcp-protocol-version").cloned();
-    // Its own task: a client that hangs up does not stop a call half done.
-    let call = tokio::spawn(async move {
-        mcp::answer(&tools, version.as_ref().map(|v| v.as_bytes()), &body).await
-    });
-    match call.await {
-        Ok((status, body)) => {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-            match body {
-                Some(body) => (status, axum::Json(body)).into_response(),
-                None => status.into_response(),
-            }
+impl<T: Tools> Routes<T> {
+    async fn answer(&self, request: &mut Request) -> Response {
+        // Keeps a web page out, also one whose domain resolves here, before revealing any route.
+        if !self.from_this_computer(request) {
+            return Response::new(403);
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        let path = request.head.path().as_bytes();
+        if hyperidle_domain::same_bytes(path, self.path.as_bytes()) {
+            if request.head.method != "POST" {
+                return Response::new(405).with("allow", "POST");
+            }
+            // Stop even while the program is still sending its body.
+            return tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => Response::new(500),
+                response = self.post(request) => response,
+            };
+        }
+        let Some((_, gate)) = self
+            .returns
+            .as_ref()
+            .filter(|(route, _)| hyperidle_domain::same_bytes(route.as_bytes(), path))
+        else {
+            return Response::new(404);
+        };
+        if request.head.method != "POST" {
+            return Response::new(405).with("allow", "POST");
+        }
+        let mut auths = request.head.headers.all("authorization");
+        let valid = match (auths.next(), auths.next()) {
+            (Some(sent), None) => hyperidle_domain::same_bytes(sent, self.bearer.as_bytes()),
+            _ => false,
+        };
+        if !valid {
+            return Response::text(401, "Unauthorized");
+        }
+        Response::text(200, gate.push(returns::TOOL_PREFIX).unwrap_or_default())
+    }
+
+    fn from_this_computer(&self, request: &Request) -> bool {
+        let headers = &request.head.headers;
+        let host_ok = headers
+            .get("host")
+            .and_then(|v| str::from_utf8(v).ok())
+            .is_some_and(mcp::own_host);
+        let mut origins = headers.all("origin");
+        let origin_ok = match (origins.next(), origins.next()) {
+            (None, _) => true,
+            (Some(origin), None) => str::from_utf8(origin)
+                .ok()
+                .and_then(|o| o.strip_prefix("http://"))
+                .is_some_and(mcp::own_host),
+            (Some(_), Some(_)) => false,
+        };
+        host_ok && origin_ok
+    }
+
+    /// Hands a POST to the MCP server.
+    async fn post(&self, request: &mut Request) -> Response {
+        let body = match request.body(mcp::MAX_BODY).await {
+            Ok(body) => body,
+            Err(BodyError::TooLarge) => {
+                return Response::text(
+                    413,
+                    "Failed to buffer the request body: length limit exceeded",
+                );
+            }
+            Err(BodyError::Broken) => {
+                return Response::text(
+                    400,
+                    "Failed to buffer the request body: error reading a body from connection",
+                );
+            }
+        };
+        let version = request
+            .head
+            .headers
+            .get("mcp-protocol-version")
+            .map(<[u8]>::to_vec);
+        let tools = self.tools.clone();
+        // Its own task: a client that hangs up does not stop a call half done.
+        let call =
+            tokio::spawn(async move { mcp::answer(&tools, version.as_deref(), &body).await });
+        match call.await {
+            Ok((status, Some(body))) => {
+                Response::new(status).body("application/json", body.to_string())
+            }
+            Ok((status, None)) => Response::new(status),
+            Err(_) => Response::new(500),
+        }
     }
 }
 
@@ -1374,7 +1414,6 @@ mod awake;
 pub mod delivery;
 pub mod ownership;
 pub mod queue;
-mod report_queue;
 pub mod sessions;
 
 mod bake;

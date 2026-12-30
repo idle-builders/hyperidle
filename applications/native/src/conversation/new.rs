@@ -1,6 +1,7 @@
 //! Thread.tsx `NewConversation`: empty until you say what it is about and who is in it. Its box
 //! is the composer; Return makes the conversation and sends the first message in one job.
 
+use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
     composer::{self, Place, mention},
@@ -15,7 +16,6 @@ use crate::{
     transport::WriteKey,
 };
 use rune::{El, ScrollSpec, Tx, col, text};
-use rune_http::{Client, Request as HttpRequest};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
 
@@ -108,20 +108,13 @@ fn call_words(data: Option<&Value>, reason: &str, fallback: &str) -> String {
 }
 
 pub(crate) fn adjust_thread(client: &Client, link: &Connection, body: &str) -> Adjusted {
-    let request = HttpRequest::post(format!("{}/api/actions/adjust_thread", link.endpoint))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(body.as_bytes().to_vec());
-    let Ok(response) = crate::transport::send(client, &request) else {
+    let request = HttpRequest::action(&link.endpoint, "actions/adjust_thread", &link.key, body)
+        .timeout(Duration::from_secs(5));
+    let Ok(reply) = crate::transport::send(client, &request) else {
         return Adjusted::Unknown(None);
     };
-    let status = response.status();
-    let reason = response.reason().to_owned();
-    let data = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .ok()
-        .and_then(|bytes| json(std::str::from_utf8(&bytes).ok()?));
+    let (status, reason) = (reply.status, reply.reason);
+    let data = std::str::from_utf8(&reply.body).ok().and_then(json);
     let data = data.as_ref();
     let ok = data.and_then(|d| d.get("ok")).and_then(Value::as_bool);
     match status {

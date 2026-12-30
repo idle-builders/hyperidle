@@ -1,5 +1,4 @@
 use super::*;
-use axum::{body::Bytes, extract::rejection::BytesRejection};
 
 pub(super) fn field(body: &Value, key: &str) -> Option<String> {
     let text = body[key]
@@ -12,23 +11,27 @@ pub(super) fn field(body: &Value, key: &str) -> Option<String> {
 
 fn bad_start() -> Failure {
     (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"error":"Give your name and your company's name.","code":"VALIDATION_ERROR"})),
+        400,
+        json!({"error":"Give your name and your company's name.","code":"VALIDATION_ERROR"}),
     )
 }
 
 fn conflict() -> Failure {
     (
-        StatusCode::CONFLICT,
-        Json(json!({"error":"HyperIdle has already started here.","code":"CONFLICT"})),
+        409,
+        json!({"error":"HyperIdle has already started here.","code":"CONFLICT"}),
     )
 }
 
 pub(super) async fn create(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, digest)): Extension<AuthenticatedUser>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor,
+        hash: digest,
+        ..
+    }: Person,
+    Sent { body, .. }: Sent<'_>,
+) -> Result<Value, Failure> {
     let bytes = body.map_err(|_| bad_start())?;
     let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let (Some(name), Some(company)) = (field(&body, "name"), field(&body, "company")) else {
@@ -101,5 +104,5 @@ pub(super) async fn create(
     for event in thread.events {
         event.publish(&ws.inbox)
     }
-    Ok(Json(json!({"threadId":thread.view["thread"]["id"]})))
+    Ok(json!({"threadId":thread.view["thread"]["id"]}))
 }

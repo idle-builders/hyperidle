@@ -1,5 +1,6 @@
 //! A real server process, started with what a person setting one up would give it.
 use crate::support;
+use hyperidle_http::websocket::Message;
 #[allow(dead_code)]
 use serde_json::{Value, json};
 use std::{
@@ -140,29 +141,6 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(server.addr.ip().to_string(), "127.0.0.1");
     drop(server);
 
-    // Upgrade tickets live as long and as many as configured (including whitespace-padded numbers).
-    for (name, value) in [
-        ("HYPERIDLE_WS_TOKEN_TTL_MS", " 1 "),
-        ("HYPERIDLE_WS_TOKEN_MAX", " 1 "),
-    ] {
-        let server = start(command(&database).env(name, value));
-        let ticket = async || {
-            let headers = [("X-API-Key", "key")];
-            let (status, body) =
-                raw_path(server.local(), "POST", "/api/auth/ws-token", &headers, "").await;
-            let token = body["token"].as_str();
-            let token = token.unwrap_or_else(|| panic!("no ticket, {name}: {status} {body}"));
-            format!("/api/ws?token={token}")
-        };
-        let first = ticket().await;
-        let second = ticket().await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        assert_eq!(get(server.local(), &first).await.0, 401, "{name}");
-        // A live ticket gets as far as needing the upgrade itself.
-        let want = if name.ends_with("MAX") { 400 } else { 401 };
-        assert_eq!(get(server.local(), &second).await.0, want, "{name}");
-    }
-
     // Without plugin folders named, the checkout's plugins ship with the server
     // and installs are kept where it was started.
     let cwd = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -184,15 +162,10 @@ async fn exercise(url: &str, schema: &str) {
     assert!(kept.read_dir().unwrap().next().is_some(), "{kept:?}");
 
     // SIGTERM drains an in-flight request, closes open sockets, and ends cleanly.
-    let (_, ticket) = raw_path(addr, "POST", "/api/auth/ws-token", &headers, "").await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
-        "ws://{addr}/api/ws?token={}",
-        ticket["token"].as_str().unwrap()
-    ))
-    .await
-    .unwrap();
-    use futures_util::StreamExt;
-    assert!(socket.next().await.unwrap().is_ok());
+    let mut socket = crate::sockets::connect(addr, "/api/ws", "key")
+        .await
+        .unwrap();
+    socket.receive().await.unwrap();
 
     let (mut locker, locker_conn) = url
         .parse::<tokio_postgres::Config>()
@@ -241,8 +214,8 @@ async fn exercise(url: &str, schema: &str) {
         "in-flight request failed during SIGTERM: {reply}"
     );
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
-        while let Some(Ok(frame)) = socket.next().await {
-            if frame.is_close() {
+        while let Ok(frame) = socket.receive().await {
+            if matches!(frame, Message::Close(_)) {
                 break;
             }
         }

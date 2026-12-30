@@ -39,7 +39,7 @@ fn assigned_work() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -109,12 +109,11 @@ fn assigned_work() {
             .get(0);
         std::thread::sleep(Duration::from_millis(500));
         if operation == "stop" {
-            let response = ureq::post(format!("http://{addr}/api/actions/stop_session"))
-                .header("X-API-Key", "person-key")
-                .header("Content-Type", "application/json")
-                .send(serde_json::json!({"id":id}).to_string().as_str())
-                .unwrap();
-            assert_eq!(response.status(), 200);
+            support::post(
+                format!("http://{addr}/api/actions/stop_session"),
+                "person-key",
+                &serde_json::json!({"id":id}),
+            );
         } else {
             ws.batch_execute(
                 "UPDATE users SET key_hash=encode(sha256('elsewhere'),'hex') WHERE id='bot'",
@@ -240,7 +239,7 @@ fn linked_folders() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let mut worker = Worker::open(&local, addr, "person-key", &root).unwrap();

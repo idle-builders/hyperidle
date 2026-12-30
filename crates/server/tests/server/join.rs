@@ -1,8 +1,8 @@
 use crate::sockets;
 use crate::support;
-use axum::{Json, Router, http::StatusCode, routing::get};
-use futures_util::{SinkExt, StreamExt};
 use hyperidle_domain::base64::encode_url;
+use hyperidle_http::websocket::Message;
+use hyperidle_http::{Client, ClientRequest, Response, form_encode};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -13,12 +13,30 @@ use std::{
     },
 };
 use support::raw_path;
-use tokio_tungstenite::tungstenite::Message;
 
-async fn app(router: Router) -> SocketAddr {
+const FORM: &str = "application/x-www-form-urlencoded";
+
+/// A stand-in's answer to every request: what `say` gives for its path.
+fn stand_in(
+    listener: tokio::net::TcpListener,
+    say: impl Fn(&str) -> (u16, Value) + Send + Sync + 'static,
+) {
+    tokio::spawn(hyperidle_http::serve(
+        listener,
+        std::future::pending(),
+        move |request| {
+            let (status, body) = say(request.head.path());
+            Box::pin(
+                async move { Response::new(status).body("application/json", body.to_string()) },
+            )
+        },
+    ));
+}
+
+async fn app(router: hyperidle_server::App) -> SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    tokio::spawn(hyperidle_server::serve(l, router));
     addr
 }
 
@@ -99,41 +117,17 @@ impl Idp {
         let fail_keys = Arc::new(AtomicBool::new(false));
         let fd = fail_discovery.clone();
         let fk = fail_keys.clone();
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new()
-                    .route(
-                        "/.well-known/openid-configuration",
-                        get(move || {
-                            let metadata = metadata.clone();
-                            let fd = fd.clone();
-                            async move {
-                                if fd.load(Ordering::Relaxed) {
-                                    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
-                                } else {
-                                    (StatusCode::OK, Json(metadata))
-                                }
-                            }
-                        }),
-                    )
-                    .route(
-                        "/keys",
-                        get(move || {
-                            let keys = keys.clone();
-                            let fk = fk.clone();
-                            async move {
-                                if fk.load(Ordering::Relaxed) {
-                                    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})))
-                                } else {
-                                    (StatusCode::OK, Json(keys))
-                                }
-                            }
-                        }),
-                    ),
-            )
-            .await
-            .unwrap()
+        stand_in(listener, move |path| {
+            let (body, fail) = match path {
+                "/.well-known/openid-configuration" => (&metadata, &fd),
+                "/keys" => (&keys, &fk),
+                _ => return (404, json!({})),
+            };
+            if fail.load(Ordering::Relaxed) {
+                (500, json!({}))
+            } else {
+                (200, body.clone())
+            }
         });
         Self {
             _dir: dir,
@@ -302,7 +296,13 @@ fn join() {
         idp.fail_keys.store(true, Ordering::Relaxed);
         assert_eq!(post(a, &idp.sign(json!({})), json!({})).await.0, 502);
         idp.fail_keys.store(false, Ordering::Relaxed);
+        assert_eq!(
+            post(a, &idp.sign(json!({"exp": 1})), json!({})).await.0,
+            401
+        );
 
+        // The keys are kept: no refused token makes the server ask the provider again.
+        idp.fail_keys.store(true, Ordering::Relaxed);
         // Rejected tokens: expired, exp==now, future nbf, wrong/array iss, wrong aud, empty sub, forged, HS256.
         let now_ts = unix_seconds();
         for bad in [
@@ -357,6 +357,7 @@ fn join() {
 
         let token = idp.sign(json!({}));
         assert_eq!(post(a, &format!("{token}x"), json!({})).await.0, 401);
+        idp.fail_keys.store(false, Ordering::Relaxed);
         assert_eq!(post(a, &token, json!({"company": " "})).await.0, 400);
 
         // Unauthenticated POST /api/join must refuse with 401 before reading the body.
@@ -440,9 +441,6 @@ fn join() {
         let two = y.1["key"].as_str().unwrap();
         let mut first = sockets::ws_connect(a, one, &["tasks"]).await;
         let mut second = sockets::ws_connect(a, two, &["tasks"]).await;
-        let ticket = raw_path(a, "POST", "/api/auth/ws-token", &[("X-API-Key", one)], "{}")
-            .await
-            .1;
         let ada_key = two.to_owned();
         let again = post(b, &token, json!({})).await;
         assert_eq!(again.0, 200);
@@ -463,29 +461,14 @@ fn join() {
                 .0,
             200
         );
-        assert_eq!(
-            raw_path(
-                a,
-                "GET",
-                &format!("/api/ws?token={}", ticket["token"].as_str().unwrap()),
-                &[],
-                ""
-            )
-            .await
-            .0,
-            401
-        );
-        let msg = Message::Text(
-            json!({"type":"subscribe","topic":"users"})
-                .to_string()
-                .into(),
-        );
+        assert!(sockets::connect(a, "/api/ws", one).await.is_err());
+        let msg = Message::Text(json!({"type":"subscribe","topic":"users"}).to_string());
         first.send(msg.clone()).await.unwrap();
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), first.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         second.send(msg).await.unwrap();
         assert_eq!(sockets::next_ws(&mut second).await["type"], "subscribed");
@@ -592,6 +575,7 @@ fn join() {
                 .0,
             200
         );
+        drop(db_read);
         // Team deployment key remains nobody in shared mode.
         let team_open = support::action(a, "open_user", Some("deployment"), json!({})).await;
         assert_eq!(
@@ -599,7 +583,6 @@ fn join() {
             (200, Value::Null)
         );
 
-        drop(db_read);
         let person = async |server, token: String| {
             let (status, response) = post(server, &token, json!({})).await;
             assert_eq!(status, 200);
@@ -695,19 +678,9 @@ fn discovery_rejects_redirect() {
             "token_endpoint": format!("{issuer}/token"),
             "jwks_uri": format!("{issuer}/keys"),
         });
-        tokio::spawn(async move {
-            axum::serve(
-                listener,
-                Router::new().route(
-                    "/.well-known/openid-configuration",
-                    get(move || {
-                        let body = body.clone();
-                        async move { (StatusCode::FOUND, Json(body)) }
-                    }),
-                ),
-            )
-            .await
-            .unwrap()
+        stand_in(listener, move |path| match path {
+            "/.well-known/openid-configuration" => (302, body.clone()),
+            _ => (404, json!({})),
         });
         let (db, c) = url
             .parse::<tokio_postgres::Config>()
@@ -842,10 +815,10 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         .await;
         assert_eq!(task_st, 200, "{task_body}");
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), ws1.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws1.receive())
                 .await
                 .expect("revoked ws1 should close on event delivery"),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         let ev = sockets::next_ws(&mut ws2).await;
         assert_eq!(ev["type"], "update");
@@ -854,15 +827,22 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         // Same-process sign-out proactively closes an idle open WS (even subscribed to no topics),
         // without closing sibling device `ws2`.
         let mut ws3_idle = sockets::ws_connect(a, &key3, &[]).await;
+        let mut ws3_too = sockets::ws_connect(a, &key3, &["tasks"]).await;
         assert_eq!(
             raw_path(a, "POST", "/api/auth/sign-out", &[("X-API-Key", &key3)], "").await,
             (200, json!({"ok": true}))
         );
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.receive())
                 .await
                 .expect("same-process sign-out should proactively close idle WS"),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
+        ));
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_too.receive())
+                .await
+                .expect("the key's second connection should close too"),
+            Ok(Message::Close(_))
         ));
         let (task2_st, task2_body) = support::action(
             a,
@@ -1027,6 +1007,16 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(auth(private, &shared_key).await.0, 401);
         assert_eq!(auth(shared, "local-human-key").await.0, 401);
         assert_eq!(logout(private, "local-human-key").await.0, 403);
+        // A device and an agent claiming the same key identifies neither.
+        let set_key = async |key: &str| {
+            db.read().await.execute(
+                "UPDATE users SET key_hash=encode(sha256(convert_to($1,'UTF8')),'hex') WHERE id=$2",
+                &[&key, &agent_id],
+            ).await.unwrap();
+        };
+        set_key(&shared_key).await;
+        assert_eq!(auth(shared, &shared_key).await.0, 401);
+        set_key(&agent_key).await;
         let mut agent_ws = sockets::ws_connect(shared, &agent_key, &["tasks"]).await;
         for addr in [shared, private] {
             for (key, user) in [(&*agent_key, &*agent_id), ("deployment", "")] {
@@ -1040,10 +1030,10 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(auth(shared, &agent_key).await.0, 401);
         assert_eq!(auth(private, "local-human-key").await.0, 200);
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), agent_ws.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), agent_ws.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
     });
 }
@@ -1132,32 +1122,32 @@ fn provider_logout() {
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
             let token = idp.sign_claims(payload);
-            let response = reqwest::Client::new()
-                .post(format!("http://{addr}/api/auth/backchannel-logout"))
-                .form(&[("logout_token", token)])
-                .send()
+            let url = format!("http://{addr}/api/auth/backchannel-logout");
+            let response = Client::default()
+                .send(
+                    &ClientRequest::post(url)
+                        .content(FORM, form_encode([("logout_token", &*token)])),
+                )
                 .await
                 .unwrap();
-            assert_eq!(response.headers()["cache-control"], "no-store");
-            response.status().as_u16()
+            let kept = response.head().headers.get("cache-control");
+            assert_eq!(kept, Some(&b"no-store"[..]));
+            response.status()
         };
         let url = format!("http://{addr}/api/auth/backchannel-logout");
+        let twice = form_encode([("logout_token", "x"), ("logout_token", "y")]);
         for request in [
-            reqwest::Client::new().post(&url),
-            reqwest::Client::new()
-                .post(&url)
-                .form(&[("logout_token", "x"), ("logout_token", "y")]),
+            ClientRequest::post(&url),
+            ClientRequest::post(&url).content(FORM, twice),
         ] {
-            let response = request.send().await.unwrap();
+            let response = Client::default().send(&request).await.unwrap();
             assert_eq!(response.status(), 400);
+            let body = response.bytes(4096).await.unwrap();
             assert_eq!(
-                response.json::<Value>().await.unwrap()["error"],
+                serde_json::from_slice::<Value>(&body).unwrap()["error"],
                 "Invalid logout token."
             );
         }
-        idp.fail_keys.store(true, Ordering::Relaxed);
-        assert_eq!(logout(json!({"sub":"ada"})).await, 502);
-        idp.fail_keys.store(false, Ordering::Relaxed);
         for bad in [
             json!({"sub":"ada","events":{}}),
             json!({}),
@@ -1182,17 +1172,12 @@ fn provider_logout() {
             (401, 200, 200)
         );
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), socket.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
-        assert_eq!(
-            raw_path(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", &a)], "")
-                .await
-                .0,
-            401
-        );
+        assert!(sockets::connect(addr, "/api/ws", &a).await.is_err());
         assert_eq!(login("a", "ada", now - 2).await.0, 401);
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!((auth(&b).await, auth(&c).await), (401, 200));

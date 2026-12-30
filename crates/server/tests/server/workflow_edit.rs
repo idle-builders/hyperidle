@@ -1,5 +1,6 @@
 use crate::support;
 use crate::terminate;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 #[test]
@@ -40,7 +41,7 @@ async fn exercise(url: &str, schema: &str) {
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let edit =
         async |body: Value| support::action(addr, "edit_workflow", Some("secret"), body).await;
     let step = json!({"id":"first","who":{"type":"agent","agentId":"agent"},"schedule":"0 8 * * *","prompt":"Draft notes"});
@@ -172,7 +173,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let act = async |key: &str, body: Value| {
         support::action(addr, "edit_workflow", Some(key), body).await
     };
@@ -534,49 +535,29 @@ async fn exercise_regressions(url: &str, schema: &str) {
 
     // 11. Refused item first, middle, last across add/change/remove/run + live updates + concurrent calls.
     let mut ws = {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio_tungstenite::{connect_async, tungstenite::Message};
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"POST /api/auth/ws-token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-API-Key: secret\r\nConnection: close\r\n\r\n{}")
+        let mut ws = crate::sockets::connect(addr, "/api/ws", "secret")
             .await
             .unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
-        let body: Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let (mut ws, _) = connect_async(format!(
-            "ws://{addr}/api/ws?token={}",
-            body["token"].as_str().unwrap()
-        ))
-        .await
-        .unwrap();
-        let _ = ws.next().await;
+        let _ = ws.receive().await;
         for topic in ["documents", "tasks"] {
             ws.send(Message::Text(
-                json!({"type":"subscribe","topic":topic}).to_string().into(),
+                json!({"type":"subscribe","topic":topic}).to_string(),
             ))
             .await
             .unwrap();
-            let _ = ws.next().await;
+            let _ = ws.receive().await;
         }
         ws
     };
-    let drain = async |ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >| {
-        use futures_util::StreamExt;
+    let drain = async |ws: &mut crate::sockets::Ws| {
         let mut got = Vec::new();
-        while let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(std::time::Duration::from_millis(150), ws.next()).await
+        while let Ok(Ok(frame)) =
+            tokio::time::timeout(std::time::Duration::from_millis(150), ws.receive()).await
         {
-            if let Ok(text) = frame.to_text()
+            if let Message::Text(text) = &frame
                 && let Ok(v) = serde_json::from_str::<Value>(text)
             {
-                got.push(format!(
-                    "{} {}",
-                    v["topic"].as_str().unwrap_or(""),
-                    v["kind"].as_str().unwrap_or("")
-                ));
+                got.push(v["topic"].as_str().unwrap_or("").to_owned());
             }
         }
         got
@@ -618,7 +599,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     .await;
     assert_eq!(mid_bad.0, 422);
     let mid_ws = drain(&mut ws).await;
-    assert_eq!(mid_ws, ["documents document.created"]);
+    assert_eq!(mid_ws, ["documents"]);
     let kept_id: String = db
         .read()
         .await
@@ -661,8 +642,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     assert_eq!(last_bad.0, 422);
     let last_ws = drain(&mut ws).await;
     assert!(
-        last_ws.contains(&"documents document.created".to_owned())
-            && last_ws.contains(&"tasks task.created".to_owned()),
+        last_ws.contains(&"documents".to_owned()) && last_ws.contains(&"tasks".to_owned()),
         "{last_ws:?}"
     );
     let after_last = db
@@ -715,8 +695,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     let kill_app = hyperidle_server::router(kill_inbox, "deployment", "1").unwrap();
     let kill_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let kill_addr = kill_listener.local_addr().unwrap();
-    let kill_server =
-        tokio::spawn(async move { axum::serve(kill_listener, kill_app).await.unwrap() });
+    let kill_server = tokio::spawn(hyperidle_server::serve(kill_listener, kill_app));
     let mut lock_db = connect().await;
     let lock_tx = lock_db.transaction().await.unwrap();
     lock_tx

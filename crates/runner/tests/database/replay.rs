@@ -95,7 +95,7 @@ fn interrupted_ack() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let now = "2026-01-01T00:00:00.000Z";
@@ -581,4 +581,76 @@ fn request_timeout_matches_five_seconds() {
     let queued = load_pending_reports(&mut runner).unwrap();
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].attempt_count, 1);
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_report_that_cannot_go_holds_back_only_its_own_session() {
+    let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+    let mut temp = Databases {
+        admin: Client::connect(&url, NoTls).unwrap(),
+        names: vec![],
+    };
+    let local = temp.prepare(&url, "held", Store::Runner, "runner-db");
+    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let now = "2026-01-01T00:00:00.000Z";
+    let cancel = CancellationToken::new();
+    persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();
+    persist_agent_runner_key(&mut runner, "blank", "  ", now).unwrap();
+    let forged = r#"{"id":"x","reportId":"x","agentId":"x","sessionId":"x","state":"running"}"#;
+    for (session, agent, payload, due) in [
+        ("later", "bot", "{}", "2026-01-02T00:00:00.000Z"),
+        ("later", "bot", "{}", now),
+        ("no-key", "nobody", "{}", now),
+        ("blank-key", "blank", "{}", now),
+        ("bad-json", "bot", "{", now),
+        ("bad-json", "bot", "{}", now),
+        ("array", "bot", "[]", now),
+        ("ready", "bot", forged, now),
+        ("ready", "bot", "{}", now),
+    ] {
+        persist_pending_report(&mut runner, session, agent, payload, due).unwrap();
+    }
+    let ready: Vec<String> = load_pending_reports(&mut runner)
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.session_id == "ready")
+        .map(|r| r.report_id)
+        .collect();
+    let ok = ("200 OK", r#"{"ok":true,"data":{}}"#);
+    let (addr, server) = spawn_scripted_http(vec![ok, ok]);
+    flush(&mut runner, addr, |_| Ok(now.into()), &cancel).unwrap();
+    let sent = server.join().unwrap();
+    for (request, report) in sent.iter().zip(&ready) {
+        let body = request.split_once("\r\n\r\n").unwrap().1;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            (&body["id"], &body["reportId"]),
+            (&"ready".into(), &report.as_str().into())
+        );
+        assert!(body.get("agentId").is_none() && body.get("sessionId").is_none());
+    }
+    let left: Vec<(String, i32)> = load_pending_reports(&mut runner)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.session_id, r.attempt_count))
+        .collect();
+    let want = [
+        ("later", 0),
+        ("later", 0),
+        ("no-key", 0),
+        ("blank-key", 0),
+        ("bad-json", 1),
+        ("bad-json", 0),
+        ("array", 1),
+    ];
+    assert_eq!(left, want.map(|(s, n)| (s.to_owned(), n)));
+
+    // A key that cannot be read ends the sweep, with the queue as it was.
+    runner
+        .batch_execute("ALTER TABLE agent_runner_keys RENAME TO gone")
+        .unwrap();
+    let later = "2026-01-03T00:00:00.000Z";
+    assert!(flush(&mut runner, addr, |_| Ok(later.into()), &cancel).is_err());
+    assert_eq!(load_pending_reports(&mut runner).unwrap().len(), 7);
 }

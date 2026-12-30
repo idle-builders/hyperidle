@@ -5,7 +5,6 @@ use std::{
     io::{self, Write},
     net::IpAddr,
     path::PathBuf,
-    time::Duration,
 };
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::config::{Host, SslMode};
@@ -104,10 +103,7 @@ fn main() -> Result<(), &'static str> {
         Error::Busy => "Runner already active",
         _ => "Runner unavailable",
     })?;
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| "Cannot start signal handler")?;
+    let rt = worker.handle();
     let (mut term, mut interrupt, mut lost) = {
         let _enter = rt.enter();
         (
@@ -162,7 +158,7 @@ fn main() -> Result<(), &'static str> {
         }
         worker.keep_awake();
         let wait = worker
-            .idle_seconds()
+            .idle_wait()
             .map_err(|_| "Runner storage unavailable")?;
         let mut buf = [0; 8192];
         let request = async {
@@ -180,8 +176,9 @@ fn main() -> Result<(), &'static str> {
                 _ = stop.cancelled() => Event::Stop,
                 words = &mut outdated, if !checked => Event::Checked(words),
                 _ = wake.notified(), if checked => Event::Tick,
+                _ = std::future::ready(()), if checked && wait.is_zero() => Event::Tick,
                 n = request => Event::Control(n),
-                _ = tokio::time::sleep(Duration::from_secs(wait)), if checked => Event::Tick,
+                _ = tokio::time::sleep(wait), if checked => Event::Tick,
             }
         });
         match event {

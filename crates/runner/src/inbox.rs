@@ -3,10 +3,11 @@ mod relay;
 use crate::Server;
 use crate::{
     bake,
-    ownership::{Error, client, post},
+    ownership::{Error, canonical, client, post},
     queue,
 };
-use postgres::{Client, GenericClient, Transaction, error::SqlState};
+use hyperidle_http::Blocking;
+use postgres::{Client, GenericClient, Transaction};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -77,6 +78,8 @@ struct Sent {
 #[derive(Default)]
 pub struct Memory {
     failed: HashMap<String, u32>,
+    /// The last pass left a row for a later one.
+    pub(crate) left: bool,
     /// Rows given up on, each with its agent's key, for the people in its thread to hear of.
     pub gave_up: Vec<(String, Value)>,
     /// Retired program runs with nothing left in their inbox: their keys can go back.
@@ -108,28 +111,6 @@ impl Memory {
             }
         }
     }
-}
-
-fn normalize_timestamp(db: &mut impl GenericClient, ts: &str) -> Result<String> {
-    if ts.is_empty() {
-        return Err(Error::Unavailable);
-    }
-    let row = db
-        .query_one(
-            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[&ts],
-        )
-        .map_err(|e| {
-            if matches!(
-                e.code(),
-                Some(&SqlState::INVALID_DATETIME_FORMAT | &SqlState::DATETIME_FIELD_OVERFLOW)
-            ) {
-                Error::Unavailable
-            } else {
-                Error::Storage(e)
-            }
-        })?;
-    Ok(row.try_get(0)?)
 }
 
 fn lock_queue(tx: &mut Transaction<'_>) -> Result<()> {
@@ -174,7 +155,7 @@ fn verify_key(db: &mut Client, agent: &str, key: &str) -> Result<()> {
 
 struct Door<'a> {
     addr: Server,
-    http: ureq::Agent,
+    http: Blocking,
     key: &'a str,
 }
 
@@ -520,7 +501,7 @@ pub fn pickup(
     if !addr.allowed() || agent.is_empty() || agent == "system:propagation" {
         return Err(Error::Refused);
     }
-    let now = normalize_timestamp(db, now)?;
+    let now = canonical(now).ok_or(Error::Unavailable)?;
     let row = db
         .query_opt(
             "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
@@ -553,7 +534,10 @@ pub fn pickup(
                 .ok_or(Error::Unavailable)?;
             match act(db, &door, me, row, row_id, &now, memory) {
                 Ok(true) => {}
-                Ok(false) => continue,
+                Ok(false) => {
+                    memory.left = true;
+                    continue;
+                }
                 // The key was replaced elsewhere: the pass ends here.
                 Err(Error::Revoked) => return Err(Error::Revoked),
                 // The server said no: there is nothing to do with the row, unless the
@@ -570,6 +554,7 @@ pub fn pickup(
                         json!({"agentId": agent, "rowId": row_id, "tries": *tries, "error": e.summary()}),
                     );
                     if *tries < ROW_FAILURE_LIMIT {
+                        memory.left = true;
                         continue;
                     }
                     memory.gave_up.push((key.clone(), row.clone()));

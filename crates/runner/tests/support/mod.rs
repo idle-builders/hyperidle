@@ -1,3 +1,7 @@
+#[allow(dead_code)]
+pub mod stand_in;
+
+use hyperidle_http::{Blocking, ClientRequest, Config};
 use hyperidle_storage::Store;
 use postgres::{Client, NoTls};
 use std::path::Path;
@@ -38,4 +42,16 @@ impl Databases {
         .unwrap();
         cfg
     }
+}
+
+/// One action over HTTP, which must be answered 200; the words of the answer.
+#[allow(dead_code)] // Not every program that shares these sends an action.
+pub fn post(url: String, key: &str, body: &serde_json::Value) -> String {
+    let request = ClientRequest::post(url).header("X-API-Key", key).json(body);
+    let reply = Blocking::new(Config::default())
+        .send(&request, 16 << 20)
+        .unwrap();
+    let words = String::from_utf8(reply.body).unwrap();
+    assert_eq!(reply.status, 200, "{words}");
+    words
 }

@@ -473,9 +473,10 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
     struct S {
         slot: NativeView,
         dialog: bool,
+        dark: bool,
     }
     fn v(s: &S, cx: &mut Cx<S>) -> El {
-        let t = crate::design::apply(crate::design::Look::Light, cx.system_dark(), false);
+        let t = crate::design::apply(crate::design::Look::System, s.dark, false);
         crate::design::controls::defaults(cx, t);
         let pane = el()
             .key("app-frame")
@@ -497,7 +498,7 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
                 |_: &mut S, _| {},
             )
         } else {
-            el().absolute(950., 120.)
+            el().absolute(1300., 120.)
                 .w(240.)
                 .h(40.)
                 .child(surfaces::menu(
@@ -512,18 +513,26 @@ fn menus_and_dialogs_over_the_pane_occlude_its_native_view() {
         S {
             slot: NativeView::new(),
             dialog: false,
+            dark: false,
         },
         v,
         (1440., 900.),
         Env::new(false, 2.),
     );
     rt.frame(0.);
-    let menu_occs = &rt.native_views()[0].occluders;
-    assert!(!menu_occs.is_empty(), "menu must occlude the native view");
-    rt.update(|s, _| s.dialog = true);
+    let glass = super::glass(&rt, &rt.native_views()[0]);
+    assert_eq!(glass.len(), 1, "{:?}", rt.native_views()[0].occluders);
+    let [x, y, w, _, r] = glass[0];
+    assert_eq!([x, y, w, r], [405., 111., 240., crate::design::theme().r]);
+    rt.update(|s, _| {
+        s.dialog = true;
+        s.dark = true;
+    });
     rt.frame(0.05);
-    let dlg_occs = &rt.native_views()[0].occluders;
-    assert!(!dlg_occs.is_empty(), "dialog must occlude the native view");
+    rt.frame(1.);
+    let areas = super::glass(&rt, &rt.native_views()[0]);
+    assert_eq!(areas.len(), 1, "{:?}", rt.native_views()[0].occluders);
+    assert!(areas[0][0] < 0., "dialog straddles the page edge");
 }
 
 #[test]

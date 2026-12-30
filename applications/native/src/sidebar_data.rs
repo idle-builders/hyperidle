@@ -268,9 +268,14 @@ impl SidebarData {
         self.users.data().map(|data| rows(Some(data)))
     }
 
-    /// An open conversation reads its people again when it changes (Thread.tsx).
+    /// Opening a conversation reads its people again (Thread.tsx).
     pub fn reload_users(&mut self) {
         self.users.reload();
+    }
+
+    /// So does a change of the open one.
+    pub fn users_changed(&mut self) {
+        self.users.reload_later();
     }
 
     pub fn names(&self) -> Names {

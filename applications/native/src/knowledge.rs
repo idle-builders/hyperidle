@@ -8,7 +8,7 @@ mod writing;
 use crate::design::controls::Css;
 use crate::design::{controls, doc, marks, page, surfaces, theme};
 use crate::load::Load;
-use crate::sidebar_lists::compare_words;
+use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
     app::Session,
@@ -16,8 +16,8 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, string},
 };
+use hyperidle_domain::sort;
 use rune::{El, Tx, col, el, row, text};
-use rune_http::{Client, Request as HttpRequest};
 use serde_json::Value;
 use std::{
     sync::{
@@ -120,19 +120,13 @@ impl Request for Write {
         true
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
-        let url = format!("{}/api/actions/{}", session.link.endpoint, self.0);
-        let request = HttpRequest::post(url)
-            .header("X-API-Key", &session.link.key)
-            .header("Content-Type", "application/json")
-            .timeout(Duration::from_secs(5))
-            .body(self.1.to_string().into_bytes());
+        let link = &session.link;
+        let path = format!("actions/{}", self.0);
+        let request = HttpRequest::action(&link.endpoint, &path, &link.key, self.1)
+            .timeout(Duration::from_secs(5));
         Ok(crate::transport::send(client, &request)
             .ok()
-            .and_then(|reply| {
-                let reason = reply.reason().to_owned();
-                let bytes = reply.read_to_end_limited(8 * 1024 * 1024).ok()?;
-                written(&reason, &bytes)
-            }))
+            .and_then(|reply| written(&reply.reason, &reply.body)))
     }
 }
 
@@ -286,7 +280,7 @@ impl Open {
                 by_key.push((key, name));
             }
         }
-        by_key.sort_by(|a, b| compare_words(&a.0, &b.0));
+        by_key.sort_by(|a, b| sort::names(&a.0, &b.0));
         by_key.into_iter().map(|(_, name)| name).collect()
     }
 }
@@ -541,10 +535,15 @@ impl Panel {
             .any(|load| load.pending())
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn app_frame(&self) -> Option<&crate::pane::Frame> {
+        self.open.as_ref()?.frame.as_ref()
+    }
+
     /// The page an app document is running.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn app_page(&self) -> Option<&str> {
-        Some(&self.open.as_ref()?.frame.as_ref()?.html)
+        Some(&self.app_frame()?.html)
     }
 
     /// As if `text` had just been typed over the document's.
@@ -955,8 +954,9 @@ fn leaves(workspace: &str, href: &str) -> bool {
             .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
     });
     let origin = |url| {
-        let url = rune_http::Url::parse(url).ok()?;
-        Some((url.scheme(), url.host().to_owned(), url.port()))
+        let url = crate::transport::address(url)?;
+        let port = url.port_or_default();
+        Some((url.secure, url.host, port))
     };
     web && origin(href).is_none_or(|to| origin(workspace) != Some(to))
 }

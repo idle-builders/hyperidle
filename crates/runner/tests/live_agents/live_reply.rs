@@ -58,7 +58,7 @@ fn resume_filed_question(program: &str) {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -84,12 +84,11 @@ fn resume_filed_question(program: &str) {
         .unwrap()
         .get(0);
     let input = serde_json::json!({"threadId":"th","answer":{"resolvesMessageId":q,"option":"B"}});
-    let response = ureq::post(format!("http://{addr}/api/actions/send_message"))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(input.to_string().as_str())
-        .unwrap();
-    assert_eq!(response.status(), 200);
+    support::post(
+        format!("http://{addr}/api/actions/send_message"),
+        "person-key",
+        &input,
+    );
     // The answer resumes the same program session.
     let mut worker = Worker::open(&local, addr, "person-key", spaces.path()).unwrap();
     until(&mut worker, || {

@@ -6,6 +6,7 @@ mod conversations;
 mod knowledge;
 mod work;
 
+use crate::transport::Client;
 use crate::{
     State,
     app::Session,
@@ -20,7 +21,6 @@ use crate::{
     },
 };
 use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
-use rune_http::Client;
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -265,7 +265,7 @@ impl Request for Writes {
     fn run(self, client: &Client, session: &Session) -> crate::navigation::Result<()> {
         let mut result = Ok(());
         for (action, body) in self.0 {
-            let path = format!("/api/actions/{action}");
+            let path = format!("actions/{action}");
             if crate::reader::post(client, &session.link, &path, body).is_err() {
                 result = Err(UNSENT);
             }

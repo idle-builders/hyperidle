@@ -8,6 +8,7 @@ pub(crate) mod words;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::transport::Client;
     use crate::work::tests::serve;
     use crate::{
         State,
@@ -18,7 +19,6 @@ pub(crate) mod tests {
         reader::{object, post},
     };
     use rune::{Env, Runtime};
-    use rune_http::Client;
     use std::{
         fs,
         io::{Read, Write},
@@ -40,13 +40,8 @@ pub(crate) mod tests {
     impl Request for Users {
         type Output = usize;
         fn run(self, client: &Client, session: &Session) -> navigation::Result<usize> {
-            let data = post(
-                client,
-                &session.link,
-                "/api/actions/search_users",
-                object([]),
-            )
-            .map_err(|_| "Unavailable.")?;
+            let data = post(client, &session.link, "actions/search_users", object([]))
+                .map_err(|_| "Unavailable.")?;
             data.as_array().map(Vec::len).ok_or("Unexpected.")
         }
     }
@@ -153,8 +148,7 @@ pub(crate) mod tests {
     fn a_screens_request_is_refused_skipped_or_dropped_with_the_identity() {
         let session = session("w", "ada", 1);
         let (commands, jobs) = mpsc::channel();
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let client = crate::transport::client();
 
         // Unbound session is refused before dispatch.
         let unbound = session_with_user(&session, "");
@@ -226,17 +220,16 @@ pub(crate) mod tests {
         let profile = PathBuf::from(format!("/tmp/hi-ppl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&profile);
         fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
-        fs::write(profile.join("key"), "worker-key").unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
+        crate::local::write_private(profile.join("key"), "worker-key");
         let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        fs::write(
+        crate::local::write_private(
             profile.join("connection.json"),
             format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":{port}}}"#),
-        )
-        .unwrap();
+        );
 
         let user = Arc::new(Mutex::new("u-ada".to_owned()));
         let search_hits = Arc::new(AtomicUsize::new(0));

@@ -1,10 +1,10 @@
+use crate::transport::Client;
 use crate::{
     State,
     app::{Command, Session, Status},
     route::{History, Page, Route},
 };
 use rune::{Cx, El, Tx};
-use rune_http::Client;
 use std::sync::{
     Arc,
     mpsc::{self, Receiver, Sender, TryRecvError},
@@ -747,9 +747,7 @@ pub(crate) mod refresh_tests {
         }
         // Answer every queued request without polling, as the worker thread does.
         pub(crate) fn work(&self) -> usize {
-            let client = Client::with_config(
-                rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None),
-            );
+            let client = crate::transport::client();
             let mut count = 0;
             for command in self.jobs.try_iter() {
                 match command {
@@ -841,7 +839,7 @@ pub(crate) mod refresh_tests {
                 panic!()
             };
             let asked = std::cell::Cell::new(0);
-            job(&Client::new(), &s, &|| {
+            job(&crate::transport::client(), &s, &|| {
                 asked.set(asked.get() + 1);
                 reachable[asked.get() - 1]
             });

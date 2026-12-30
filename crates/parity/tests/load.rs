@@ -1,4 +1,5 @@
 use hyperidle_domain::dates::{DAY, parse_rfc3339, unix_nanos};
+use hyperidle_http::{Client, ClientRequest};
 use hyperidle_parity::{BUILDER_KEY, FINN_KEY, MAYA_KEY, load, world, write_files};
 use hyperidle_storage::{Store, migrate};
 use serde_json::{Value, json};
@@ -126,19 +127,17 @@ async fn read(url: &str, name: &str, world: &Value) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let client = reqwest::Client::new();
+    tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
+    let client = Client::default();
     let call = async |action: &str, key: &str, input: Value| {
-        let response = client
-            .post(format!("http://{address}/api/actions/{action}"))
+        let request = ClientRequest::post(format!("http://{address}/api/actions/{action}"))
             .header("X-API-Key", key)
-            .json(&input)
-            .send()
-            .await
-            .unwrap();
+            .json(input);
+        let response = client.send(&request).await.unwrap();
         let status = response.status();
-        let body: Value = response.json().await.unwrap();
-        assert!(status.is_success(), "{action}: {body}");
+        let body = response.bytes(usize::MAX).await.unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert!((200..300).contains(&status), "{action}: {body}");
         body["data"].clone()
     };
 

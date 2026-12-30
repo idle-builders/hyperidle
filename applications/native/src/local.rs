@@ -1,3 +1,7 @@
+use hyperidle_domain::uuid::is_uuid;
+use hyperidle_profile::{
+    CONNECTION, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, read_private, valid_key,
+};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},
@@ -26,18 +30,10 @@ pub(crate) fn sorted(text: &str) -> String {
     json(text).expect(text).to_string()
 }
 
-fn uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-}
-
 pub(crate) fn marker(profile: &Path) -> Option<String> {
-    let id = fs::read_to_string(profile.join("workspace-id")).ok()?;
+    let id = fs::read_to_string(profile.join(WORKSPACE_ID)).ok()?;
     let id = id.trim();
-    uuid(id).then(|| id.to_owned())
+    is_uuid(id).then(|| id.to_owned())
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -69,7 +65,7 @@ fn discovery(text: &str, workspace: &str) -> Option<(String, u16)> {
     (data.get("protocol")?.as_u64()? == 1
         && data.get("workspaceId")?.as_str()? == workspace
         && data.get("address").is_none()
-        && uuid(boot)
+        && is_uuid(boot)
         && port != 0)
         .then(|| (boot.into(), port))
 }
@@ -83,7 +79,7 @@ fn joined_discovery(
     let boot = data
         .get("bootId")
         .and_then(Value::as_str)
-        .filter(|s| uuid(s))
+        .filter(|s| is_uuid(s))
         .ok_or(PROFILE)?;
     let base = joined.identity.address;
     if joined.id != workspace
@@ -100,7 +96,7 @@ fn joined_discovery(
             .get("team")
             .is_some_and(|v| v.as_str() != Some(joined.identity.team.as_str()))
         || hyperidle_connect::address(&base).as_ref() != Ok(&base)
-        || rune_http::Url::parse(&base).is_err()
+        || crate::transport::address(&base).is_none()
     {
         return Err(PROFILE);
     }
@@ -116,15 +112,18 @@ fn joined_discovery(
 }
 
 pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
-    if profile.join("signed-out").symlink_metadata().is_ok()
-        && profile.join("joined.json").is_file()
-    {
+    if profile.join(SIGNED_OUT).symlink_metadata().is_ok() && profile.join(JOINED).is_file() {
         return Err(crate::api::SIGNED_OUT);
     }
     let offline = crate::api::OFFLINE;
-    UnixStream::connect(profile.join("host.sock")).map_err(|_| offline)?;
-    let workspace = marker(profile).ok_or(PROFILE)?;
-    let data = fs::read_to_string(profile.join("connection.json")).map_err(|_| offline)?;
+    hyperidle_profile::host_socket(profile).map_err(|_| offline)?;
+    let read = |name: &str| read_private(&profile.join(name));
+    let workspace = read(WORKSPACE_ID).map_err(|_| PROFILE)?;
+    let workspace = Some(workspace.trim())
+        .filter(|id| is_uuid(id))
+        .ok_or(PROFILE)?
+        .to_owned();
+    let data = read(CONNECTION).map_err(|_| offline)?;
     if let Some(joined) = hyperidle_profile::load(profile)
         .map_err(|_| "Could not read the signed-in workspace. Sign in again.")?
     {
@@ -132,9 +131,9 @@ pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
     }
     let (boot, port) = discovery(&data, &workspace)
         .ok_or("Workspace connection details are invalid or unsupported.")?;
-    let key = fs::read_to_string(profile.join("key")).map_err(|_| offline)?;
+    let key = read(KEY).map_err(|_| offline)?;
     let key = key.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+    if !valid_key(key) {
         return Err("Workspace key is invalid.");
     }
     Ok(Connection {
@@ -257,6 +256,13 @@ impl Drop for WindowLock {
     }
 }
 #[cfg(test)]
+pub(crate) fn write_private(path: impl AsRef<Path>, text: impl AsRef<[u8]>) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     const ID: &str = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
@@ -293,7 +299,7 @@ mod tests {
             .mode(0o700)
             .create(&profile)
             .unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
         assert!(!raise(&profile));
         let window = WindowLock::acquire(&profile).unwrap();
         let (tx, told) = std::sync::mpsc::channel();
@@ -329,7 +335,7 @@ mod tests {
             .mode(0o700)
             .create(&profile)
             .unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
         let done = Arc::new(AtomicBool::new(false));
         let d = done.clone();
         let p = profile.clone();
@@ -428,14 +434,13 @@ mod tests {
         let profile = std::env::temp_dir().join(format!("hi-joined-bad-{}", std::process::id()));
         let _ = fs::remove_dir_all(&profile);
         fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
-        fs::write(profile.join("workspace-id"), ID).unwrap();
-        fs::write(profile.join("key"), "local-key").unwrap();
+        crate::local::write_private(profile.join("workspace-id"), ID);
+        crate::local::write_private(profile.join("key"), "local-key");
         let _host = UnixListener::bind(profile.join("host.sock")).unwrap();
-        fs::write(
+        crate::local::write_private(
             profile.join("connection.json"),
             format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":321}}"#),
-        )
-        .unwrap();
+        );
         fs::write(profile.join("joined.json"), "{}").unwrap();
         fs::set_permissions(
             profile.join("joined.json"),
@@ -451,8 +456,8 @@ mod tests {
         let profile = std::env::temp_dir().join(format!("hi-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&profile).unwrap();
         let marker = profile.join("workspace-id");
-        fs::write(marker, ID).unwrap();
-        fs::write(profile.join("key"), " test-key\n").unwrap();
+        crate::local::write_private(marker, ID);
+        crate::local::write_private(profile.join("key"), " test-key\n");
         let window = WindowLock::acquire(&profile).unwrap();
         assert!(WindowLock::acquire(&profile).is_err());
         drop(window);
@@ -461,7 +466,7 @@ mod tests {
         let socket = profile.join("host.sock");
         let ready = profile.join("connection.json");
         let first = format!(r#"{{"workspaceId":"{ID}","bootId":"{ID}","protocol":1,"port":321}}"#);
-        fs::write(&ready, &first).unwrap();
+        crate::local::write_private(&ready, &first);
         let host = UnixListener::bind(&socket).unwrap();
         let old = connection(&profile).unwrap();
         assert_eq!(old.key, "test-key");
@@ -470,14 +475,13 @@ mod tests {
         fs::remove_file(&socket).unwrap();
         let _host = UnixListener::bind(&socket).unwrap();
         let new_boot = ID.replace("5da6", "6ea7");
-        fs::write(
+        crate::local::write_private(
             &ready,
             first.replace(
                 &format!(r#""bootId":"{ID}""#),
                 &format!(r#""bootId":"{new_boot}""#),
             ),
-        )
-        .unwrap();
+        );
         let new = connection(&profile).unwrap();
         assert!(old != new && old.workspace == new.workspace);
         fs::remove_dir_all(profile).unwrap();

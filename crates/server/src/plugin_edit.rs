@@ -47,6 +47,7 @@ impl Edit<'_, '_> {
         match kind {
             "agent" => {
                 self.tx.execute("UPDATE users SET status=CASE WHEN $2 THEN 'active' ELSE 'inactive' END WHERE id=$1 AND kind='ai'",&[&key,&live]).await?;
+                self.events.push(Event::agent(key, &self.now));
             }
             "workflow" if forget => {
                 self.tx

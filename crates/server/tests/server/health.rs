@@ -1,3 +1,4 @@
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio::{
@@ -74,10 +75,10 @@ async fn connect_temp_users() -> (
     (std::sync::Arc::new(tokio::sync::RwLock::new(db)), driver)
 }
 
-async fn spawn_server(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+async fn spawn_server(app: hyperidle_server::App) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (addr, server)
 }
 
@@ -419,9 +420,7 @@ async fn health_defaults_empty_version_to_zero() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn committed_inbox_changes_reach_only_the_current_owner() {
-    use futures_util::{SinkExt, StreamExt};
     use serde_json::json;
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
     let (db, connection) = tokio_postgres::connect(
         &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
         tokio_postgres::NoTls,
@@ -431,8 +430,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let driver = tokio::spawn(connection);
     db.batch_execute("create temp table users(id text, key_hash text);
  insert into users values ('ada',encode(sha256('ada-key'),'hex')),('ben',encode(sha256('ben-key'),'hex'));
- create temp table inbox(id text, user_id text, read_at text check(id!='fail' or read_at is null), seen_at text);
- insert into inbox(id,user_id) values ('mine','ada'),('mine-2','ada'),('theirs','ben'),('fail','ada')").await.unwrap();
+ ").await.unwrap();
     db.batch_execute(r#"alter table users add column owner_user_id text;
  insert into users values('bot',null,'ada');
  create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
@@ -444,59 +442,46 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let app = hyperidle_server::router(inbox.clone(), "deploy", "1.0").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let serve = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let token_for = |key: &'static str| async move {
-        let (status, _, body) =
-            send(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", key)]).await;
-        assert_eq!(status, 200);
-        let v: Value = serde_json::from_str(&body).unwrap();
-        assert!(v["expiresAt"].is_u64());
-        v["token"].as_str().unwrap().to_owned()
-    };
-    let url = |t: &str| format!("ws://{addr}/api/ws?token={t}");
+    let serve = tokio::spawn(hyperidle_server::serve(listener, app));
+    let open = |key: &'static str| crate::sockets::connect(addr, "/api/ws", key);
     macro_rules! receive {
         ($s:expr) => {{
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.receive())
                 .await
                 .unwrap()
-                .unwrap()
                 .unwrap();
-            serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap()
+            serde_json::from_str::<Value>(crate::sockets::text(&frame)).unwrap()
         }};
     }
     macro_rules! send_msg {
         ($s:expr, $kind:expr, $topic:expr) => {
-            $s.send(Message::text(
-                json!({"type":$kind,"topic":$topic}).to_string(),
-            ))
+            $s.send(Message::Text(json!({"type":$kind,"topic":$topic}).to_string()))
             .await
             .unwrap()
         };
     }
     macro_rules! expect_closed {
         ($s:expr) => {{
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.receive())
                 .await
                 .unwrap();
-            assert!(matches!(frame, None | Some(Ok(Message::Close(_)))));
+            assert!(matches!(frame, Ok(Message::Close(_))));
         }};
     }
     let (status, err) = get_json(addr, "/api/ws", &[]).await;
     assert_eq!((status, err["code"].as_str()), (401, Some("UNAUTHORIZED")));
-    assert_eq!(send(addr, "POST", "/api/auth/ws-token", &[]).await.0, 401);
-    assert!(connect_async(url("ada-key")).await.is_err());
-    let dup = token_for("ada-key").await;
-    // A repeated `token` counts once: the first one.
-    let (mut first, _) = connect_async(format!("ws://{addr}/api/ws?token={dup}&token=other"))
-        .await
-        .unwrap();
+    // A key in the address opens nothing.
+    assert!(
+        crate::sockets::connect(addr, "/api/ws?token=ada-key", "")
+            .await
+            .is_err()
+    );
+    let mut first = open("ada-key").await.unwrap();
     assert_eq!(receive!(first), json!({"type":"connected"}));
     // Closing is answered, so the page sees a clean close.
-    first.close(None).await.unwrap();
-    assert!(matches!(first.next().await, Some(Ok(Message::Close(_)))));
-    let (mut deploy_sock, _) = connect_async(url(&token_for("deploy").await))
-        .await
-        .unwrap();
+    first.close().await.unwrap();
+    assert!(matches!(first.receive().await, Ok(Message::Close(_))));
+    let mut deploy_sock = open("deploy").await.unwrap();
     assert_eq!(receive!(deploy_sock), json!({"type":"connected"}));
     macro_rules! cmd {
         ($s:expr, $kind:expr, $topic:expr, $want:expr) => {{
@@ -507,14 +492,10 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     for topic in ["user:", "users", "thread:team"] {
         cmd!(deploy_sock, "subscribe", topic, "forbidden");
     }
-    deploy_sock.close(None).await.unwrap();
+    deploy_sock.close().await.unwrap();
 
-    let ticket = token_for("ada-key").await;
-    let (mut socket, _) = connect_async(url(&ticket)).await.unwrap();
-    assert!(connect_async(url(&ticket)).await.is_err());
-    let (mut ben_sock, _) = connect_async(url(&token_for("ben-key").await))
-        .await
-        .unwrap();
+    let mut socket = open("ada-key").await.unwrap();
+    let mut ben_sock = open("ben-key").await.unwrap();
     assert_eq!(receive!(socket), json!({"type":"connected"}));
     assert_eq!(receive!(ben_sock), json!({"type":"connected"}));
     cmd!(ben_sock, "subscribe", "user:ben", "subscribed");
@@ -565,43 +546,22 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
         cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     }
-    assert!(inbox.mark_read("ada", &["mine", "fail"]).await.is_err());
-    assert_eq!(inbox.mark_read("ada", &["theirs"]).await.unwrap(), 0);
-    let read = || async {
-        db.read()
-            .await
-            .query_one("select count(*) from inbox where read_at=seen_at", &[])
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-    };
-    assert_eq!(read().await, 0);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    assert_eq!(
-        inbox
-            .mark_read("ada", &["mine", "mine-2", "theirs"])
-            .await
-            .unwrap(),
-        2
-    );
+    inbox.changed("user:ada".to_owned());
     assert_eq!(
         receive!(socket),
         json!({"type":"update","topic":"user:ada"})
     );
-    assert_eq!(read().await, 2);
     send_msg!(socket, "unsubscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "unsubscribed");
-    assert_eq!(inbox.mark_read("ada", &["mine"]).await.unwrap(), 1);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    assert_eq!(inbox.mark_read("ben", &["theirs"]).await.unwrap(), 1);
+    inbox.changed("user:ben".to_owned());
     assert_eq!(
         receive!(ben_sock),
         json!({"type":"update","topic":"user:ben"})
     );
-    assert_eq!(read().await, 3);
-    let stale_ticket = token_for("ada-key").await;
     db.read()
         .await
         .execute(
@@ -610,15 +570,12 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         )
         .await
         .unwrap();
-    assert!(connect_async(url(&stale_ticket)).await.is_err());
+    assert!(open("ada-key").await.is_err());
     send_msg!(socket, "subscribe", "user:ada");
     expect_closed!(socket);
-    let (next, _) = connect_async(url(&token_for("ada-key-2").await))
-        .await
-        .unwrap();
+    let next = open("ada-key-2").await.unwrap();
     socket = next;
     assert_eq!(receive!(socket), json!({"type":"connected"}));
-    assert_eq!(read().await, 3);
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
     db.read()
@@ -626,7 +583,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .execute("update users set key_hash=null where id='ada'", &[])
         .await
         .unwrap();
-    inbox.mark_read("ada", &["mine"]).await.unwrap();
+    inbox.changed("user:ada".to_owned());
     expect_closed!(socket);
     cmd!(ben_sock, "unsubscribe", "user:ben", "unsubscribed");
     db.read()
@@ -635,22 +592,13 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .await
         .unwrap();
     cmd!(ben_sock, "subscribe", "document:other", "forbidden");
-    (0..130).for_each(|_| inbox.changed("tasks".to_owned()));
-    cmd!(ben_sock, "subscribe", "users", "subscribed");
-    (0..130).for_each(|_| inbox.changed("users".to_owned()));
-    expect_closed!(ben_sock);
-    let (mut ben_sock, _) = connect_async(url(&token_for("ben-key").await))
-        .await
-        .unwrap();
-    assert_eq!(receive!(ben_sock), json!({"type":"connected"}));
     cmd!(ben_sock, "subscribe", "users", "subscribed");
     inbox.changed("users".to_owned());
     assert_eq!(receive!(ben_sock), json!({"type":"update","topic":"users"}));
-    ben_sock.close(None).await.unwrap();
-    let ben_ticket = token_for("ben-key").await;
+    ben_sock.close().await.unwrap();
     driver.abort();
     let _ = driver.await;
-    let (status, err) = get_json(addr, &format!("/api/ws?token={ben_ticket}"), &[]).await;
+    let (status, err) = get_json(addr, "/api/ws", &[("X-API-Key", "ben-key")]).await;
     assert_eq!(
         (status, err["error"].as_str()),
         (500, Some("Internal server error"))

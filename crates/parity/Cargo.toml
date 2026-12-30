@@ -13,8 +13,7 @@ postgres = "0.19"
 serde_json = "1"
 
 [dev-dependencies]
-axum = "0.8"
 hyperidle-server = { path = "../server" }
-reqwest = { version = "0.13", default-features = false, features = ["json"] }
+hyperidle-http = { path = "../http" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
 tokio-postgres = "0.7"

@@ -1,5 +1,6 @@
 use crate::sockets;
 use crate::support;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use sockets::*;
 use tokio::net::TcpListener;
@@ -41,7 +42,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let edit = async |input: Value| support::action(addr, "edit_task", Some("secret"), input).await;
     let root = edit(json!({"title":"Draft","teamId":"t"})).await;
     assert_eq!(root.0, 200, "{root:?}");
@@ -132,24 +133,22 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let created = edit(make).await;
     assert_eq!(created.0, 200, "{created:?}");
-    let event = next_ws(&mut socket).await;
-    let wake = event["data"]["id"].as_str().unwrap();
-    assert_eq!(
-        db.read()
-            .await
-            .query_one("SELECT object_id FROM inbox WHERE id=$1", &[&wake])
-            .await
-            .unwrap()
-            .get::<_, String>(0),
-        created.1["data"]["task"]["id"]
-    );
+    told(&mut socket, "user:agent").await;
+    db.read()
+        .await
+        .query_one(
+            "SELECT 1 FROM inbox WHERE user_id='agent' AND reason='task_run' AND object_id=$1",
+            &[&created.1["data"]["task"]["id"].as_str()],
+        )
+        .await
+        .unwrap();
     let task = &created.1["data"]["task"];
     let stop = edit(json!({"id":task["id"],"paused":"stopped"})).await;
     assert_eq!(stop.0, 200, "{stop:?}");
-    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    told(&mut socket, "user:agent").await;
     let resume = edit(json!({"id":task["id"],"paused":null})).await;
     assert_eq!(resume.0, 200, "{resume:?}");
-    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    told(&mut socket, "user:agent").await;
     server.abort();
 }
 
@@ -197,7 +196,7 @@ async fn connect_seeded(
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (db, addr, server)
 }
 
@@ -898,18 +897,10 @@ fn pause_stop_resume_and_transaction_rollback() {
             .unwrap()
             .get(0);
         assert_eq!(run_wakes, 2);
-        let mut resumed =
-            std::collections::HashSet::from(["p-root", "p-ask", "p-ready", "p-wait", "p-work"]);
-        for _ in 0..resumed.len() {
-            let msg = next_ws(&mut ws).await;
-            assert_eq!(msg["kind"], "task.changed", "{msg}");
-            assert!(
-                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
-                "{msg}"
-            );
+        // One for each of the five tasks that resume, then the two wakes.
+        for _ in 0..7 {
+            told(&mut ws, "user:agent").await;
         }
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
 
         // Lifting paused:"hold" releases hold parts with done deps (retry) without restarting in_progress leaves.
@@ -945,22 +936,10 @@ fn pause_stop_resume_and_transaction_rollback() {
         ];
         expected_held.sort();
         assert_eq!(held_attempts, expected_held);
-        let mut resumed = std::collections::HashSet::from([
-            "p-root",
-            "p-ask",
-            "p-wait",
-            "p-work",
-            held_id.as_str(),
-        ]);
-        for _ in 0..resumed.len() {
-            let msg = next_ws(&mut ws).await;
-            assert_eq!(msg["kind"], "task.changed", "{msg}");
-            assert!(
-                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
-                "{msg}"
-            );
+        // Five tasks again, then one wake.
+        for _ in 0..6 {
+            told(&mut ws, "user:agent").await;
         }
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
 
         // Fault on startRun handoff rolls back run creation, thread membership, task_stop, and attempts.
@@ -1345,7 +1324,7 @@ fn completion_releases_only_ready_dependents() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
         db.read()
             .await
             .batch_execute(
@@ -1621,7 +1600,7 @@ fn parent_races_over_200_parallel_rounds() {
         .unwrap();
         let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr2 = listener2.local_addr().unwrap();
-        let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+        let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
         // Give system:propagation an API key so shape 3 can race a duplicate ship card
         // with the exact same sender_id and clientKey.
@@ -1951,25 +1930,21 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
 
         // Drain WS frames and verify ZERO frames mention sp-dfail.
         let mut seen_dfail = false;
-        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-            tokio::time::timeout(
-                std::time::Duration::from_millis(120),
-                futures_util::StreamExt::next(&mut ws_other),
-            )
-            .await
+        while let Ok(Ok(Message::Text(txt))) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), ws_other.receive()).await
         {
             if txt.contains("sp-dfail") {
                 seen_dfail = true;
             }
         }
         assert!(!seen_dfail, "undone follow-on step leaked WS update");
-        let agent_msg = next_ws(&mut ws_agent).await;
+        told(&mut ws_agent, "user:agent").await;
         let wake_obj: String = db
             .read()
             .await
             .query_one(
-                "SELECT object_id FROM inbox WHERE id=$1",
-                &[&agent_msg["data"]["id"].as_str().unwrap()],
+                "SELECT object_id FROM inbox WHERE user_id='agent' AND reason='task_run'",
+                &[],
             )
             .await
             .unwrap()
@@ -2024,7 +1999,7 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
         .unwrap();
         let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr_drop = l_drop.local_addr().unwrap();
-        let srv_drop = tokio::spawn(async move { axum::serve(l_drop, app_drop).await.unwrap() });
+        let srv_drop = tokio::spawn(hyperidle_server::serve(l_drop, app_drop));
 
         db.read()
             .await
@@ -2463,12 +2438,8 @@ fn resume_with_deleted_redacted_superseded_asks_and_old_scenarios() {
         assert_eq!(agent_wakes, 0);
         // WS received live updates on thread:<root>, task:<root>, and user:me; agent got nothing.
         let mut saw_topics = std::collections::HashSet::new();
-        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-            tokio::time::timeout(
-                std::time::Duration::from_millis(120),
-                futures_util::StreamExt::next(&mut ws_me),
-            )
-            .await
+        while let Ok(Ok(Message::Text(txt))) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), ws_me.receive()).await
         {
             if let Ok(v) = serde_json::from_str::<Value>(&txt)
                 && let Some(t) = v["topic"].as_str()

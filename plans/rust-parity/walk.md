@@ -270,7 +270,7 @@ The dark capture emulates a dark system in Chromium but changes only the native 
 | CO23 | Long agent name in banner | `Thread.tsx:613` | working-long-name | same |  | C14 |
 | CO24 | Stop refused says why | `Thread.tsx:437` | working-stop-refused; test `reader/tests/banners::a_refused_stop_says_why_above_the_composer_and_keeps_the_banner` | same |  | C57 |
 | CO25 | Stop stops the run | `Thread.tsx:434` | test `reader/tests/banners::stop_is_sent_once_and_the_list_is_read_again` | same |  | C57 |
-| CO26 | Opens at newest message and follows new ones | `Thread.tsx:505` | conversation-messages; test `reader/tests::a_conversation_opens_at_its_newest_message_and_follows_new_ones` | same |  | C2 |
+| CO26 | Opens at newest message and follows new blocks; a message that joins the last block does not scroll | `Thread.tsx:505` | conversation-messages; test `reader/tests::a_conversation_opens_at_its_newest_message_and_follows_new_ones` | same |  | C2 |
 | CO27 | Scrolled to middle / earlier / top | `Thread.tsx:622` | conversation-messages-middle, conversation-messages-earlier, conversation-messages-top; test `reader/tests::a_long_conversation_opens_at_its_newest_message_and_keeps_every_message_accessible` | same |  | C14 |
 | CO28 | Messages from one sender within 5 min share name and time | `thread-timeline.ts:143` | conversation-messages; test `timeline/tests::a_block_holds_messages_at_most_five_minutes_apart` | same |  | C14 |
 | CO29 | Time: clock today, "yesterday 14:00", weekday, date | `thread-timeline.ts:201` | conversation-messages-top; test `timeline/tests::a_message_today_shows_its_time_and_an_older_one_names_its_day` | same |  | D69 |

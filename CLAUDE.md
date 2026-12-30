@@ -127,7 +127,7 @@ Each folder has an `index.md` with section links. The `refine` and `architecture
 
 ## Tech Stack
 
-Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, PostgreSQL through tokio-postgres, hand-written SQL migrations, plain token-based design (Paper skin), background clocks inside the server and runner (`crates/server/src/clock.rs`).
+Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), PostgreSQL through tokio-postgres, hand-written SQL migrations, plain token-based design (Paper skin), background clocks inside the server and runner (`crates/server/src/clock.rs`).
 
 ---
 
@@ -138,7 +138,7 @@ Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, Postgr
 1. It is a core library: we use a large share of what it does.
 2. What it does is incredibly hard to build ourselves.
 
-Popular, convenient or "less code for us" is no reason: every line of a package counts as our code, and every package pulled in is a risk, a layer we do not control. Judge the whole tree, not the one package (`cargo tree -e normal,build -p <package>`). Look in this order: Rust's standard library (`std`), what the system offers, our own code, the packages we already have; only then a new one. For a big job (database, cryptography, web server) pick a light library with few packages under it, because it is proven in heavy use or efficient. Never take two for one job. A commit that adds a package names its reason and how many packages come with it.
+Popular, convenient or "less code for us" is no reason: every line of a package counts as our code, and every package pulled in is a risk, a layer we do not control. Judge the whole tree, not the one package (`cargo tree -e normal,build -p <package>`). Look in this order: Rust's standard library (`std`), what the system offers, our own code, the packages we already have; only then a new one. For a big job (database, cryptography, web server) pick a light library with few packages under it, because it is proven in heavy use or efficient. Never take two for one job. Lines of our own are not the cost to fear; ask what it takes to make them fast and robust. What is core to Rust and its runtime (`std`, Tokio) is fine; a big library or driver of which we use a small part is not. A commit that adds a package names its reason and how many packages come with it.
 
 Real security work (encryption, signature checks, the Keychain) is never our own code: use the system's library or one small package that is verified to work correctly. A random id or a hash that only names something is not security work. The decision on every present package: `plans/agent-development/libraries.md`.
 

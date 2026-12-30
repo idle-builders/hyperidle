@@ -1,16 +1,21 @@
 //! Local profile commands. The host owns all services independently of the window.
-use hyperidle_domain::startup::StartFailure;
+use hyperidle_domain::{startup::StartFailure, uuid::is_uuid};
+use hyperidle_http::{Blocking, ClientRequest, Config};
+use hyperidle_profile::{
+    CONNECTION, HOST_LOCK, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, euid, exists, is_private,
+    open_private, valid_field, valid_key,
+};
 use serde_json::Value;
 use std::{
     env,
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
     os::unix::{
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::UnixStream,
         process::CommandExt,
     },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -21,32 +26,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const USAGE: &str = "Expected hyperidle start|open|stop|resume /absolute/profile or hyperidle join /absolute/profile address [company]";
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
 
-fn euid() -> u32 {
-    // SAFETY: geteuid has no preconditions and never fails.
-    unsafe { libc::geteuid() }
-}
-
-fn is_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-}
-
-fn valid_field(s: &str) -> bool {
-    !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
-}
-
 fn normalize_profile(raw: &Path) -> Result<PathBuf> {
-    if !raw.is_absolute() || raw.components().any(|c| c == Component::ParentDir) {
-        return Err(USAGE.into());
-    }
-    let normalized: PathBuf = raw.components().collect();
-    if normalized == Path::new("/") {
-        return Err(USAGE.into());
-    }
-    Ok(normalized)
+    hyperidle_profile::normalize_path(raw).map_err(|_| USAGE.into())
 }
 
 fn bundle_resources() -> Option<PathBuf> {
@@ -84,33 +65,16 @@ fn binary(name: &str) -> Result<PathBuf> {
     Ok(bin.join(name))
 }
 
-fn read_regular_file(path: &Path) -> io::Result<Vec<u8>> {
-    let file = File::options()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.uid() != euid() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Invalid profile file",
-        ));
-    }
+fn read_profile_file(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    file.take(MAX_PROFILE_FILE_BYTES).read_to_end(&mut data)?;
+    open_private(path)?
+        .take(MAX_PROFILE_FILE_BYTES)
+        .read_to_end(&mut data)?;
     Ok(data)
 }
 
 fn connect_host_socket(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
-    let sock = path.join("host.sock");
-    let meta = fs::symlink_metadata(&sock)?;
-    if !meta.file_type().is_socket() || meta.uid() != euid() {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "Invalid host socket",
-        ));
-    }
-    let stream = UnixStream::connect(&sock)?;
+    let stream = hyperidle_profile::host_socket(path)?;
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
     Ok(stream)
@@ -150,14 +114,14 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
         .filter(|s| is_uuid(s))
         .ok_or_else(|| DiscoveryError::Mismatch("Invalid host bootId".into()))?;
 
-    let raw_conn = read_regular_file(&path.join("connection.json")).map_err(|e| {
+    let raw_conn = read_profile_file(&path.join(CONNECTION)).map_err(|e| {
         if e.kind() == ErrorKind::NotFound {
             DiscoveryError::Transient(e)
         } else {
             DiscoveryError::Mismatch(e.to_string())
         }
     })?;
-    let raw_workspace = read_regular_file(&path.join("workspace-id")).map_err(|e| {
+    let raw_workspace = read_profile_file(&path.join(WORKSPACE_ID)).map_err(|e| {
         if e.kind() == ErrorKind::NotFound {
             DiscoveryError::Transient(e)
         } else {
@@ -176,30 +140,19 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
             "Profile discovery mismatch".into(),
         ));
     }
-    let has_joined = match fs::symlink_metadata(path.join("joined.json")) {
-        Ok(_) => true,
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(e) => return Err(DiscoveryError::Mismatch(e.to_string())),
-    };
+    let has_joined =
+        exists(&path.join(JOINED)).map_err(|e| DiscoveryError::Mismatch(e.to_string()))?;
     if has_joined || data.get("address").is_some() {
         let Some(address) = data["address"].as_str().filter(|s| valid_field(s)) else {
             return Err(DiscoveryError::Mismatch("Account mismatch".into()));
         };
-        let marker = read_regular_file(&path.join("joined.json"))
+        let marker = read_profile_file(&path.join(JOINED))
             .map_err(|_| DiscoveryError::Mismatch("Missing account".into()))?;
         let binding: Value = serde_json::from_slice(&marker)
             .map_err(|_| DiscoveryError::Mismatch("Invalid account".into()))?;
-        let has_key = match fs::symlink_metadata(path.join("key")) {
-            Ok(_) => true,
-            Err(e) if e.kind() == ErrorKind::NotFound => false,
-            Err(e) => return Err(DiscoveryError::Mismatch(e.to_string())),
-        };
-        if has_key
-            || binding.as_object().is_none_or(|o| o.len() != 4)
-            || binding["address"].as_str() != Some(address)
-            || binding["id"].as_str() != Some(workspace)
-            || !binding["team"].as_str().is_some_and(valid_field)
-            || !binding["person"].as_str().is_some_and(valid_field)
+        if exists(&path.join(KEY)).map_err(|e| DiscoveryError::Mismatch(e.to_string()))?
+            || !hyperidle_profile::valid_binding(&binding, workspace)
+            || binding["address"] != address
             || data.get("port").is_some()
         {
             return Err(DiscoveryError::Mismatch("Account mismatch".into()));
@@ -217,25 +170,25 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
 fn probe(path: &Path) -> Result<String> {
     let (id, port) = verify_host(path)?;
     let Some(port) = port else { return Ok(id) };
-    let raw_key = read_regular_file(&path.join("key"))?;
+    let raw_key = read_profile_file(&path.join(KEY))?;
     let key = std::str::from_utf8(&raw_key)?.trim();
-    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
+    if !valid_key(key) {
         return Err("Invalid profile key".into());
     }
-    let http = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(2)))
-        .build()
-        .new_agent();
-    let mut res = http
-        .get(format!("http://127.0.0.1:{port}/api/health/auth"))
-        .header("X-API-Key", key)
-        .call()
-        .map_err(|_| "Workspace authentication failed")?;
-    let body: Value =
-        serde_json::from_slice(&res.body_mut().with_config().limit(4096).read_to_vec()?)?;
-    if res.status() != 200 || !body["userId"].is_string() {
+    let http = Blocking::new(Config {
+        timeout: Some(Duration::from_secs(2)),
+        ..Config::default()
+    });
+    let request = ClientRequest::get(format!("http://127.0.0.1:{port}/api/health/auth"))
+        .header("X-API-Key", key);
+    let res = http
+        .open(&request)
+        .ok()
+        .filter(|res| res.status() < 400)
+        .ok_or("Workspace authentication failed")?;
+    let status = res.status();
+    let body: Value = serde_json::from_slice(&res.read_to_end_limited(4096)?)?;
+    if status != 200 || !body["userId"].is_string() {
         return Err("Workspace unavailable".into());
     }
     Ok(id)
@@ -272,7 +225,7 @@ fn ensure(path: &Path) -> Result<()> {
         }
         match probe(path) {
             Ok(_) => return Ok(()),
-            Err(error) if path.join("connection.json").exists() => {
+            Err(error) if path.join(CONNECTION).exists() => {
                 if published.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
                     return Err(error);
                 }
@@ -287,13 +240,13 @@ fn stop(path: &Path) -> Result<()> {
     let lock = match File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path.join("host.lock"))
+        .open(path.join(HOST_LOCK))
     {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         other => other?,
     };
     let lock_meta = lock.metadata()?;
-    if !lock_meta.is_file() || lock_meta.uid() != euid() {
+    if !is_private(&lock_meta) {
         return Err("Invalid host lock".into());
     }
     let deadline = Instant::now() + Duration::from_secs(75);
@@ -461,7 +414,7 @@ fn run() -> Result<()> {
     let stopped = path.join("stopped");
     if op == "stop" {
         stop(&path)?;
-        if fs::symlink_metadata(path.join("workspace-id")).is_ok() {
+        if fs::symlink_metadata(path.join(WORKSPACE_ID)).is_ok() {
             File::options()
                 .create(true)
                 .append(true)
@@ -474,16 +427,16 @@ fn run() -> Result<()> {
     // Login resumes only what the person left running. Decide under the lock, so a stop
     // that is still finishing counts.
     if op == "resume"
-        && [&stopped, &path.join("signed-out")]
+        && [&stopped, &path.join(SIGNED_OUT)]
             .iter()
             .any(|mark| fs::symlink_metadata(mark).is_ok())
     {
         return Ok(());
     }
     if op == "join" {
-        let joined_ok = match fs::symlink_metadata(path.join("joined.json")) {
+        let joined_ok = match fs::symlink_metadata(path.join(JOINED)) {
             Ok(meta) => {
-                if !meta.is_file() || meta.uid() != euid() {
+                if !is_private(&meta) {
                     return Err("Invalid account".into());
                 }
                 true
