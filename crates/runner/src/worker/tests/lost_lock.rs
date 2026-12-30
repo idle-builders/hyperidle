@@ -56,16 +56,19 @@ fn queue_task(db: &mut Client) -> String {
 
 /// What the server holds of the agent's runs: how each ended and how many reports it applied.
 fn on_server(h: &Harness) -> Vec<(String, Option<String>, i32)> {
-    h.ws()
-        .query(
-            "SELECT state, outcome, cardinality(received_report_ids)
+    server_runs(&mut h.ws())
+}
+
+fn server_runs(db: &mut Client) -> Vec<(String, Option<String>, i32)> {
+    db.query(
+        "SELECT state, outcome, cardinality(received_report_ids)
              FROM agent_sessions WHERE agent_id='bot'",
-            &[],
-        )
-        .unwrap()
-        .iter()
-        .map(|row| (row.get(0), row.get(1), row.get(2)))
-        .collect()
+        &[],
+    )
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1), row.get(2)))
+    .collect()
 }
 
 fn pending(db: &mut Client) -> usize {
@@ -140,8 +143,17 @@ fn a_report_sent_again_by_the_second_runner_counts_once() {
     // The server has the report; the first cannot take it off its list any more.
     assert!(one.tick().is_err());
     assert_eq!(pending(&mut db), 1);
+    assert_eq!(on_server(&h), [("running".into(), None, 1)]);
     let mut two = open(&h, &second, &second_stopped);
+    // At the second runner's first reply the start must still be the only receipt.
+    let (sent, received) = std::sync::mpsc::channel();
+    let remote = h.remote.clone();
+    *h.applied.lock().unwrap() = Some(Box::new(move || {
+        let mut db = Client::connect(&remote, NoTls).unwrap();
+        sent.send(server_runs(&mut db)).unwrap();
+    }));
     two.tick().unwrap();
+    assert_eq!(received.try_recv().unwrap(), [("running".into(), None, 1)]);
     drop(one);
 
     assert_eq!(second.load(Ordering::SeqCst), 0);
@@ -156,7 +168,8 @@ fn a_claim_taken_over_cannot_be_started_by_the_first_runner() {
     let h = Harness::new("lost_claim");
     let mut db = h.local();
     queue_task(&mut db);
-    let now = "2026-01-01T00:00:00.000Z";
+    // Renewal checks the database clock. Keep the old lease live so only its token rules it out.
+    let now = "9998-01-01T00:00:00.000Z";
     let claim = |db: &mut Client| {
         queue::claim(db, "runner", now, 30_000, &[], &[])
             .unwrap()
