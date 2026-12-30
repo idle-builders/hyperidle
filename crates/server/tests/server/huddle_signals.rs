@@ -35,11 +35,7 @@ async fn frame(ws: &mut Ws) -> Value {
 }
 
 async fn socket(addr: SocketAddr, key: &str) -> Ws {
-    let ticket = post(addr, "/api/auth/ws-token", key, json!({})).await;
-    let token = ticket["token"].as_str().unwrap();
-    let mut ws = crate::sockets::connect(format!("ws://{addr}/api/ws?token={token}"))
-        .await
-        .unwrap();
+    let mut ws = crate::sockets::connect(addr, "/api/ws", key).await.unwrap();
     assert_eq!(frame(&mut ws).await, json!({"type":"connected"}));
     ws
 }

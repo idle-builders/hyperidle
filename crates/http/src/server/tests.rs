@@ -575,7 +575,7 @@ async fn a_switched_connection_belongs_to_what_took_it_until_the_server_stops() 
 
 #[test]
 fn a_head_is_printed_without_what_may_hold_a_key() {
-    let sent = b"GET /ws?ticket=secret HTTP/1.1\r\nHost: a\r\nX-API-Key: secret\r\n\r\n";
+    let sent = b"GET /ws?key=secret HTTP/1.1\r\nHost: a\r\nX-API-Key: secret\r\n\r\n";
     let (head, _) = crate::request_head(sent).unwrap().unwrap();
     assert_eq!(format!("{head:?}"), "GET /ws");
 }

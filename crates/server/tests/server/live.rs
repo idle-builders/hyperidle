@@ -60,3 +60,78 @@ async fn ended(ws: &mut Ws) -> usize {
     }
     frames
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_change_while_a_subscription_is_being_checked_is_told_after_it() {
+    support::migrated(change_during_check)
+}
+
+async fn change_during_check(url: &str, schema: &str) {
+    let connect = async || {
+        let (db, connection) = url
+            .parse::<tokio_postgres::Config>()
+            .unwrap()
+            .dbname(schema)
+            .connect(tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        db
+    };
+    let (db, holder) = (connect().await, connect().await);
+    db.batch_execute(
+        "INSERT INTO users(id,name,kind,role,status,created_at,key_hash)
+         VALUES ('ada','Ada','human','member','active','2025',encode(sha256('ada'),'hex'));
+         INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at)
+         VALUES ('t','user','ada','ada','[\"ada\"]','2025','2025')",
+    )
+    .await
+    .unwrap();
+    let pid: i32 = db
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+    let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
+    let mut ws = sockets::ws_connect(addr, "ada", &[]).await;
+
+    // The check of the thread waits for the table.
+    holder
+        .batch_execute("BEGIN; LOCK TABLE threads")
+        .await
+        .unwrap();
+    ws.send(Message::Text(
+        r#"{"type":"subscribe","topic":"thread:t"}"#.into(),
+    ))
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !holder
+            .query_one(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+                &[&pid],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the check never reached the lock");
+    inbox.changed("thread:t".into());
+    holder.batch_execute("COMMIT").await.unwrap();
+
+    assert_eq!(
+        sockets::next_ws(&mut ws).await,
+        serde_json::json!({"type":"subscribed","topic":"thread:t"})
+    );
+    sockets::told(&mut ws, "thread:t").await;
+    server.abort();
+}

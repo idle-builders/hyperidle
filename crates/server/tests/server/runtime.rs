@@ -728,7 +728,7 @@ fn queued_read_cannot_use_a_revoked_key() {
         tokio::time::timeout(Duration::from_secs(3), async {
             while !client.query_one(
                 "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-                 AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT id, false FROM users WHERE key_hash=%')",
+                 AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT key_hash, id, false FROM users WHERE key_hash=%')",
                 &[&before],
             ).await.unwrap().get::<_,bool>(0) {
                 tokio::time::sleep(Duration::from_millis(10)).await;

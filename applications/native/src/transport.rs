@@ -178,28 +178,6 @@ fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
 }
 
 #[cfg(test)]
-pub fn read_post(mut stream: impl Read) -> String {
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut b = [0];
-        stream.read_exact(&mut b).unwrap();
-        head.push(b[0]);
-    }
-    let sent = String::from_utf8(head).unwrap();
-    let size: usize = sent
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .unwrap()
-        .1
-        .trim()
-        .parse()
-        .unwrap();
-    stream.read_exact(&mut vec![0; size]).unwrap();
-    sent
-}
-
-#[cfg(test)]
 pub(crate) fn header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     request.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;

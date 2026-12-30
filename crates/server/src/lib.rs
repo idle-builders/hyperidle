@@ -60,7 +60,6 @@ mod task_rules;
 mod task_search;
 mod task_view;
 mod thread_titles;
-mod tokens;
 mod user_edit;
 mod user_input;
 mod user_links;
@@ -74,6 +73,7 @@ use hyperidle_domain::sha::{Sha256, hex};
 use hyperidle_http::{BodyError, Headers, Limits, Places, Request, Response, address_bucket};
 pub use live::Inbox;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 use std::{fmt, future::Future, hash::BuildHasher, net::IpAddr, sync::Arc};
 use tokio::net::TcpListener;
@@ -192,33 +192,44 @@ impl Workspace {
         db: &tokio_postgres::Client,
         hash: &str,
     ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
-        let row = if let Some(issuer) = &self.issuer {
-            db.query_opt(
-                "SELECT u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
+        Ok(self.holders_on(db, &[hash]).await?.remove(hash))
+    }
+
+    /// Whose each of the keys is, those that are somebody's.
+    async fn holders_on(
+        &self,
+        db: &tokio_postgres::Client,
+        hashes: &[&str],
+    ) -> Result<HashMap<String, (String, Credential)>, tokio_postgres::Error> {
+        let rows = if let Some(issuer) = &self.issuer {
+            db.query(
+                "SELECT u.key_hash, u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
                  JOIN users owner ON owner.id=d.user_id AND owner.kind='human'
                   AND (owner.oidc_issuer,owner.oidc_subject)=(d.issuer,d.subject)
-                 WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=$1 AND d.issuer=$2
+                 WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=ANY($1) AND d.issuer=$2
                  UNION ALL
-                 SELECT d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id
-                 WHERE d.key_hash=$1 AND u.kind='human' AND d.issuer=$2
+                 SELECT d.key_hash, d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id
+                 WHERE d.key_hash=ANY($1) AND u.kind='human' AND d.issuer=$2
                  AND (u.oidc_issuer,u.oidc_subject)=(d.issuer,d.subject)",
-                &[&hash,issuer],
+                &[&hashes, issuer],
             ).await?
         } else {
-            db.query_opt("SELECT id, false FROM users WHERE key_hash=$1", &[&hash])
-                .await?
+            db.query(
+                "SELECT key_hash, id, false FROM users WHERE key_hash=ANY($1)",
+                &[&hashes],
+            )
+            .await?
         };
-        row.map(|row| {
-            Ok((
-                row.try_get(0)?,
-                if row.try_get::<_, bool>(1)? {
+        rows.iter()
+            .map(|row| {
+                let credential = if row.try_get::<_, bool>(2)? {
                     Credential::Device
                 } else {
                     Credential::User
-                },
-            ))
-        })
-        .transpose()
+                };
+                Ok((row.try_get(0)?, (row.try_get(1)?, credential)))
+            })
+            .collect()
     }
 
     fn log_db_unavailable(&self, method: &str, path: &str) {
@@ -469,7 +480,6 @@ impl App {
         let ws = &self.ws;
         match (method, route, &self.sign_in) {
             ("GET", "/health", _) => return answered(Ok(health(&ws.version))),
-            ("GET", "/ws", _) => return live::upgrade(ws, request, sender).await,
             ("GET", "/join", Some(config)) => return answered(join::discover(config).await),
             ("POST", "/join", Some(config)) => {
                 return answered(join::join(ws, config, request).await);
@@ -503,7 +513,7 @@ impl App {
                 start::create(ws, who, sent(request).await).await
             }
             ("POST", "/auth/sign-out") => join::sign_out(ws, who).await,
-            ("POST", "/auth/ws-token") => live::issue(ws, who),
+            ("GET", "/ws") => return live::upgrade(ws, request, who, sender),
             ("POST", "/runner/claim") => actions::claim_agent(ws, who, sent(request).await).await,
             ("POST", "/reads/read_message") => {
                 actions::read_message(ws, who, sent(request).await).await

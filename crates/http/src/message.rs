@@ -64,7 +64,7 @@ pub struct Head {
     pub headers: Headers,
 }
 
-/// Method and path only: a query or a field may hold a key or a ticket.
+/// Method and path only: a query or a field may hold a key.
 impl std::fmt::Debug for Head {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.method, self.path())

@@ -535,20 +535,9 @@ async fn exercise_regressions(url: &str, schema: &str) {
 
     // 11. Refused item first, middle, last across add/change/remove/run + live updates + concurrent calls.
     let mut ws = {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s.write_all(b"POST /api/auth/ws-token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-API-Key: secret\r\nConnection: close\r\n\r\n{}")
+        let mut ws = crate::sockets::connect(addr, "/api/ws", "secret")
             .await
             .unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).await.unwrap();
-        let body: Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let mut ws = crate::sockets::connect(format!(
-            "ws://{addr}/api/ws?token={}",
-            body["token"].as_str().unwrap()
-        ))
-        .await
-        .unwrap();
         let _ = ws.receive().await;
         for topic in ["documents", "tasks"] {
             ws.send(Message::Text(
@@ -568,11 +557,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
             if let Message::Text(text) = &frame
                 && let Ok(v) = serde_json::from_str::<Value>(text)
             {
-                got.push(format!(
-                    "{} {}",
-                    v["topic"].as_str().unwrap_or(""),
-                    v["kind"].as_str().unwrap_or("")
-                ));
+                got.push(v["topic"].as_str().unwrap_or("").to_owned());
             }
         }
         got
@@ -614,7 +599,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     .await;
     assert_eq!(mid_bad.0, 422);
     let mid_ws = drain(&mut ws).await;
-    assert_eq!(mid_ws, ["documents document.created"]);
+    assert_eq!(mid_ws, ["documents"]);
     let kept_id: String = db
         .read()
         .await
@@ -657,8 +642,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     assert_eq!(last_bad.0, 422);
     let last_ws = drain(&mut ws).await;
     assert!(
-        last_ws.contains(&"documents document.created".to_owned())
-            && last_ws.contains(&"tasks task.created".to_owned()),
+        last_ws.contains(&"documents".to_owned()) && last_ws.contains(&"tasks".to_owned()),
         "{last_ws:?}"
     );
     let after_last = db

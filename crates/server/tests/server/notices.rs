@@ -122,8 +122,6 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     let frame = next_ws(&mut ws_other).await;
     assert_eq!(frame["type"], "update");
     assert_eq!(frame["topic"], "user:other");
-    assert_eq!(frame["kind"], "inbox");
-    assert_eq!(frame["data"]["id"], rows[0].get::<_, String>(0));
     expect_no_ws(&mut ws_me).await;
     assert_eq!(
         h.db.read()
@@ -155,9 +153,9 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
             .get(0);
     assert_eq!(agent_follows, 0, "AI task creator must not get auto-follow");
     let frame = next_ws(&mut ws_other).await;
-    assert_eq!(frame["kind"], "inbox");
+    assert_eq!(frame["topic"], "user:other");
     let frame = next_ws(&mut ws_me).await;
-    assert_eq!(frame["kind"], "inbox");
+    assert_eq!(frame["topic"], "user:me");
 
     // 3. Auto-follow & scoped follow require unpaused 'followed.changed'; paused/other-object scoped do not fire.
     clear_inbox(&h.db).await;
@@ -201,7 +199,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     let me_rows = inbox_for(&h.db, "me").await;
     assert_eq!(me_rows.len(), 1);
     assert_eq!(me_rows[0].2.as_deref(), Some(auto_follow_id.as_str()));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], me_rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     // 4. Scoped follow vs broad follow vs paused gate vs duplicate deduplication.
     clear_inbox(&h.db).await;
@@ -220,7 +218,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-scoped"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
 
     // Pause gate -> scoped stops firing.
     clear_inbox(&h.db).await;
@@ -251,7 +249,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-broad"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
 
     // Unpause gate too -> BOTH match, one row and one WS frame, named after the earlier follow.
     clear_inbox(&h.db).await;
@@ -269,7 +267,7 @@ async fn exercise_core_and_rollback(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-scoped"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     expect_no_ws(&mut ws_other).await;
 
     // 5. Durable rollback: inbox failure rolls back task, change, outbox event, auto-follow, and inbox, with no WS frame.
@@ -375,7 +373,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-tc-broad"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     clear_inbox(&h.db).await;
     let res = support::action(
@@ -389,7 +387,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-tc-broad"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     // Entering blocked -> started.done_or_stuck wins over broad + scoped auto-follow (1 row, 1 WS frame).
     clear_inbox(&h.db).await;
@@ -404,7 +402,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-started"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
     expect_no_ws(&mut ws_me).await;
 
     // Entering done -> started.done_or_stuck wins again (even when followed.changed is paused).
@@ -425,7 +423,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-started"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     // Editing while already done does NOT re-fire started.done_or_stuck; falls back to broad task.changed.
     clear_inbox(&h.db).await;
@@ -440,7 +438,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-tc-broad"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     // Starter finishing own task gets no notice; pausing started.done_or_stuck falls back to broad.
     clear_inbox(&h.db).await;
@@ -502,7 +500,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "me").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-me-tc-broad"));
-    assert_eq!(next_ws(&mut ws_me).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_me).await["topic"], "user:me");
 
     // --- mention.of_me (plain + edit + huddle) and review.raised_for_me (named + unnamed + paused) ---
     let th = support::action(
@@ -538,7 +536,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "other").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-other-mention"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     expect_no_ws(&mut ws_other).await;
 
     // Editing the message (before != null) does NOT re-fire mention.of_me; falls back to broad thread.message.
@@ -554,7 +552,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "other").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-other-msg-broad"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
 
     // Huddle rings other human members via mention.of_me (beats broad/scoped), never actor.
     clear_inbox(&h.db).await;
@@ -569,7 +567,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let rows = inbox_for(&h.db, "other").await;
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].2.as_deref(), Some("f-other-mention"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     assert!(inbox_for(&h.db, "me").await.is_empty());
 
     // Named review notifies ONLY the named reviewer (beats broad/scoped), not other members.
@@ -585,7 +583,7 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-rev"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     assert!(inbox_for(&h.db, "third").await.is_empty());
     expect_no_ws(&mut ws_third).await;
 
@@ -602,11 +600,11 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-rev"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     let third_rows = inbox_for(&h.db, "third").await;
     assert_eq!(third_rows.len(), 1);
     assert_eq!(third_rows[0].2.as_deref(), Some("f-third-rev"));
-    assert_eq!(next_ws(&mut ws_third).await["data"]["id"], third_rows[0].0);
+    assert_eq!(next_ws(&mut ws_third).await["topic"], "user:third");
 
     // Paused review.raised_for_me on 'other' falls back to broad thread.message; 'third' still gets personal reason.
     clear_inbox(&h.db).await;
@@ -626,11 +624,11 @@ async fn exercise_personal_reasons(url: &str, schema: &str) {
     let other_rows = inbox_for(&h.db, "other").await;
     assert_eq!(other_rows.len(), 1);
     assert_eq!(other_rows[0].2.as_deref(), Some("f-other-msg-broad"));
-    assert_eq!(next_ws(&mut ws_other).await["data"]["id"], other_rows[0].0);
+    assert_eq!(next_ws(&mut ws_other).await["topic"], "user:other");
     let third_rows = inbox_for(&h.db, "third").await;
     assert_eq!(third_rows.len(), 1);
     assert_eq!(third_rows[0].2.as_deref(), Some("f-third-rev"));
-    assert_eq!(next_ws(&mut ws_third).await["data"]["id"], third_rows[0].0);
+    assert_eq!(next_ws(&mut ws_third).await["topic"], "user:third");
 }
 
 #[test]
@@ -1040,7 +1038,7 @@ async fn exercise_corrupt_participants(url: &str, schema: &str) {
         Some("f-dm"),
         "corrupt participants must not trigger review.raised_for_me"
     );
-    assert_eq!(next_ws(&mut ws).await["data"]["id"], rows[0].0);
+    told(&mut ws, "user:other").await;
 }
 
 #[test]

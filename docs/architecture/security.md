@@ -16,7 +16,7 @@ Authenticated requests carry an `X-API-Key` header. The identity provider’s to
 - **Joining** with `POST /api/join` checks the signed ID token for this client and identifies the person by issuer and subject. Each sign-in gets an independent key for the same person. `POST /api/auth/sign-out` revokes only the key on that request. The server checks it again on socket upgrade, subscriptions and event delivery.
 - Any other key is refused.
 
-There is no fallback to "the first human". `POST /api/auth/ws-token` mints the WebSocket token for the caller.
+There is no fallback to "the first human". The WebSocket at `/api/ws` is opened with the same header as every request.
 
 ## Thread access
 
@@ -47,7 +47,7 @@ All WebSocket subscribes go through `topic` (`crates/server/src/visibility.rs`):
 | `task:<id>` | any signed-in identity, no table read (tasks have no per-row ACL) |
 | anything else | denied |
 
-Delivery to an existing thread or document subscription rechecks access before sending each update. A failed check removes the subscription. Huddle signaling checks both peers. Existing peer-to-peer audio can continue after access changes.
+Delivery checks the key, and what its person may see, after the change and before each update. A thread or document no longer in sight gets one last update and the subscription ends; a private discussion is left out of `conversations` and `task:<id>`. An update names only its topic. Huddle signaling checks both peers. Existing peer-to-peer audio can continue after access changes.
 
 ## Secrets
 

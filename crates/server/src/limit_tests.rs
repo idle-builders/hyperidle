@@ -52,24 +52,11 @@ async fn ask(addr: SocketAddr, request: &str, fields: &str) -> (u16, String) {
     (status, body.to_owned())
 }
 
-async fn ticket(addr: SocketAddr) -> String {
-    let fields = format!("Host: localhost\r\nX-API-Key: {KEY}\r\nContent-Length: 0\r\n");
-    let (status, body) = ask(addr, "POST /api/auth/ws-token", &fields).await;
-    assert_eq!(status, 200, "{body}");
-    let answer: Value = serde_json::from_str(&body).unwrap();
-    answer["token"].as_str().unwrap().to_owned()
-}
-
 /// The head of the answer to a live connection's opening, and what carries on after it.
 async fn open(addr: SocketAddr, fields: &str) -> (String, TcpStream) {
-    let ticket = ticket(addr).await;
-    open_with(addr, &ticket, fields).await
-}
-
-async fn open_with(addr: SocketAddr, ticket: &str, fields: &str) -> (String, TcpStream) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let sent = format!(
-        "GET /api/ws?token={ticket} HTTP/1.1\r\nHost: localhost\r\n{fields}\
+        "GET /api/ws HTTP/1.1\r\nHost: localhost\r\nX-API-Key: {KEY}\r\n{fields}\
          Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
     );
@@ -103,17 +90,6 @@ async fn said(socket: &mut WebSocket<TcpStream>) -> Value {
     tokio::time::timeout(Duration::from_secs(5), next)
         .await
         .expect("nothing was said")
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL"]
-async fn a_page_of_another_site_is_refused_and_its_ticket_stays_good() {
-    let addr = start(|_| {}).await;
-    let ticket = ticket(addr).await;
-    let (head, _) = open_with(addr, &ticket, "Origin: http://evil.example\r\n").await;
-    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
-    let (head, _stream) = open_with(addr, &ticket, "Origin: http://localhost\r\n").await;
-    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
 }
 
 #[tokio::test]

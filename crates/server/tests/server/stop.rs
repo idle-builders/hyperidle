@@ -95,12 +95,9 @@ async fn only_one_stop_notification() {
         }};
     }
     let open_ws = async |user: &str| {
-        let tok = post(user, "auth/ws-token", json!({})).await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}",
-            tok["token"].as_str().unwrap()
-        );
-        let mut ws = crate::sockets::connect(url).await.unwrap();
+        let mut ws = crate::sockets::connect(addr, "/api/ws", user)
+            .await
+            .unwrap();
         let sub =
             Message::Text(json!({"type":"subscribe","topic":format!("user:{user}")}).to_string());
         assert_eq!(recv!(ws)["type"], "connected");
@@ -134,7 +131,7 @@ async fn only_one_stop_notification() {
     let dup = post("owner", path, json!({"id":"live"})).await;
     let update = recv!(ws);
     let q_id = "select id from inbox where user_id='agent' and reason='stop' and key='stop-session:live' and object_id='live' and read_at is null";
-    let id: String = db.read().await.query_one(q_id, &[]).await.unwrap().get(0);
+    db.read().await.query_one(q_id, &[]).await.unwrap();
     ws.send(subscribe).await.unwrap();
     let agent_barrier = recv!(ws);
     other_ws.send(other_sub).await.unwrap();
@@ -178,10 +175,7 @@ async fn only_one_stop_notification() {
             json!({"error":"Internal server error","code":"INTERNAL_ERROR"})
         )
     );
-    assert_eq!(
-        update,
-        json!({"topic":"user:agent","type":"update","kind":"inbox","data":{"id":id}})
-    );
+    assert_eq!(update, json!({"topic":"user:agent","type":"update"}));
     assert_eq!(
         (&agent_barrier["type"], &other_barrier["type"]),
         (&json!("subscribed"), &json!("subscribed"))

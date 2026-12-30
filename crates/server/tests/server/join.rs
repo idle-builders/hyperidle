@@ -441,9 +441,6 @@ fn join() {
         let two = y.1["key"].as_str().unwrap();
         let mut first = sockets::ws_connect(a, one, &["tasks"]).await;
         let mut second = sockets::ws_connect(a, two, &["tasks"]).await;
-        let ticket = raw_path(a, "POST", "/api/auth/ws-token", &[("X-API-Key", one)], "{}")
-            .await
-            .1;
         let ada_key = two.to_owned();
         let again = post(b, &token, json!({})).await;
         assert_eq!(again.0, 200);
@@ -464,18 +461,7 @@ fn join() {
                 .0,
             200
         );
-        assert_eq!(
-            raw_path(
-                a,
-                "GET",
-                &format!("/api/ws?token={}", ticket["token"].as_str().unwrap()),
-                &[],
-                ""
-            )
-            .await
-            .0,
-            401
-        );
+        assert!(sockets::connect(a, "/api/ws", one).await.is_err());
         let msg = Message::Text(json!({"type":"subscribe","topic":"users"}).to_string());
         first.send(msg.clone()).await.unwrap();
         assert!(matches!(
@@ -1181,12 +1167,7 @@ fn provider_logout() {
                 .unwrap(),
             Ok(Message::Close(_))
         ));
-        assert_eq!(
-            raw_path(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", &a)], "")
-                .await
-                .0,
-            401
-        );
+        assert!(sockets::connect(addr, "/api/ws", &a).await.is_err());
         assert_eq!(login("a", "ada", now - 2).await.0, 401);
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!((auth(&b).await, auth(&c).await), (401, 200));

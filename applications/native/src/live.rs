@@ -2,9 +2,8 @@
 //! connection subscribes by difference and says which of them changed.
 
 use crate::local::{Connection, json};
-use crate::transport::{Client, Request};
 use hyperidle_http::{
-    Config,
+    Client, ClientRequest, Config,
     websocket::{self, Message, WebSocket},
 };
 use serde_json::Value;
@@ -139,7 +138,6 @@ fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
 }
 
 struct Socket {
-    client: Client,
     /// Instead of the system's authorities.
     tls: Option<native_tls::TlsConnector>,
     /// Runs the socket on this thread.
@@ -152,6 +150,10 @@ struct Socket {
     failures: usize,
     retry: Option<Instant>,
     was_open: bool,
+    /// Subscriptions sent on this connection and not yet answered.
+    owed: usize,
+    /// Set while `Again` waits for those answers, to when one last came.
+    again: Option<Instant>,
     heard: Instant,
     pinged: Option<Instant>,
 }
@@ -159,7 +161,6 @@ struct Socket {
 impl Default for Socket {
     fn default() -> Self {
         Self {
-            client: crate::transport::client(),
             tls: None,
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_io()
@@ -174,6 +175,8 @@ impl Default for Socket {
             failures: 0,
             retry: None,
             was_open: false,
+            owed: 0,
+            again: None,
             heard: Instant::now(),
             pinged: None,
         }
@@ -257,9 +260,11 @@ impl Socket {
                     .to_string()
             })
             .collect();
+        let owed = self.topics.difference(&self.subscribed).count();
         let ok = changes
             .into_iter()
             .all(|frame| self.send(Message::Text(frame)));
+        self.owed += owed;
         if ok {
             self.subscribed.clone_from(&self.topics);
         }
@@ -283,7 +288,7 @@ impl Socket {
             self.ws = self
                 .who
                 .as_ref()
-                .and_then(|(link, _)| dial(&self.client, &self.runtime, self.tls.as_ref(), link));
+                .and_then(|(link, _)| dial(&self.runtime, self.tls.as_ref(), link));
             now = clock();
             if self.ws.is_none() {
                 return self.later(now);
@@ -291,14 +296,12 @@ impl Socket {
             self.retry = None;
             self.failures = 0;
             self.subscribed.clear();
+            self.owed = 0;
             self.heard = now;
+            self.again = std::mem::replace(&mut self.was_open, true).then_some(now);
         }
         if !self.sync_topics() {
             return self.drop_socket(clock(), emit);
-        }
-        // Only once subscribed: nothing that changes from here on is missed.
-        if opened && std::mem::replace(&mut self.was_open, true) {
-            emit(self.epoch, Event::Again);
         }
         let Some(ws) = &mut self.ws else { return };
         let read = self
@@ -309,10 +312,13 @@ impl Socket {
             Ok(Ok(msg)) => {
                 self.heard = now;
                 self.pinged = None;
-                if let Message::Text(text) = msg
-                    && let Some(event) = event(&text)
-                {
-                    emit(self.epoch, event);
+                if let Message::Text(text) = msg {
+                    if answers(&text) {
+                        self.owed = self.owed.saturating_sub(1);
+                        self.again = self.again.map(|_| now);
+                    } else if let Some(event) = event(&text) {
+                        emit(self.epoch, event);
+                    }
                 }
             }
             // Nothing arrived in this round.
@@ -330,7 +336,29 @@ impl Socket {
                 }
             }
         }
+        // Only once every subscription is answered: nothing that changes from here on is missed.
+        if let Some(at) = self.again
+            && self.ws.is_some()
+        {
+            if self.owed == 0 {
+                self.again = None;
+                emit(self.epoch, Event::Again);
+            } else if now.saturating_duration_since(at) >= WAIT {
+                // A server that does not answer is a dead connection.
+                self.drop_socket(now, emit);
+            }
+        }
     }
+}
+
+/// Whether a frame answers a subscription.
+fn answers(text: &str) -> bool {
+    json(text).is_some_and(|frame| {
+        matches!(
+            frame.get("type").and_then(Value::as_str),
+            Some("subscribed" | "forbidden")
+        )
+    })
 }
 
 /// What a frame says. Anything else is ignored.
@@ -355,38 +383,19 @@ fn event(text: &str) -> Option<Event> {
 }
 
 fn dial(
-    client: &Client,
     runtime: &Runtime,
     tls: Option<&native_tls::TlsConnector>,
     link: &Connection,
 ) -> Option<WebSocket> {
-    let reply = client
-        .send(
-            &Request::post(format!("{}/api/auth/ws-token", link.endpoint))
-                .header("X-API-Key", &link.key)
-                .header("Content-Type", "application/json")
-                .body(b"{}".to_vec())
-                .timeout(WAIT),
-        )
-        .ok()?;
-    if reply.status() != 200 {
-        return None;
-    }
-    let body = reply.read_to_end_limited(64 * 1024).ok()?;
-    let data = json(std::str::from_utf8(&body).ok()?)?;
-    let token = data.get("token")?.as_str().filter(|t| !t.is_empty())?;
     let base = link.endpoint.to_string();
-    let url = format!(
-        "ws{}/api/ws?token={}",
-        base.strip_prefix("http")?,
-        crate::percent::encode(token)
-    );
-    let client = hyperidle_http::Client::new(Config {
+    let url = format!("ws{}/api/ws", base.strip_prefix("http")?);
+    let client = Client::new(Config {
         timeout: Some(WAIT),
         tls: tls.cloned(),
         ..Config::default()
     });
-    runtime.block_on(websocket::connect(&client, &url)).ok()
+    let request = ClientRequest::get(url).header("X-API-Key", &link.key);
+    runtime.block_on(websocket::connect(&client, request)).ok()
 }
 
 #[cfg(test)]

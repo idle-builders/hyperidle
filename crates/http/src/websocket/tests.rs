@@ -379,7 +379,7 @@ async fn the_client_takes_only_a_right_answer() {
             tcp
         };
         let client = Client::default();
-        let (socket, _tcp) = tokio::join!(connect(&client, &url), server);
+        let (socket, _tcp) = tokio::join!(connect(&client, ClientRequest::get(&url)), server);
         match socket {
             Ok(mut socket) => {
                 assert!(good, "{status} {fields}");

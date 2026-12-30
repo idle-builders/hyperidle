@@ -369,9 +369,9 @@ impl Smooth<'_> {
         None
     }
 
-    /// The socket token and its end are new each time. Neither server orders
-    /// `follows` (so PostgreSQL flips updated rows between index and seq scans),
-    /// and the old one does not order workflows (new ones land anywhere).
+    /// Neither server orders `follows` (so PostgreSQL flips updated rows between
+    /// index and seq scans), and the old one does not order workflows (new ones
+    /// land anywhere).
     fn field(&mut self, key: &str, value: &Value) -> Value {
         match (key, value) {
             ("follows", Value::Array(list)) => {
@@ -407,14 +407,6 @@ impl Smooth<'_> {
                     )
                 });
                 list.into_iter().map(|v| self.value(v)).collect()
-            }
-            ("token", Value::String(token)) if token.len() > 40 => {
-                json!(format!("<token of {}>", token.len()))
-            }
-            ("expiresAt", Value::Number(end)) => {
-                let now = unix_nanos(self.started) / 1_000_000;
-                let ahead = (end.as_f64().unwrap() - now as f64) / 10_000.0;
-                json!(format!("<now+{}s>", ahead.round() * 10.0))
             }
             _ => self.value(value),
         }
