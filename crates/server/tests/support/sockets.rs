@@ -35,19 +35,29 @@ pub async fn told(ws: &mut Ws, topic: &str) {
     assert_eq!(next_ws(ws).await, json!({"type":"update","topic":topic}));
 }
 
+/// Coming online is announced through the database, so who follows `users` may still hear of
+/// their own arrival. That is waited for here.
 pub async fn ws_connect(addr: SocketAddr, key: &str, topics: &[&str]) -> Ws {
     let mut ws = connect(addr, "/api/ws", key).await.unwrap();
     assert_eq!(next_ws(&mut ws).await, json!({"type":"connected"}));
+    let online = json!({"type":"update","topic":"users"});
     for topic in topics {
         ws.send(Message::Text(
             json!({"type":"subscribe","topic":topic}).to_string(),
         ))
         .await
         .unwrap();
-        assert_eq!(
-            next_ws(&mut ws).await,
-            json!({"type":"subscribed","topic":topic})
-        );
+        let mut answer = next_ws(&mut ws).await;
+        while answer == online {
+            answer = next_ws(&mut ws).await;
+        }
+        assert_eq!(answer, json!({"type":"subscribed","topic":topic}));
+    }
+    if topics.contains(&"users") {
+        while let Ok(frame) = tokio::time::timeout(Duration::from_millis(200), ws.receive()).await {
+            let frame: Value = serde_json::from_str(text(&frame.expect("ws ok"))).unwrap();
+            assert_eq!(frame, online);
+        }
     }
     ws
 }
