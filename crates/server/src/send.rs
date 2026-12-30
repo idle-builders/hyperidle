@@ -457,6 +457,11 @@ pub async fn write(
         let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
             crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
         })?;
+        if old_kind == "huddle" {
+            tx.execute("DELETE FROM huddle_presence WHERE huddle_id=$1 AND user_id IN
+                (SELECT user_id FROM huddle_presence WHERE huddle_id=$1 ORDER BY user_id FOR UPDATE)", &[&id])
+                .await?;
+        }
         was_review = old_kind == "review";
         was_resolved = r.try_get::<_, Option<&str>>(3)?.is_some();
         if was_review && let Some(task) = task_of(&old) {

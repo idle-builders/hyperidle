@@ -249,7 +249,12 @@ impl Inbox {
         actor: String,
         hash: String,
         runner: bool,
-    ) -> (Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>) {
+    ) -> Option<(Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>)> {
+        // Another window must wait for the first one's write before relying on it.
+        let stopped = self.writing.lock().await;
+        if *stopped {
+            return None;
+        }
         // One batch can change every topic before the writer runs, plus one pending answer.
         let (out, queued) = mpsc::channel(TOPIC_CAPACITY + 1);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
@@ -276,10 +281,10 @@ impl Inbox {
         let inbox = self.clone();
         // Made first: a caller that gives up while this is announced still leaves.
         let entry = Entry { inbox, id };
-        if presence_changed {
-            self.present(&actor).await;
+        if presence_changed && !self.present(&actor).await {
+            return None;
         }
-        (entry, queued, queued_bytes)
+        Some((entry, queued, queued_bytes))
     }
 
     fn ask(&self, id: u64, command: Command) {
@@ -341,13 +346,7 @@ impl Drop for Entry {
             let still_here = !actor.is_empty() && open.has_actor(&actor);
             let still_runner = !actor.is_empty() && runner && open.has_runner(&actor);
             let presence_changed = !actor.is_empty() && (!still_here || (runner && !still_runner));
-            let left = huddle.filter(|huddle| {
-                bye && !actor.is_empty()
-                    && !open
-                        .all
-                        .values()
-                        .any(|c| c.actor == actor && c.huddle.as_ref() == Some(huddle))
-            });
+            let left = huddle.filter(|_| bye);
             (actor, empty, presence_changed, left)
         };
         if empty {
@@ -356,7 +355,12 @@ impl Drop for Entry {
         // A drop cannot wait: tasks write what changed.
         if presence_changed {
             let (inbox, actor) = (self.inbox.clone(), actor.clone());
-            tokio::spawn(async move { inbox.present(&actor).await });
+            tokio::spawn(async move {
+                let stopped = inbox.writing.lock().await;
+                if !*stopped {
+                    inbox.present(&actor).await;
+                }
+            });
         }
         if let Some(huddle) = left {
             let inbox = self.inbox.clone();
@@ -443,7 +447,11 @@ async fn serve(
 ) {
     let deployment = actor.is_empty();
     let inbox = &ws.inbox;
-    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner).await;
+    let Some((entry, mut queued, queued_bytes)) =
+        inbox.connected(actor.clone(), hash, runner).await
+    else {
+        return;
+    };
     delivery::start(&ws);
     let id = entry.id;
     // Entered first and checked second: a key that ends from here on ends this connection.
@@ -524,7 +532,10 @@ async fn serve(
                     (Some("unsubscribe"), Some(topic)) => Command::Unsubscribe(topic),
                     // Not answered. A NUL would fail the renewal for everybody.
                     (Some("huddle"), _) => {
-                        let huddle = field("huddleId").filter(|h| !h.contains('\0'));
+                        if runner || deployment { continue; }
+                        let huddle = msg["huddleId"].as_str()
+                            .filter(|h| !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0'))
+                            .map(str::to_owned);
                         if let Some(connection) = inbox.open().all.get_mut(&id) {
                             connection.huddle = huddle;
                         }
@@ -571,6 +582,12 @@ mod tests {
             .await
             .unwrap();
         tokio::spawn(driver);
+        db.batch_execute(
+            "CREATE TEMP TABLE presence(copy text, user_id text, runner boolean,
+            until timestamptz, PRIMARY KEY(copy,user_id))",
+        )
+        .await
+        .unwrap();
         Inbox::new(Arc::new(tokio::sync::RwLock::new(db)))
     }
 
@@ -589,8 +606,14 @@ mod tests {
             .await
             .unwrap();
         let app = router(inbox.clone(), "deployment", "1").unwrap();
-        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
-        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        let (ada, mut rx, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
+        let (other, mut failed, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
         inbox.open().follow(ada.id, "tasks".into());
         hear(&inbox.open, &inbox.work, r#"["tasks",null,0]"#);
         inbox.ask(ada.id, Command::Subscribe("tasks".into()));
@@ -615,6 +638,21 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
+    async fn another_window_waits_for_the_first_presence_write() {
+        let inbox = inbox().await;
+        let _db = inbox.db.write().await;
+        let connect = || inbox.connected("ada".into(), String::new(), false);
+        tokio::select! {
+            biased;
+            _ = connect() => panic!("first window connected before its write"),
+            _ = connect() => panic!("second window overtook the write"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(!inbox.open().has_actor("ada"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
     async fn live_presence_changes_only_for_first_and_last_window_or_runner() {
         let inbox = inbox().await;
         let config: hyperidle_pg::Config =
@@ -629,15 +667,22 @@ mod tests {
             .read()
             .await
             .batch_execute(
-                "CREATE TABLE IF NOT EXISTS presence(copy text, user_id text, runner boolean,
-                 until timestamptz, PRIMARY KEY(copy,user_id))",
+                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz)",
             )
             .await
             .unwrap();
         listening.batch_execute(schema).await.unwrap();
         tokio::spawn(inbox.listening(listening, heard).await.unwrap());
-        let _observer = inbox.connected(String::new(), String::new(), false).await;
-        let connect = |runner| inbox.connected("ada".into(), String::new(), runner);
+        let _observer = inbox
+            .connected(String::new(), String::new(), false)
+            .await
+            .unwrap();
+        let connect = async |runner| {
+            inbox
+                .connected("ada".into(), String::new(), runner)
+                .await
+                .unwrap()
+        };
         let mut work = inbox.queued.lock().await;
         // Announced by a task, and heard back from the database.
         let mut changed = async || {
@@ -646,6 +691,18 @@ mod tests {
         };
         let window = connect(false).await;
         assert!(changed().await);
+        inbox
+            .db
+            .read()
+            .await
+            .batch_execute("UPDATE presence SET until=clock_timestamp() WHERE user_id='ada'")
+            .await
+            .unwrap();
+        inbox.beat().await.map_err(|_| ()).unwrap();
+        assert!(
+            changed().await,
+            "renewing an expired row brings Ada back online"
+        );
         let other = connect(false).await;
         assert!(!changed().await);
         let runner = connect(true).await;
@@ -738,7 +795,10 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn a_flood_that_delivery_cannot_take_ends_the_connections() {
         let inbox = inbox().await;
-        let (ada, _rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        let (ada, _rx, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
         for _ in 0..MOST_WAITING {
             hear(&inbox.open, &inbox.work, KEYS);
         }
@@ -754,7 +814,10 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn live_queue_accepts_a_topic_burst_but_limits_large_signals() {
         let inbox = inbox().await;
-        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false).await;
+        let (entry, rx, _) = inbox
+            .connected(String::new(), String::new(), false)
+            .await
+            .unwrap();
         // Delivery can fill a batch before the writer gets its first turn.
         for i in 0..200 {
             inbox.open().send(

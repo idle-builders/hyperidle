@@ -1,7 +1,14 @@
 //! What every copy of the server learns of this one's connections: who is online, and who is
 //! still in a call. All by the database's clock.
 use super::*;
-use crate::changes::telling_users;
+
+fn telling_users(write: &str) -> String {
+    format!(
+        r#"WITH done(changed) AS ({write})
+        SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
+                         '["users",null,0]') FROM done WHERE changed LIMIT 1"#
+    )
+}
 
 /// How often the rows are renewed. They hold for 30 seconds.
 const EVERY: Duration = Duration::from_secs(10);
@@ -10,36 +17,25 @@ const SILENT: i32 = 75;
 
 const PRESENT: &str = "INSERT INTO presence(copy,user_id,runner,until)
     VALUES($1,$2,$3,clock_timestamp()+interval '30 seconds')
-    ON CONFLICT(copy,user_id) DO UPDATE SET runner=excluded.runner,until=excluded.until";
-const ABSENT: &str = "DELETE FROM presence WHERE copy=$1 AND user_id=$2";
-/// Everybody here at once. One whose row had run out and was removed is told of again.
-const RENEW: &str = "WITH here AS (
-      SELECT user_id,user_id=ANY($3::text[]) AS runner FROM unnest($2::text[]) user_id
-    ), held AS (SELECT user_id FROM presence WHERE copy=$1),
-    renewed AS (
-      INSERT INTO presence(copy,user_id,runner,until)
-      SELECT $1,user_id,runner,clock_timestamp()+interval '30 seconds' FROM here
-      ON CONFLICT(copy,user_id) DO UPDATE SET runner=excluded.runner,until=excluded.until
-    )
-    SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
-                     '[\"users\",null,0]')
-    WHERE EXISTS (SELECT user_id FROM here EXCEPT SELECT user_id FROM held)";
-const EXPIRED: &str =
-    "WITH gone AS (DELETE FROM presence WHERE until<=clock_timestamp() RETURNING 1)
-    SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
-                     '[\"users\",null,0]')
-    FROM gone LIMIT 1";
+    ON CONFLICT(copy,user_id) DO UPDATE SET runner=excluded.runner,until=clock_timestamp()+interval '30 seconds' RETURNING true";
+const ABSENT: &str = "DELETE FROM presence WHERE copy=$1 AND user_id=$2 RETURNING true";
+const RENEW: &str = "INSERT INTO presence(copy,user_id,runner,until)
+    SELECT $1,user_id,user_id=ANY($3::text[]),clock_timestamp()+interval '30 seconds'
+    FROM unnest($2::text[]) user_id
+    ON CONFLICT(copy,user_id) DO UPDATE SET runner=excluded.runner,
+        until=clock_timestamp()+interval '30 seconds'
+    RETURNING old.until IS NULL OR old.until<=clock_timestamp() OR old.runner<>new.runner";
+const EXPIRED: &str = "DELETE FROM presence WHERE until<=clock_timestamp() RETURNING true";
 /// Only rows that are there: nobody gets into a call by saying so.
 const SEEN: &str = "UPDATE huddle_presence SET seen=clock_timestamp()
-    WHERE (huddle_id,user_id) IN (SELECT * FROM unnest($1::text[],$2::text[]))";
+    WHERE (huddle_id,user_id) IN (
+        SELECT huddle_id,user_id FROM huddle_presence
+        WHERE (huddle_id,user_id) IN (SELECT * FROM unnest($1::text[],$2::text[]))
+        ORDER BY huddle_id,user_id FOR UPDATE)";
 
 impl Inbox {
-    /// Writes what is connected here of this person.
-    pub(super) async fn present(&self, actor: &str) {
-        let stopped = self.writing.lock().await;
-        if *stopped {
-            return;
-        }
+    /// The caller holds `writing` until the database has answered.
+    pub(super) async fn present(&self, actor: &str) -> bool {
         let (here, runner) = {
             let open = self.open();
             (open.has_actor(actor), open.has_runner(actor))
@@ -54,7 +50,9 @@ impl Inbox {
         };
         if let Err(error) = written {
             crate::log_cause(&error);
+            return false;
         }
+        true
     }
 
     /// One beat: renews what is connected here, removes what ran out anywhere, and takes the
@@ -78,12 +76,16 @@ impl Inbox {
                 (people, calls)
             };
             let db = self.db.read().await;
-            let runners: Vec<&String> = people.iter().filter(|(_, r)| **r).map(|p| p.0).collect();
-            let runners: Vec<&str> = runners.into_iter().map(String::as_str).collect();
+            let runners: Vec<&str> = people
+                .iter()
+                .filter(|(_, r)| **r)
+                .map(|(id, _)| id.as_str())
+                .collect();
             let people: Vec<&str> = people.keys().map(String::as_str).collect();
             let copy: &str = &self.copy;
-            db.execute(RENEW, &[&copy, &people, &runners]).await?;
-            db.execute(EXPIRED, &[]).await?;
+            db.execute(&telling_users(RENEW), &[&copy, &people, &runners])
+                .await?;
+            db.execute(&telling_users(EXPIRED), &[]).await?;
             let (huddles, people): (Vec<String>, Vec<String>) = calls.into_iter().unzip();
             db.execute(SEEN, &[&huddles, &people]).await?;
         }
@@ -117,7 +119,7 @@ impl Inbox {
         .await;
         let mut stopped = self.writing.lock().await;
         *stopped = true;
-        let all = telling_users("DELETE FROM presence WHERE copy=$1");
+        let all = telling_users("DELETE FROM presence WHERE copy=$1 RETURNING true");
         let copy: &str = &self.copy;
         if let Err(error) = self.db.read().await.execute(&all, &[&copy]).await {
             crate::log_cause(&error);

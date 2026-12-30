@@ -57,7 +57,13 @@ impl Inbox {
                 &[&huddle, &actor, &silent],
             )
             .await?;
-        if gone == 0 {
+        if gone == 0
+            || self
+                .open()
+                .all
+                .values()
+                .any(|c| c.actor == actor && c.huddle.as_deref() == Some(huddle))
+        {
             tx.rollback().await?;
             return Ok(());
         }

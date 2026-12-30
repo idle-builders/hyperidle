@@ -37,7 +37,8 @@ async fn apply_once() {
         .await
         .unwrap();
     tokio::spawn(conn);
-    db.batch_execute("create temp table users(id text, key_hash text, owner_user_id text);
+    db.batch_execute("create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
+ create temp table users(id text, key_hash text, owner_user_id text);
  insert into users values('bot',encode(sha256('bot'),'hex'),null),('other',encode(sha256('other'),'hex'),null);
  create temp table documents(id text,parent_kind text,scope_kind text,scope_id text,slot text);
  create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);

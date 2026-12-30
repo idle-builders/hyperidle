@@ -22,5 +22,6 @@ FROM "messages" m,
 		CASE WHEN m.payload::jsonb -> 'endedAt' = 'null' AND jsonb_typeof(m.payload::jsonb -> 'people') = 'array'
 		THEN m.payload::jsonb -> 'people' END END) p
 WHERE m.type = 'huddle' AND m.deleted_at IS NULL AND m.redacted_at IS NULL
-	AND p -> 'leftAt' = 'null' AND p ->> 'id' <> ''
+	AND p -> 'leftAt' = 'null' AND jsonb_typeof(p -> 'id') = 'string'
+	AND octet_length(p ->> 'id') BETWEEN 1 AND 2600 - octet_length(m.id)
 ON CONFLICT DO NOTHING;

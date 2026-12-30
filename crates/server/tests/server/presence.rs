@@ -225,12 +225,13 @@ fn a_call_outlives_a_copy_and_takes_out_only_who_stays_away() {
 
         // She stays away, though another window and her runner stay, and two copies sweep at once.
         let _other = window(a, "laptop").await;
-        let _runner = runner(b, "laptop").await;
+        let mut ran = runner(b, "laptop").await;
+        say(&mut ran, Some(&id)).await;
         let lock = connect(&database).await;
         lock.batch_execute("BEGIN; SELECT id FROM threads WHERE id='th' FOR UPDATE")
             .await
             .unwrap();
-        ada.close().await.unwrap();
+        drop(ada);
         silent_for(&db, "ada", 76).await;
         let sweeping = "pg_stat_activity WHERE datname=current_database()
                         AND application_name IN ('a','b') AND wait_event_type='Lock'";
@@ -316,5 +317,22 @@ fn a_renewal_or_a_new_join_at_the_moment_of_the_sweep_wins() {
         silent_for(&db, "ada", 76).await;
         inbox.beat().await.map_err(|_| ()).unwrap();
         assert_eq!(inside(&db, &id).await.0, ["bob"]);
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn editing_a_call_into_text_removes_every_callers_row() {
+    support::migrated(async |url, name| {
+        let database = format!("{url} dbname={name}");
+        let db = connect(&database).await;
+        db.batch_execute(SEED).await.unwrap();
+        let (_server, addr) = copy(&database, "a", None);
+        let id = start(addr).await;
+        adjust(addr, "bob", &id, "join").await;
+        assert_eq!(count(&db, "huddle_presence").await, 2);
+        let edit = json!({"threadId":"th","messageId":id,"text":"Cancelled"});
+        act(addr, "send_message", edit).await;
+        assert_eq!(count(&db, "huddle_presence").await, 0);
     });
 }

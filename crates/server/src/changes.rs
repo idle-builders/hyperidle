@@ -6,14 +6,6 @@ pub const CHANNEL: &str = "SELECT 'hyperidle_' || quote_ident(current_schema()):
 const ANNOUNCE: &str =
     "SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid, payload)
  FROM unnest($1::text[]) payload";
-/// `write`, telling in the same statement every copy that the lists of people changed.
-pub fn telling_users(write: &str) -> String {
-    format!(
-        "WITH done AS ({write})
-         SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
-                          '[\"users\",null,0]')"
-    )
-}
 /// The payload that says some key has ended. Any other is a topic, a conversation and a number.
 pub const KEYS: &str = "keys";
 
