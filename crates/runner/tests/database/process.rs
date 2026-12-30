@@ -140,7 +140,7 @@ fn parent_and_signal_shutdown() {
 let (db,driver)=hyperidle_pg::connect(&remote).await.unwrap();
 tokio::spawn(driver);
 db.batch_execute("INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES('me','Me','member','human','active','2025',encode(sha256('never-print-this'),'hex'))").await.unwrap();
-let app=hyperidle_server::router(hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),"deployment","1").unwrap();
+let app=hyperidle_server::router(crate::heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote).await,"deployment","1").unwrap();
 let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 let addr=listener.local_addr().unwrap();tokio::spawn(async move{hyperidle_server::serve(listener, app).await});addr
 });
@@ -221,7 +221,7 @@ fn live_presence_wake_and_clean_stop() {
         .await
         .unwrap();
         let app = hyperidle_server::router(
-            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            crate::heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote).await,
             "deployment",
             "1",
         )
@@ -525,7 +525,7 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
         .await
         .unwrap();
         let app = hyperidle_server::router(
-            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            crate::heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote).await,
             "deployment",
             "1",
         )
@@ -796,7 +796,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
         .await
         .unwrap();
         let inner = hyperidle_server::router(
-            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            crate::heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote).await,
             "deployment",
             "1.9.0",
         )

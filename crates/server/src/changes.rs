@@ -1,5 +1,93 @@
-use hyperidle_pg::Transaction;
+use hyperidle_pg::{Client, Transaction};
 use serde_json::{Value, json};
+
+/// Each copy of the server listens here, on the channel named after its schema.
+pub const CHANNEL: &str = "SELECT 'hyperidle_' || quote_ident(current_schema())::regnamespace::oid";
+const ANNOUNCE: &str =
+    "SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid, payload)
+ FROM unnest($1::text[]) payload";
+/// The payload that says some key has ended. Any other is a topic, a conversation and a number.
+pub const KEYS: &str = "keys";
+
+/// What a transaction has to tell. PostgreSQL passes it on to every copy of the server
+/// exactly when the transaction commits.
+#[derive(Default)]
+pub struct Said {
+    payloads: Vec<String>,
+    /// Something now waits for event delivery.
+    pub events: bool,
+}
+impl Said {
+    /// `thread` is the conversation the change is in: who may not see it does not hear of it
+    /// under a topic that everybody follows.
+    fn topic(&mut self, topic: String, thread: Option<String>) {
+        // Nobody can follow a longer one, and PostgreSQL carries 8,000 bytes at most.
+        if topic.len() <= crate::live::LONGEST_TOPIC {
+            // Numbered, as PostgreSQL drops a payload a transaction has sent already: each
+            // change is told, as often as it was made.
+            let number = self.payloads.len();
+            self.payloads
+                .push(json!([topic, thread, number]).to_string());
+        }
+    }
+    pub fn changed(&mut self, topic: String) {
+        self.topic(topic, None);
+    }
+    fn inserted(&mut self, recipient: String) {
+        self.changed(format!("user:{recipient}"));
+    }
+    /// Every copy ends those of its connections whose key no longer holds.
+    pub fn keys(&mut self) {
+        self.payloads.push(KEYS.into());
+    }
+    pub fn effects(&mut self, effects: Effects) {
+        for event in effects.events {
+            self.event(event)
+        }
+        for agent in effects.nudges {
+            self.inserted(agent)
+        }
+    }
+    pub fn event(&mut self, event: Event) {
+        let data = event.data;
+        let id = data["objectId"].as_str().unwrap_or_default();
+        let thread = (data["object"] == "thread").then(|| id.to_owned());
+        self.events |= event.queued;
+        for topic in event.topics {
+            self.topic(topic, thread.clone());
+        }
+        match data["object"].as_str() {
+            Some("document") => {
+                self.changed(format!("document:{id}"));
+                self.changed("documents".into());
+            }
+            Some("thread") => {
+                self.changed(format!("thread:{id}"));
+                self.topic("conversations".into(), thread);
+            }
+            // Every list of people, and the person's own page.
+            Some("user") => {
+                self.changed("users".into());
+                self.changed(format!("user:{id}"));
+            }
+            _ => {}
+        }
+        for person in event.notices {
+            self.inserted(person)
+        }
+    }
+    pub async fn commit(self, tx: Transaction<'_>) -> Result<(), hyperidle_pg::Error> {
+        if self.payloads.is_empty() {
+            tx.commit().await
+        } else {
+            tx.commit_after(ANNOUNCE, &[&self.payloads]).await
+        }
+    }
+    /// For what has no transaction of its own.
+    pub async fn send(self, db: &Client) -> Result<(), hyperidle_pg::Error> {
+        db.execute(ANNOUNCE, &[&self.payloads]).await.map(drop)
+    }
+}
 pub enum Error {
     Problems(Vec<Value>),
     Unavailable,
@@ -53,22 +141,12 @@ impl Saved {
         (self.view, effects)
     }
 }
-/// What there is to tell once a change is committed.
+/// What there is to tell of a change.
 #[derive(Default)]
 pub struct Effects {
     pub events: Vec<Event>,
     /// Who got something in their inbox.
     pub nudges: Vec<String>,
-}
-impl Effects {
-    pub fn publish(self, inbox: &crate::Inbox) {
-        for event in self.events {
-            event.publish(inbox)
-        }
-        for agent in self.nudges {
-            inbox.inserted(agent)
-        }
-    }
 }
 pub async fn record_change(
     object: &str,
@@ -132,7 +210,7 @@ pub async fn notify(
         field("objectId")?,
         field("kind")?,
     );
-    crate::events::enqueue(tx, &change).await?;
+    let queued = crate::events::enqueue(tx, &change).await?;
     let notices = crate::notices::stage(tx, &data, woke).await?;
     data["kind"] = json!(format!("{object}.{kind}"));
     let topics = task_topics(tx, &object, &id, &kind, &data["after"]).await?;
@@ -140,6 +218,7 @@ pub async fn notify(
         data,
         notices,
         topics,
+        queued,
     })
 }
 pub async fn record_at(
@@ -201,6 +280,7 @@ async fn task_topics(
 }
 pub struct Event {
     topics: Vec<String>,
+    queued: bool,
     pub data: Value,
     pub notices: Vec<String>,
 }
@@ -210,35 +290,9 @@ impl Event {
     pub fn agent(id: &str, now: &str) -> Self {
         Self {
             topics: vec![],
+            queued: false,
             data: json!({"object":"user","objectId":id,"kind":"user.changed","at":now}),
             notices: vec![],
-        }
-    }
-    pub fn publish(self, inbox: &crate::Inbox) {
-        let event = self.data;
-        let id = event["objectId"].as_str().unwrap_or_default();
-        let thread = (event["object"] == "thread").then(|| id.to_owned());
-        for topic in self.topics {
-            inbox.publish(topic, thread.clone());
-        }
-        match event["object"].as_str() {
-            Some("document") => {
-                inbox.changed(format!("document:{id}"));
-                inbox.changed("documents".into());
-            }
-            Some("thread") => {
-                inbox.changed(format!("thread:{id}"));
-                inbox.publish("conversations".into(), thread);
-            }
-            // Every list of people, and the person's own page.
-            Some("user") => {
-                inbox.changed("users".into());
-                inbox.changed(format!("user:{id}"));
-            }
-            _ => {}
-        }
-        for person in self.notices {
-            inbox.inserted(person)
         }
     }
 }

@@ -11,6 +11,7 @@ use std::{
     str::FromStr,
     time::Duration,
 };
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SslMode {
@@ -218,10 +219,28 @@ impl Config {
     }
 
     pub async fn connect(&self) -> Result<(Client, Connection), Error> {
+        self.open(None).await
+    }
+
+    /// A connection that also hands on the payload of every notification it gets, on the
+    /// channels it was told to `LISTEN` to. The receiver ends when the connection does.
+    pub async fn connect_listening(
+        &self,
+    ) -> Result<(Client, Connection, UnboundedReceiver<String>), Error> {
+        let (heard, hears) = unbounded_channel();
+        let (client, connection) = self.open(Some(heard)).await?;
+        Ok((client, connection, hears))
+    }
+
+    async fn open(
+        &self,
+        heard: Option<UnboundedSender<String>>,
+    ) -> Result<(Client, Connection), Error> {
         let (send, ready) = tokio::sync::oneshot::channel();
-        let (client, connection) = crate::connection::start(self.settings()?, move |result| {
+        let start = move |result| {
             let _ = send.send(result);
-        })?;
+        };
+        let (client, connection) = crate::connection::start(self.settings()?, start, heard)?;
         // PQconnectStart can block in DNS. Time the caller's wait, including that lookup.
         match self.connect_timeout {
             Some(limit) => tokio::time::timeout(limit, ready)

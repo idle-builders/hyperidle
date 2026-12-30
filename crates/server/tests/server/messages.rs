@@ -1,4 +1,5 @@
 //! Editing, answering, repeating and waking, as the old server does them.
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use hyperidle_http::websocket::Message;
@@ -39,8 +40,8 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -502,15 +503,13 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
     let app1 =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-            .unwrap();
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr1 = l1.local_addr().unwrap();
     let srv1 = tokio::spawn(hyperidle_server::serve(l1, app1));
 
     let db2 = std::sync::Arc::new(tokio::sync::RwLock::new(connect().await));
-    let app2 =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
+    let app2 = hyperidle_server::router(heard::inbox(db2, url).await, "deployment", "1").unwrap();
     let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = l2.local_addr().unwrap();
     let srv2 = tokio::spawn(hyperidle_server::serve(l2, app2));
@@ -878,7 +877,7 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     assert_eq!(st, 200, "{lost_card}");
     let db_drop = std::sync::Arc::new(tokio::sync::RwLock::new(connect().await));
     let app_drop =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db_drop), "deployment", "1").unwrap();
+        hyperidle_server::router(heard::inbox(db_drop, url).await, "deployment", "1").unwrap();
     let l_drop = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr_drop = l_drop.local_addr().unwrap();
     let srv_drop = tokio::spawn(hyperidle_server::serve(l_drop, app_drop));

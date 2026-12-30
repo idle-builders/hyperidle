@@ -1,5 +1,7 @@
 //! The runner's integration tests against PostgreSQL as one program, linked once.
 
+#[path = "../../../server/tests/support/heard.rs"]
+mod heard;
 #[path = "../support/mod.rs"]
 mod support;
 

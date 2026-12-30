@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use hyperidle_http::websocket::Message;
@@ -38,8 +39,8 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -192,8 +193,8 @@ async fn connect_seeded(
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -1317,7 +1318,7 @@ fn completion_releases_only_ready_dependents() {
             .unwrap();
         tokio::spawn(conn2);
         let app2 = hyperidle_server::router(
-            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(db2)), url).await,
             "deployment",
             "1",
         )
@@ -1593,7 +1594,7 @@ fn parent_races_over_200_parallel_rounds() {
             .unwrap();
         tokio::spawn(conn2);
         let app2 = hyperidle_server::router(
-            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(db2)), url).await,
             "deployment",
             "1",
         )
@@ -1992,7 +1993,7 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
             .unwrap();
         tokio::spawn(conn_drop);
         let app_drop = hyperidle_server::router(
-            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db_drop))),
+            heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(db_drop)), url).await,
             "deployment",
             "1",
         )

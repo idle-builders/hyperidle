@@ -1,3 +1,4 @@
+use crate::heard;
 use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::{
@@ -33,7 +34,7 @@ async fn only_one_stop_notification() {
     runner.batch_execute(&search_path).await.unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
     let app =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
+        hyperidle_server::router(heard::inbox(db.clone(), &cfg).await, "deploy", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));

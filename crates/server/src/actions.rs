@@ -1,6 +1,6 @@
 mod read_input;
 use super::*;
-use crate::changes::Effects;
+use crate::changes::{Effects, Said};
 use crate::input::Rule::{
     Array, Boolean, Datetime, Enum, Integer, Nonempty, Nullable, Object, Positive, String as Text,
     Uuid,
@@ -275,8 +275,7 @@ pub(super) async fn stop_session(
         .await
         .map_err(crate::internal)?
     {
-        Inserted { agent, .. } => ws.inbox.inserted(agent),
-        Unchanged => {}
+        Inserted { .. } | Unchanged => {}
         MissingSession => return Err(problem("not_found", "Session not found.")),
         MissingAgent => return Err(problem("not_found", "Agent not found.")),
         Forbidden => {
@@ -339,7 +338,7 @@ pub(super) async fn edit_session(
         tx.rollback().await.map_err(crate::internal)?;
         return Err(unauthorized());
     }
-    let Some((session, applied)) = crate::report::record(tx, &actor, &input, &now())
+    let Some(session) = crate::report::record(tx, &actor, &input, &now())
         .await
         .map_err(crate::internal)?
     else {
@@ -349,14 +348,6 @@ pub(super) async fn edit_session(
         ));
     };
     drop(db);
-    if applied {
-        ws.inbox.changed("sessions:running".into());
-        for (name, kind) in [("taskId", "task"), ("threadId", "thread")] {
-            if let Some(id) = session[name].as_str().filter(|s| !s.is_empty()) {
-                ws.inbox.changed(format!("{kind}:{id}"));
-            }
-        }
-    }
     Ok(json!({"ok":true,"data":session}))
 }
 
@@ -619,10 +610,11 @@ async fn save_user(
     if !saved.failed {
         receipt.keep(&tx, &actor, &saved.data).await?;
     }
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
     let (failed, data) = (saved.failed, saved.data.clone());
-    saved.publish(&ws.inbox);
+    let mut said = Said::default();
+    saved.said(&mut said);
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
+    drop(db);
     if failed {
         return Err(server_error());
     }
@@ -748,8 +740,8 @@ pub(super) async fn adjust_thread(
 }
 
 /// One write. A request answered before under its key is answered the same again; anything
-/// else is `work`'s to do, and what it refuses leaves nothing behind. Commits, lets go of the
-/// writing connection, and only then tells.
+/// else is `work`'s to do, and what it refuses leaves nothing behind. Tells of the change as it
+/// commits it.
 async fn write(
     ws: &Workspace,
     actor: &str,
@@ -769,9 +761,9 @@ async fn write(
         }
     };
     receipt.keep(&tx, actor, &data).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    effects.publish(&ws.inbox);
+    let mut said = Said::default();
+    said.effects(effects);
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
     Ok(data)
 }
 
@@ -917,9 +909,10 @@ pub(super) async fn edit_workflow(
         receipt.keep(&tx, &actor, views).await?;
     }
     // What was saved before a refused item stays, with its live updates.
-    tx.commit().await.map_err(crate::internal)?;
+    let mut said = Said::default();
+    said.effects(effects);
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
     drop(db);
-    effects.publish(&ws.inbox);
     Ok(json!({"ok":true,"data":views?}))
 }
 
@@ -1038,11 +1031,12 @@ pub(super) async fn edit_plugin(
         }
     };
     receipt.keep(&tx, &actor, &saved.view).await?;
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
+    let mut said = Said::default();
     for event in saved.events {
-        event.publish(&ws.inbox);
+        said.event(event);
     }
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
+    drop(db);
     installed(saved.view).await
 }
 

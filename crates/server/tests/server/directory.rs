@@ -1,3 +1,4 @@
+use crate::heard;
 use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -52,7 +53,11 @@ async fn public_people() {
  insert into users(id,key_hash,kind,name,role,status,created_at,run) values('a',encode(sha256('agent'),'hex'),'ai','zoe','writer','active','2025',false),('b',null,'human','Émile','person','active','2025',false),('c',null,'ai','Adam','writer','active','2025',true),('d',null,'ai','System','system','active','2025',false);
  update users set owner_user_id='a' where id='c';").await.unwrap();
     let app = hyperidle_server::router(
-        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db))),
+        heard::inbox(
+            std::sync::Arc::new(tokio::sync::RwLock::new(db)),
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        )
+        .await,
         "deploy",
         "1",
     )
@@ -154,8 +159,12 @@ async fn directory_filters_edges_teams_and_defects() {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
+    let app = hyperidle_server::router(
+        heard::inbox(db.clone(), &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await,
+        "deploy",
+        "1",
+    )
+    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));

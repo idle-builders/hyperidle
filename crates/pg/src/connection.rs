@@ -21,7 +21,7 @@ use std::{
     },
     task::{Context, Poll},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc::UnboundedSender, oneshot};
 
 pub(crate) type Answer = oneshot::Receiver<Result<Reply, Error>>;
 type Sender = oneshot::Sender<Result<Reply, Error>>;
@@ -102,6 +102,7 @@ impl Future for Connection {
 pub(crate) fn start(
     conninfo: CString,
     ready: impl FnOnce(Result<(), Error>) + Send + 'static,
+    heard: Option<UnboundedSender<String>>,
 ) -> Result<(Client, Connection), Error> {
     let io = |e| Error::with(Kind::Connect, e);
     let libpq = libpq().map_err(|e| Error::with(Kind::Config, e))?;
@@ -124,6 +125,7 @@ pub(crate) fn start(
                 wake_closed: false,
                 aborted,
                 waiting: VecDeque::new(),
+                heard,
             };
             match open(libpq, &conninfo, &mut queue) {
                 Err(error) => {
@@ -153,6 +155,8 @@ struct Queue {
     wake_closed: bool,
     aborted: Arc<AtomicBool>,
     waiting: VecDeque<Request>,
+    /// Where the payloads of this connection's notifications go.
+    heard: Option<UnboundedSender<String>>,
 }
 
 impl Queue {
@@ -229,17 +233,6 @@ impl Conn {
 
     fn bad(&self) -> bool {
         unsafe { (self.libpq.PQstatus)(self.raw) == ffi::CONNECTION_BAD }
-    }
-
-    /// Discards asynchronous `NOTIFY` messages so libpq does not queue them without bound.
-    fn drain_notifies(&self) {
-        loop {
-            let notify = unsafe { (self.libpq.PQnotifies)(self.raw) };
-            if notify.is_null() {
-                break;
-            }
-            unsafe { (self.libpq.PQfreemem)(notify) };
-        }
     }
 }
 
@@ -492,7 +485,17 @@ impl State {
             return Err(self.conn.lost());
         }
         self.receive()?;
-        self.conn.drain_notifies();
+        // Taken also when nobody listens, or libpq would keep them all.
+        loop {
+            let said = unsafe { (libpq.PQnotifies)(raw) };
+            if said.is_null() {
+                break;
+            }
+            if let Some(heard) = &queue.heard {
+                let _ = heard.send(unsafe { ffi::text((*said).extra) });
+            }
+            unsafe { (libpq.PQfreemem)(said.cast()) };
+        }
         // `receive` can parse a framing error already in libpq's buffer and drop the socket.
         if self.conn.bad() {
             return Err(self.conn.lost());

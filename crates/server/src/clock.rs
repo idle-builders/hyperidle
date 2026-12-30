@@ -1,3 +1,4 @@
+use crate::changes::Said;
 use hyperidle_pg::{Client, Error, Transaction};
 use std::time::SystemTime;
 
@@ -7,7 +8,8 @@ async fn run_step<T, E: From<Error>>(
     now: SystemTime,
     stamp: &str,
     fire: &mut impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
-) -> Result<Option<T>, E> {
+    said: &mut impl FnMut(T) -> Said,
+) -> Result<bool, E> {
     let id: String = row.try_get(0)?;
     let schedule: &str = row.try_get(1)?;
     let expected: &str = row.try_get(2)?;
@@ -25,21 +27,29 @@ async fn run_step<T, E: From<Error>>(
         .await?;
     if claimed != 1 {
         tx.rollback().await?;
-        return Ok(None);
+        return Ok(false);
     }
     // A step that fails to start has had its run: the next one is at the next time.
     let fired = crate::changes::alone(&tx, fire(&tx, id)).await?;
-    tx.commit().await?;
-    fired.map(Some)
+    match fired {
+        Ok(value) => {
+            said(value).commit(tx).await?;
+            Ok(true)
+        }
+        Err(error) => {
+            tx.commit().await?;
+            Err(error)
+        }
+    }
 }
 
 /// Claims each due step and has `fire` write what it starts in the claim's transaction.
-/// `publish` gets what was written once it is committed.
+/// `said` puts what was written into words, told as it commits.
 async fn tick<T, E: From<Error>>(
     db: &mut Client,
     now: SystemTime,
     mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
-    mut publish: impl FnMut(T),
+    mut said: impl FnMut(T) -> Said,
 ) -> Result<usize, E> {
     let stamp = crate::timestamp(now);
     let due = db
@@ -53,12 +63,9 @@ async fn tick<T, E: From<Error>>(
     let mut count = 0;
     let mut first_error = None;
     for row in due {
-        match run_step(db, row, now, &stamp, &mut fire).await {
-            Ok(Some(value)) => {
-                publish(value);
-                count += 1
-            }
-            Ok(None) => {}
+        match run_step(db, row, now, &stamp, &mut fire, &mut said).await {
+            Ok(true) => count += 1,
+            Ok(false) => {}
             Err(err) => {
                 first_error.get_or_insert(err);
                 if db.is_closed() {
@@ -79,7 +86,7 @@ pub struct TickFailed;
 impl crate::Inbox {
     pub async fn tick_workflows(&self, now: SystemTime) -> Result<usize, TickFailed> {
         let stamp = crate::timestamp(now);
-        let mut committed = Vec::new();
+        let mut events = false;
         let result = {
             let mut db = self.db.write().await;
             tick(
@@ -95,12 +102,17 @@ impl crate::Inbox {
                     .await
                     .map(|(_, effects)| effects)
                 },
-                |effects| committed.push(effects),
+                |effects| {
+                    let mut said = Said::default();
+                    said.effects(effects);
+                    events |= said.events;
+                    said
+                },
             )
             .await
         };
-        for effects in committed {
-            effects.publish(self);
+        if events {
+            self.ready.notify_one();
         }
         result.map_err(|_| TickFailed)
     }

@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 
@@ -24,8 +25,7 @@ async fn serve(
         .unwrap();
     tokio::spawn(conn);
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "secret", "1").unwrap();
+    let app = hyperidle_server::router(heard::inbox(db.clone(), url).await, "secret", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));

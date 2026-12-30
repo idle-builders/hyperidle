@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use hyperidle_pg::Client;
@@ -33,7 +34,7 @@ async fn boot(url: &str, schema: &str, seed: &str) -> Harness {
         .await
         .unwrap();
     let db = Arc::new(RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

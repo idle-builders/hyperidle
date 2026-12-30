@@ -199,6 +199,19 @@ impl Transaction<'_> {
         self.client.ask("COMMIT", Some(&[])).await?.committed()
     }
 
+    /// The last statement and the commit, sent together. A statement that fails aborts the
+    /// transaction, so nothing is committed.
+    pub async fn commit_after(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(), Error> {
+        let last = self.client.send(sql, Some(params));
+        let committed = self.commit().await;
+        last.await.map_err(|_| Error::closed())??;
+        committed
+    }
+
     pub async fn rollback(mut self) -> Result<(), Error> {
         self.open = false;
         self.batch("ROLLBACK").await

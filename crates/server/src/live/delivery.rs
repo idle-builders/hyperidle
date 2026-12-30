@@ -6,6 +6,8 @@ use hyperidle_pg::{Error, Transaction};
 
 pub(super) enum Work {
     Idle,
+    /// Some key stopped holding: who holds which is looked at again.
+    KeysEnded,
     Changed {
         topic: String,
         thread: Option<String>,
@@ -98,6 +100,7 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
     for work in batch {
         match work {
             Work::Idle => {}
+            Work::KeysEnded => ids.extend(open.all.keys().copied()),
             Work::Changed { topic, .. } => {
                 if let Some(followers) = open.followers.get(topic.as_str()) {
                     ids.extend(followers.iter().copied());
@@ -163,6 +166,13 @@ async fn look(
     for work in batch.drain(..) {
         match work {
             Work::Idle => {}
+            Work::KeysEnded => {
+                for (&id, (actor, hash)) in concerned {
+                    if !seen.holds(actor, hash) {
+                        ws.inbox.open().end(id);
+                    }
+                }
+            }
             Work::Changed { topic, thread } => {
                 seen.changed(&ws.inbox, topic, thread).await?;
             }

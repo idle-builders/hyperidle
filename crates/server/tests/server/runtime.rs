@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-struct Process {
-    child: Child,
+pub(crate) struct Process {
+    pub(crate) child: Child,
     stderr: Option<mpsc::Receiver<String>>,
 }
 impl Drop for Process {
@@ -24,7 +24,7 @@ impl Drop for Process {
     }
 }
 impl Process {
-    fn spawn(cmd: &mut Command) -> (Self, SocketAddr) {
+    pub(crate) fn spawn(cmd: &mut Command) -> (Self, SocketAddr) {
         let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -56,7 +56,7 @@ impl Process {
         (proc, addr)
     }
 
-    async fn wait_exit(&mut self) -> (ExitStatus, String) {
+    pub(crate) async fn wait_exit(&mut self) -> (ExitStatus, String) {
         let status = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if let Some(s) = self.child.try_wait().unwrap() {
@@ -77,7 +77,7 @@ impl Process {
     }
 }
 
-fn command() -> Command {
+pub(crate) fn command() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
     cmd.env_clear()
         .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))

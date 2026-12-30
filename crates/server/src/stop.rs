@@ -38,7 +38,11 @@ pub async fn request(db: &Client, actor: &str, id: &str, now: &str) -> Result<Ou
                  ON CONFLICT (user_id, key) DO NOTHING
                  RETURNING id
              )
-             SELECT status, agent_id, inserted.id AS inbox_id
+             SELECT status, agent_id, inserted.id AS inbox_id,
+                 -- Told to the agent's runner with the row, at every copy of the server.
+                 CASE WHEN inserted.id IS NOT NULL THEN pg_notify(
+                     'hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
+                     json_build_array('user:' || agent_id, NULL, 0)::text) END
              FROM decision LEFT JOIN inserted ON true",
             &[&actor, &id, &now],
         )

@@ -1,3 +1,4 @@
+use crate::changes::Said;
 use crate::effects::{self, Effect};
 use hyperidle_pg::{Error, Transaction};
 use serde_json::Value;
@@ -9,7 +10,7 @@ pub async fn record(
     agent: &str,
     input: &Value,
     now: &str,
-) -> Result<Option<(Value, bool)>, Error> {
+) -> Result<Option<Value>, Error> {
     let text = |key: &str| input[key].as_str();
     let id = text("id").unwrap();
     let state = text("state").unwrap();
@@ -99,6 +100,15 @@ pub async fn record(
         let _ = tx.rollback().await;
         return Err(err);
     }
-    tx.commit().await?;
-    Ok(Some((session, applied)))
+    let mut said = Said::default();
+    if applied {
+        said.changed("sessions:running".into());
+        for (name, kind) in [("taskId", "task"), ("threadId", "thread")] {
+            if let Some(id) = session[name].as_str().filter(|s| !s.is_empty()) {
+                said.changed(format!("{kind}:{id}"));
+            }
+        }
+    }
+    said.commit(tx).await?;
+    Ok(Some(session))
 }

@@ -51,7 +51,7 @@ fn resume_filed_question(program: &str) {
         let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
-            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            crate::heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote).await,
             "deployment",
             "1",
         )

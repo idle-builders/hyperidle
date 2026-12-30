@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use serde_json::json;
@@ -25,8 +26,8 @@ async fn exercise(url: &str, schema: &str) {
  INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at) VALUES
  ('t','["writer","recipient"]','2025','user','writer','writer','2025')"#).await.unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));

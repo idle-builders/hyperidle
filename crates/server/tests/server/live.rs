@@ -1,4 +1,5 @@
 //! The live connections beside one another.
+use crate::heard;
 use crate::sockets::{self, Ws};
 use crate::support;
 use hyperidle_http::websocket::Message;
@@ -11,21 +12,19 @@ fn a_connection_that_stops_reading_holds_up_nobody_and_is_ended() {
 }
 
 async fn exercise(url: &str, schema: &str) {
-    let (db, connection) = url
-        .parse::<hyperidle_pg::Config>()
-        .unwrap()
-        .dbname(schema)
-        .connect()
-        .await
-        .unwrap();
+    let mut config = url.parse::<hyperidle_pg::Config>().unwrap();
+    config.dbname(schema);
+    let (db, connection) = config.connect().await.unwrap();
     tokio::spawn(connection);
+    let (announcer, announcing) = config.connect().await.unwrap();
+    tokio::spawn(announcing);
     db.batch_execute(
         "INSERT INTO users(id,name,kind,role,status,created_at,key_hash)
          VALUES ('ada','Ada','human','member','active','2025',encode(sha256('ada'),'hex'))",
     )
     .await
     .unwrap();
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+    let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -39,7 +38,7 @@ async fn exercise(url: &str, schema: &str) {
     const EACH: usize = 32;
     for _ in 0..ROUNDS {
         for _ in 0..EACH {
-            inbox.changed(topic.clone());
+            heard::announce(&announcer, &topic).await;
         }
         for _ in 0..EACH {
             assert_eq!(sockets::next_ws(&mut reading).await["topic"], *topic);
@@ -95,7 +94,7 @@ async fn change_during_check(url: &str, schema: &str) {
         .get(0);
     let db = Arc::new(tokio::sync::RwLock::new(db));
     let released = Arc::downgrade(&db);
-    let inbox = hyperidle_server::Inbox::new(db);
+    let inbox = heard::inbox(db, url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -127,7 +126,7 @@ async fn change_during_check(url: &str, schema: &str) {
     })
     .await
     .expect("the check never reached the lock");
-    inbox.changed("thread:t".into());
+    heard::announce(&connect().await, "thread:t").await;
     holder.batch_execute("COMMIT").await.unwrap();
 
     assert_eq!(
@@ -182,7 +181,7 @@ async fn nul_isolation(url: &str, schema: &str) {
         .await
         .unwrap()
         .get(0);
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+    let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
     let app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

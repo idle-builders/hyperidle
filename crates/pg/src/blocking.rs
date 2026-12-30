@@ -22,9 +22,13 @@ impl Config {
     pub fn connect(&self) -> Result<Client, Error> {
         use std::sync::mpsc::{self, RecvTimeoutError};
         let (send, ready) = mpsc::channel();
-        let (client, connection) = crate::connection::start(self.0.settings()?, move |result| {
-            let _ = send.send(result);
-        })?;
+        let (client, connection) = crate::connection::start(
+            self.0.settings()?,
+            move |result| {
+                let _ = send.send(result);
+            },
+            None,
+        )?;
         match self.0.connect_timeout {
             Some(limit) => ready.recv_timeout(limit).map_err(|err| match err {
                 RecvTimeoutError::Timeout => Error::new(error::Kind::Timeout, None),

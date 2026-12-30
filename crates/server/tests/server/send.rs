@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use serde_json::{Value, json};
@@ -37,8 +38,8 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -105,7 +106,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     tokio::spawn(driver);
     let app = hyperidle_server::router(
-        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(second))),
+        heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(second)), url).await,
         "deployment",
         "1",
     )
@@ -296,9 +297,8 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
         .await
         .unwrap();
         let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-        let app =
-            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-                .unwrap();
+        let app = hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1")
+            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -564,9 +564,8 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
         .await
         .unwrap();
         let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-        let app =
-            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-                .unwrap();
+        let app = hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1")
+            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -727,9 +726,8 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
         .await
         .unwrap();
         let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-        let app =
-            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-                .unwrap();
+        let app = hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1")
+            .unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr1 = listener.local_addr().unwrap();
         let server1 = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -743,7 +741,7 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
             .unwrap();
         tokio::spawn(conn2);
         let app2 = hyperidle_server::router(
-            hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(db2))),
+            heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(db2)), url).await,
             "deployment",
             "1",
         )

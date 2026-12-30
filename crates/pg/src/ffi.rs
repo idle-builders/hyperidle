@@ -10,6 +10,14 @@ pub enum PGresult {}
 type NoticeReceiver = extern "C" fn(*mut c_void, *const PGresult);
 
 #[repr(C)]
+pub struct Notify {
+    relname: *const c_char,
+    be_pid: c_int,
+    pub extra: *const c_char,
+    next: *const Notify,
+}
+
+#[repr(C)]
 pub struct ConninfoOption {
     pub keyword: *const c_char,
     envvar: *const c_char,
@@ -75,7 +83,7 @@ libpq! {
     PQflush(*mut PGconn) -> c_int;
     PQconsumeInput(*mut PGconn) -> c_int;
     PQisBusy(*mut PGconn) -> c_int;
-    PQnotifies(*mut PGconn) -> *mut c_void;
+    PQnotifies(*mut PGconn) -> *mut Notify;
     PQgetResult(*mut PGconn) -> *mut PGresult;
     PQresultStatus(*const PGresult) -> c_int;
     PQresultErrorField(*const PGresult, c_int) -> *const c_char;
