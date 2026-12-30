@@ -68,7 +68,7 @@ impl FromStr for Config {
         }
         unsafe { (libpq.PQconninfoFree)(parsed) };
         // libpq reads values only when it connects, and its own time limit not at all when it
-        // is not allowed to block. Both are read here, as the old driver did.
+        // is not allowed to block. Both are read here.
         let invalid = |_| Error::new(Kind::Config, None);
         for port in config.get("port").into_iter().flat_map(|p| p.split(',')) {
             if !port.is_empty() {

@@ -241,7 +241,7 @@ impl Conn {
     }
 }
 
-/// libpq would print the server's notices; the old drivers did not.
+/// libpq would print the server's notices into our log.
 extern "C" fn ignore(_: *mut c_void, _: *const PGresult) {}
 
 /// A refused connection has no result, only a message. Asked to be verbose, libpq puts the
@@ -378,7 +378,7 @@ fn send(conn: &Conn, request: &Request) -> bool {
         .iter()
         .map(|p| p.value.as_ref().map_or(0, |v| v.len() as c_int))
         .collect();
-    // Binary both ways, as the old drivers did: no quoting, no date or number styles.
+    // Binary both ways: no quoting, no date or number styles.
     let formats = vec![1; params.len()];
     unsafe {
         (libpq.PQsendQueryParams)(

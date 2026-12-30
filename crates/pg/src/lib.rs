@@ -1,4 +1,4 @@
-//! PostgreSQL through libpq, its own client library, with the names of the `postgres` crates.
+//! PostgreSQL through libpq, its own client library.
 //! Each connection has one thread that owns the `PGconn`; callers queue their queries to it.
 
 pub mod blocking;

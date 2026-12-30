@@ -1,5 +1,4 @@
-//! The same, for callers without a runtime. As the `postgres` crate, it must not be used on a
-//! runtime's own threads.
+//! The same, for callers without a runtime. It must not be used on a runtime's own threads.
 use crate::Row;
 pub use crate::{Error, IsolationLevel, error};
 use crate::{

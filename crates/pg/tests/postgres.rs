@@ -510,7 +510,7 @@ async fn a_session_the_server_ends_says_why() {
     assert!(db.is_closed());
     assert!(soon(connection).await.is_err());
 
-    // Aborting the task that holds the connection closes it, as with the old driver.
+    // Aborting the task that holds the connection closes it.
     let (db, connection) = connect(&server()).await.unwrap();
     let driver = tokio::spawn(connection);
     let backend = pid(&db).await;
