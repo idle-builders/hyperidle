@@ -38,6 +38,7 @@ mod rollups;
 mod runtime;
 mod send;
 mod sessions;
+mod signals;
 mod start;
 mod startup;
 mod stop;

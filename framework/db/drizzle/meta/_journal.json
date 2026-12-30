@@ -982,6 +982,14 @@
 			"tag": "0140_presence",
 			"breakpoints": true,
 			"adds": true
+		},
+		{
+			"idx": 141,
+			"version": "7",
+			"when": 1798894800000,
+			"tag": "0141_signals",
+			"breakpoints": true,
+			"adds": true
 		}
 	]
 }

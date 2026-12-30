@@ -97,6 +97,7 @@ async fn exercise(url: &str, schema: &str) {
     let mut ben = socket(addr, "ben").await;
     say(&mut ada, json!({"type":"huddle","huddleId":id})).await;
     say(&mut ada_too, json!({"type":"huddle","huddleId":id})).await;
+    say(&mut ben, json!({"type":"huddle","huddleId":id})).await;
 
     // Relayed in the socket's own name, whoever the frame says it is from.
     let data = json!({"type":"offer","sdp":{"type":"offer","sdp":"test"}});
@@ -147,7 +148,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
 
-    // A goodbye takes out only once no window of theirs says the call.
+    // Stating no call takes out only once no window of theirs says the call.
     let inside = async || {
         let row = db
             .read()
@@ -164,8 +165,10 @@ async fn exercise(url: &str, schema: &str) {
             .map(|p| p["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
+    let none = json!({"type":"huddle","huddleId":null});
+    say(&mut ada, none.clone()).await;
     ada.close().await.unwrap();
-    // A signal through the other socket is answered, so the close has been handled.
+    // A signal through the other socket has arrived, so the statement has been handled.
     say(
         &mut ada_too,
         json!({"type":"signal","huddleId":id,"to":"ben","data":data}),
@@ -173,7 +176,7 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(frame(&mut ben).await["from"], "ada");
     assert_eq!(inside().await, ["ada", "ben"]);
-    ada_too.close().await.unwrap();
+    say(&mut ada_too, none).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         while inside().await != ["ben"] {
             tokio::task::yield_now().await;

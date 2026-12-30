@@ -826,6 +826,40 @@ fn the_call_is_stated_on_joining_and_on_every_new_connection_and_a_quit_says_goo
     assert_eq!(heard(&mut peer), in_call(r#""h1""#));
     live.huddle(None);
     assert_eq!(heard(&mut peer), in_call("null"));
+    live.huddle(Some("h2".into()));
+    assert_eq!(heard(&mut peer), in_call(r#""h2""#));
     live.goodbye();
+    assert_eq!(heard(&mut peer), in_call("null"));
+    assert!(
+        server
+            .peers
+            .recv_timeout(Duration::from_millis(250))
+            .is_err()
+    );
     assert!(matches!(peer.read().unwrap(), Message::Close(_)));
+}
+
+#[test]
+fn a_change_of_person_leaves_the_call_and_reconnecting_does_not() {
+    let server = server();
+    let mut live = Live::start(|| {});
+    live.show(server.who(), topics(&["tasks"]));
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    live.huddle(Some("h1".into()));
+    heard(&mut peer);
+    live.order(Order::Reconnect);
+    assert!(matches!(peer.read().unwrap(), Message::Close(_)));
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    heard(&mut peer);
+    let mut other = server.who();
+    other.as_mut().unwrap().1 = "bob".into();
+    live.show(other, topics(&["tasks"]));
+    assert_eq!(heard(&mut peer), r#"{"huddleId":null,"type":"huddle"}"#);
+    assert!(matches!(peer.read().unwrap(), Message::Close(_)));
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    live.order(Order::Send("next".into()));
+    assert_eq!(heard(&mut peer), "next");
 }

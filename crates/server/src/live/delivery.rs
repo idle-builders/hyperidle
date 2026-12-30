@@ -12,6 +12,12 @@ pub(super) enum Work {
         topic: String,
         thread: Option<String>,
     },
+    /// A signal was kept for `to`, in the call `huddle`.
+    Signal {
+        id: i64,
+        to: String,
+        huddle: String,
+    },
     /// What a connection asks for. It reads nothing more until it is answered.
     Asked(u64, Command),
 }
@@ -96,7 +102,7 @@ async fn deliver(ws: Workspace) {
 
 /// The connections that something in `batch` is for or from, each with its person and key.
 fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
-    let mut people = HashSet::new();
+    let mut calls = HashSet::new();
     let mut ids = HashSet::new();
     for work in batch {
         match work {
@@ -107,17 +113,19 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
                     ids.extend(followers.iter().copied());
                 }
             }
-            Work::Asked(id, command) => {
+            Work::Signal { to, huddle, .. } => {
+                calls.insert((to.as_str(), huddle.as_str()));
+            }
+            Work::Asked(id, _) => {
                 ids.insert(*id);
-                if let Command::Signal { to, .. } = command {
-                    people.insert(to.as_str());
-                }
             }
         }
     }
-    if !people.is_empty() {
+    if !calls.is_empty() {
         for (&id, c) in &open.all {
-            if people.contains(c.actor.as_str()) {
+            if let Some((huddle, _)) = &c.huddle
+                && calls.contains(&(c.actor.as_str(), huddle.as_str()))
+            {
                 ids.insert(id);
             }
         }
@@ -176,6 +184,11 @@ async fn look(
             }
             Work::Changed { topic, thread } => {
                 seen.changed(&ws.inbox, topic, thread).await?;
+            }
+            Work::Signal { id, to, huddle } => {
+                seen.signal(ws, id, &to, &huddle)
+                    .await
+                    .map_err(|error| crate::log_cause(&error))?;
             }
             Work::Asked(id, command) => {
                 let Some((actor, hash)) = concerned.get(&id) else {
@@ -344,6 +357,56 @@ impl Seen<'_> {
         Ok(())
     }
 
+    /// Hands a kept signal to the connections here that state its call. The row is read only
+    /// if there are any.
+    async fn signal(
+        &mut self,
+        ws: &Workspace,
+        id: i64,
+        to: &str,
+        huddle: &str,
+    ) -> Result<(), Error> {
+        let receives =
+            |c: &Connection| c.actor == to && c.huddle.as_ref().is_some_and(|(id, _)| id == huddle);
+        let receivers: Vec<_> = ws
+            .inbox
+            .open()
+            .all
+            .iter()
+            .filter(|(id, c)| self.concerned.contains_key(id) && receives(c))
+            .map(|(&id, _)| id)
+            .collect();
+        if receivers.is_empty() {
+            return Ok(());
+        }
+        let sql = "SELECT sender,frame,sender_hash FROM signals WHERE id=$1 AND recipient=$2 AND huddle_id=$3";
+        let Some(row) = self.tx.query_opt(sql, &[&id, &to, &huddle]).await? else {
+            return Ok(());
+        };
+        let from: &str = row.try_get(0)?;
+        if !ws
+            .holder_on(self.tx.client(), row.try_get(2)?)
+            .await?
+            .is_some_and(|(user, _)| user == from)
+            || !huddles::allowed(self.tx.client(), huddle, from, to).await?
+        {
+            return Ok(());
+        }
+        let frame: Arc<str> = row.try_get::<_, &str>(1)?.into();
+        let mut open = ws.inbox.open();
+        for receiver in receivers {
+            let Some(c) = open.all.get(&receiver).filter(|c| receives(c)) else {
+                continue;
+            };
+            if self.holds(to, &c.hash) {
+                open.send(receiver, Out::Frame(frame.clone()));
+            } else {
+                open.revoke(receiver);
+            }
+        }
+        Ok(())
+    }
+
     async fn asked(
         &mut self,
         inbox: &Inbox,
@@ -381,26 +444,22 @@ impl Seen<'_> {
                         .await
                         .inspect_err(|error| crate::log_cause(error))?;
                 if allowed && let Some(frame) = frame {
-                    let mut open = inbox.open();
-                    let receivers: Vec<_> = open
-                        .all
-                        .iter()
-                        .filter(|(_, c)| c.actor == to)
-                        .map(|(&id, c)| (id, c.hash.clone()))
-                        .collect();
-                    for (receiver, hash) in receivers {
-                        // One that connected after the keys were looked up gets the next.
-                        if !self.concerned.contains_key(&receiver) {
-                            continue;
+                    // Written by a task of its own, so that delivery does not wait for it. The
+                    // sender's next command is read only once this one is answered.
+                    let inbox = inbox.clone();
+                    let (from, hash) = self.concerned[&id].clone();
+                    tokio::spawn(async move {
+                        match inbox.keep_signal(&from, &to, &huddle, &frame, &hash).await {
+                            Ok(()) => inbox.open().send(id, Out::Answer(None)),
+                            Err(error) => {
+                                crate::log_cause(&error);
+                                inbox.open().end(id);
+                            }
                         }
-                        if self.holds(&to, &hash) {
-                            open.send(receiver, Out::Frame(frame.clone()));
-                        } else {
-                            open.revoke(receiver);
-                        }
-                    }
+                    });
+                    return Ok(());
                 }
-                (!allowed).then(|| json!({"type":"signal_denied","huddleId":huddle}))
+                Some(json!({"type":"signal_denied","huddleId":huddle}))
             }
         };
         inbox

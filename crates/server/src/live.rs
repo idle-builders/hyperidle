@@ -54,10 +54,10 @@ struct Connection {
     actor: String,
     hash: String,
     runner: bool,
-    /// The call its window says it is in.
-    huddle: Option<String>,
-    /// Ended by a goodbye or a dead key, not by a lost line: its call is left at once.
-    bye: bool,
+    /// The call and the particular join this window can leave.
+    huddle: Option<(String, i64)>,
+    /// Its key ended: its call is left at once, not as after a lost line.
+    revoked: bool,
     topics: HashSet<Arc<str>>,
     /// Bytes currently queued in `out`.
     queued: Arc<AtomicUsize>,
@@ -95,14 +95,10 @@ impl Open {
 
     /// Ends a connection whose key no longer holds.
     fn revoke(&mut self, id: u64) {
-        self.bye(id);
-        self.end(id);
-    }
-
-    fn bye(&mut self, id: u64) {
         if let Some(connection) = self.all.get_mut(&id) {
-            connection.bye = true;
+            connection.revoked = true;
         }
+        self.end(id);
     }
 
     fn end(&mut self, id: u64) {
@@ -269,7 +265,7 @@ impl Inbox {
                 hash,
                 runner,
                 huddle: None,
-                bye: false,
+                revoked: false,
                 topics: HashSet::new(),
                 queued: queued_bytes.clone(),
                 out: Some(out),
@@ -287,6 +283,20 @@ impl Inbox {
         Some((entry, queued, queued_bytes))
     }
 
+    /// Takes a person out of a call now, unless a connection here still states it.
+    fn leave(&self, (huddle, join): (String, i64), actor: String) {
+        let inbox = self.clone();
+        tokio::spawn(async move {
+            if inbox.take_out(&huddle, &actor, 0, join).await.is_err() {
+                hyperidle_domain::log::warn(
+                    "server",
+                    "Could not leave a huddle",
+                    serde_json::Value::Null,
+                )
+            }
+        });
+    }
+
     fn ask(&self, id: u64, command: Command) {
         let _ = self.work.send(Work::Asked(id, command));
     }
@@ -301,6 +311,8 @@ fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
     }
     let heard = if payload == KEYS {
         Work::KeysEnded
+    } else if let Ok((id, to, huddle)) = serde_json::from_str::<(i64, String, String)>(payload) {
+        Work::Signal { id, to, huddle }
     } else if let Ok((topic, thread, _)) =
         serde_json::from_str::<(String, Option<String>, usize)>(payload)
         // Anyone with a role in the same database can send here. A NUL would fail the
@@ -339,14 +351,14 @@ impl Drop for Entry {
                 actor,
                 runner,
                 huddle,
-                bye,
+                revoked,
                 ..
             } = connection;
             let empty = open.all.is_empty();
             let still_here = !actor.is_empty() && open.has_actor(&actor);
             let still_runner = !actor.is_empty() && runner && open.has_runner(&actor);
             let presence_changed = !actor.is_empty() && (!still_here || (runner && !still_runner));
-            let left = huddle.filter(|_| bye);
+            let left = huddle.filter(|_| revoked);
             (actor, empty, presence_changed, left)
         };
         if empty {
@@ -363,16 +375,7 @@ impl Drop for Entry {
             });
         }
         if let Some(huddle) = left {
-            let inbox = self.inbox.clone();
-            tokio::spawn(async move {
-                if inbox.take_out(&huddle, &actor, 0).await.is_err() {
-                    hyperidle_domain::log::warn(
-                        "server",
-                        "Could not leave a huddle",
-                        serde_json::Value::Null,
-                    )
-                }
-            });
+            self.inbox.leave(huddle, actor);
         }
     }
 }
@@ -501,10 +504,7 @@ async fn serve(
                         continue;
                     }
                     // It is answered before it is returned.
-                    Ok(Message::Close(_)) => {
-                        inbox.open().bye(id);
-                        break;
-                    }
+                    Ok(Message::Close(_)) => break,
                     Ok(_) => continue,
                     // What broke a rule is told so; a connection that ended is not.
                     Err(error) => {
@@ -536,8 +536,20 @@ async fn serve(
                         let huddle = msg["huddleId"].as_str()
                             .filter(|h| !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0'))
                             .map(str::to_owned);
-                        if let Some(connection) = inbox.open().all.get_mut(&id) {
-                            connection.huddle = huddle;
+                        let huddle = if let Some(call) = huddle {
+                            let sql = "SELECT join_id FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2";
+                            match inbox.reader().await.query_opt(sql, &[&call, &actor]).await {
+                                Ok(Some(row)) => Some((call, row.get(0))),
+                                Ok(None) => None,
+                                Err(error) => { crate::log_cause(&error); break; }
+                            }
+                        } else { None };
+                        let left = inbox.open().all.get_mut(&id).and_then(|c| {
+                            let before = std::mem::replace(&mut c.huddle, huddle);
+                            before.filter(|b| c.huddle.as_ref() != Some(b))
+                        });
+                        if let Some(left) = left {
+                            inbox.leave(left, actor.clone());
                         }
                         continue;
                     }
@@ -667,7 +679,8 @@ mod tests {
             .read()
             .await
             .batch_execute(
-                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz)",
+                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz,join_id bigint);
+                 CREATE TEMP TABLE signals(at timestamptz)",
             )
             .await
             .unwrap();
