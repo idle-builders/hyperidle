@@ -221,6 +221,7 @@ impl Conversation<'_> {
         &mut self,
         tx: &Transaction<'_>,
         payload: &mut Value,
+        changes: &mut Vec<crate::changes::Event>,
     ) -> Result<Vec<String>, Error> {
         let body = payload["text"]
             .as_str()
@@ -267,6 +268,7 @@ impl Conversation<'_> {
                     self.now,
                 )
                 .await?;
+                changes.push(crate::changes::Event::agent(&id, self.now));
                 found.refs[i]["identityId"] = json!(id);
                 found.added.push(id.clone());
                 found.mentioned.push(id);
@@ -565,7 +567,7 @@ pub async fn write(
             }
             payload = json!({"startedAt":now,"endedAt":null,"people":[{"id":actor,"joinedAt":now,"leftAt":null}]});
         } else {
-            mentioned = c.expand(tx, &mut payload).await?;
+            mentioned = c.expand(tx, &mut payload, &mut changes).await?;
             if let Some(h) = live {
                 payload["huddle"] = json!(h.try_get::<_, &str>(0)?)
             }

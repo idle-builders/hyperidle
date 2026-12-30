@@ -47,7 +47,7 @@ struct Harness {
     spaces: hyperidle_domain::temp::TempDir,
     /// Paths the server answers with 503.
     broken: Arc<Mutex<Vec<&'static str>>>,
-    /// Runs once, after the server has applied the next report and before it answers.
+    /// Runs once, after the server has applied the next report or edit of a person, before it answers.
     applied: Applied,
 }
 
@@ -90,9 +90,12 @@ impl Harness {
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let down = gate.lock().unwrap().contains(&req.uri().path());
-                    let then = (req.uri().path() == "/api/actions/edit_session")
-                        .then(|| after.lock().unwrap().take())
-                        .flatten();
+                    let then = matches!(
+                        req.uri().path(),
+                        "/api/actions/edit_session" | "/api/actions/edit_user"
+                    )
+                    .then(|| after.lock().unwrap().take())
+                    .flatten();
                     async move {
                         if down {
                             return axum::response::IntoResponse::into_response(
@@ -165,6 +168,7 @@ impl Harness {
 mod lost_lock;
 mod notices;
 mod steer;
+mod wakes;
 mod writeback;
 
 fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {

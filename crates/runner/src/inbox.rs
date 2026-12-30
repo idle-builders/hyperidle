@@ -78,6 +78,8 @@ struct Sent {
 #[derive(Default)]
 pub struct Memory {
     failed: HashMap<String, u32>,
+    /// The last pass left a row for a later one.
+    pub(crate) left: bool,
     /// Rows given up on, each with its agent's key, for the people in its thread to hear of.
     pub gave_up: Vec<(String, Value)>,
     /// Retired program runs with nothing left in their inbox: their keys can go back.
@@ -532,7 +534,10 @@ pub fn pickup(
                 .ok_or(Error::Unavailable)?;
             match act(db, &door, me, row, row_id, &now, memory) {
                 Ok(true) => {}
-                Ok(false) => continue,
+                Ok(false) => {
+                    memory.left = true;
+                    continue;
+                }
                 // The key was replaced elsewhere: the pass ends here.
                 Err(Error::Revoked) => return Err(Error::Revoked),
                 // The server said no: there is nothing to do with the row, unless the
@@ -549,6 +554,7 @@ pub fn pickup(
                         json!({"agentId": agent, "rowId": row_id, "tries": *tries, "error": e.summary()}),
                     );
                     if *tries < ROW_FAILURE_LIMIT {
+                        memory.left = true;
                         continue;
                     }
                     memory.gave_up.push((key.clone(), row.clone()));

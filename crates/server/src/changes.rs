@@ -171,6 +171,15 @@ pub struct Event {
     pub notices: Vec<(String, String)>,
 }
 impl Event {
+    /// An agent that came or changed with something else. The runner that will hold it listens
+    /// for people, not yet for this one.
+    pub fn agent(id: &str, now: &str) -> Self {
+        Self {
+            topics: vec![],
+            data: json!({"object":"user","objectId":id,"kind":"user.changed","at":now}),
+            notices: vec![],
+        }
+    }
     pub fn publish(self, inbox: &crate::Inbox) {
         let event = self.data;
         if !self.topics.is_empty() {

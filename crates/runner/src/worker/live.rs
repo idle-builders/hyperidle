@@ -5,7 +5,11 @@ use hyperidle_http::{
 };
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
 
 #[derive(Clone, Copy)]
@@ -26,8 +30,17 @@ impl Default for Timings {
     }
 }
 
+/// What the next look is for. Wakes that come before it merge, and none is lost.
+#[derive(Default)]
+pub(super) struct Due {
+    /// Keys, agents and every inbox.
+    pub all: bool,
+    pub agents: HashSet<String>,
+}
+
 pub(super) struct Live {
     pub ready: Arc<Notify>,
+    pub due: Arc<Mutex<Due>>,
     timings: Timings,
     sockets: HashMap<String, (String, JoinHandle<()>)>,
 }
@@ -40,6 +53,7 @@ impl Live {
     pub fn with_timings(timings: Timings) -> Self {
         Self {
             ready: Arc::default(),
+            due: Arc::default(),
             timings,
             sockets: HashMap::new(),
         }
@@ -90,6 +104,7 @@ impl Live {
                 topic.clone(),
                 runner_presence,
                 self.ready.clone(),
+                self.due.clone(),
                 self.timings,
             ));
             self.sockets.insert(topic, (key.to_owned(), task));
@@ -187,16 +202,30 @@ async fn listen(
     topic: String,
     runner_presence: bool,
     ready: Arc<Notify>,
+    due: Arc<Mutex<Due>>,
     timings: Timings,
 ) {
     let agent = topic.strip_prefix("user:");
+    // A socket that connected, closed or was refused may have missed anything.
+    let all = || {
+        due.lock().unwrap().all = true;
+        ready.notify_one();
+    };
+    // An event names its agent; one about people may change what this computer runs.
+    let update = || match agent {
+        Some(agent) => {
+            due.lock().unwrap().agents.insert(agent.to_owned());
+            ready.notify_one();
+        }
+        None => all(),
+    };
     let mut delay = timings.initial_delay;
     loop {
         let attempt = async {
             let token = match mint(&addr, &key, agent).await {
                 Mint::Token(token) => token,
                 Mint::Unauthorized => {
-                    ready.notify_one();
+                    all();
                     return None;
                 }
                 Mint::Unavailable => return None,
@@ -223,7 +252,7 @@ async fn listen(
                         }
                         match msg["type"].as_str() {
                             Some("subscribed") => return Some(ws),
-                            Some("update") => ready.notify_one(),
+                            Some("update") => update(),
                             Some("error" | "forbidden") => return None,
                             _ => {}
                         }
@@ -239,7 +268,7 @@ async fn listen(
         };
         if let Ok(Some(mut ws)) = tokio::time::timeout(timings.connect, attempt).await {
             delay = timings.initial_delay;
-            ready.notify_one();
+            all();
             let mut ping =
                 tokio::time::interval_at(tokio::time::Instant::now() + timings.ping, timings.ping);
             ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -257,7 +286,7 @@ async fn listen(
                                     continue;
                                 }
                                 match msg["type"].as_str() {
-                                    Some("update") => ready.notify_one(),
+                                    Some("update") => update(),
                                     Some("error" | "forbidden") => break,
                                     _ => {}
                                 }
@@ -295,7 +324,7 @@ async fn listen(
                     }
                 }
             }
-            ready.notify_one();
+            all();
         }
         tokio::time::sleep(delay).await;
         delay = delay.saturating_mul(2).min(timings.max_delay);
