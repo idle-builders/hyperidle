@@ -80,20 +80,20 @@ def texts():
 
 until("ready", lambda: any(t == "ready" for _, t in texts()))
 say("both are here:", room, paper)
-over = threading.Event()
+over, heard = threading.Event(), threading.Event()
 
 
 def listen():
     """What the app does: hears that something changed, then reads it; after a break reads all."""
     down = None
-    while not over.is_set():
+    while not heard.is_set():
         line = None
         try:
             line = Live(server, key, ["thread:" + room, "document:" + paper])
             if down:
                 outages.append(time.monotonic() - down)
                 down = None
-            while not over.is_set():
+            while not heard.is_set():
                 if line.next().get("topic") == "thread:" + room:
                     now = time.time()
                     for who, text in texts():
@@ -142,6 +142,8 @@ pen.join()
 lines = wrote[0][0]
 act("send_message", threadId=room, text=f"end {sent} {lines}")
 theirs = until("the other's end", lambda: next((t.split() for w, t in texts() if w == other["id"] and t.startswith("end ")), None))
+time.sleep(1)
+heard.set()
 
 held = texts()[::-1]
 body = act("open_document", id=paper)["document"]["body"].split("\n")
@@ -150,10 +152,11 @@ for who, name, count, marks in [(me["id"], me["name"], sent, lines), (other["id"
         faults.append(f"messages of {name}: wrote {count}, server holds {len(got)}: {got}")
     if (got := [l for l in body if l.startswith(name + " ")]) != [f"{name} {i}." for i in range(marks)]:
         faults.append(f"lines of {name}: wrote {marks}, document holds {len(got)}")
-missed = int(theirs[1]) - len(live)
+if missed := int(theirs[1]) - len(live):
+    faults.append(f"{missed} messages of {partner} never came live")
 ms = lambda values: f"median {statistics.median(values) * 1000:.0f} ms, longest {max(values) * 1000:.0f} ms" if values else "none"
 say(f"sent {sent} messages ({ms(waits)}) and {lines} lines ({wrote[0][1]} saves came second)")
-say(f"heard {len(live)} of {theirs[1]} live ({ms(list(live.values()))}, both clocks); {missed} not seen before the end")
+say(f"heard {len(live)} of {theirs[1]} live ({ms(list(live.values()))}, both clocks)")
 say(f"live line broke {len(outages)} times {[round(o, 1) for o in outages]}; requests asked again: {dict(failed)}")
 for fault in faults:
     say("FAULT", fault)
