@@ -287,7 +287,7 @@ impl Conversation<'_> {
         change: &str,
         mentioned: &[String],
         reply: Option<(&str, &str)>,
-        nudges: &mut Vec<(String, String)>,
+        nudges: &mut Vec<String>,
     ) -> Result<bool, Error> {
         let mut resumes = false;
         let recipients=tx.query("SELECT u.id FROM users u WHERE kind='ai' AND role <> 'system' AND status IN ('active','idle')
@@ -308,8 +308,8 @@ impl Conversation<'_> {
                 } else {
                     ("message", format!("message:{message}"), self.id)
                 };
-            if let Some(row)=tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,key) DO NOTHING RETURNING id",&[&id,&reason,&key,&object,&change,&self.now]).await?{
-      nudges.push((id.to_owned(),row.try_get(0)?));
+            if tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,$5,$6) ON CONFLICT(user_id,key) DO NOTHING RETURNING id",&[&id,&reason,&key,&object,&change,&self.now]).await?.is_some(){
+      nudges.push(id.to_owned());
     }
         }
         Ok(resumes)

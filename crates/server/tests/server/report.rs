@@ -106,14 +106,9 @@ async fn apply_once() {
         .unwrap();
 
     // Subscribe over WS to sessions:running, task:t, task:t2, thread:th, and user:bot.
-    let (st, tok) = http(addr, "/api/auth/ws-token", Some("bot"), "{}").await;
-    assert_eq!(st, 200);
-    let mut ws = crate::sockets::connect(format!(
-        "ws://{addr}/api/ws?token={}",
-        tok["token"].as_str().unwrap()
-    ))
-    .await
-    .unwrap();
+    let mut ws = crate::sockets::connect(addr, "/api/ws", "bot")
+        .await
+        .unwrap();
     let next_ws = async |ws: &mut crate::sockets::Ws| -> Value {
         let msg = tokio::time::timeout(std::time::Duration::from_secs(2), ws.receive())
             .await

@@ -718,25 +718,34 @@ fn queued_read_cannot_use_a_revoked_key() {
             .await
             .unwrap()
             .get(0);
-        let read = tokio::spawn(support::action(
-            addr,
-            "open_thread",
-            Some("test-deployment"),
-            json!({"id":thread}),
-        ));
-        // Wait for authentication on the writer before revoking the key.
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while !client.query_one(
-                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-                 AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT id, false FROM users WHERE key_hash=%')",
-                &[&before],
-            ).await.unwrap().get::<_,bool>(0) {
+        // Wait for authentication on the writer before revoking the key. The server's own work there
+        // can hide it from us; then another read is asked for.
+        let mut reads = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            for round in 0.. {
+                if round % 20 == 0 {
+                    reads.push(tokio::spawn(support::action(
+                        addr,
+                        "open_thread",
+                        Some("test-deployment"),
+                        json!({"id":thread}),
+                    )));
+                }
+                if client.query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                     AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT key_hash, min(id), false FROM users WHERE key_hash=%')",
+                    &[&before],
+                ).await.unwrap().get::<_,bool>(0) {
+                    break;
+                }
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
         client.batch_execute("UPDATE users SET key_hash=encode(sha256('replacement'),'hex') WHERE key_hash=encode(sha256('test-deployment'),'hex'); COMMIT").await.unwrap();
-        let (status, body) = read.await.unwrap();
-        assert_eq!(status, 401, "{body}");
+        for read in reads {
+            let (status, body) = read.await.unwrap();
+            assert_eq!(status, 401, "{body}");
+        }
         for h in held {
             h.await.unwrap();
         }

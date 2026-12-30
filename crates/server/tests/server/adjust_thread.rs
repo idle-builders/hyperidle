@@ -177,10 +177,7 @@ async fn exercise(url: &str, schema: &str) {
         empty["data"]["members"],
         json!([{"id":"me","name":"Me","discipline":"eng","isAgent":false}])
     );
-    let created_empty = next_ws(&mut global).await;
-    assert_eq!(created_empty["kind"], "thread.created");
-    assert!(created_empty["data"]["before"].is_null());
-    assert!(created_empty["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
 
     let max_title = "🚲".repeat(512);
     let (st, max_res) = call(json!({
@@ -192,9 +189,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(st, 200, "{max_res}");
     assert_eq!(max_res["data"]["thread"]["title"], max_title);
     assert_eq!(max_res["data"]["thread"]["position"], 2147483647);
-    let max_evt = next_ws(&mut global).await;
-    assert_eq!(max_evt["kind"], "thread.created");
-    assert!(max_evt["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
 
     // Create private DM with deduped members and verify audit row + global socket title redaction.
     let (st, v) =
@@ -204,10 +199,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(view["thread"]["members"], json!(["me", "other"]));
     assert_eq!(view["thread"]["computedTitle"], "Private");
     let id = view["thread"]["id"].as_str().unwrap().to_owned();
-    let created_ws = next_ws(&mut global).await;
-    assert_eq!(created_ws["kind"], "thread.created");
-    assert_eq!(created_ws["data"]["objectId"], id);
-    assert!(created_ws["data"]["after"].get("title").is_none());
+    told(&mut global, "conversations").await;
     let audit_row = db
         .read()
         .await
@@ -315,15 +307,9 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(v["data"]["thread"]["position"], 2);
     assert!(v["data"]["messages"][3]["resolvedAt"].is_string());
     assert_eq!(count().await, before_noops + 1);
-    let event = next_ws(&mut member).await;
-    assert_eq!(event["data"]["before"]["title"], "Private");
-    assert_eq!(event["data"]["after"]["title"], "Edited");
-    let summary = next_ws(&mut global).await;
-    assert_eq!(summary["kind"], "thread.changed");
-    assert_eq!(summary["data"]["id"], event["data"]["id"]);
-    for side in ["before", "after"] {
-        assert!(summary["data"][side].get("title").is_none());
-    }
+    let room = format!("thread:{id}");
+    told(&mut member, &room).await;
+    told(&mut global, "conversations").await;
 
     // Float position matching current int (2.0 == 2) is a no-op.
     assert_eq!(call(json!({"id":id,"position":2.0})).await.0, 200);
@@ -335,12 +321,7 @@ async fn exercise(url: &str, schema: &str) {
     let (st, reopened) = call(json!({"id":id,"message":{"id":"comment","resolved":false}})).await;
     assert_eq!(st, 200, "{reopened}");
     assert!(reopened["data"]["messages"][3]["resolvedAt"].is_null());
-    let msg_evt = next_ws(&mut member).await;
-    assert_eq!(msg_evt["data"]["before"], json!({"id": id}));
-    assert_eq!(
-        msg_evt["data"]["after"]["message"],
-        json!({"messageId": "comment", "resolvedAt": null})
-    );
+    told(&mut member, &room).await;
     let _ = next_ws(&mut global).await;
 
     let (st, applied) = call(json!({"id":id,"message":{"id":"proposal","change":"applied"}})).await;

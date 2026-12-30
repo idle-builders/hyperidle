@@ -46,6 +46,38 @@ async fn visible_threads(
     Ok(visible)
 }
 
+/// What [`of_everyone`] learned about a conversation id without knowing who asks.
+pub(crate) enum Shared {
+    /// Absent or deleted.
+    Missing,
+    /// Hosted by a document: visibility depends on the viewer.
+    Document,
+    /// Non-document conversation row that [`readable`] can judge for every viewer.
+    Row(Row),
+}
+
+/// The conversation as [`COLUMNS`] has it, unless a document hosts it: then its row judges
+/// everybody.
+pub(crate) async fn of_everyone(
+    db: &tokio_postgres::Client,
+    thread: &str,
+) -> Result<Shared, Error> {
+    if thread.is_empty() {
+        return Ok(Shared::Missing);
+    }
+    let sql = format!(
+        "SELECT {COLUMNS} FROM threads t {DOCUMENT}
+         WHERE t.id=$2 AND t.deleted_at IS NULL"
+    );
+    let Some(row) = db.query_opt(&sql, &[&"", &thread]).await? else {
+        return Ok(Shared::Missing);
+    };
+    if row.try_get::<_, &str>("host_kind")? == "document" {
+        return Ok(Shared::Document);
+    }
+    Ok(Shared::Row(row))
+}
+
 /// Whether `actor` may read the conversation of a row holding [`COLUMNS`].
 pub(crate) fn readable(row: &Row, actor: &str, subscribing: bool) -> Result<bool, Error> {
     if actor.is_empty() {
@@ -113,5 +145,155 @@ pub async fn topic(db: &tokio_postgres::Client, actor: &str, topic: &str) -> Res
             }
             _ => Ok(false),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Deterministic PRNG (xorshift64*) for fixed-seed differential fuzzing.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[(self.next() as usize) % items.len()]
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn of_everyone_matches_topic_across_generated_rows() {
+        let (db, driver) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(driver);
+        db.batch_execute(
+            "CREATE TEMP TABLE users (id text PRIMARY KEY, owner_user_id text);
+             CREATE TEMP TABLE documents (
+                 id text PRIMARY KEY, parent_kind text, scope_kind text NOT NULL,
+                 scope_id text, slot text NOT NULL
+             );
+             CREATE TEMP TABLE threads (
+                 id text PRIMARY KEY, host_kind text NOT NULL, host_id text NOT NULL,
+                 participants text NOT NULL, deleted_at text
+             );
+             INSERT INTO users VALUES
+                 ('ada', NULL), ('ben', NULL), ('cal', NULL),
+                 ('bot', 'ada'), ('system:propagation', NULL);",
+        )
+        .await
+        .unwrap();
+
+        let mut rng = Rng(0x5EED_2026_1230);
+        let parent_kinds: [Option<&str>; 4] =
+            [None, Some("task"), Some("thread"), Some("document")];
+        let scope_kinds = ["team", "user", "agent", "other"];
+        let scope_ids: [Option<&str>; 6] = [
+            None,
+            Some("ada"),
+            Some("ben"),
+            Some("bot"),
+            Some("team1"),
+            Some(""),
+        ];
+        let slots = ["ordinary", "rule", "agent_file", "profile"];
+        for i in 0..80 {
+            let id = format!("doc_{i}");
+            let pk = *rng.pick(&parent_kinds);
+            let sk = *rng.pick(&scope_kinds);
+            let sid = *rng.pick(&scope_ids);
+            let sl = *rng.pick(&slots);
+            db.execute(
+                "INSERT INTO documents VALUES ($1,$2,$3,$4,$5)",
+                &[&id, &pk, &sk, &sid, &sl],
+            )
+            .await
+            .unwrap();
+        }
+
+        let host_kinds = [
+            "team", "factory", "user", "agent", "document", "", "unknown",
+        ];
+        let part_pool = [
+            "[]",
+            r#"["ada"]"#,
+            r#"["ada","ben"]"#,
+            r#"["bot"]"#,
+            r#"["ada",""]"#,
+            r#"[""]"#,
+            r#"["system:propagation"]"#,
+            "not-json",
+            "123",
+            "{}",
+        ];
+        let deleted_pool: [Option<&str>; 2] = [None, Some("2025-01-01")];
+        let mut thread_ids = vec![String::new(), "missing_thread".into()];
+        // Include an empty-id thread row to test `thread:`!
+        db.execute(
+            "INSERT INTO threads VALUES ('','team','team1','[\"ada\"]',NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+        for i in 0..250 {
+            let id = format!("th_{i}");
+            let hk = *rng.pick(&host_kinds);
+            let hid = if hk == "document" && rng.next() % 5 != 0 {
+                format!("doc_{}", rng.next() % 80)
+            } else {
+                format!("host_{}", rng.next() % 10)
+            };
+            let parts = *rng.pick(&part_pool);
+            let del = *rng.pick(&deleted_pool);
+            db.execute(
+                "INSERT INTO threads VALUES ($1,$2,$3,$4,$5)",
+                &[&id, &hk, &hid, &parts, &del],
+            )
+            .await
+            .unwrap();
+            thread_ids.push(id);
+        }
+
+        let actors = [
+            "",
+            "ada",
+            "ben",
+            "cal",
+            "bot",
+            "system:propagation",
+            "stranger",
+        ];
+        let mut checked = 0usize;
+        let mut mismatches = Vec::new();
+        for tid in &thread_ids {
+            let topic_str = format!("thread:{tid}");
+            let shared = of_everyone(&db, tid).await.unwrap();
+            for &actor in &actors {
+                let via_shared = match &shared {
+                    Shared::Row(row) => readable(row, actor, true).unwrap(),
+                    Shared::Missing => false,
+                    Shared::Document => topic(&db, actor, &topic_str).await.unwrap(),
+                };
+                let via_topic = topic(&db, actor, &topic_str).await.unwrap();
+                checked += 1;
+                if via_shared != via_topic {
+                    mismatches.push((tid.clone(), actor.to_owned(), via_shared, via_topic));
+                }
+            }
+        }
+        assert!(
+            mismatches.is_empty(),
+            "of_everyone diverged from visibility::topic in {} of {checked} cases: {mismatches:?}",
+            mismatches.len()
+        );
     }
 }

@@ -1,59 +1,150 @@
+//! The live connections: who is connected, what each follows, and the way out to it.
+mod delivery;
 mod huddles;
 use super::*;
-use crate::tokens::Tokens;
+use delivery::{Command, Out, Work};
 use hyperidle_http::{
-    Head, Place, Request, Response, form_decode,
+    Place, Request, form_decode,
     websocket::{self, Message, WebSocket},
 };
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::sync::broadcast;
+use tokio::sync::mpsc;
 use tokio::{net::TcpStream, time::Instant};
 use tokio_postgres::Client;
 
 #[derive(Clone)]
-struct Update(u64, String, Option<Arc<Value>>);
-
-#[derive(Clone)]
 pub struct Inbox {
-    connections: Arc<Mutex<Connections>>,
+    /// Whoever holds this lock does not wait for anything.
+    open: Arc<Mutex<Open>>,
+    work: mpsc::UnboundedSender<Work>,
+    /// Held by the one task that delivers.
+    queued: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Work>>>,
     /// The connection that writes.
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
     /// What answers that change nothing are read on.
     readers: [Arc<tokio::sync::RwLock<Client>>; 2],
     pub(super) ready: Arc<tokio::sync::Notify>,
-    signals: broadcast::Sender<Arc<huddles::Signal>>,
-    updates: broadcast::Sender<Update>,
-    revoked: broadcast::Sender<String>,
-    seq: Arc<AtomicU64>,
-    tickets: Arc<Mutex<Tokens>>,
     /// Key lookups under way at once on the writing connection.
     pub(super) lookups: Arc<tokio::sync::Semaphore>,
 }
 
+#[derive(Default)]
+struct Open {
+    delivering: bool,
+    last: u64,
+    all: HashMap<u64, Connection>,
+    /// The connections of each topic that has any.
+    followers: HashMap<Arc<str>, HashSet<u64>>,
+}
+
+struct Connection {
+    /// Empty for the deployment key.
+    actor: String,
+    hash: String,
+    runner: bool,
+    topics: HashSet<Arc<str>>,
+    /// Bytes currently queued in `out`.
+    queued: Arc<AtomicUsize>,
+    /// `None` once it is to end.
+    out: Option<mpsc::Sender<Out>>,
+}
+
+impl Open {
+    /// Never waits: a connection that is this far behind is ended.
+    fn send(&mut self, id: u64, out: Out) {
+        if let Some(connection) = self.all.get_mut(&id)
+            && let Some(way) = &connection.out
+        {
+            let bytes = out.bytes();
+            if bytes > 0 {
+                if connection
+                    .queued
+                    .load(Ordering::Acquire)
+                    .saturating_add(bytes)
+                    > MAX_QUEUED_BYTES
+                {
+                    connection.out = None;
+                    return;
+                }
+                connection.queued.fetch_add(bytes, Ordering::AcqRel);
+            }
+            if way.try_send(out).is_err() {
+                if bytes > 0 {
+                    connection.queued.fetch_sub(bytes, Ordering::AcqRel);
+                }
+                connection.out = None;
+            }
+        }
+    }
+
+    fn end(&mut self, id: u64) {
+        if let Some(connection) = self.all.get_mut(&id) {
+            connection.out = None;
+        }
+    }
+
+    fn follow(&mut self, id: u64, topic: String) {
+        let Some(connection) = self.all.get_mut(&id) else {
+            return;
+        };
+        if connection.topics.contains(topic.as_str()) {
+            return;
+        }
+        let shared = match self.followers.get_key_value(topic.as_str()) {
+            Some((key, _)) => key.clone(),
+            None => Arc::from(topic),
+        };
+        connection.topics.insert(shared.clone());
+        self.followers.entry(shared).or_default().insert(id);
+    }
+
+    fn unfollow(&mut self, id: u64, topic: &str) {
+        if let Some(connection) = self.all.get_mut(&id)
+            && connection.topics.remove(topic)
+            && let Some(ids) = self.followers.get_mut(topic)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.followers.remove(topic);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Connection> {
+        let connection = self.all.remove(&id)?;
+        for topic in &connection.topics {
+            if let Some(ids) = self.followers.get_mut(topic.as_ref()) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.followers.remove(topic.as_ref());
+                }
+            }
+        }
+        Some(connection)
+    }
+
+    fn has_actor(&self, actor: &str) -> bool {
+        self.all.values().any(|c| c.actor == actor)
+    }
+
+    fn has_runner(&self, actor: &str) -> bool {
+        self.all.values().any(|c| c.actor == actor && c.runner)
+    }
+}
+
 impl Inbox {
     pub fn new(db: Arc<tokio::sync::RwLock<Client>>) -> Self {
-        let limit = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .filter(|n| *n > 0)
-        };
-        let tickets = Tokens::new(
-            limit("HYPERIDLE_WS_TOKEN_TTL_MS").unwrap_or(60_000) as u64,
-            limit("HYPERIDLE_WS_TOKEN_MAX").unwrap_or(1000),
-        );
+        let (work, queued) = mpsc::unbounded_channel();
         Self {
+            open: Default::default(),
+            work,
+            queued: Arc::new(tokio::sync::Mutex::new(queued)),
             readers: [db.clone(), db.clone()],
             db,
             ready: Arc::default(),
-            signals: broadcast::channel(128).0,
-            updates: broadcast::channel(128).0,
-            revoked: broadcast::channel(128).0,
-            seq: Arc::new(AtomicU64::new(0)),
-            connections: Default::default(),
-            tickets: Arc::new(Mutex::new(tickets)),
             lookups: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
@@ -73,14 +164,26 @@ impl Inbox {
         }
     }
 
-    pub(super) fn revoke(&self, hash: &str) {
-        let _ = self.revoked.send(hash.to_owned());
+    fn open(&self) -> MutexGuard<'_, Open> {
+        self.open.lock().unwrap()
     }
 
-    fn publish(&self, topic: String, payload: Option<Arc<Value>>) {
+    pub(super) fn revoke(&self, hash: &str) {
+        for connection in self.open().all.values_mut() {
+            if connection.hash == hash {
+                connection.out = None;
+            }
+        }
+    }
+
+    /// `thread` is the conversation the change is in: who may not see it does not hear of it
+    /// under a topic that everybody follows.
+    pub(super) fn publish(&self, topic: String, thread: Option<String>) {
         self.ready.notify_one();
-        let seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
-        let _ = self.updates.send(Update(seq, topic, payload));
+        // Without a connection there is nobody to tell.
+        if !self.open().all.is_empty() {
+            let _ = self.work.send(Work::Changed { topic, thread });
+        }
     }
 
     /// Publish a content-free invalidation after the owning transaction commits.
@@ -88,106 +191,139 @@ impl Inbox {
         self.publish(topic, None);
     }
 
-    pub(super) fn inserted(&self, recipient: String, inbox_id: String) {
-        self.payload(format!("user:{recipient}"), "inbox", json!({"id":inbox_id}));
+    pub(super) fn inserted(&self, recipient: String) {
+        self.changed(format!("user:{recipient}"));
     }
 
-    pub(super) fn payload(&self, topic: String, kind: &str, data: Value) {
-        let msg = json!({"type":"update","topic":topic,"kind":kind,"data":data});
-        self.publish(topic, Some(Arc::new(msg)));
-    }
-
-    pub(super) fn thread(&self, mut change: Value) {
-        let kind = change["kind"].as_str().unwrap().to_owned();
-        self.payload(
-            format!("thread:{}", change["objectId"].as_str().unwrap()),
-            &kind,
-            change.clone(),
-        );
-        for key in ["before", "after"] {
-            if kind == "thread.message" && !change[key].is_null() {
-                let mut side = json!({"threadId":change["objectId"],"messageId":change[key]["messageId"],"senderId":change["actor"]});
-                if let Some(m) = change[key].get("members") {
-                    side["members"] = m.clone()
-                }
-                change[key] = side;
-            } else if let Some(side) = change[key].as_object_mut() {
-                side.remove("title");
+    pub(super) fn add_presence(&self, rows: &mut [Value]) {
+        let open = self.open();
+        let mut direct = HashSet::new();
+        let mut runners = HashSet::new();
+        for connection in open.all.values().filter(|c| !c.actor.is_empty()) {
+            direct.insert(connection.actor.as_str());
+            if connection.runner {
+                runners.insert(connection.actor.as_str());
             }
         }
-        self.payload("conversations".into(), &kind, change);
+        for row in rows {
+            let direct = row["id"].as_str().is_some_and(|id| direct.contains(id));
+            let owned_run = row["run"] == true
+                && row["ownerUserId"]
+                    .as_str()
+                    .is_some_and(|id| runners.contains(id));
+            row["runnerConnected"] = json!(direct || owned_run);
+        }
     }
 
-    pub(super) fn document(&self, mut change: Value) {
-        let kind = change["kind"].as_str().unwrap().to_owned();
-        self.payload(
-            format!("document:{}", change["objectId"].as_str().unwrap()),
-            &kind,
-            change.clone(),
-        );
-        change["before"] = Value::Null;
-        change["after"] = Value::Null;
-        self.payload("documents".into(), &kind, change);
-    }
-
-    /// The caller supplies the authenticated recipient. The single statement
-    /// commits before the nudge. A receiver always rereads authoritative rows.
-    pub async fn mark_read(
+    fn connected(
         &self,
-        recipient: &str,
-        ids: &[&str],
-    ) -> Result<u64, tokio_postgres::Error> {
-        if ids.is_empty() || recipient.is_empty() {
-            return Ok(0);
+        actor: String,
+        hash: String,
+        runner: bool,
+    ) -> (Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>) {
+        // One batch can change every topic before the writer runs, plus one pending answer.
+        let (out, queued) = mpsc::channel(TOPIC_CAPACITY + 1);
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let (id, presence_changed) = {
+            let mut open = self.open();
+            let had_direct = !actor.is_empty() && open.has_actor(&actor);
+            let had_runner = !actor.is_empty() && runner && open.has_runner(&actor);
+            open.last += 1;
+            let id = open.last;
+            let connection = Connection {
+                actor: actor.clone(),
+                hash,
+                runner,
+                topics: HashSet::new(),
+                queued: queued_bytes.clone(),
+                out: Some(out),
+            };
+            open.all.insert(id, connection);
+            let changed = !actor.is_empty() && (!had_direct || (runner && !had_runner));
+            (id, changed)
+        };
+        if presence_changed {
+            self.changed("users".into());
         }
-        let count = self
-            .db
-            .read()
-            .await
-            .execute(
-                "UPDATE inbox SET read_at=$1,seen_at=$1 WHERE user_id=$2 AND id=ANY($3)",
-                &[&now(), &recipient, &ids],
-            )
-            .await?;
-        if count > 0 {
-            self.changed(format!("user:{recipient}"));
-        }
-        Ok(count)
+        let inbox = self.clone();
+        (Entry { inbox, id }, queued, queued_bytes)
+    }
+
+    fn ask(&self, id: u64, command: Command) {
+        let _ = self.work.send(Work::Asked(id, command));
+    }
+
+    fn has(&self, actor: &str) -> bool {
+        self.open().has_actor(actor)
     }
 }
-fn millis() -> u64 {
-    (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000) as u64
+
+/// A connection's place among the open ones, given up when it is dropped.
+struct Entry {
+    inbox: Inbox,
+    id: u64,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        let (actor, empty, presence_changed, still_here) = {
+            let mut open = self.inbox.open();
+            let Some(Connection { actor, runner, .. }) = open.remove(self.id) else {
+                return;
+            };
+            let empty = open.all.is_empty();
+            let still_here = !actor.is_empty() && open.has_actor(&actor);
+            let still_runner = !actor.is_empty() && runner && open.has_runner(&actor);
+            let presence_changed = !actor.is_empty() && (!still_here || (runner && !still_runner));
+            (actor, empty, presence_changed, still_here)
+        };
+        if empty {
+            let _ = self.inbox.work.send(Work::Idle);
+        }
+        if actor.is_empty() {
+            return;
+        }
+        if presence_changed {
+            self.inbox.changed("users".into());
+        }
+        if !still_here {
+            let inbox = self.inbox.clone();
+            tokio::spawn(async move {
+                if inbox.leave_huddles(&actor).await.is_err() {
+                    hyperidle_domain::log::warn(
+                        "server",
+                        "Could not leave disconnected huddles",
+                        serde_json::Value::Null,
+                    )
+                }
+            });
+        }
+    }
 }
 
 // What one live connection, which anyone with a key may open, holds at most.
 /// A client sends commands and a huddle's setup, of a few kilobytes.
 const LARGEST_MESSAGE: usize = 1 << 20;
+/// What waits for one that reads too slowly, before it is ended: more than any one signal.
+const MAX_QUEUED_BYTES: usize = 2 << 20;
 /// Topics of one connection, and the length of one; a window or a runner follows some dozens.
-const MOST_TOPICS: usize = if cfg!(test) { 2 } else { 4096 };
+/// None holds a NUL, which PostgreSQL refuses.
+const TOPIC_CAPACITY: usize = 4096;
+const MOST_TOPICS: usize = if cfg!(test) { 2 } else { TOPIC_CAPACITY };
 const LONGEST_TOPIC: usize = 512;
 /// A ping this often, and the end of a connection that has said nothing for this long.
 const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
 const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 90_000 });
 
-pub(super) fn issue(ws: &Workspace, Person { id, hash, .. }: Person) -> Result<Value, Failure> {
-    let (token, expires) = ws
-        .inbox
-        .tickets
-        .lock()
-        .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
-        .issue(json!([id, hash]).to_string(), millis())
-        .map_err(crate::internal)?;
-    Ok(json!({"token":token,"expiresAt":expires}))
-}
-
 /// Whether a browser page that opens this is our own. Our clients name no origin.
-fn own_origin(head: &Head) -> bool {
+fn own_origin(head: &hyperidle_http::Head) -> bool {
     let mut origins = head.headers.all("origin");
     let Some(origin) = origins.next() else {
         return true;
     };
     let host = head.headers.get("host").unwrap_or_default();
     origins.next().is_none()
+        && !host.is_empty()
         && [&b"http://"[..], b"https://"].iter().any(|scheme| {
             origin
                 .strip_prefix(*scheme)
@@ -195,77 +331,28 @@ fn own_origin(head: &Head) -> bool {
         })
 }
 
-/// Judges who asks, and only then says `101`.
-pub(super) async fn upgrade(
+/// Takes over the connection of a request whose sender has been judged.
+pub(super) fn upgrade(
     ws: &Workspace,
-    request: &mut Request,
+    request: &Request,
+    Person { id, hash, .. }: Person,
     sender: Option<Place<Option<std::net::IpAddr>>>,
 ) -> Response {
-    let ws = ws.clone();
     let head = &request.head;
-    let rejected = |status: u16, value: Value| {
-        (ws.log)(&format_auth_log(
-            &now(),
-            "WARN",
-            "rejected request: invalid or missing token",
-            json!({"method":"GET","path":head.path()}),
-        ));
-        (status, value)
-    };
-    let no_token = || {
-        rejected(
-            401,
-            json!({"error":"Missing or invalid token","code":"UNAUTHORIZED"}),
-        )
-    };
-    // Before the ticket is used up.
     if !own_origin(head) {
-        let (status, value) = crate::forbidden();
-        return crate::answered(Err(rejected(status, value)));
-    }
-    let params = form_decode(head.query().unwrap_or_default());
-    let param = |name: &str| {
-        params
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
-    };
-    let binding = param("token")
-        .filter(|t| !t.is_empty())
-        .ok_or_else(no_token)
-        .and_then(|token| {
-            ws.inbox
-                .tickets
-                .lock()
-                .map_err(|_| crate::unexpected("ws ticket store lock poisoned"))?
-                .consume(token, millis())
-                .ok_or_else(no_token)
-        })
-        .and_then(|binding| {
-            serde_json::from_str::<(String, String)>(&binding).map_err(|_| no_token())
-        });
-    let (actor, hash) = match binding {
-        Ok(binding) => binding,
-        Err(failure) => return crate::answered(Err(failure)),
-    };
-    let revoked = (!actor.is_empty()).then(|| ws.inbox.revoked.subscribe());
-    if !actor.is_empty() {
-        match check_access(&ws, &actor, &hash).await {
-            Ok(true) => {}
-            Ok(false) => return crate::answered(Err(no_token())),
-            Err(error) => {
-                ws.log_db_unavailable("GET", head.path());
-                return crate::answered(Err(crate::internal(error)));
-            }
-        }
+        return crate::answered(Err(crate::forbidden()));
     }
     let Some(answer) = websocket::answer(head) else {
         return crate::json_response(400, &json!({"error":"WebSocket upgrade required"}));
     };
-    let runner = param("runner") == Some("1");
+    let runner = form_decode(head.query().unwrap_or_default())
+        .iter()
+        .find(|(name, _)| name == "runner")
+        .is_some_and(|(_, value)| value == "1");
+    let ws = ws.clone();
     Response::switch(answer, move |stream, early| async move {
         let socket = WebSocket::new(stream, early, true).bounded(LARGEST_MESSAGE);
-        serve(socket, ws, actor, hash, runner, revoked).await;
+        serve(socket, ws, id, hash, runner).await;
         drop(sender);
     })
 }
@@ -276,28 +363,22 @@ async fn serve(
     actor: String,
     hash: String,
     runner: bool,
-    mut revoked: Option<broadcast::Receiver<String>>,
 ) {
-    if revoked.as_ref().is_some_and(|rx| !rx.is_empty())
-        && !check_access(&ws, &actor, &hash).await.unwrap_or(false)
-    {
-        let _ = socket.close().await;
-        return;
-    }
+    let deployment = actor.is_empty();
     let inbox = &ws.inbox;
-    let _presence = inbox.connected(&actor, runner);
-    let mut signals = (!actor.is_empty()).then(|| inbox.signals.subscribe());
-    let mut events: Option<broadcast::Receiver<Update>> = None;
-    let mut subscribed = std::collections::HashMap::<String, u64>::new();
-    let mut reply = Some(json!({"type":"connected"}).to_string());
+    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner);
+    delivery::start(&ws);
+    let id = entry.id;
+    // Entered first and checked second: a key that ends from here on ends this connection.
+    inbox.ask(id, Command::Hello);
+    // Nothing more is read until that is answered.
+    let mut waiting = true;
+    let mut reply: Option<String> = None;
     let mut ping = tokio::time::interval_at(Instant::now() + PING, PING);
     let mut heard = Instant::now();
     // Nothing more is sent to a connection that failed a send or ended without a goodbye.
     let mut gone = false;
     loop {
-        if subscribed.is_empty() {
-            events = None;
-        }
         if let Some(text) = reply.take()
             && socket.send(Message::Text(text)).await.is_err()
         {
@@ -311,22 +392,22 @@ async fn serve(
                     break;
                 }
             }
-            revoked_hash = async {
-                match &mut revoked {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
+            out = queued.recv() => {
+                // What is still queued for a connection that is to end is not sent.
+                let Some(out) = out.filter(|_| !queued.is_closed()) else { break };
+                let bytes = out.bytes();
+                if bytes > 0 {
+                    queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
                 }
-            } => match revoked_hash {
-                Ok(revoked_hash) if revoked_hash == hash => break,
-                Ok(_) => {}
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    if !check_access(&ws, &actor, &hash).await.unwrap_or(false) {
-                        break;
+                match out {
+                    Out::Frame(frame) => reply = Some(frame.to_string()),
+                    Out::Answer(answer) => {
+                        waiting = false;
+                        reply = answer;
                     }
                 }
-                Err(broadcast::error::RecvError::Closed) => break,
-            },
-            frame = socket.receive() => {
+            }
+            frame = socket.receive(), if !waiting => {
                 heard = Instant::now();
                 let text = match frame {
                     Ok(Message::Text(text)) => text,
@@ -343,225 +424,158 @@ async fn serve(
                         break;
                     }
                 };
-                let msg: Value = serde_json::from_str(&text).unwrap_or_default();
-                let topic = msg["topic"].as_str().filter(|t| !t.is_empty());
-                if topic.is_some()
-                    && matches!(msg["type"].as_str(), Some("unsubscribe"))
-                    && !actor.is_empty()
-                    && !check_access(&ws, &actor, &hash).await.unwrap_or(false)
-                {
-                    break;
-                }
-                match (msg["type"].as_str(), topic) {
-                    (Some("subscribe"), Some(requested))
-                        if requested.len() > LONGEST_TOPIC
-                            || (subscribed.len() >= MOST_TOPICS && !subscribed.contains_key(requested)) =>
-                    {
-                        reply = Some(json!({"type":"forbidden","error":"forbidden","topic":requested}).to_string());
-                    }
-                    (Some("subscribe"), Some(requested)) => {
-                        let mut db = inbox.reader().await;
-                        let Ok(tx) = ws.snapshot(&mut db, &actor, &hash).await else { break };
-                        match crate::visibility::topic(tx.client(), &actor, requested).await {
-                            Ok(true) => {
-                                events.get_or_insert_with(|| inbox.updates.subscribe());
-                                subscribed.entry(requested.to_owned()).or_insert(inbox.seq.load(Ordering::Acquire));
-                                reply = Some(json!({"type":"subscribed","topic":requested}).to_string());
-                            }
-                            Ok(false) => {
-                                subscribed.remove(requested);
-                                reply = Some(json!({"type":"forbidden","error":"forbidden","topic":requested}).to_string());
-                            }
-                            Err(_) => break,
+                let mut msg: Value = serde_json::from_str(&text).unwrap_or_default();
+                let field = |name: &str| msg[name].as_str().map(str::to_owned);
+                let topic = field("topic").filter(|t| !t.is_empty());
+                let command = match (msg["type"].as_str(), topic) {
+                    (Some("subscribe"), Some(topic)) => {
+                        let full = || {
+                            let open = inbox.open();
+                            open.all.get(&id).is_some_and(|c| {
+                                c.topics.len() >= MOST_TOPICS && !c.topics.contains(topic.as_str())
+                            })
+                        };
+                        if topic.len() > LONGEST_TOPIC || topic.contains('\0') || full() {
+                            reply = Some(json!({"type":"forbidden","error":"forbidden","topic":topic}).to_string());
+                            continue;
                         }
+                        Command::Subscribe(topic)
                     }
-                    (Some("unsubscribe"), Some(requested)) => {
-                        subscribed.remove(requested);
-                        reply = Some(json!({"type":"unsubscribed","topic":requested}).to_string());
-                    }
+                    (Some("unsubscribe"), Some(topic)) => Command::Unsubscribe(topic),
                     (kind, _) => {
                         // Anything that is not a command comes back word for word.
-                        let (Some("signal"), Some(id), Some(to)) =
-                            (kind, msg["huddleId"].as_str(), msg["to"].as_str())
+                        let (Some("signal"), Some(huddle), Some(to)) =
+                            (kind, field("huddleId"), field("to"))
                         else {
-                            reply = Some(text.clone());
+                            reply = Some(text);
                             continue;
                         };
-                        if actor.is_empty() {
+                        if deployment {
                             continue;
                         }
-                        let mut db = inbox.reader().await;
-                        let Ok(tx) = ws.snapshot(&mut db, &actor, &hash).await else { break };
-                        let allowed = if id.is_empty() || to.is_empty() {
-                            Ok(false)
-                        } else {
-                            huddles::allowed(tx.client(), id, &actor, to).await
-                        };
-                        match allowed {
-                            Ok(true) => {
-                                let frame = json!({"type":"signal","from":actor,"huddleId":id,"data":msg["data"]});
-                                let _ = inbox.signals.send(Arc::new(huddles::Signal {
-                                    from: actor.clone(),
-                                    to: to.into(),
-                                    huddle_id: id.into(),
-                                    frame,
-                                }));
-                            }
-                            Ok(false) => reply = Some(json!({"type":"signal_denied","huddleId":id}).to_string()),
-                            Err(_) => break,
-                        }
+                        // Text by now: what waits in the queue takes no more room than it did on
+                        // the wire.
+                        let frame = (!huddle.contains('\0') && !to.contains('\0')).then(|| {
+                            json!({"type":"signal","from":actor,"huddleId":huddle,"data":msg["data"].take()})
+                                .to_string()
+                                .into()
+                        });
+                        Command::Signal { huddle, to, frame }
                     }
-                }
-            }
-            signal = async {
-                match &mut signals {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                let signal = match signal {
-                    Ok(signal) => signal,
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
                 };
-                if actor != signal.to {
-                    continue;
-                }
-                let mut db = inbox.reader().await;
-                let Ok(tx) = ws.snapshot(&mut db, &actor, &hash).await else { break };
-                match huddles::allowed(
-                    tx.client(),
-                    &signal.huddle_id,
-                    &signal.from,
-                    &actor,
-                )
-                .await
-                {
-                    Ok(true) => reply = Some(signal.frame.to_string()),
-                    Ok(false) => {}
-                    Err(_) => break,
-                }
-            }
-            event = async {
-                match &mut events {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                // On lag, reconnect and reload all topics instead of guessing which changed.
-                let Ok(Update(seq, topic, payload)) = event else { break };
-                if subscribed.get(&topic).is_none_or(|&since| seq <= since) { continue }
-                let mut db = inbox.reader().await;
-                let Ok(tx) = ws.snapshot(&mut db, &actor, &hash).await else { break };
-                match crate::visibility::topic(tx.client(), &actor, &topic).await {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        subscribed.remove(&topic);
-                        reply = Some(json!({"type":"update","topic":topic}).to_string());
-                        continue;
-                    }
-                    Err(_) => break,
-                }
-                if let Some(frame) = &payload
-                    && (topic == "conversations" || topic.starts_with("task:"))
-                    && frame["data"]["object"] == "thread"
-                {
-                    let Some(id) = frame["data"]["objectId"].as_str() else { continue };
-                    // Skipping one private discussion must not drop the global subscription.
-                    let sql = format!("SELECT 1 FROM threads t WHERE t.id=$2 AND
-                        (t.host_kind <> 'document' OR EXISTS (
-                          SELECT FROM documents d WHERE d.id=t.host_id AND {}))",
-                          crate::document_rows::VISIBLE);
-                    match tx.query_opt(&sql, &[&actor,&id]).await {
-                        Ok(Some(_)) => {}
-                        Ok(None) => continue,
-                        Err(_) => break,
-                    }
-                }
-                reply = Some(match payload {
-                    Some(data) => data.to_string(),
-                    None => json!({"type":"update","topic":topic}).to_string(),
-                });
+                inbox.ask(id, command);
+                waiting = true;
             }
         }
     }
-    drop(_presence);
+    drop(entry);
     if !gone {
         let _ = socket.close().await;
     }
 }
 
-async fn check_access(
-    ws: &Workspace,
-    actor: &str,
-    hash: &str,
-) -> Result<bool, tokio_postgres::Error> {
-    Ok(ws.holder(hash).await?.map(|(id, _)| id).as_deref() == Some(actor))
-}
-type Connections = std::collections::HashMap<String, (usize, usize)>;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-struct Presence<'a> {
-    inbox: &'a Inbox,
-    actor: &'a str,
-    runner: bool,
-}
-
-impl Drop for Presence<'_> {
-    fn drop(&mut self) {
-        let mut clients = self.inbox.connections.lock().unwrap();
-        if let Some((all, runners)) = clients.get_mut(self.actor) {
-            *all -= 1;
-            *runners -= usize::from(self.runner);
-            if *all == 0 {
-                clients.remove(self.actor);
-                let inbox = self.inbox.clone();
-                let actor = self.actor.to_owned();
-                tokio::spawn(async move {
-                    if inbox.leave_huddles(&actor).await.is_err() {
-                        hyperidle_domain::log::warn(
-                            "server",
-                            "Could not leave disconnected huddles",
-                            serde_json::Value::Null,
-                        )
-                    }
-                });
-            }
-        }
-        drop(clients);
-        self.inbox.changed("users".into());
+    async fn inbox() -> Inbox {
+        let (db, driver) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(driver);
+        Inbox::new(Arc::new(tokio::sync::RwLock::new(db)))
     }
-}
 
-impl Inbox {
-    fn connected<'a>(&'a self, actor: &'a str, runner: bool) -> Option<Presence<'a>> {
-        if actor.is_empty() {
-            return None;
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_batch_keeps_updates_after_subscribe_and_recovers_from_query_failure() {
+        let inbox = inbox().await;
+        inbox
+            .db
+            .write()
+            .await
+            .batch_execute(
+                "CREATE TEMP TABLE users(id text, key_hash text);
+             INSERT INTO users VALUES ('ada','key')",
+            )
+            .await
+            .unwrap();
+        let app = router(inbox.clone(), "deployment", "1").unwrap();
+        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false);
+        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false);
+        inbox.open().follow(ada.id, "tasks".into());
+        inbox.changed("tasks".into());
+        inbox.ask(ada.id, Command::Subscribe("tasks".into()));
+        for _ in 0..70 {
+            inbox.changed("tasks".into());
         }
-        let mut clients = self.connections.lock().unwrap();
-        let (all, runners) = clients.entry(actor.into()).or_default();
-        *all += 1;
-        *runners += usize::from(runner);
-        drop(clients);
-        self.changed("users".into());
-        Some(Presence {
-            inbox: self,
-            actor,
-            runner,
+        // Start only after filling the batch, so scheduling cannot split it.
+        delivery::start(&app.ws);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(matches!(rx.recv().await, Some(Out::Frame(_))));
+            assert!(matches!(rx.recv().await, Some(Out::Answer(Some(_)))));
+            assert!(matches!(rx.recv().await, Some(Out::Frame(_))));
+            // No threads table. Only the socket asking about it should end.
+            inbox.ask(other.id, Command::Subscribe("thread:missing".into()));
+            assert!(failed.recv().await.is_none());
+            inbox.ask(ada.id, Command::Unsubscribe("tasks".into()));
+            assert!(matches!(rx.recv().await, Some(Out::Answer(Some(_)))));
         })
+        .await
+        .unwrap();
     }
 
-    pub(super) fn add_presence(&self, rows: &mut [Value]) {
-        let clients = self.connections.lock().unwrap();
-        for row in rows {
-            let direct = row["id"]
-                .as_str()
-                .is_some_and(|id| clients.contains_key(id));
-            let owned_run = row["run"] == true
-                && row["ownerUserId"]
-                    .as_str()
-                    .and_then(|id| clients.get(id))
-                    .is_some_and(|(_, n)| *n > 0);
-            row["runnerConnected"] = json!(direct || owned_run);
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_presence_changes_only_for_first_and_last_window_or_runner() {
+        let inbox = inbox().await;
+        let _observer = inbox.connected(String::new(), String::new(), false);
+        let connect = |runner| inbox.connected("ada".into(), String::new(), runner);
+        let mut work = inbox.queued.lock().await;
+        let mut changed =
+            || matches!(work.try_recv(), Ok(Work::Changed {topic, ..}) if topic == "users");
+        let window = connect(false);
+        assert!(changed());
+        let other = connect(false);
+        assert!(!changed());
+        let runner = connect(true);
+        assert!(changed());
+        let second = connect(true);
+        drop(window);
+        drop(runner);
+        assert!(!changed());
+        drop(second);
+        assert!(changed());
+        drop(other);
+        assert!(changed());
+        assert!(!changed());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_queue_accepts_a_topic_burst_but_limits_large_signals() {
+        let inbox = inbox().await;
+        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false);
+        // Delivery can fill a batch before the writer gets its first turn.
+        for i in 0..200 {
+            inbox.open().send(
+                entry.id,
+                Out::Frame(format!(r#"{{"type":"update","topic":"task:{i}"}}"#).into()),
+            );
         }
+        assert!(!rx.is_closed());
+        assert_eq!(rx.len(), 200);
+
+        let signal: Arc<str> = "x".repeat(700 * 1024).into();
+        for _ in 0..2 {
+            inbox.open().send(entry.id, Out::Frame(signal.clone()));
+        }
+        assert!(!rx.is_closed());
+        inbox.open().send(entry.id, Out::Frame(signal));
+        assert!(rx.is_closed());
+        assert_eq!(rx.len(), 202);
     }
 }

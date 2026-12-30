@@ -52,24 +52,11 @@ async fn ask(addr: SocketAddr, request: &str, fields: &str) -> (u16, String) {
     (status, body.to_owned())
 }
 
-async fn ticket(addr: SocketAddr) -> String {
-    let fields = format!("Host: localhost\r\nX-API-Key: {KEY}\r\nContent-Length: 0\r\n");
-    let (status, body) = ask(addr, "POST /api/auth/ws-token", &fields).await;
-    assert_eq!(status, 200, "{body}");
-    let answer: Value = serde_json::from_str(&body).unwrap();
-    answer["token"].as_str().unwrap().to_owned()
-}
-
 /// The head of the answer to a live connection's opening, and what carries on after it.
 async fn open(addr: SocketAddr, fields: &str) -> (String, TcpStream) {
-    let ticket = ticket(addr).await;
-    open_with(addr, &ticket, fields).await
-}
-
-async fn open_with(addr: SocketAddr, ticket: &str, fields: &str) -> (String, TcpStream) {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let sent = format!(
-        "GET /api/ws?token={ticket} HTTP/1.1\r\nHost: localhost\r\n{fields}\
+        "GET /api/ws HTTP/1.1\r\nHost: localhost\r\nX-API-Key: {KEY}\r\n{fields}\
          Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
     );
@@ -103,17 +90,6 @@ async fn said(socket: &mut WebSocket<TcpStream>) -> Value {
     tokio::time::timeout(Duration::from_secs(5), next)
         .await
         .expect("nothing was said")
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL"]
-async fn a_page_of_another_site_is_refused_and_its_ticket_stays_good() {
-    let addr = start(|_| {}).await;
-    let ticket = ticket(addr).await;
-    let (head, _) = open_with(addr, &ticket, "Origin: http://evil.example\r\n").await;
-    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
-    let (head, _stream) = open_with(addr, &ticket, "Origin: http://localhost\r\n").await;
-    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
 }
 
 #[tokio::test]
@@ -290,4 +266,59 @@ async fn a_sender_waits_behind_their_own_key_lookups_only() {
     assert!(early.is_err(), "{early:?}");
     drop(held);
     assert_eq!(waiting.await, 401);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_proxy_supplied_key_does_not_admit_a_foreign_page() {
+    let addr = start(|app| app.trust_proxy = true).await;
+    let (head, _) = open(addr, "Origin: https://elsewhere.example\r\n").await;
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+
+    // HTTP/1.0 without Host must not match Origin: http:// against an empty host.
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /api/ws HTTP/1.0\r\nX-API-Key: {KEY}\r\nOrigin: http://\r\n\
+         Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let answer = rest(&mut stream).await;
+    assert!(answer.starts_with("HTTP/1.0 403"), "{answer}");
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn doubled_key_hash_in_local_mode_identifies_neither_user() {
+    let (db, driver) = tokio_postgres::connect(
+        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+        tokio_postgres::NoTls,
+    )
+    .await
+    .unwrap();
+    tokio::spawn(driver);
+    db.batch_execute(
+        "create temp table users(id text, kind text, key_hash text);
+         insert into users values
+           ('ada', 'human', encode(sha256('dup-key'), 'hex')),
+           ('ben', 'human', encode(sha256('dup-key'), 'hex'));",
+    )
+    .await
+    .unwrap();
+    let app = router(
+        Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+        "deployment",
+        "1",
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, app));
+    let (status, _) = ask(
+        addr,
+        "GET /api/health/auth",
+        "Host: localhost\r\nX-API-Key: dup-key\r\n",
+    )
+    .await;
+    assert_eq!(status, 401);
 }

@@ -1,0 +1,400 @@
+//! The one task that delivers. It takes all that is queued, looks at the database once and hands
+//! each connection its frames. It never waits for a connection.
+use super::*;
+use crate::visibility::{self, Shared};
+use tokio_postgres::{Error, Transaction};
+
+pub(super) enum Work {
+    Idle,
+    Changed {
+        topic: String,
+        thread: Option<String>,
+    },
+    /// What a connection asks for. It reads nothing more until it is answered.
+    Asked(u64, Command),
+}
+
+pub(super) enum Command {
+    Hello,
+    Subscribe(String),
+    Unsubscribe(String),
+    Signal {
+        huddle: String,
+        to: String,
+        /// `None` if it cannot be passed on.
+        frame: Option<Arc<str>>,
+    },
+}
+
+pub(super) enum Out {
+    Frame(Arc<str>),
+    /// The command is done; this is what is said of it.
+    Answer(Option<String>),
+}
+
+impl Out {
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Frame(frame) => frame.len(),
+            Self::Answer(_) => 0,
+        }
+    }
+}
+
+/// Sees that the task runs, anew if it ever failed.
+pub(super) fn start(ws: &Workspace) {
+    let mut open = ws.inbox.open();
+    if !open.delivering {
+        open.delivering = true;
+        tokio::spawn(deliver(ws.clone()));
+    }
+}
+
+/// Clear the running flag and close the connections together if delivery fails.
+struct EndAll<'a>(Option<&'a Inbox>);
+impl Drop for EndAll<'_> {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.0 {
+            let mut open = inbox.open();
+            open.delivering = false;
+            for connection in open.all.values_mut() {
+                connection.out = None;
+            }
+        }
+    }
+}
+
+async fn deliver(ws: Workspace) {
+    let mut end = EndAll(Some(&ws.inbox));
+    let mut queued = ws.inbox.queued.lock().await;
+    let mut batch = Vec::new();
+    while queued.recv_many(&mut batch, usize::MAX).await > 0 {
+        let concerned = {
+            let mut open = ws.inbox.open();
+            if open.all.is_empty() {
+                open.delivering = false;
+                end.0 = None;
+                return;
+            }
+            concerned(&open, &batch)
+        };
+        if !concerned.is_empty()
+            && let Err(()) = look(&ws, &concerned, &mut batch).await
+        {
+            // What cannot be checked is not delivered; the client connects and reads again.
+            let mut open = ws.inbox.open();
+            for &id in concerned.keys() {
+                open.end(id);
+            }
+        }
+        batch.clear();
+    }
+}
+
+/// The connections that something in `batch` is for or from, each with its person and key.
+fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
+    let mut people = HashSet::new();
+    let mut ids = HashSet::new();
+    for work in batch {
+        match work {
+            Work::Idle => {}
+            Work::Changed { topic, .. } => {
+                if let Some(followers) = open.followers.get(topic.as_str()) {
+                    ids.extend(followers.iter().copied());
+                }
+            }
+            Work::Asked(id, command) => {
+                ids.insert(*id);
+                if let Command::Signal { to, .. } = command {
+                    people.insert(to.as_str());
+                }
+            }
+        }
+    }
+    if !people.is_empty() {
+        for (&id, c) in &open.all {
+            if people.contains(c.actor.as_str()) {
+                ids.insert(id);
+            }
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            open.all
+                .get(&id)
+                .map(|c| (id, (c.actor.clone(), c.hash.clone())))
+        })
+        .collect()
+}
+
+/// One snapshot, taken after everything in `batch` was queued.
+async fn look(
+    ws: &Workspace,
+    concerned: &HashMap<u64, (String, String)>,
+    batch: &mut Vec<Work>,
+) -> Result<(), ()> {
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, "", "").await.map_err(|_| ())?;
+    // The deployment key is nobody's and is not looked up.
+    let hashes: HashSet<&str> = concerned
+        .values()
+        .filter(|(actor, _)| !actor.is_empty())
+        .map(|(_, hash)| hash.as_str())
+        .collect();
+    let hashes: Vec<&str> = hashes.into_iter().collect();
+    let holders = if hashes.is_empty() {
+        HashMap::new()
+    } else {
+        ws.holders_on(tx.client(), &hashes)
+            .await
+            .map_err(|error| crate::log_cause(&error))?
+    };
+    let coalesce = batch.len() > 64;
+    let mut seen = Seen {
+        tx,
+        concerned,
+        holders,
+        shared: HashMap::new(),
+        topics: HashMap::new(),
+        threads: HashMap::new(),
+        coalesce,
+        sent: HashSet::new(),
+    };
+    for work in batch.drain(..) {
+        match work {
+            Work::Idle => {}
+            Work::Changed { topic, thread } => {
+                seen.changed(&ws.inbox, topic, thread).await?;
+            }
+            Work::Asked(id, command) => {
+                let Some((actor, hash)) = concerned.get(&id) else {
+                    continue;
+                };
+                if !seen.holds(actor, hash) {
+                    ws.inbox.open().end(id);
+                } else if let Err(error) = seen.asked(&ws.inbox, id, actor, command).await {
+                    ws.inbox.open().end(id);
+                    if seen.tx_aborted(&error) {
+                        return Err(());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What has been asked of the snapshot, so that each question is asked once.
+struct Seen<'a> {
+    tx: Transaction<'a>,
+    /// The connections whose keys were looked up.
+    concerned: &'a HashMap<u64, (String, String)>,
+    /// Whose each key is.
+    holders: HashMap<String, (String, Credential)>,
+    /// What was learned about each conversation id without knowing who asks.
+    shared: HashMap<String, Shared>,
+    /// By person and topic, and by person and conversation.
+    topics: HashMap<(String, String), bool>,
+    threads: HashMap<(String, String), bool>,
+    /// Coalesce duplicate content-free updates per connection on large backlog batches.
+    coalesce: bool,
+    sent: HashSet<(u64, String)>,
+}
+
+impl Seen<'_> {
+    /// After an error of the database the snapshot answers nothing more, to nobody.
+    fn tx_aborted(&self, error: &Error) -> bool {
+        error.as_db_error().is_some() || self.tx.client().is_closed()
+    }
+
+    fn holds(&self, actor: &str, hash: &str) -> bool {
+        actor.is_empty() || self.holders.get(hash).is_some_and(|(id, _)| id == actor)
+    }
+
+    async fn shared(&mut self, thread: &str) -> Result<&Shared, Error> {
+        if !self.shared.contains_key(thread) {
+            let row = visibility::of_everyone(self.tx.client(), thread)
+                .await
+                .inspect_err(|error| crate::log_cause(error))?;
+            self.shared.insert(thread.to_owned(), row);
+        }
+        Ok(&self.shared[thread])
+    }
+
+    async fn may_follow(&mut self, actor: &str, topic: &str) -> Result<bool, Error> {
+        if actor.is_empty() {
+            return Ok(false);
+        }
+        if let Some(thread) = topic.strip_prefix("thread:") {
+            match self.shared(thread).await? {
+                Shared::Row(row) => return visibility::readable(row, actor, true),
+                Shared::Missing => return Ok(false),
+                Shared::Document => {}
+            }
+        }
+        let key = (actor.to_owned(), topic.to_owned());
+        if let Some(&known) = self.topics.get(&key) {
+            return Ok(known);
+        }
+        let may = visibility::topic(self.tx.client(), actor, topic)
+            .await
+            .inspect_err(|error| crate::log_cause(error))?;
+        self.topics.insert(key, may);
+        Ok(may)
+    }
+
+    /// Whether a change in this conversation concerns `actor`: a private discussion of a
+    /// document does not.
+    async fn sees(&mut self, actor: &str, thread: &str) -> Result<bool, Error> {
+        if matches!(self.shared(thread).await?, Shared::Row(_)) {
+            return Ok(true);
+        }
+        let key = (actor.to_owned(), thread.to_owned());
+        if let Some(&known) = self.threads.get(&key) {
+            return Ok(known);
+        }
+        let sql = format!(
+            "SELECT 1 FROM threads t WHERE t.id=$2 AND
+                (t.host_kind <> 'document' OR EXISTS (
+                  SELECT FROM documents d WHERE d.id=t.host_id AND {}))",
+            crate::document_rows::VISIBLE
+        );
+        let sees = self
+            .tx
+            .query_opt(&sql, &[&actor, &thread])
+            .await
+            .inspect_err(|error| crate::log_cause(error))?
+            .is_some();
+        self.threads.insert(key, sees);
+        Ok(sees)
+    }
+
+    async fn changed(
+        &mut self,
+        inbox: &Inbox,
+        topic: String,
+        thread: Option<String>,
+    ) -> Result<(), ()> {
+        let followers: Vec<_> = {
+            let open = inbox.open();
+            open.followers
+                .get(topic.as_str())
+                .into_iter()
+                .flatten()
+                .filter_map(|&id| {
+                    let c = open.all.get(&id)?;
+                    c.out.as_ref()?;
+                    Some((id, c.actor.clone(), c.hash.clone()))
+                })
+                .collect()
+        };
+        let frame: Arc<str> = Arc::from(json!({"type":"update","topic":topic}).to_string());
+        // Skipping one private discussion must not drop the global subscription.
+        let thread = thread.filter(|_| topic == "conversations" || topic.starts_with("task:"));
+        for (id, actor, hash) in followers {
+            if !self.holds(&actor, &hash) {
+                inbox.open().end(id);
+                continue;
+            }
+            if self.coalesce && self.sent.contains(&(id, topic.clone())) {
+                continue;
+            }
+            let may = self.may_follow(&actor, &topic).await;
+            match (may, &thread) {
+                (Ok(true), Some(thread)) => match self.sees(&actor, thread).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => {
+                        inbox.open().end(id);
+                        if self.tx_aborted(&error) {
+                            return Err(());
+                        }
+                        continue;
+                    }
+                },
+                (Ok(true), None) => {}
+                // Lost from sight: said once, then no longer followed.
+                (Ok(false), _) => {
+                    inbox.open().unfollow(id, &topic);
+                }
+                (Err(error), _) => {
+                    inbox.open().end(id);
+                    if self.tx_aborted(&error) {
+                        return Err(());
+                    }
+                    continue;
+                }
+            }
+            if self.coalesce {
+                self.sent.insert((id, topic.clone()));
+            }
+            inbox.open().send(id, Out::Frame(frame.clone()));
+        }
+        Ok(())
+    }
+
+    async fn asked(
+        &mut self,
+        inbox: &Inbox,
+        id: u64,
+        actor: &str,
+        command: Command,
+    ) -> Result<(), Error> {
+        let answer = match command {
+            Command::Hello => Some(json!({"type":"connected"})),
+            Command::Subscribe(topic) => {
+                let may = self.may_follow(actor, &topic).await?;
+                if may {
+                    if self.coalesce {
+                        self.sent.remove(&(id, topic.clone()));
+                    }
+                    inbox.open().follow(id, topic.clone());
+                } else {
+                    inbox.open().unfollow(id, &topic);
+                }
+                Some(if may {
+                    json!({"type":"subscribed","topic":topic})
+                } else {
+                    json!({"type":"forbidden","error":"forbidden","topic":topic})
+                })
+            }
+            Command::Unsubscribe(topic) => {
+                inbox.open().unfollow(id, &topic);
+                Some(json!({"type":"unsubscribed","topic":topic}))
+            }
+            Command::Signal { huddle, to, frame } => {
+                let allowed = frame.is_some()
+                    && !huddle.is_empty()
+                    && !to.is_empty()
+                    && huddles::allowed(self.tx.client(), &huddle, actor, &to)
+                        .await
+                        .inspect_err(|error| crate::log_cause(error))?;
+                if allowed && let Some(frame) = frame {
+                    let mut open = inbox.open();
+                    let receivers: Vec<_> = open
+                        .all
+                        .iter()
+                        .filter(|(_, c)| c.actor == to)
+                        .map(|(&id, c)| (id, c.hash.clone()))
+                        .collect();
+                    for (receiver, hash) in receivers {
+                        // One that connected after the keys were looked up gets the next.
+                        if !self.concerned.contains_key(&receiver) {
+                            continue;
+                        }
+                        if self.holds(&to, &hash) {
+                            open.send(receiver, Out::Frame(frame.clone()));
+                        } else {
+                            open.end(receiver);
+                        }
+                    }
+                }
+                (!allowed).then(|| json!({"type":"signal_denied","huddleId":huddle}))
+            }
+        };
+        inbox
+            .open()
+            .send(id, Out::Answer(answer.map(|a| a.to_string())));
+        Ok(())
+    }
+}

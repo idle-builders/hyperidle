@@ -60,6 +60,7 @@ fn kind<T: std::fmt::Debug>(result: Result<T, Error>) -> &'static str {
         Error::Broken(_) => "broken",
         Error::Answer => "answer",
         Error::TooLarge => "too large",
+        Error::Refused(_) => "refused",
     }
 }
 

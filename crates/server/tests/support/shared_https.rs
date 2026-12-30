@@ -187,19 +187,14 @@ fn shared_https_restart() {
                 assert_eq!(opened["data"]["task"]["id"], previous);
                 assert_eq!(opened["data"]["task"]["title"], "Check shared delivery");
             }
-            let ticket =
-                ask(ClientRequest::post(format!("{api}/auth/ws-token")).header("X-API-Key", &held))
-                    .await;
-            let url = format!(
-                "wss://127.0.0.1:{public}/api/ws?token={}",
-                ticket["token"].as_str().unwrap()
-            );
+            let url = format!("wss://127.0.0.1:{public}/api/ws");
             let secure = Client::new(Config {
                 timeout: Some(Duration::from_secs(5)),
                 tls: Some(trusted(ca)),
                 ..Config::default()
             });
-            let mut ws = hyperidle_http::websocket::connect(&secure, &url)
+            let request = ClientRequest::get(url).header("X-API-Key", &held);
+            let mut ws = hyperidle_http::websocket::connect(&secure, request)
                 .await
                 .unwrap();
             assert_eq!(sockets::next_ws(&mut ws).await["type"], "connected");

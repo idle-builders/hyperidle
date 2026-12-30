@@ -300,19 +300,27 @@ fn accept_of(key: &[u8]) -> String {
     ))
 }
 
-/// Opens a `ws` or `wss` address with `client`, within its time limits.
-pub async fn connect(client: &Client, url: &str) -> Result<WebSocket, Error> {
-    let rest = url.strip_prefix("ws").ok_or(Error::Request)?;
+/// Opens a `ws` or `wss` address with `client`, within its time limits. The request is a `GET`
+/// of that address, with what else the server is to be told.
+pub async fn connect(client: &Client, mut request: ClientRequest) -> Result<WebSocket, Error> {
+    if !request.url.starts_with("ws://") && !request.url.starts_with("wss://") {
+        return Err(Error::Request);
+    }
+    let rest = request.url.strip_prefix("ws").ok_or(Error::Request)?;
+    request.url = format!("http{rest}");
     let mut nonce = [0; 16];
     random::fill(&mut nonce).map_err(Error::Connect)?;
     let key = base64::encode(nonce);
-    let request = ClientRequest::get(format!("http{rest}"))
+    let request = request
         .header("connection", "Upgrade")
         .header("upgrade", "websocket")
         .header("sec-websocket-version", "13")
         .header("sec-websocket-key", &key);
     let response = client.send(&request).await?;
     let head = response.head();
+    if head.status != 101 {
+        return Err(Error::Refused(head.status));
+    }
     let is = |name, value: &str| {
         head.headers
             .get(name)

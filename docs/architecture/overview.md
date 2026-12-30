@@ -57,7 +57,7 @@ The server (`crates/server/src/receipts.rs`) accepts an `X-HyperIdle-Write` head
 
 The routes that fall outside the action loop:
 
-- **Auth** — `POST /api/auth/ws-token` (one-time token for the window's socket at `/api/ws`), `POST /api/auth/sign-out`
+- **Auth** — `GET /api/ws` (the window's and the runner's socket), `POST /api/auth/sign-out`
 - **Health** — `GET /api/health` (no key), `GET /api/health/auth` (with the key)
 - **Cross-object search** — `GET /api/search` (queries task, thread, document, user in one response)
 - **First start** — `POST /api/start` (make the first person, team and conversation); a shared server has `GET` and `POST /api/join` and `POST /api/auth/backchannel-logout` instead
@@ -82,7 +82,7 @@ user.created  user.changed
 
 What has to happen after a write — workflows and follows that fire on it — is queued in `pending_workflow_events` in the same transaction and retried until it is done, so a restart does not lose it (`crates/server/src/events.rs`).
 
-WebSocket pushes to the window are sent from memory after commit. The socket serves topics `conversations`, `tasks`, `documents`, `users`, `sessions:running`, `thread:<id>`, `task:<id>`, `document:<id>` and `user:<id>`. A push only says that something changed; the window asks again. Who may subscribe to each: [security.md](./security.md) §WS subscribe authorization.
+WebSocket pushes to the window are sent from memory after commit. The socket serves topics `conversations`, `tasks`, `documents`, `users`, `sessions:running`, `thread:<id>`, `task:<id>`, `document:<id>` and `user:<id>`. A push is `{"type":"update","topic":…}` and nothing more; the window asks again. Who may subscribe to each: [security.md](./security.md) §WS subscribe authorization.
 
 ## Workflows and follows
 

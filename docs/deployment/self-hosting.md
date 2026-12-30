@@ -164,7 +164,7 @@ The server speaks plain HTTP. Serve it behind HTTPS with a proxy or a tunnel; wi
 </VirtualHost>
 ```
 
-The example allows WebSockets to stay idle for 24 hours so quiet calls survive the ordinary HTTP timeout. Keep query strings out of access logs. WebSocket URLs contain short-lived tickets. Test the Apache configuration before reloading it. Check `https://studio.example.org/api/health` for status `ok` and the expected version. Then join from a Mac and confirm live updates.
+The example allows WebSockets to stay idle for 24 hours so quiet calls survive the ordinary HTTP timeout. Test the Apache configuration before reloading it. Check `https://studio.example.org/api/health` for status `ok` and the expected version. Then join from a Mac and confirm live updates.
 
 ## Rehearse on a Mac
 

@@ -37,6 +37,8 @@ pub enum Error {
     Broken(io::Error),
     /// The answer is not HTTP as read here.
     Answer,
+    /// A WebSocket was asked for and this came instead.
+    Refused(u16),
     TooLarge,
 }
 
@@ -49,6 +51,7 @@ impl std::fmt::Display for Error {
             Self::Timeout => f.write_str("the request took too long"),
             Self::Broken(e) => write!(f, "the connection broke: {e}"),
             Self::Answer => f.write_str("the answer is not valid HTTP"),
+            Self::Refused(status) => write!(f, "the server answered {status}"),
             Self::TooLarge => f.write_str("the answer is too large"),
         }
     }

@@ -37,24 +37,21 @@ async fn exercise(url: &str, schema: &str) {
     let (status, result) = send(payload.clone()).await;
     assert_eq!(status, 200, "{result:?}");
     let id = &result["data"]["message"]["id"];
-    let frame = next_ws(&mut private).await;
-    assert_eq!(frame["data"]["after"]["payload"]["text"], "Draft only");
-    let wake = next_ws(&mut private).await;
-    let row = db
+    told(&mut private, "thread:t").await;
+    told(&mut private, "user:recipient").await;
+    let woken: i64 = db
         .read()
         .await
         .query_one(
-            "SELECT change_id FROM inbox WHERE id=$1 AND user_id='recipient'",
-            &[&wake["data"]["id"].as_str()],
+            "SELECT count(*) FROM inbox i JOIN changes c ON c.id=i.change_id
+             WHERE i.user_id='recipient' AND c.\"after\"::jsonb->>'messageId'=$1",
+            &[&id.as_str()],
         )
         .await
-        .unwrap();
-    assert_eq!(row.get::<_, String>(0), frame["data"]["id"]);
-    let public = next_ws(&mut global).await;
-    assert_eq!(
-        public["data"]["after"],
-        json!({"threadId":"t","messageId":id,"senderId":"writer"})
-    );
+        .unwrap()
+        .get(0);
+    assert_eq!(woken, 1);
+    told(&mut global, "conversations").await;
     assert_eq!(send(payload).await.1, result);
     db.read()
         .await

@@ -275,7 +275,7 @@ pub(super) async fn stop_session(
         .await
         .map_err(crate::internal)?
     {
-        Inserted { agent, inbox_id } => ws.inbox.inserted(agent, inbox_id),
+        Inserted { agent, .. } => ws.inbox.inserted(agent),
         Unchanged => {}
         MissingSession => return Err(problem("not_found", "Session not found.")),
         MissingAgent => return Err(problem("not_found", "Agent not found.")),

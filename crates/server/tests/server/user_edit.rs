@@ -19,9 +19,9 @@ async fn edit(addr: SocketAddr, key: &str, input: Value) -> (u16, Value) {
 fn atomic_user_edits() {
     support::migrated(exercise);
 }
-/// Every live update until the socket goes quiet: its topic, then its kind if it has one.
+/// The topic of every live update until the socket goes quiet.
 async fn drain(ws: &mut Ws) -> Vec<String> {
-    let mut told = Vec::new();
+    let mut topics = Vec::new();
     while let Ok(Ok(frame)) =
         tokio::time::timeout(std::time::Duration::from_millis(200), ws.receive()).await
     {
@@ -29,28 +29,9 @@ async fn drain(ws: &mut Ws) -> Vec<String> {
             continue;
         };
         let frame: Value = serde_json::from_str(&text).unwrap();
-        let topic = frame["topic"].as_str().unwrap().to_owned();
-        told.push(match frame["kind"].as_str() {
-            Some(kind) => format!("{topic} {kind}"),
-            None => topic,
-        });
+        topics.push(frame["topic"].as_str().unwrap().to_owned());
     }
-    told
-}
-
-/// A person made or changed: the frame the old server sent, with nothing more in it.
-async fn person_told(ws: &mut Ws, topic: &str, kind: &str, id: &str) -> Value {
-    person_frame(next_ws(ws).await, topic, kind, id)
-}
-
-fn person_frame(frame: Value, topic: &str, kind: &str, id: &str) -> Value {
-    let (change, at) = (frame["data"]["id"].clone(), frame["data"]["at"].clone());
-    assert!(change.is_string() && at.is_string(), "{frame}");
-    assert_eq!(
-        frame,
-        json!({"type":"update","topic":topic,"kind":kind,"data":{"id":change,"objectId":id,"at":at}})
-    );
-    frame
+    topics
 }
 
 async fn exercise(url: &str, schema: &str) {
@@ -161,8 +142,8 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(v["data"]["documentIds"][0]["id"], doc_id);
     assert_eq!(v["data"]["inbox"], json!([]));
     // Post-commit WS receives documents then users (never user:me), matching old order.
-    assert_eq!(next_ws(&mut ws).await["kind"], "document.created");
-    person_told(&mut ws, "users", "user.created", &id).await;
+    told(&mut ws, "documents").await;
+    told(&mut ws, "users").await;
     let stored_body: String = db
         .read()
         .await
@@ -224,8 +205,8 @@ async fn exercise(url: &str, schema: &str) {
         ),
         ("active", 1, "Born retired")
     );
-    assert_eq!(next_ws(&mut ws).await["kind"], "document.created");
-    person_told(&mut ws, "users", "user.created", &rc_id).await;
+    told(&mut ws, "documents").await;
+    told(&mut ws, "users").await;
 
     // Permissions: own_profile_only, cannot_retire, yourself_only, person_only, agents_only, not_assigned_to_you.
     assert_eq!(
@@ -273,7 +254,7 @@ async fn exercise(url: &str, schema: &str) {
     let (st, team_bot) = call(json!({"kind":"ai","name":"TeamBot","teams":["Team"]})).await;
     assert_eq!(st, 200, "{team_bot}");
     let team_bot_id = team_bot["data"]["user"]["id"].as_str().unwrap().to_owned();
-    person_told(&mut ws, "users", "user.created", &team_bot_id).await;
+    told(&mut ws, "users").await;
     assert_eq!(
         edit(
             addr,
@@ -287,7 +268,7 @@ async fn exercise(url: &str, schema: &str) {
     let (st, tb_key) = edit(addr, "other-secret", json!({"id":team_bot_id,"key":"new"})).await;
     assert_eq!(st, 200, "{tb_key}");
     assert_eq!(tb_key["data"]["key"].as_str().unwrap().len(), 64);
-    person_told(&mut ws, "users", "user.changed", &team_bot_id).await;
+    told(&mut ws, "users").await;
 
     // key_alone: refuses combining key:new with any other field; emits no WS.
     assert_eq!(
@@ -336,8 +317,7 @@ async fn exercise(url: &str, schema: &str) {
     assert!(key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_eq!(v["data"]["user"]["hasKey"], true);
     assert!(v["data"]["user"].get("keyHash").is_none());
-    let ws_frame = person_told(&mut ws, "users", "user.changed", &id).await;
-    assert!(!ws_frame.to_string().contains(&key));
+    told(&mut ws, "users").await;
     let expected_hash = hex(Sha256::digest(key.as_bytes()));
     let db_hash: String = db
         .read()
@@ -380,18 +360,15 @@ async fn exercise(url: &str, schema: &str) {
         edit(addr, &key, json!({"id":id,"what":"first"})).await.0,
         200
     );
-    person_told(&mut ws, "users", "user.changed", &id).await;
-    person_told(&mut bot_ws, &format!("user:{id}"), "user.changed", &id).await;
+    told(&mut ws, "users").await;
+    told(&mut bot_ws, &format!("user:{id}")).await;
     let (st, v2) = call(json!({"id":id,"key":"new"})).await;
     assert_eq!(st, 200, "{v2}");
     let key2 = v2["data"]["key"].as_str().unwrap();
     assert_ne!(key2, key);
-    // The change, and that the old socket has gone: whichever is first.
-    let mut told = [next_ws(&mut ws).await, next_ws(&mut ws).await];
-    told.sort_by_key(|frame| frame["kind"].is_null());
-    let [change, presence] = told;
-    person_frame(change, "users", "user.changed", &id);
-    assert_eq!(presence, json!({"type":"update","topic":"users"}));
+    // The change, and that the old socket has gone.
+    told(&mut ws, "users").await;
+    told(&mut ws, "users").await;
     // Old bot WS must close instead of receiving the update.
     let bot_next = tokio::time::timeout(Duration::from_secs(2), bot_ws.receive())
         .await
@@ -477,16 +454,9 @@ async fn exercise(url: &str, schema: &str) {
         200
     );
     // Each archived document is told of like any saved document, followed by users.
-    let told = drain(&mut other_ws).await;
-    assert_eq!(
-        told.last().map(String::as_str),
-        Some("users user.changed"),
-        "{told:?}"
-    );
-    assert!(
-        told.contains(&format!("document:{doc_id} document.changed")),
-        "{told:?}"
-    );
+    let heard = drain(&mut other_ws).await;
+    assert_eq!(heard.last().map(String::as_str), Some("users"), "{heard:?}");
+    assert!(heard.contains(&format!("document:{doc_id}")), "{heard:?}");
     let statuses: Vec<(String, String, i32, String)> = db
         .read()
         .await
@@ -535,11 +505,8 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    let told = drain(&mut other_ws).await;
-    assert!(
-        told.iter().any(|t| t.starts_with("users user.")),
-        "{told:?}"
-    );
+    let heard = drain(&mut other_ws).await;
+    assert!(heard.contains(&"users".to_owned()), "{heard:?}");
     let tb_doc: (String, i32) = {
         let r = db
             .read()
@@ -560,7 +527,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(st, 200, "{pc_bot}");
     let pc_id = pc_bot["data"]["user"]["id"].as_str().unwrap().to_owned();
     let pc_doc_id = format!("doc_af_{pc_id}");
-    person_told(&mut other_ws, "users", "user.created", &pc_id).await;
+    told(&mut other_ws, "users").await;
     db.read()
         .await
         .execute(
@@ -588,7 +555,7 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    person_told(&mut other_ws, "users", "user.changed", &pc_id).await;
+    told(&mut other_ws, "users").await;
     let detached_a: Option<String> = db
         .read()
         .await
@@ -607,11 +574,8 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    let told = drain(&mut other_ws).await;
-    assert!(
-        told.iter().any(|t| t.starts_with("users user.")),
-        "{told:?}"
-    );
+    let heard = drain(&mut other_ws).await;
+    assert!(heard.contains(&"users".to_owned()), "{heard:?}");
     let detached: Vec<(String, Option<String>)> = db
         .read()
         .await
@@ -663,17 +627,8 @@ async fn exercise(url: &str, schema: &str) {
         .as_str()
         .unwrap()
         .to_owned();
-    // Wait until HalfRetire's user.created arrives, which guarantees all earlier presence
-    // connect/disconnect "users" updates from `agent` have been consumed even under heavy load.
-    loop {
-        let frame = next_ws(&mut other_ws).await;
-        if frame["topic"] == "users"
-            && frame["kind"] == "user.created"
-            && frame["data"]["objectId"] == p_id
-        {
-            break;
-        }
-    }
+    // Every update up to here, presence from `agent` included, is out of the way.
+    let _ = drain(&mut other_ws).await;
     db.read()
         .await
         .execute(
@@ -691,18 +646,16 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let (st, _) = call(json!({"id":p_id,"status":"retired","identity":"Hello"})).await;
     assert_eq!(st, 500);
-    let told = drain(&mut other_ws).await;
-    assert!(
-        told.contains(&"documents document.created".to_owned()),
-        "{told:?}"
+    let heard = drain(&mut other_ws).await;
+    // The new identity, then the first document.
+    assert_eq!(
+        heard.iter().filter(|t| *t == "documents").count(),
+        2,
+        "{heard:?}"
     );
     assert!(
-        told.contains(&"documents document.changed".to_owned()),
-        "{told:?}"
-    );
-    assert!(
-        !told.contains(&"users".to_owned()),
-        "no users nudge on partial failure: {told:?}"
+        !heard.contains(&"users".to_owned()),
+        "no users nudge on partial failure: {heard:?}"
     );
     let p_statuses: Vec<(String, String)> = db
         .read()

@@ -1,6 +1,6 @@
 use crate::Server;
 use hyperidle_http::{
-    Client, ClientRequest,
+    Client, ClientRequest, Error,
     websocket::{self, Message},
 };
 use hyperidle_storage::keys::AgentRunnerKeyRow;
@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
+
+/// Largest frame taken from the server. A huddle's signal of up to 1 MiB goes to every connection
+/// of a person, the runner's too.
+const MAX_SERVER_FRAME: usize = 2 << 20;
 
 #[derive(Clone, Copy)]
 pub(super) struct Timings {
@@ -132,70 +136,6 @@ impl Drop for Live {
     }
 }
 
-pub(super) enum Mint {
-    Token(String),
-    Unauthorized,
-    Unavailable,
-}
-
-pub(super) async fn mint_with(
-    client: &Client,
-    addr: &Server,
-    key: &str,
-    agent: Option<&str>,
-) -> Mint {
-    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
-        return Mint::Unauthorized;
-    }
-    let request = ClientRequest::post(addr.api("auth/ws-token")).header("X-API-Key", key);
-    let response = match client.send(&request).await {
-        Ok(response) => response,
-        Err(err) => {
-            hyperidle_domain::log::warn(
-                "runner",
-                "ws-token fetch failed; will retry with backoff",
-                json!({"agentId": agent, "error": err.to_string()}),
-            );
-            return Mint::Unavailable;
-        }
-    };
-    let status = response.status();
-    match status {
-        401 => return Mint::Unauthorized,
-        200 => {}
-        _ => {
-            hyperidle_domain::log::warn(
-                "runner",
-                "ws-token request failed; will retry with backoff",
-                json!({"agentId": agent, "status": status}),
-            );
-            return Mint::Unavailable;
-        }
-    }
-    let Ok(body) = response.bytes(4096).await else {
-        return Mint::Unavailable;
-    };
-    let Ok(data) = serde_json::from_slice::<Value>(&body) else {
-        return Mint::Unavailable;
-    };
-    let Some(token) = data["token"].as_str().filter(|t| {
-        !t.is_empty()
-            && t.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
-    }) else {
-        return Mint::Unavailable;
-    };
-    Mint::Token(token.to_owned())
-}
-
-pub(super) async fn mint(addr: &Server, key: &str, agent: Option<&str>) -> Mint {
-    if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control()) {
-        return Mint::Unauthorized;
-    }
-    // Straight to the server, a connection each time.
-    mint_with(&Client::default(), addr, key, agent).await
-}
-
 async fn listen(
     addr: Server,
     key: String,
@@ -222,20 +162,33 @@ async fn listen(
     let mut delay = timings.initial_delay;
     loop {
         let attempt = async {
-            let token = match mint(&addr, &key, agent).await {
-                Mint::Token(token) => token,
-                Mint::Unauthorized => {
+            // A key that no server can be sent is one that opens nothing.
+            if !addr.allowed() || key.trim().is_empty() || key.bytes().any(|b| b.is_ascii_control())
+            {
+                all();
+                return None;
+            }
+            let mut url = addr.ws("ws");
+            if runner_presence {
+                url.push_str("?runner=1")
+            }
+            // Straight to the server, a connection each time.
+            let request = ClientRequest::get(url).header("X-API-Key", key.as_str());
+            let mut ws = match websocket::connect(&Client::default(), request).await {
+                Ok(ws) => ws.bounded(MAX_SERVER_FRAME),
+                Err(Error::Refused(401)) => {
                     all();
                     return None;
                 }
-                Mint::Unavailable => return None,
+                Err(error) => {
+                    hyperidle_domain::log::warn(
+                        "runner",
+                        "live connection failed; will retry with backoff",
+                        json!({"agentId": agent, "error": error.to_string()}),
+                    );
+                    return None;
+                }
             };
-            let mut url = addr.ws("ws");
-            url.push_str(&format!("?token={token}"));
-            if runner_presence {
-                url.push_str("&runner=1")
-            }
-            let mut ws = websocket::connect(&Client::default(), &url).await.ok()?;
             ws.send(Message::Text(
                 json!({"type":"subscribe","topic":topic}).to_string(),
             ))
@@ -267,7 +220,7 @@ async fn listen(
             None
         };
         if let Ok(Some(mut ws)) = tokio::time::timeout(timings.connect, attempt).await {
-            delay = timings.initial_delay;
+            let opened = tokio::time::Instant::now();
             all();
             let mut ping =
                 tokio::time::interval_at(tokio::time::Instant::now() + timings.ping, timings.ping);
@@ -323,6 +276,9 @@ async fn listen(
                         awaiting_pong = true;
                     }
                 }
+            }
+            if opened.elapsed() >= timings.connect {
+                delay = timings.initial_delay;
             }
             all();
         }

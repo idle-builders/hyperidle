@@ -8,6 +8,8 @@ Codex and Claude reviewed the app apart from each other; the lead joined the lis
 
 ## Agreed, in this order
 
+All of it is on `rust`, **A** with today's database client. What became of the runner's inbox read: it stays one read of the profile, two queries. An update names only its topic.
+
 | Task | What | Conditions |
 |---|---|---|
 | T-rfsj72 | **B** newest message per conversation through the index, not by sorting all of them | order `created_at DESC, id DESC`; deleted messages; conversations without one |

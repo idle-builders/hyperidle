@@ -599,22 +599,21 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     {
         assert!(!txt.contains("dep2"), "refused step leaked WS frame: {txt}");
     }
-    let mut woken_objs = vec![];
     for _ in 0..2 {
-        let frame = next_ws(&mut ws_bot).await;
-        let obj: String = db
-            .read()
-            .await
-            .query_one(
-                "SELECT object_id FROM inbox WHERE id=$1",
-                &[&frame["data"]["id"].as_str().unwrap()],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        woken_objs.push(obj);
+        told(&mut ws_bot, "user:bot").await;
     }
-    woken_objs.sort();
+    let woken_objs: Vec<String> = db
+        .read()
+        .await
+        .query(
+            "SELECT object_id FROM inbox WHERE user_id='bot' ORDER BY object_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
     assert_eq!(woken_objs, ["dep1", "dep3"]);
     expect_no_ws(&mut ws_bot).await;
     db.read()

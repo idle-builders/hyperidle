@@ -441,9 +441,6 @@ fn join() {
         let two = y.1["key"].as_str().unwrap();
         let mut first = sockets::ws_connect(a, one, &["tasks"]).await;
         let mut second = sockets::ws_connect(a, two, &["tasks"]).await;
-        let ticket = raw_path(a, "POST", "/api/auth/ws-token", &[("X-API-Key", one)], "{}")
-            .await
-            .1;
         let ada_key = two.to_owned();
         let again = post(b, &token, json!({})).await;
         assert_eq!(again.0, 200);
@@ -464,18 +461,7 @@ fn join() {
                 .0,
             200
         );
-        assert_eq!(
-            raw_path(
-                a,
-                "GET",
-                &format!("/api/ws?token={}", ticket["token"].as_str().unwrap()),
-                &[],
-                ""
-            )
-            .await
-            .0,
-            401
-        );
+        assert!(sockets::connect(a, "/api/ws", one).await.is_err());
         let msg = Message::Text(json!({"type":"subscribe","topic":"users"}).to_string());
         first.send(msg.clone()).await.unwrap();
         assert!(matches!(
@@ -841,6 +827,7 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         // Same-process sign-out proactively closes an idle open WS (even subscribed to no topics),
         // without closing sibling device `ws2`.
         let mut ws3_idle = sockets::ws_connect(a, &key3, &[]).await;
+        let mut ws3_too = sockets::ws_connect(a, &key3, &["tasks"]).await;
         assert_eq!(
             raw_path(a, "POST", "/api/auth/sign-out", &[("X-API-Key", &key3)], "").await,
             (200, json!({"ok": true}))
@@ -849,6 +836,12 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
             tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.receive())
                 .await
                 .expect("same-process sign-out should proactively close idle WS"),
+            Ok(Message::Close(_))
+        ));
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_too.receive())
+                .await
+                .expect("the key's second connection should close too"),
             Ok(Message::Close(_))
         ));
         let (task2_st, task2_body) = support::action(
@@ -1014,6 +1007,16 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(auth(private, &shared_key).await.0, 401);
         assert_eq!(auth(shared, "local-human-key").await.0, 401);
         assert_eq!(logout(private, "local-human-key").await.0, 403);
+        // A device and an agent claiming the same key identifies neither.
+        let set_key = async |key: &str| {
+            db.read().await.execute(
+                "UPDATE users SET key_hash=encode(sha256(convert_to($1,'UTF8')),'hex') WHERE id=$2",
+                &[&key, &agent_id],
+            ).await.unwrap();
+        };
+        set_key(&shared_key).await;
+        assert_eq!(auth(shared, &shared_key).await.0, 401);
+        set_key(&agent_key).await;
         let mut agent_ws = sockets::ws_connect(shared, &agent_key, &["tasks"]).await;
         for addr in [shared, private] {
             for (key, user) in [(&*agent_key, &*agent_id), ("deployment", "")] {
@@ -1174,12 +1177,7 @@ fn provider_logout() {
                 .unwrap(),
             Ok(Message::Close(_))
         ));
-        assert_eq!(
-            raw_path(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", &a)], "")
-                .await
-                .0,
-            401
-        );
+        assert!(sockets::connect(addr, "/api/ws", &a).await.is_err());
         assert_eq!(login("a", "ada", now - 2).await.0, 401);
         assert_eq!(logout(json!({"jti":"two","sub":"ada"})).await, 200);
         assert_eq!((auth(&b).await, auth(&c).await), (401, 200));

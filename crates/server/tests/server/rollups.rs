@@ -47,38 +47,18 @@ async fn setup(
     (db, addr, server)
 }
 
-async fn recv_topics(
-    ws: &mut Ws,
-    expected_topics: &[&str],
-    kind: &str,
-    object: &str,
-    object_id: &str,
-    forbidden_substring: Option<&str>,
-) -> Vec<Value> {
+/// One update for each of the topics, in whichever order.
+async fn recv_topics(ws: &mut Ws, expected_topics: &[&str]) {
     let mut remaining: HashSet<&str> = expected_topics.iter().copied().collect();
-    let mut frames = Vec::with_capacity(expected_topics.len());
     for _ in 0..expected_topics.len() {
         let frame = next_ws(ws).await;
-        assert_eq!(frame["type"], "update", "{frame}");
-        assert_eq!(frame["kind"], kind, "{frame}");
-        assert_eq!(frame["data"]["object"], object, "{frame}");
-        assert_eq!(frame["data"]["objectId"], object_id, "{frame}");
-        assert!(frame["data"]["id"].is_string(), "{frame}");
-        assert!(frame["data"]["actor"].is_string(), "{frame}");
-        assert!(frame["data"]["at"].is_string(), "{frame}");
-        assert!(frame["data"].get("before").is_none(), "{frame}");
-        assert!(frame["data"].get("after").is_none(), "{frame}");
-        if let Some(secret) = forbidden_substring {
-            assert!(!frame.to_string().contains(secret), "{frame}");
-        }
         let topic = frame["topic"].as_str().unwrap();
         assert!(
             remaining.remove(topic),
             "unexpected topic {topic} in {frame}"
         );
-        frames.push(frame);
+        assert_eq!(frame, json!({"type":"update","topic":topic}));
     }
-    frames
 }
 
 #[test]
@@ -117,15 +97,7 @@ fn live_rollups() {
             .as_str()
             .unwrap()
             .to_owned();
-        recv_topics(
-            &mut ws,
-            &["tasks", &mid_topic, &root_topic],
-            "task.created",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
+        recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
         expect_no_ws(&mut ws).await;
         expect_no_ws(&mut ws_agent).await;
 
@@ -134,15 +106,7 @@ fn live_rollups() {
             edit(json!({"id":child_id,"title":"Child edited"})).await.0,
             200
         );
-        recv_topics(
-            &mut ws,
-            &["tasks", &mid_topic, &root_topic],
-            "task.changed",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
+        recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
         expect_no_ws(&mut ws).await;
         expect_no_ws(&mut ws_agent).await;
 
@@ -155,16 +119,8 @@ fn live_rollups() {
         )
         .await;
         assert_eq!(sent.0, 200, "{sent:?}");
-        recv_topics(
-            &mut ws,
-            &[&mid_topic, &root_topic],
-            "thread.message",
-            "thread",
-            &child_thread,
-            Some("Draft text"),
-        )
-        .await;
-        assert_eq!(next_ws(&mut ws_agent).await["kind"], "inbox");
+        recv_topics(&mut ws, &[&mid_topic, &root_topic]).await;
+        assert_eq!(next_ws(&mut ws_agent).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
         expect_no_ws(&mut ws_agent).await;
 
@@ -176,15 +132,7 @@ fn live_rollups() {
         )
         .await;
         assert_eq!(adjusted.0, 200, "{adjusted:?}");
-        recv_topics(
-            &mut ws,
-            &[&mid_topic, &root_topic],
-            "thread.changed",
-            "thread",
-            &child_thread,
-            Some("Private heading"),
-        )
-        .await;
+        recv_topics(&mut ws, &[&mid_topic, &root_topic]).await;
         expect_no_ws(&mut ws).await;
         expect_no_ws(&mut ws_agent).await;
 
@@ -199,35 +147,8 @@ fn live_rollups() {
             .get(0);
         let resumed = edit(json!({"id":child_id,"paused":null})).await;
         assert_eq!(resumed.0, 200, "{resumed:?}");
-        recv_topics(
-            &mut ws,
-            &["tasks", &mid_topic, &root_topic],
-            "task.changed",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
-        let owner_frames = recv_topics(
-            &mut ws_agent,
-            &["user:agent"],
-            "task.changed",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
-        let change_exists: i64 = db
-            .read()
-            .await
-            .query_one(
-                "SELECT count(*) FROM changes WHERE id=$1 AND object='task' AND object_id=$2 AND kind='changed'",
-                &[&owner_frames[0]["data"]["id"].as_str().unwrap(), &child_id],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        assert_eq!(change_exists, 1);
+        recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
+        recv_topics(&mut ws_agent, &["user:agent"]).await;
         let inbox_after: i64 = db
             .read()
             .await
@@ -244,41 +165,17 @@ fn live_rollups() {
             200
         );
         for _ in 0..2 {
-            recv_topics(
-                &mut ws,
-                &["tasks", &mid_topic, &root_topic],
-                "task.changed",
-                "task",
-                &child_id,
-                None,
-            )
-            .await;
+            recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
         }
         expect_no_ws(&mut ws_agent).await;
 
         // Rollback after task_topics has staged events (inbox write fails inside tx) must publish nothing.
         assert_eq!(edit(json!({"id":child_id,"state":"accepted"})).await.0, 200);
-        recv_topics(
-            &mut ws,
-            &["tasks", &mid_topic, &root_topic],
-            "task.changed",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
-        assert_eq!(next_ws(&mut ws_agent).await["kind"], "inbox");
+        recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
+        assert_eq!(next_ws(&mut ws_agent).await["topic"], "user:agent");
         assert_eq!(edit(json!({"id":child_id,"paused":"stopped"})).await.0, 200);
-        recv_topics(
-            &mut ws,
-            &["tasks", &mid_topic, &root_topic],
-            "task.changed",
-            "task",
-            &child_id,
-            None,
-        )
-        .await;
-        assert_eq!(next_ws(&mut ws_agent).await["kind"], "inbox");
+        recv_topics(&mut ws, &["tasks", &mid_topic, &root_topic]).await;
+        assert_eq!(next_ws(&mut ws_agent).await["topic"], "user:agent");
         db.read()
             .await
             .batch_execute("ALTER TABLE inbox ADD CONSTRAINT reject CHECK(false) NOT VALID")
@@ -368,15 +265,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_me,
-            &["task:doc_root"],
-            "thread.message",
-            "thread",
-            "thr_doc_me",
-            Some("Top secret"),
-        )
-        .await;
+        recv_topics(&mut ws_me, &["task:doc_root"]).await;
         expect_no_ws(&mut ws_other).await;
 
         assert_eq!(
@@ -390,15 +279,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_me,
-            &["task:doc_root"],
-            "thread.changed",
-            "thread",
-            "thr_doc_me",
-            Some("Secret doc title"),
-        )
-        .await;
+        recv_topics(&mut ws_me, &["task:doc_root"]).await;
         expect_no_ws(&mut ws_other).await;
 
         assert_eq!(
@@ -412,15 +293,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_me,
-            &["task:doc_root"],
-            "thread.message",
-            "thread",
-            "thr_doc_bot",
-            Some("Owned bot note"),
-        )
-        .await;
+        recv_topics(&mut ws_me, &["task:doc_root"]).await;
         expect_no_ws(&mut ws_other).await;
 
         // Visible task edit proves ws_other stayed subscribed to task:doc_root.
@@ -428,24 +301,8 @@ fn document_privacy_cycles_and_shared_hosts() {
             edit(json!({"id":"doc_child","title":"Visible"})).await.0,
             200
         );
-        recv_topics(
-            &mut ws_me,
-            &["task:doc_root"],
-            "task.changed",
-            "task",
-            "doc_child",
-            None,
-        )
-        .await;
-        recv_topics(
-            &mut ws_other,
-            &["task:doc_root"],
-            "task.changed",
-            "task",
-            "doc_child",
-            None,
-        )
-        .await;
+        recv_topics(&mut ws_me, &["task:doc_root"]).await;
+        recv_topics(&mut ws_other, &["task:doc_root"]).await;
         expect_no_ws(&mut ws_other).await;
 
         // 2. Shared hosts: overlapping paths yield one update per task, never tasks.
@@ -482,15 +339,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_shared,
-            &shared_topics,
-            "thread.message",
-            "thread",
-            "thr_shared",
-            Some("Shared ping"),
-        )
-        .await;
+        recv_topics(&mut ws_shared, &shared_topics).await;
         expect_no_ws(&mut ws_shared).await;
 
         assert_eq!(
@@ -504,15 +353,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_shared,
-            &shared_topics,
-            "thread.changed",
-            "thread",
-            "thr_shared",
-            None,
-        )
-        .await;
+        recv_topics(&mut ws_shared, &shared_topics).await;
         expect_no_ws(&mut ws_shared).await;
 
         // 3. Bounded cycle: damaged cyclic tree terminates and emits once per task.
@@ -521,15 +362,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             edit(json!({"id":"cyc_a","title":"Cyclic edit"})).await.0,
             200
         );
-        recv_topics(
-            &mut ws_cyc,
-            &["task:cyc_a", "task:cyc_b"],
-            "task.changed",
-            "task",
-            "cyc_a",
-            None,
-        )
-        .await;
+        recv_topics(&mut ws_cyc, &["task:cyc_a", "task:cyc_b"]).await;
         expect_no_ws(&mut ws_cyc).await;
 
         assert_eq!(
@@ -543,15 +376,7 @@ fn document_privacy_cycles_and_shared_hosts() {
             .0,
             200
         );
-        recv_topics(
-            &mut ws_cyc,
-            &["task:cyc_a", "task:cyc_b"],
-            "thread.message",
-            "thread",
-            "thr_cyc",
-            Some("Cycle msg"),
-        )
-        .await;
+        recv_topics(&mut ws_cyc, &["task:cyc_a", "task:cyc_b"]).await;
         expect_no_ws(&mut ws_cyc).await;
 
         // 4. Depth bound (32 hops): d33 reaches d1 (depth 32) and stops before d0 (depth 33).
@@ -568,15 +393,7 @@ fn document_privacy_cycles_and_shared_hosts() {
         let mut ws_deep =
             ws_connect(addr, "other-secret", &["task:d33", "task:d1", "task:d0"]).await;
         assert_eq!(edit(json!({"id":"d33","title":"Deep edit"})).await.0, 200);
-        recv_topics(
-            &mut ws_deep,
-            &["task:d33", "task:d1"],
-            "task.changed",
-            "task",
-            "d33",
-            None,
-        )
-        .await;
+        recv_topics(&mut ws_deep, &["task:d33", "task:d1"]).await;
         expect_no_ws(&mut ws_deep).await;
 
         server.abort();

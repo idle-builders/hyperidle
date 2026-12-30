@@ -3,6 +3,23 @@ use crate::support;
 use serde_json::{Value, json};
 use sockets::*;
 use tokio::net::TcpListener;
+/// The `before` and `after` of the latest recorded change of a document.
+async fn last_change(
+    db: &std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    id: &str,
+) -> (Value, Value) {
+    let row = db
+        .read()
+        .await
+        .query_one(
+            r#"SELECT "before","after" FROM changes WHERE object='document' AND object_id=$1 ORDER BY at DESC, id DESC LIMIT 1"#,
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let read = |i| serde_json::from_str(row.get(i)).unwrap();
+    (read(0), read(1))
+}
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn document_writes() {
@@ -92,7 +109,7 @@ async fn exercise(url: &str, schema: &str) {
     let (st, icon_ok) = edit(json!({"id":"icon16","title":"Emoji","icon":"🚲".repeat(16)})).await;
     assert_eq!(st, 200, "{icon_ok}");
     assert_eq!(icon_ok["data"]["document"]["icon"], "🚲".repeat(16));
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "icon16");
+    told(&mut global, "documents").await;
     assert_eq!(
         edit(json!({})).await.1["problems"][0]["code"],
         "title_required"
@@ -101,10 +118,7 @@ async fn exercise(url: &str, schema: &str) {
         edit(json!({"id":"root","title":"Guide","body":"# Guide\n\nHello","scopeKind":"factory"}))
             .await;
     assert_eq!(status, 200, "{body}");
-    let notice = next_ws(&mut global).await;
-    assert_eq!(notice["kind"], "document.created");
-    assert_eq!(notice["data"]["after"], Value::Null);
-    assert_eq!(notice["data"]["objectId"], "root");
+    told(&mut global, "documents").await;
     let mut direct = ws_connect(addr, "secret", &["document:root"]).await;
     let mut other_direct = ws_connect(addr, "other-secret", &["document:root"]).await;
     let doc = &body["data"]["document"];
@@ -129,9 +143,10 @@ async fn exercise(url: &str, schema: &str) {
     let (a, b) = if a.0 == 200 { (a, b) } else { (b, a) };
     assert_eq!(a.0, 200, "{a:?}");
     assert_eq!(b.1["problems"][0]["code"], "memory_scope_fixed");
-    let changed = next_ws(&mut direct).await;
-    assert_eq!(changed["data"]["after"]["scopeKind"], "user");
-    assert_eq!(changed["data"]["before"]["scopeKind"], "factory");
+    told(&mut direct, "document:root").await;
+    let (before, after) = last_change(&db, "root").await;
+    assert_eq!(before["scopeKind"], "factory");
+    assert_eq!(after["scopeKind"], "user");
     // Privacy: non-owner who was subscribed before narrowing gets no private content on document:<id>.
     assert_eq!(
         next_ws(&mut other_direct).await,
@@ -143,11 +158,8 @@ async fn exercise(url: &str, schema: &str) {
     );
     expect_no_ws(&mut other_direct).await;
     expect_no_ws(&mut other_leaf).await;
-    for id in ["leaf", "root", "leaf"] {
-        let notice = next_ws(&mut global).await;
-        assert_eq!(notice["data"]["objectId"], id);
-        assert_eq!(notice["data"]["before"], Value::Null);
-        assert_eq!(notice["data"]["after"], Value::Null);
+    for _ in 0..3 {
+        told(&mut global, "documents").await;
     }
     let child = &a.1["data"]["children"][0];
     assert_eq!(child["scopeId"], "me");
@@ -192,13 +204,14 @@ async fn exercise(url: &str, schema: &str) {
     let (status, narrowed) = edit(json!({"id":"c_root","scopeKind":"user"})).await;
     assert_eq!(status, 200, "{narrowed}");
     assert_eq!(narrowed["data"]["children"][0]["slot"], "skill");
-    let c_evt = next_ws(&mut c_child_ws).await;
+    told(&mut c_child_ws, "document:c_child").await;
+    let (before, after) = last_change(&db, "c_child").await;
     assert_eq!(
-        c_evt["data"]["before"],
+        before,
         json!({"id":"c_child","scopeKind":"team","scopeId":"me"})
     );
     assert_eq!(
-        c_evt["data"]["after"],
+        after,
         json!({"id":"c_child","scopeKind":"user","scopeId":"me"})
     );
     for _ in 0..4 {
@@ -268,7 +281,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(body["data"]["document"]["parentId"], "task1");
     assert_eq!(body["data"]["document"]["scopeKind"], "team");
     assert_eq!(body["data"]["document"]["scopeId"], "t_out");
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "art1");
+    told(&mut global, "documents").await;
     // Invisible thread parent via run header => parent_not_found.
     let (st, body) = support::raw_path(
         addr,
@@ -346,21 +359,21 @@ async fn exercise(url: &str, schema: &str) {
             .0,
         200
     );
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "contrib");
+    told(&mut global, "documents").await;
     db.read()
         .await
         .execute("UPDATE plugin_contributions SET detached_at=NULL, detached_by=NULL WHERE entity_id='contrib'", &[])
         .await
         .unwrap();
     assert_eq!(edit(json!({"id":"contrib","title":"Plugin2"})).await.0, 200);
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "contrib");
+    told(&mut global, "documents").await;
     assert_eq!(
         edit(json!({"id":"contrib","body":"# Plugin2\n\nv1"}))
             .await
             .0,
         200
     );
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "contrib");
+    told(&mut global, "documents").await;
     let detached: Option<String> = db
         .read()
         .await
@@ -373,7 +386,7 @@ async fn exercise(url: &str, schema: &str) {
         .get(0);
     assert_eq!(detached, None);
     assert_eq!(edit(json!({"id":"contrib","body":"v2"})).await.0, 200);
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "contrib");
+    told(&mut global, "documents").await;
     let detached: Option<String> = db
         .read()
         .await
@@ -391,7 +404,7 @@ async fn exercise(url: &str, schema: &str) {
     let (a, b) = if a.0 == 200 { (a, b) } else { (b, a) };
     assert_eq!(a.1["data"]["document"]["version"], 3);
     assert_eq!(b.1["problems"][0]["code"], "stale");
-    assert_eq!(next_ws(&mut global).await["data"]["objectId"], "leaf");
+    told(&mut global, "documents").await;
     let changes_before: i64 = db
         .read()
         .await

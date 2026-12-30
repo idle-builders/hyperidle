@@ -8,12 +8,7 @@ use tokio::{
 
 async fn raw(addr: SocketAddr, method: &str, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
     let mut socket = TcpStream::connect(addr).await.unwrap();
-    let route = if body.is_empty() {
-        "auth/ws-token"
-    } else {
-        "actions/search_users"
-    };
-    let mut req = format!("{method} /api/{route} HTTP/1.1\r\nHost: localhost\r\n");
+    let mut req = format!("{method} /api/actions/search_users HTTP/1.1\r\nHost: localhost\r\n");
     for (name, value) in headers {
         req.push_str(&format!("{name}: {value}\r\n"));
     }
@@ -104,13 +99,8 @@ async fn public_people() {
     assert_eq!(search(addr, "deploy", json!({})).await.0, 403);
     assert_eq!(search(addr, "wrong", json!({})).await.0, 401);
     let open = async |runner: bool| {
-        let body = raw(addr, "POST", &[("X-API-Key", "agent")], "").await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}&runner={}",
-            body["token"].as_str().unwrap(),
-            u8::from(runner)
-        );
-        let mut socket = crate::sockets::connect(url).await.unwrap();
+        let path = format!("/api/ws?runner={}", u8::from(runner));
+        let mut socket = crate::sockets::connect(addr, &path, "agent").await.unwrap();
         let hello = socket.receive().await.unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(crate::sockets::text(&hello)).unwrap()["type"],
@@ -237,12 +227,9 @@ async fn directory_filters_edges_teams_and_defects() {
 
     // Presence: owner runner lights run1 only (not named bot); revocation clears before Close.
     let open = async |key: &str| {
-        let tok = raw(addr, "POST", &[("X-API-Key", key)], "").await.1;
-        let url = format!(
-            "ws://{addr}/api/ws?token={}&runner=1",
-            tok["token"].as_str().unwrap()
-        );
-        let mut ws = crate::sockets::connect(url).await.unwrap();
+        let mut ws = crate::sockets::connect(addr, "/api/ws?runner=1", key)
+            .await
+            .unwrap();
         let _ = ws.receive().await.unwrap();
         ws
     };

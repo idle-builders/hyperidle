@@ -21,7 +21,7 @@ struct Graph<'a> {
     actor: &'a str,
     now: &'a str,
     events: Vec<crate::changes::Event>,
-    nudges: Vec<(String, String)>,
+    nudges: Vec<String>,
 }
 pub async fn lock_graph(tx: &Transaction<'_>) -> Result<(), Error> {
     // Parent and dependency checks span multiple rows. Serialize graph edits within this workspace.
@@ -41,7 +41,7 @@ pub async fn from_message(
     input: &Value,
     now: &str,
     events: &mut Vec<crate::changes::Event>,
-    nudges: &mut Vec<(String, String)>,
+    nudges: &mut Vec<String>,
 ) -> Result<Option<String>, Error> {
     lock_graph(tx).await?;
     let mut graph = Graph {
@@ -64,7 +64,7 @@ pub async fn finish_parents(
     id: &str,
     now: &str,
     events: &mut Vec<crate::changes::Event>,
-    nudges: &mut Vec<(String, String)>,
+    nudges: &mut Vec<String>,
 ) -> Result<(), Error> {
     let mut graph = Graph {
         tx,
@@ -221,10 +221,10 @@ impl Graph<'_> {
         change: Option<&str>,
     ) -> Result<(), Error> {
         let reason = if stop { "task_stop" } else { "task_run" };
-        if let Some(row)=self.tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at)
+        if self.tx.query_opt("INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,created_at)
  SELECT gen_random_uuid()::text,id,$2,$3,$4,$5,$6 FROM users WHERE id=$1 AND kind='ai' AND ($7 OR (role<>'system' AND status IN ('active','idle'))) ON CONFLICT(user_id,key) DO NOTHING RETURNING id",
- &[&agent,&reason,&key,&task,&change,&self.now,&stop]).await?{
- self.nudges.push((agent.into(),row.try_get(0)?));
+ &[&agent,&reason,&key,&task,&change,&self.now,&stop]).await?.is_some(){
+ self.nudges.push(agent.into());
  }
         Ok(())
     }

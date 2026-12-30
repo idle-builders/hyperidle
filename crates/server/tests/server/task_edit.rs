@@ -133,24 +133,22 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let created = edit(make).await;
     assert_eq!(created.0, 200, "{created:?}");
-    let event = next_ws(&mut socket).await;
-    let wake = event["data"]["id"].as_str().unwrap();
-    assert_eq!(
-        db.read()
-            .await
-            .query_one("SELECT object_id FROM inbox WHERE id=$1", &[&wake])
-            .await
-            .unwrap()
-            .get::<_, String>(0),
-        created.1["data"]["task"]["id"]
-    );
+    told(&mut socket, "user:agent").await;
+    db.read()
+        .await
+        .query_one(
+            "SELECT 1 FROM inbox WHERE user_id='agent' AND reason='task_run' AND object_id=$1",
+            &[&created.1["data"]["task"]["id"].as_str()],
+        )
+        .await
+        .unwrap();
     let task = &created.1["data"]["task"];
     let stop = edit(json!({"id":task["id"],"paused":"stopped"})).await;
     assert_eq!(stop.0, 200, "{stop:?}");
-    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    told(&mut socket, "user:agent").await;
     let resume = edit(json!({"id":task["id"],"paused":null})).await;
     assert_eq!(resume.0, 200, "{resume:?}");
-    assert_eq!(next_ws(&mut socket).await["topic"], "user:agent");
+    told(&mut socket, "user:agent").await;
     server.abort();
 }
 
@@ -899,18 +897,10 @@ fn pause_stop_resume_and_transaction_rollback() {
             .unwrap()
             .get(0);
         assert_eq!(run_wakes, 2);
-        let mut resumed =
-            std::collections::HashSet::from(["p-root", "p-ask", "p-ready", "p-wait", "p-work"]);
-        for _ in 0..resumed.len() {
-            let msg = next_ws(&mut ws).await;
-            assert_eq!(msg["kind"], "task.changed", "{msg}");
-            assert!(
-                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
-                "{msg}"
-            );
+        // One for each of the five tasks that resume, then the two wakes.
+        for _ in 0..7 {
+            told(&mut ws, "user:agent").await;
         }
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
 
         // Lifting paused:"hold" releases hold parts with done deps (retry) without restarting in_progress leaves.
@@ -946,22 +936,10 @@ fn pause_stop_resume_and_transaction_rollback() {
         ];
         expected_held.sort();
         assert_eq!(held_attempts, expected_held);
-        let mut resumed = std::collections::HashSet::from([
-            "p-root",
-            "p-ask",
-            "p-wait",
-            "p-work",
-            held_id.as_str(),
-        ]);
-        for _ in 0..resumed.len() {
-            let msg = next_ws(&mut ws).await;
-            assert_eq!(msg["kind"], "task.changed", "{msg}");
-            assert!(
-                resumed.remove(msg["data"]["objectId"].as_str().unwrap()),
-                "{msg}"
-            );
+        // Five tasks again, then one wake.
+        for _ in 0..6 {
+            told(&mut ws, "user:agent").await;
         }
-        assert_eq!(next_ws(&mut ws).await["topic"], "user:agent");
         expect_no_ws(&mut ws).await;
 
         // Fault on startRun handoff rolls back run creation, thread membership, task_stop, and attempts.
@@ -1960,13 +1938,13 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
             }
         }
         assert!(!seen_dfail, "undone follow-on step leaked WS update");
-        let agent_msg = next_ws(&mut ws_agent).await;
+        told(&mut ws_agent, "user:agent").await;
         let wake_obj: String = db
             .read()
             .await
             .query_one(
-                "SELECT object_id FROM inbox WHERE id=$1",
-                &[&agent_msg["data"]["id"].as_str().unwrap()],
+                "SELECT object_id FROM inbox WHERE user_id='agent' AND reason='task_run'",
+                &[],
             )
             .await
             .unwrap()

@@ -33,6 +33,5 @@
 {"case": "outside api unknown", "steps": [{"as": "none", "path": "/nope"}]},
 {"case": "api root", "steps": [{"as": "finn", "path": "/api"}]},
 {"case": "health by POST", "steps": [{"as": "finn", "path": "/api/health", "method": "POST"}]},
-{"case": "health trailing slash", "steps": [{"as": "finn", "path": "/api/health/"}]},
-{"case": "ws token by GET", "steps": [{"as": "finn", "path": "/api/auth/ws-token"}]}
+{"case": "health trailing slash", "steps": [{"as": "finn", "path": "/api/health/"}]}
 ]
