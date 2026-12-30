@@ -127,7 +127,7 @@ Each folder has an `index.md` with section links. The `refine` and `architecture
 
 ## Tech Stack
 
-Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), axum, PostgreSQL through tokio-postgres, hand-written SQL migrations, plain token-based design (Paper skin), background clocks inside the server and runner (`crates/server/src/clock.rs`).
+Rust (the version in `rust-toolchain.toml`), Rune (the Mac window), PostgreSQL through tokio-postgres, hand-written SQL migrations, plain token-based design (Paper skin), background clocks inside the server and runner (`crates/server/src/clock.rs`).
 
 ---
 
