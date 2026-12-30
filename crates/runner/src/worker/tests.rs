@@ -611,7 +611,7 @@ fn revoked_person_stops_turn() {
     h.ws()
         .execute("UPDATE users SET key_hash=NULL WHERE id='person'", &[])
         .unwrap();
-    // As the announcement of a changed key does.
+    // Simulate the full check requested by a users notification.
     worker.live.due.lock().unwrap().all = true;
     assert!(matches!(worker.tick(), Err(Error::Revoked)));
     worker.shutdown().unwrap();
@@ -2752,7 +2752,7 @@ fn agent_move_then_account_logout_drops_presence_and_reclaims_cleanly() {
             &[],
         )
         .unwrap();
-    // As the announcement of a changed key does.
+    // Simulate the full check requested by a users notification.
     worker.live.due.lock().unwrap().all = true;
     worker.tick().unwrap();
     wait_until(Duration::from_secs(2), || !online("bot"));
@@ -2765,7 +2765,7 @@ fn agent_move_then_account_logout_drops_presence_and_reclaims_cleanly() {
             &[],
         )
         .unwrap();
-    // As the announcement of a changed key does.
+    // Simulate the full check requested by a users notification.
     worker.live.due.lock().unwrap().all = true;
     assert!(matches!(worker.tick(), Err(Error::Revoked)));
     worker.shutdown().unwrap();

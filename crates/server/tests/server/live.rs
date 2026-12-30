@@ -26,7 +26,7 @@ async fn exercise(url: &str, schema: &str) {
     .unwrap();
     let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
-    // Linux would let the buffer grow until it holds all that is sent here.
+    // On Linux the default send buffer can grow to hold the whole test stream.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.set_send_buffer_size(128 * 1024).unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
