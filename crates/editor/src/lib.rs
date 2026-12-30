@@ -13,6 +13,7 @@ mod edit;
 mod history;
 mod html;
 mod links;
+pub mod markdown;
 mod parse;
 mod paste;
 mod structure;
