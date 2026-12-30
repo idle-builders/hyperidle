@@ -221,7 +221,8 @@ impl Inbox {
         hash: String,
         runner: bool,
     ) -> (Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>) {
-        let (out, queued) = mpsc::channel(128);
+        // One batch can change every topic before the writer runs, plus one pending answer.
+        let (out, queued) = mpsc::channel(TOPIC_CAPACITY + 1);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let (id, presence_changed) = {
             let mut open = self.open();
@@ -307,7 +308,8 @@ const LARGEST_MESSAGE: usize = 1 << 20;
 const MAX_QUEUED_BYTES: usize = 2 << 20;
 /// Topics of one connection, and the length of one; a window or a runner follows some dozens.
 /// None holds a NUL, which PostgreSQL refuses.
-const MOST_TOPICS: usize = if cfg!(test) { 2 } else { 4096 };
+const TOPIC_CAPACITY: usize = 4096;
+const MOST_TOPICS: usize = if cfg!(test) { 2 } else { TOPIC_CAPACITY };
 const LONGEST_TOPIC: usize = 512;
 /// A ping this often, and the end of a connection that has said nothing for this long.
 const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
@@ -469,5 +471,111 @@ async fn serve(
     drop(entry);
     if !gone {
         let _ = socket.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn inbox() -> Inbox {
+        let (db, driver) = tokio_postgres::connect(
+            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
+            tokio_postgres::NoTls,
+        )
+        .await
+        .unwrap();
+        tokio::spawn(driver);
+        Inbox::new(Arc::new(tokio::sync::RwLock::new(db)))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_batch_keeps_updates_after_subscribe_and_recovers_from_query_failure() {
+        let inbox = inbox().await;
+        inbox
+            .db
+            .write()
+            .await
+            .batch_execute(
+                "CREATE TEMP TABLE users(id text, key_hash text);
+             INSERT INTO users VALUES ('ada','key')",
+            )
+            .await
+            .unwrap();
+        let app = router(inbox.clone(), "deployment", "1").unwrap();
+        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false);
+        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false);
+        inbox.open().follow(ada.id, "tasks".into());
+        inbox.changed("tasks".into());
+        inbox.ask(ada.id, Command::Subscribe("tasks".into()));
+        for _ in 0..70 {
+            inbox.changed("tasks".into());
+        }
+        // Start only after filling the batch, so scheduling cannot split it.
+        delivery::start(&app.ws);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert!(matches!(rx.recv().await, Some(Out::Frame(_))));
+            assert!(matches!(rx.recv().await, Some(Out::Answer(Some(_)))));
+            assert!(matches!(rx.recv().await, Some(Out::Frame(_))));
+            // No threads table. Only the socket asking about it should end.
+            inbox.ask(other.id, Command::Subscribe("thread:missing".into()));
+            assert!(failed.recv().await.is_none());
+            inbox.ask(ada.id, Command::Unsubscribe("tasks".into()));
+            assert!(matches!(rx.recv().await, Some(Out::Answer(Some(_)))));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_presence_changes_only_for_first_and_last_window_or_runner() {
+        let inbox = inbox().await;
+        let _observer = inbox.connected(String::new(), String::new(), false);
+        let connect = |runner| inbox.connected("ada".into(), String::new(), runner);
+        let mut work = inbox.queued.lock().await;
+        let mut changed =
+            || matches!(work.try_recv(), Ok(Work::Changed {topic, ..}) if topic == "users");
+        let window = connect(false);
+        assert!(changed());
+        let other = connect(false);
+        assert!(!changed());
+        let runner = connect(true);
+        assert!(changed());
+        let second = connect(true);
+        drop(window);
+        drop(runner);
+        assert!(!changed());
+        drop(second);
+        assert!(changed());
+        drop(other);
+        assert!(changed());
+        assert!(!changed());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn live_queue_accepts_a_topic_burst_but_limits_large_signals() {
+        let inbox = inbox().await;
+        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false);
+        // Delivery can fill a batch before the writer gets its first turn.
+        for i in 0..200 {
+            inbox.open().send(
+                entry.id,
+                Out::Frame(format!(r#"{{"type":"update","topic":"task:{i}"}}"#).into()),
+            );
+        }
+        assert!(!rx.is_closed());
+        assert_eq!(rx.len(), 200);
+
+        let signal: Arc<str> = "x".repeat(700 * 1024).into();
+        for _ in 0..2 {
+            inbox.open().send(entry.id, Out::Frame(signal.clone()));
+        }
+        assert!(!rx.is_closed());
+        inbox.open().send(entry.id, Out::Frame(signal));
+        assert!(rx.is_closed());
+        assert_eq!(rx.len(), 202);
     }
 }

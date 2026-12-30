@@ -307,6 +307,10 @@ impl Socket {
             self.heard = now;
             self.again = std::mem::replace(&mut self.was_open, true);
         }
+        // After sleep the first read may already see a closed connection.
+        if self.owed.is_empty() && now.saturating_duration_since(self.opened) >= WAIT {
+            self.failures = 0;
+        }
         if !self.sync_topics() {
             return self.drop_socket(clock(), emit);
         }
@@ -356,10 +360,6 @@ impl Socket {
             return;
         }
         if self.owed.is_empty() {
-            // A server that answers and closes at once is still waited for longer each time.
-            if now.saturating_duration_since(self.opened) >= WAIT {
-                self.failures = 0;
-            }
             if std::mem::take(&mut self.again) {
                 emit(self.epoch, Event::Again);
             }

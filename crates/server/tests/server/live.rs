@@ -239,7 +239,6 @@ async fn nul_isolation(url: &str, schema: &str) {
         ))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
     holder.batch_execute("COMMIT").await.unwrap();
 
     assert_eq!(
@@ -264,122 +263,6 @@ async fn nul_isolation(url: &str, schema: &str) {
     assert_eq!(
         sockets::next_ws(&mut victim).await,
         serde_json::json!({"type":"subscribed","topic":"document:doc"})
-    );
-    server.abort();
-}
-
-#[test]
-#[ignore = "requires disposable PostgreSQL"]
-fn connect_storm_does_not_disconnect_healthy_users_subscriber() {
-    support::migrated(connect_storm)
-}
-
-async fn connect_storm(url: &str, schema: &str) {
-    let (db, connection) = url
-        .parse::<tokio_postgres::Config>()
-        .unwrap()
-        .dbname(schema)
-        .connect(tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    db.batch_execute(
-        "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
-           ('ada','Ada','human','member','active','2025',encode(sha256('ada'),'hex')),
-           ('eve','Eve','human','member','active','2025',encode(sha256('eve'),'hex'))",
-    )
-    .await
-    .unwrap();
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
-    let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(hyperidle_server::serve(listener, app));
-
-    let mut alice = sockets::ws_connect(addr, "ada", &["users", "tasks"]).await;
-    // Open 150 connections of one user, then drop all 150 at once.
-    let mut storm = Vec::with_capacity(150);
-    for _ in 0..150 {
-        storm.push(sockets::ws_connect(addr, "eve", &[]).await);
-    }
-    drop(storm);
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    inbox.changed("tasks".into());
-    // Alice must remain alive and receive the tasks update (draining at most a couple users nudges).
-    let mut saw_tasks = false;
-    for _ in 0..10 {
-        let frame = sockets::next_ws(&mut alice).await;
-        if frame["topic"] == "tasks" {
-            saw_tasks = true;
-            break;
-        }
-    }
-    assert!(saw_tasks, "healthy subscriber was disconnected by storm");
-    server.abort();
-}
-
-#[test]
-#[ignore = "requires disposable PostgreSQL"]
-fn large_signal_queue_ends_stalled_receiver_before_128_frames() {
-    support::migrated(large_signal_cap)
-}
-
-async fn large_signal_cap(url: &str, schema: &str) {
-    let (db, connection) = url
-        .parse::<tokio_postgres::Config>()
-        .unwrap()
-        .dbname(schema)
-        .connect(tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    db.batch_execute(
-        "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
-           ('ada','Ada','human','member','active','2025',encode(sha256('ada'),'hex')),
-           ('ben','Ben','human','member','active','2025',encode(sha256('ben'),'hex'));
-         INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at)
-         VALUES ('t','team','t1','ada','[\"ada\",\"ben\"]','2025','2025')",
-    )
-    .await
-    .unwrap();
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
-    let app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(hyperidle_server::serve(listener, app));
-
-    let (st, started) = support::action(
-        addr,
-        "send_message",
-        Some("ada"),
-        serde_json::json!({"threadId":"t","huddle":{}}),
-    )
-    .await;
-    assert_eq!(st, 200, "{started:?}");
-    let huddle = started["data"]["message"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    let mut deaf = sockets::ws_connect(addr, "ada", &[]).await;
-    let mut sender = sockets::ws_connect(addr, "ada", &[]).await;
-    let payload = serde_json::json!({
-        "type": "signal",
-        "huddleId": huddle,
-        "to": "ada",
-        "data": "A".repeat(700 * 1024),
-    })
-    .to_string();
-    for _ in 0..16 {
-        sender.send(Message::Text(payload.clone())).await.unwrap();
-        assert_eq!(sockets::next_ws(&mut sender).await["type"], "signal");
-    }
-    let got = tokio::time::timeout(Duration::from_secs(10), ended(&mut deaf))
-        .await
-        .expect("deaf signal receiver stayed open");
-    assert!(
-        got < 16,
-        "expected byte cap to drop deaf receiver, got {got}"
     );
     server.abort();
 }

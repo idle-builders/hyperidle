@@ -290,8 +290,8 @@ fn what_was_missed_is_read_again_only_once_every_subscription_is_answered() {
 
     // A connection that lasted is retried soon. A server that never answers is a dead connection,
     // and the reading is still owed.
+    // The laptop sleeps until the peer has already gone.
     now += WAIT;
-    assert!(tick(&mut socket, now).is_empty());
     drop(peer);
     assert_eq!(told(&mut socket, now), [Event::Dropped]);
     now += Duration::from_secs(1);
