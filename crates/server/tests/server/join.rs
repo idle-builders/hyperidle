@@ -1,8 +1,8 @@
 use crate::sockets;
 use crate::support;
 use axum::{Json, Router, http::StatusCode, routing::get};
-use futures_util::{SinkExt, StreamExt};
 use hyperidle_domain::base64::encode_url;
+use hyperidle_http::websocket::Message;
 use hyperidle_http::{Client, ClientRequest, form_encode};
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +14,6 @@ use std::{
     },
 };
 use support::raw_path;
-use tokio_tungstenite::tungstenite::Message;
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -478,17 +477,13 @@ fn join() {
             .0,
             401
         );
-        let msg = Message::Text(
-            json!({"type":"subscribe","topic":"users"})
-                .to_string()
-                .into(),
-        );
+        let msg = Message::Text(json!({"type":"subscribe","topic":"users"}).to_string());
         first.send(msg.clone()).await.unwrap();
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), first.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), first.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         second.send(msg).await.unwrap();
         assert_eq!(sockets::next_ws(&mut second).await["type"], "subscribed");
@@ -845,10 +840,10 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         .await;
         assert_eq!(task_st, 200, "{task_body}");
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), ws1.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws1.receive())
                 .await
                 .expect("revoked ws1 should close on event delivery"),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         let ev = sockets::next_ws(&mut ws2).await;
         assert_eq!(ev["type"], "update");
@@ -862,10 +857,10 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
             (200, json!({"ok": true}))
         );
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.receive())
                 .await
                 .expect("same-process sign-out should proactively close idle WS"),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         let (task2_st, task2_body) = support::action(
             a,
@@ -1043,10 +1038,10 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(auth(shared, &agent_key).await.0, 401);
         assert_eq!(auth(private, "local-human-key").await.0, 200);
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), agent_ws.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), agent_ws.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
     });
 }
@@ -1188,10 +1183,10 @@ fn provider_logout() {
             (401, 200, 200)
         );
         assert!(matches!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), socket.next())
+            tokio::time::timeout(std::time::Duration::from_secs(2), socket.receive())
                 .await
                 .unwrap(),
-            None | Some(Ok(Message::Close(_)))
+            Ok(Message::Close(_))
         ));
         assert_eq!(
             raw_path(addr, "POST", "/api/auth/ws-token", &[("X-API-Key", &a)], "")

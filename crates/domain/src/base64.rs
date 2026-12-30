@@ -1,15 +1,29 @@
 //! Base64 as RFC 4648 writes it.
+const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The standard alphabet, with padding.
+pub fn encode(bytes: impl AsRef<[u8]>) -> String {
+    let mut out = with(STANDARD, bytes.as_ref());
+    while !out.len().is_multiple_of(4) {
+        out.push('=');
+    }
+    out
+}
+
 /// The URL alphabet, without padding.
 pub fn encode_url(bytes: impl AsRef<[u8]>) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = bytes.as_ref();
+    with(URL, bytes.as_ref())
+}
+
+fn with(alphabet: &[u8; 64], bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let mut word = [0; 4];
         word[1..=chunk.len()].copy_from_slice(chunk);
         let bits = u32::from_be_bytes(word);
         for i in 0..=chunk.len() {
-            out.push(ALPHABET[(bits >> (18 - 6 * i)) as usize & 63] as char);
+            out.push(alphabet[(bits >> (18 - 6 * i)) as usize & 63] as char);
         }
     }
     out
@@ -110,6 +124,7 @@ mod tests {
             ("+/+/", &[0xfb, 0xff, 0xbf]),
         ] {
             assert_eq!(decode(text).as_deref(), Some(bytes), "{text}");
+            assert_eq!(encode(bytes), text);
         }
         for text in [
             "Zg", "Zg=", "Zg===", "Zm8", "Zm9v=", "Zm9v====", "=", "====", "Z===", "Zm9vZ", "Zh==",

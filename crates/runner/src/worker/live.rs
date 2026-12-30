@@ -1,11 +1,12 @@
 use crate::Server;
-use futures_util::{SinkExt, StreamExt};
-use hyperidle_http::{Client, ClientRequest};
+use hyperidle_http::{
+    Client, ClientRequest,
+    websocket::{self, Message},
+};
 use hyperidle_storage::keys::AgentRunnerKeyRow;
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[derive(Clone, Copy)]
 pub(super) struct Timings {
@@ -205,13 +206,13 @@ async fn listen(
             if runner_presence {
                 url.push_str("&runner=1")
             }
-            let (mut ws, _) = connect_async(url).await.ok()?;
-            ws.send(Message::text(
+            let mut ws = websocket::connect(&Client::default(), &url).await.ok()?;
+            ws.send(Message::Text(
                 json!({"type":"subscribe","topic":topic}).to_string(),
             ))
             .await
             .ok()?;
-            while let Some(Ok(frame)) = ws.next().await {
+            while let Ok(frame) = ws.receive().await {
                 match frame {
                     Message::Text(text) => {
                         let Ok(msg) = serde_json::from_str::<Value>(&text) else {
@@ -245,8 +246,8 @@ async fn listen(
             let mut awaiting_pong = false;
             loop {
                 tokio::select! {
-                    frame = ws.next() => {
-                        let Some(Ok(frame)) = frame else { break };
+                    frame = ws.receive() => {
+                        let Ok(frame) = frame else { break };
                         match frame {
                             Message::Text(text) => {
                                 let Ok(msg) = serde_json::from_str::<Value>(&text) else {
@@ -283,7 +284,7 @@ async fn listen(
                         if !matches!(
                             tokio::time::timeout(
                                 timings.connect,
-                                ws.send(Message::Ping(Default::default())),
+                                ws.send(Message::Ping(Vec::new())),
                             )
                             .await,
                             Ok(Ok(()))

@@ -1,5 +1,6 @@
 use crate::support;
 use crate::terminate;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 #[test]
@@ -534,9 +535,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
 
     // 11. Refused item first, middle, last across add/change/remove/run + live updates + concurrent calls.
     let mut ws = {
-        use futures_util::{SinkExt, StreamExt};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio_tungstenite::{connect_async, tungstenite::Message};
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(b"POST /api/auth/ws-token HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nX-API-Key: secret\r\nConnection: close\r\n\r\n{}")
             .await
@@ -544,32 +543,29 @@ async fn exercise_regressions(url: &str, schema: &str) {
         let mut out = String::new();
         s.read_to_string(&mut out).await.unwrap();
         let body: Value = serde_json::from_str(out.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let (mut ws, _) = connect_async(format!(
+        let mut ws = crate::sockets::connect(format!(
             "ws://{addr}/api/ws?token={}",
             body["token"].as_str().unwrap()
         ))
         .await
         .unwrap();
-        let _ = ws.next().await;
+        let _ = ws.receive().await;
         for topic in ["documents", "tasks"] {
             ws.send(Message::Text(
-                json!({"type":"subscribe","topic":topic}).to_string().into(),
+                json!({"type":"subscribe","topic":topic}).to_string(),
             ))
             .await
             .unwrap();
-            let _ = ws.next().await;
+            let _ = ws.receive().await;
         }
         ws
     };
-    let drain = async |ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >| {
-        use futures_util::StreamExt;
+    let drain = async |ws: &mut crate::sockets::Ws| {
         let mut got = Vec::new();
-        while let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(std::time::Duration::from_millis(150), ws.next()).await
+        while let Ok(Ok(frame)) =
+            tokio::time::timeout(std::time::Duration::from_millis(150), ws.receive()).await
         {
-            if let Ok(text) = frame.to_text()
+            if let Message::Text(text) = &frame
                 && let Ok(v) = serde_json::from_str::<Value>(text)
             {
                 got.push(format!(

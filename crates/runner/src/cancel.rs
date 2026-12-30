@@ -83,20 +83,25 @@ impl CancellationToken {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::{future::poll_fn, task::Poll, time::Duration};
     use tokio::time::timeout;
+
+    /// One poll, with the task's own waker and budget.
+    async fn ready(waiting: &mut (impl Future + Unpin)) -> bool {
+        poll_fn(|cx| Poll::Ready(std::pin::Pin::new(&mut *waiting).poll(cx).is_ready())).await
+    }
 
     #[tokio::test]
     async fn a_stop_is_ready_even_after_the_task_spends_its_budget() {
         let token = CancellationToken::new();
         let waiting = token.cancelled();
         tokio::pin!(waiting);
-        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert!(!ready(&mut waiting).await);
         token.cancel();
         while tokio::task::coop::has_budget_remaining() {
             tokio::task::consume_budget().await;
         }
-        assert!(futures_util::poll!(waiting).is_ready());
+        assert!(ready(&mut waiting).await);
     }
 
     #[test]

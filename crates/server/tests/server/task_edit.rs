@@ -1,5 +1,6 @@
 use crate::sockets;
 use crate::support;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use sockets::*;
 use tokio::net::TcpListener;
@@ -1951,12 +1952,8 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
 
         // Drain WS frames and verify ZERO frames mention sp-dfail.
         let mut seen_dfail = false;
-        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-            tokio::time::timeout(
-                std::time::Duration::from_millis(120),
-                futures_util::StreamExt::next(&mut ws_other),
-            )
-            .await
+        while let Ok(Ok(Message::Text(txt))) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), ws_other.receive()).await
         {
             if txt.contains("sp-dfail") {
                 seen_dfail = true;
@@ -2463,12 +2460,8 @@ fn resume_with_deleted_redacted_superseded_asks_and_old_scenarios() {
         assert_eq!(agent_wakes, 0);
         // WS received live updates on thread:<root>, task:<root>, and user:me; agent got nothing.
         let mut saw_topics = std::collections::HashSet::new();
-        while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-            tokio::time::timeout(
-                std::time::Duration::from_millis(120),
-                futures_util::StreamExt::next(&mut ws_me),
-            )
-            .await
+        while let Ok(Ok(Message::Text(txt))) =
+            tokio::time::timeout(std::time::Duration::from_millis(120), ws_me.receive()).await
         {
             if let Ok(v) = serde_json::from_str::<Value>(&txt)
                 && let Some(t) = v["topic"].as_str()

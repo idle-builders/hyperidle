@@ -1,8 +1,7 @@
 use super::*;
-use hyperidle_http::Config;
+use hyperidle_http::{Config, websocket::Message};
 use hyperidle_storage::cluster::{Cluster, Mode};
 use std::{fs, net::TcpListener, path::Path, process::Child, time::Duration};
-use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 
 struct Service(Child);
 impl Drop for Service {
@@ -191,23 +190,21 @@ fn shared_https_restart() {
             let ticket =
                 ask(ClientRequest::post(format!("{api}/auth/ws-token")).header("X-API-Key", &held))
                     .await;
-            let tls = trusted(ca);
             let url = format!(
                 "wss://127.0.0.1:{public}/api/ws?token={}",
                 ticket["token"].as_str().unwrap()
             );
-            let (mut ws, _) = tokio::time::timeout(
-                Duration::from_secs(5),
-                connect_async_tls_with_config(url, None, false, Some(Connector::NativeTls(tls))),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+            let secure = Client::new(Config {
+                timeout: Some(Duration::from_secs(5)),
+                tls: Some(trusted(ca)),
+                ..Config::default()
+            });
+            let mut ws = hyperidle_http::websocket::connect(&secure, &url)
+                .await
+                .unwrap();
             assert_eq!(sockets::next_ws(&mut ws).await["type"], "connected");
             ws.send(Message::Text(
-                json!({"type":"subscribe","topic":"tasks"})
-                    .to_string()
-                    .into(),
+                json!({"type":"subscribe","topic":"tasks"}).to_string(),
             ))
             .await
             .unwrap();

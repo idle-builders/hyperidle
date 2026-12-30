@@ -1,13 +1,12 @@
 //! The live connection a huddle hangs on: who a signal goes to and in whose name, and when a
 //! person who is gone is taken out. The old server's ws.test.ts.
 use crate::support;
+use hyperidle_http::websocket::Message;
 #[allow(dead_code)]
-use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
-type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+use crate::sockets::Ws;
 
 async fn post(addr: SocketAddr, path: &str, key: &str, input: Value) -> Value {
     let (status, body) = support::raw_path(
@@ -25,7 +24,7 @@ async fn post(addr: SocketAddr, path: &str, key: &str, input: Value) -> Value {
 async fn frame(ws: &mut Ws) -> Value {
     let next = async {
         loop {
-            if let Message::Text(text) = ws.next().await.unwrap().unwrap() {
+            if let Message::Text(text) = ws.receive().await.unwrap() {
                 return serde_json::from_str::<Value>(&text).unwrap();
             }
         }
@@ -38,7 +37,7 @@ async fn frame(ws: &mut Ws) -> Value {
 async fn socket(addr: SocketAddr, key: &str) -> Ws {
     let ticket = post(addr, "/api/auth/ws-token", key, json!({})).await;
     let token = ticket["token"].as_str().unwrap();
-    let (mut ws, _) = connect_async(format!("ws://{addr}/api/ws?token={token}"))
+    let mut ws = crate::sockets::connect(format!("ws://{addr}/api/ws?token={token}"))
         .await
         .unwrap();
     assert_eq!(frame(&mut ws).await, json!({"type":"connected"}));
@@ -46,9 +45,7 @@ async fn socket(addr: SocketAddr, key: &str) -> Ws {
 }
 
 async fn say(ws: &mut Ws, frame: Value) {
-    ws.send(Message::Text(frame.to_string().into()))
-        .await
-        .unwrap();
+    ws.send(Message::Text(frame.to_string())).await.unwrap();
 }
 
 #[test]
@@ -168,7 +165,7 @@ async fn exercise(url: &str, schema: &str) {
             .map(|p| p["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    ada.close(None).await.unwrap();
+    ada.close().await.unwrap();
     // A signal through the other socket is answered, so the close has been handled.
     say(
         &mut ada_too,
@@ -177,7 +174,7 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(frame(&mut ben).await["from"], "ada");
     assert_eq!(inside().await, ["ada", "ben"]);
-    ada_too.close(None).await.unwrap();
+    ada_too.close().await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while inside().await != ["ben"] {
             tokio::task::yield_now().await;

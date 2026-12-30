@@ -1,6 +1,7 @@
 //! Editing, answering, repeating and waking, as the old server does them.
 use crate::sockets;
 use crate::support;
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use sockets::*;
 use tokio::net::TcpListener;
@@ -593,12 +594,8 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     assert_eq!(states.get::<_, i64>(6), 0);
     assert_eq!(states.get::<_, i64>(7), 0);
     // Zero WS frames for dep2.
-    while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-        tokio::time::timeout(
-            std::time::Duration::from_millis(120),
-            futures_util::StreamExt::next(&mut ws_tasks),
-        )
-        .await
+    while let Ok(Ok(Message::Text(txt))) =
+        tokio::time::timeout(std::time::Duration::from_millis(120), ws_tasks.receive()).await
     {
         assert!(!txt.contains("dep2"), "refused step leaked WS frame: {txt}");
     }
@@ -747,12 +744,8 @@ async fn exercise_follow_on_and_races(url: &str, schema: &str) {
         .get(0);
     assert_eq!(after_done_changes, before_done_changes);
     // Drain thread.message updates on task:done-task (none should be task.changed).
-    while let Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(txt)))) =
-        tokio::time::timeout(
-            std::time::Duration::from_millis(120),
-            futures_util::StreamExt::next(&mut ws_done),
-        )
-        .await
+    while let Ok(Ok(Message::Text(txt))) =
+        tokio::time::timeout(std::time::Duration::from_millis(120), ws_done.receive()).await
     {
         assert!(
             !txt.contains("\"task.changed\""),

@@ -1,10 +1,9 @@
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
 };
-use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
@@ -88,12 +87,11 @@ async fn only_one_stop_notification() {
 
     macro_rules! recv {
         ($ws:expr) => {{
-            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), $ws.next())
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), $ws.receive())
                 .await
                 .unwrap()
-                .unwrap()
                 .unwrap();
-            serde_json::from_str::<Value>(msg.to_text().unwrap()).unwrap()
+            serde_json::from_str::<Value>(crate::sockets::text(&msg)).unwrap()
         }};
     }
     let open_ws = async |user: &str| {
@@ -102,9 +100,9 @@ async fn only_one_stop_notification() {
             "ws://{addr}/api/ws?token={}",
             tok["token"].as_str().unwrap()
         );
-        let (mut ws, _) = connect_async(url).await.unwrap();
+        let mut ws = crate::sockets::connect(url).await.unwrap();
         let sub =
-            Message::text(json!({"type":"subscribe","topic":format!("user:{user}")}).to_string());
+            Message::Text(json!({"type":"subscribe","topic":format!("user:{user}")}).to_string());
         assert_eq!(recv!(ws)["type"], "connected");
         ws.send(sub.clone()).await.unwrap();
         assert_eq!(recv!(ws)["type"], "subscribed");

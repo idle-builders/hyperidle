@@ -1,13 +1,12 @@
 use crate::sockets;
 use crate::support;
 use crate::terminate;
-use futures_util::StreamExt;
 use hyperidle_domain::sha::{Sha256, hex};
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
 
 use sockets::*;
 use support::action;
@@ -23,8 +22,8 @@ fn atomic_user_edits() {
 /// Every live update until the socket goes quiet: its topic, then its kind if it has one.
 async fn drain(ws: &mut Ws) -> Vec<String> {
     let mut told = Vec::new();
-    while let Ok(Some(Ok(frame))) =
-        tokio::time::timeout(std::time::Duration::from_millis(200), ws.next()).await
+    while let Ok(Ok(frame)) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), ws.receive()).await
     {
         let Message::Text(text) = frame else {
             continue;
@@ -394,11 +393,11 @@ async fn exercise(url: &str, schema: &str) {
     person_frame(change, "users", "user.changed", &id);
     assert_eq!(presence, json!({"type":"update","topic":"users"}));
     // Old bot WS must close instead of receiving the update.
-    let bot_next = tokio::time::timeout(Duration::from_secs(2), bot_ws.next())
+    let bot_next = tokio::time::timeout(Duration::from_secs(2), bot_ws.receive())
         .await
         .expect("old bot ws should close");
     assert!(
-        matches!(bot_next, None | Some(Ok(Message::Close(_)))),
+        matches!(bot_next, Ok(Message::Close(_))),
         "expected old runner WS disconnect, got {bot_next:?}"
     );
     assert_eq!(
@@ -649,10 +648,10 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(st, 200, "{reply}");
     assert_eq!(db.read().await.query("SELECT FROM agent_sessions WHERE agent_id=$1 AND state='ended' AND outcome='stopped' AND ended_at IS NOT NULL",&[&team_bot_id]).await.unwrap().len(),2);
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(2), agent.next())
+        tokio::time::timeout(Duration::from_secs(2), agent.receive())
             .await
             .unwrap(),
-        None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        Err(_) | Ok(Message::Close(_))
     ));
     drop(agent);
 
