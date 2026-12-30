@@ -38,7 +38,9 @@ impl Server {
     }
 
     async fn post(&self, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
-        let (status, _, body) = http_request(&self.addr, "POST", &self.path, headers, body)
+        let bearer = self.bridge.bearer();
+        let headers = [headers, &[("Authorization", bearer.as_str())]].concat();
+        let (status, _, body) = http_request(&self.addr, "POST", &self.path, &headers, body)
             .await
             .unwrap();
         (status, serde_json::from_str(&body).unwrap_or_default())
@@ -138,8 +140,10 @@ async fn what_it_cannot_serve_is_refused() {
         (400, &json!(-32600), &json!(7))
     );
 
+    let bearer = server.bridge.bearer();
     for method in ["GET", "DELETE", "PUT"] {
-        let (status, _, _) = http_request(&server.addr, method, &server.path, &[], "")
+        let key = [("Authorization", bearer.as_str())];
+        let (status, _, _) = http_request(&server.addr, method, &server.path, &key, "")
             .await
             .unwrap();
         assert_eq!(status, 405, "{method}");
@@ -172,8 +176,9 @@ async fn only_this_computers_names_are_served() {
         let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
         let mut stream = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
         let head = format!(
-            "POST {} HTTP/1.1\r\nHost: {host}\r\n{origin}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST {} HTTP/1.1\r\nHost: {host}\r\n{origin}Authorization: {}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             server.path,
+            server.bridge.bearer(),
             body.len()
         );
         stream.write_all(head.as_bytes()).await.unwrap();
@@ -246,9 +251,10 @@ async fn a_call_outlives_a_client_that_hangs_up_and_does_not_hold_up_a_stop() {
     let mut waiting = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"wait"}}"#;
     let request = format!(
-        "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n{body}",
         server.path,
         server.addr,
+        server.bridge.bearer(),
         body.len()
     );
     waiting.write_all(request.as_bytes()).await.unwrap();

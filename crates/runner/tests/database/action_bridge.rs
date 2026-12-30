@@ -641,8 +641,10 @@ async fn refusals_and_http_response_shapes() {
     server.abort();
 }
 
-async fn mcp_rpc(url: String, payload: Value) -> Value {
-    let request = ClientRequest::post(url).json(payload);
+async fn mcp_rpc(bridge: &Bridge, payload: Value) -> Value {
+    let request = ClientRequest::post(bridge.url())
+        .header("Authorization", bridge.bearer())
+        .json(payload);
     let reply = Client::default().send(&request).await.unwrap();
     let text = String::from_utf8(reply.bytes(16 << 20).await.unwrap()).unwrap();
     serde_json::from_str(&text).unwrap_or(Value::Null)
@@ -675,10 +677,9 @@ async fn mcp_results_over_streamable_http() {
     let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
 
     let bridge = Bridge::start(actions).await.unwrap();
-    let mcp_url = bridge.url().to_owned();
 
     let init = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -691,7 +692,7 @@ async fn mcp_results_over_streamable_http() {
     assert_eq!(init["result"]["serverInfo"]["name"], "hyperidle");
 
     let listed = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
     )
     .await;
@@ -705,7 +706,7 @@ async fn mcp_results_over_streamable_http() {
 
     // Array success payload must be returned as text content WITHOUT structuredContent.
     let search_res = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({
             "jsonrpc": "2.0",
             "id": 3,
@@ -724,7 +725,7 @@ async fn mcp_results_over_streamable_http() {
 
     // Refusal error payload uses {code, error} text content with isError=true, no structuredContent.
     let refuse_res = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({
             "jsonrpc": "2.0",
             "id": 4,
@@ -743,7 +744,7 @@ async fn mcp_results_over_streamable_http() {
 
     // Unknown tool over MCP returns NOT_FOUND in {code, error}.
     let unknown_res = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({
             "jsonrpc": "2.0",
             "id": 5,
@@ -768,7 +769,7 @@ async fn mcp_results_over_streamable_http() {
         .await
         .unwrap();
     let revoked_res = mcp_rpc(
-        mcp_url.clone(),
+        &bridge,
         json!({
             "jsonrpc": "2.0",
             "id": 6,

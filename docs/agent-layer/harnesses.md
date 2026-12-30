@@ -16,7 +16,7 @@ Auth: `codex login`.
 
 **Session:** `codex app-server --stdio`. The runner starts a thread and sends prompts through JSON-RPC. It sends an answer to a waiting run as a new turn in that thread.
 
-**MCP delivery:** MCP server config is passed as `-c` flags at spawn (`mcp_servers.hyperidle.url`, `bearer_token_env_var`, `default_tools_approval_mode`). The token is delivered via `HYPERIDLE_MCP_TOKEN` env var (never inline).
+**MCP delivery:** MCP server config is passed as `-c` flags at spawn (`mcp_servers.hyperidle.url`, `bearer_token_env_var`, `default_tools_approval_mode`). The token is delivered via the `HYPERIDLE_MCP_TOKEN` env var (never inline), which `shell_environment_policy.exclude` keeps from the commands the agent runs.
 
 **Return enforcement:** after each `turn/completed` without a return, the runner sends a reminder as a new turn. `CODEX_HOME` is always a folder in the agent's space: `<agentSpace>/.codex` for its own login, or `<agentSpace>/.codex-owner` for the owner's login. The owner-login folder links to the owner's `auth.json` and keeps the agent's own codex history, so a run signs in as the owner but never loads the owner's plugins, tool servers or settings from `~/.codex`.
 
@@ -26,7 +26,7 @@ Auth: `claude auth login`.
 
 **Headless invocation:** the `claude` CLI in print mode with streamed JSON in and out (`crates/runner/src/lib.rs`).
 
-**MCP delivery:** the server config is passed with `--mcp-config` and `--strict-mcp-config`, so only HyperIdle's tools are loaded. Session instructions are written to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
+**MCP delivery:** the server config is a private file that lasts as long as the run, named with `--mcp-config` (never inline, as it holds the token); with `--strict-mcp-config` only HyperIdle's tools are loaded. Session instructions are written to `AGENTS.md` and `CLAUDE.md`. Claude receives an answer to a waiting run on stdin.
 
 **Return enforcement:** `.claude/settings.json` with a `hooks.Stop` entry whose command calls the return-status bridge.
 

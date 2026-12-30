@@ -164,8 +164,12 @@ impl Gate {
     }
 }
 
-/// Claude Code asks this hook before it stops; the hook asks the runner.
-pub(crate) fn install_hook(space: &Path, url: &str, token: &str) -> io::Result<()> {
+/// Below the address of the tools.
+pub(crate) const ROUTE: &str = "/return-status";
+
+/// Claude Code asks this hook before it stops; the hook asks the runner. `printf` is part of the
+/// shell, so the key is on no command line.
+pub(crate) fn install_hook(space: &Path, url: &str, bearer: &str) -> io::Result<()> {
     use std::{
         fs::Permissions,
         io::Write,
@@ -176,8 +180,8 @@ pub(crate) fn install_hook(space: &Path, url: &str, token: &str) -> io::Result<(
     let script = [
         "#!/bin/sh",
         "# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.",
-        &format!("response=$(curl -s -X POST '{url}/return-status' \\"),
-        &format!("  -H 'Authorization: Bearer {token}' \\"),
+        &format!("response=$(printf 'Authorization: {bearer}' |"),
+        &format!("  curl -s -X POST '{url}{ROUTE}' -H @- \\"),
         "  -H 'Content-Type: application/json' -d '{}' 2>&1)",
         "if [ -n \"$response\" ]; then",
         "  printf \"%s\\n\" \"$response\" >&2",
@@ -485,7 +489,7 @@ mod tests {
         let old = space.path().join(".claude/return-check.sh");
         std::fs::write(&old, "x".repeat(2000)).unwrap();
         std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
-        install_hook(space.path(), "http://127.0.0.1:1/api/mcp/abc", "abc").unwrap();
+        install_hook(space.path(), "http://127.0.0.1:1/api/mcp", "Bearer abc").unwrap();
         let settings: Value = serde_json::from_str(
             &std::fs::read_to_string(space.path().join(".claude/settings.json")).unwrap(),
         )
@@ -498,7 +502,7 @@ mod tests {
                 "hooks": {"Stop": [{"hooks": [{
                     "type": "command",
                     "command": ".claude/return-check.sh",
-                    "bridgeUrl": "http://127.0.0.1:1/api/mcp/abc",
+                    "bridgeUrl": "http://127.0.0.1:1/api/mcp",
                 }]}]},
             })
         );
@@ -517,7 +521,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(script).unwrap(),
-            "#!/bin/sh\n# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.\nresponse=$(curl -s -X POST 'http://127.0.0.1:1/api/mcp/abc/return-status' \\\n  -H 'Authorization: Bearer abc' \\\n  -H 'Content-Type: application/json' -d '{}' 2>&1)\nif [ -n \"$response\" ]; then\n  printf \"%s\\n\" \"$response\" >&2\n  exit 2\nfi"
+            "#!/bin/sh\n# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.\nresponse=$(printf 'Authorization: Bearer abc' |\n  curl -s -X POST 'http://127.0.0.1:1/api/mcp/return-status' -H @- \\\n  -H 'Content-Type: application/json' -d '{}' 2>&1)\nif [ -n \"$response\" ]; then\n  printf \"%s\\n\" \"$response\" >&2\n  exit 2\nfi"
         );
         // Pre-existing symlinks must be replaced, never followed.
         let outside = space.path().join("outside");
@@ -525,7 +529,7 @@ mod tests {
         let link = space.path().join(".claude/return-check.sh");
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        install_hook(space.path(), "http://127.0.0.1:1/api/mcp/def", "def").unwrap();
+        install_hook(space.path(), "http://127.0.0.1:1/api/mcp", "Bearer def").unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
         assert!(
             !std::fs::symlink_metadata(&link)

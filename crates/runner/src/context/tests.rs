@@ -306,7 +306,7 @@ fn everything_written_into_a_working_folder_is_kept_out_of_git() {
         "kind": "task", "task": {"id": "t"}, "documents": documents()
     }}));
     prepare(&root, "s1", "now", &task).unwrap();
-    crate::returns::install_hook(&root, "http://127.0.0.1:1/api/mcp/t", "t").unwrap();
+    crate::returns::install_hook(&root, "http://127.0.0.1:1/api/mcp", "Bearer t").unwrap();
 
     let mut kept: Vec<_> = fs::read_dir(&root)
         .unwrap()

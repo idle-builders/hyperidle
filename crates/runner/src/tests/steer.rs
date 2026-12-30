@@ -320,28 +320,30 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     for wrong in &bad_bearers {
         assert_eq!(post(wrong).await.0, 401, "{wrong:?}");
     }
-    // Unknown token is rejected across methods and even when return-status bearer matches URL.
-    for method in ["GET", "POST", "DELETE"] {
-        let (status, _, _) = http_request(addr, method, "/api/mcp/unknown-token", &[], "")
+    // Twice: as the hook itself asks, whose curl is told no key on its command line.
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
+    returns::install_hook(space.path(), &bridge.url, &bearer).unwrap();
+    let curl = "printf '%s\\n' \"$@\" >args\nexec /usr/bin/curl \"$@\"";
+    write_script(space.path(), "curl", curl);
+    let hook = async || {
+        let run = Command::new(".claude/return-check.sh")
+            .current_dir(space.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", space.path().display()))
+            .output()
             .await
             .unwrap();
-        assert_eq!(status, 404, "{method}");
-    }
-    let (status, _, _) = http_request(
-        addr,
-        "POST",
-        "/api/mcp/unknown-token/return-status",
-        &[("Authorization", "Bearer unknown-token")],
-        "{}",
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, 404);
+        (run.status.code(), String::from_utf8(run.stderr).unwrap())
+    };
     for _ in 0..2 {
-        let (status, _, body) = post(&bearer).await;
-        assert_eq!(status, 200);
-        assert!(body.contains("mcp__hyperidle__send_message"), "{body}");
+        let (code, said) = hook().await;
+        assert_eq!(code, Some(2));
+        assert!(said.contains("mcp__hyperidle__send_message"), "{said}");
     }
+    let args = std::fs::read_to_string(space.path().join("args")).unwrap();
+    assert!(
+        args.contains(&bridge.url) && !args.contains(&token),
+        "{args}"
+    );
     let (status, _, body) = post(&bearer).await;
     assert_eq!((status, body.as_str()), (200, ""));
     // Evil Host, evil Origin, and duplicate Authorization headers are rejected on return-status.
