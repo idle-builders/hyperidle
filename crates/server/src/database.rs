@@ -3,7 +3,8 @@ use hyperidle_http::form_decode;
 use native_tls::{Certificate, TlsConnector};
 use postgres_native_tls::MakeTlsConnector;
 use std::{env, fs, time::Duration};
-use tokio_postgres::{Config, config::SslMode};
+use tokio::task::JoinHandle;
+use tokio_postgres::{Client, Config, config::SslMode};
 
 /// What `tokio_postgres` cannot read for itself. A client certificate was never used.
 const TLS_PARAMETERS: [&str; 4] = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
@@ -79,9 +80,61 @@ fn parse(url: &str) -> Result<(Config, MakeTlsConnector), &'static str> {
     Ok((config, MakeTlsConnector::new(tls)))
 }
 
+/// A connection in the workspace's schema, and the task that ends when it is lost.
+pub async fn connect(
+    config: &Config,
+    tls: &MakeTlsConnector,
+    schema: Option<&str>,
+) -> Result<(Client, JoinHandle<Result<(), tokio_postgres::Error>>), &'static str> {
+    let (db, driver) = config.connect(tls.clone()).await.map_err(unavailable)?;
+    let driver = tokio::spawn(driver);
+    if let Some(name) = schema {
+        db.query_one(crate::SET_SCHEMA, &[&name])
+            .await
+            .map_err(|_| "Cannot set schema")?;
+        let current: Option<String> = db
+            .query_one("SELECT current_schema()::text", &[])
+            .await
+            .map_err(|_| "Cannot read schema")?
+            .get(0);
+        if current.as_deref() != Some(name) {
+            return Err("Missing workspace schema");
+        }
+    }
+    Ok((db, driver))
+}
+
+/// The same, but the database itself refuses every write on it.
+pub async fn connect_reader(
+    config: &Config,
+    tls: &MakeTlsConnector,
+    schema: Option<&str>,
+) -> Result<(Client, JoinHandle<Result<(), tokio_postgres::Error>>), &'static str> {
+    let (db, driver) = connect(config, tls, schema).await?;
+    db.batch_execute("SET default_transaction_read_only=on")
+        .await
+        .map_err(unavailable)?;
+    Ok((db, driver))
+}
+
 /// Why the database could not be reached. Neither the address nor the password is in it.
 pub fn unavailable(error: tokio_postgres::Error) -> &'static str {
     let reason = hyperidle_storage::reason(&error);
     hyperidle_domain::log::error("server", &reason, serde_json::Value::Null);
     "Workspace unavailable"
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn the_database_refuses_a_write_on_a_reading_connection() {
+        let (config, tls) = super::parse(&std::env::var("HYPERIDLE_TEST_PG").unwrap()).unwrap();
+        let (db, _) = super::connect_reader(&config, &tls, None).await.unwrap();
+        let refused = db.batch_execute("CREATE TABLE written(id int)").await;
+        assert_eq!(
+            refused.unwrap_err().code(),
+            Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
+        );
+    }
 }

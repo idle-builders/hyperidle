@@ -11,13 +11,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::broadcast;
 use tokio_postgres::Client;
 
+/// One picture of the database, for an answer made of several queries. Dropping it ends it.
+pub(super) async fn snapshot(
+    db: &mut Client,
+) -> Result<tokio_postgres::Transaction<'_>, tokio_postgres::Error> {
+    db.build_transaction()
+        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await
+}
+
 #[derive(Clone)]
 struct Update(u64, String, Option<Arc<Value>>);
 
 #[derive(Clone)]
 pub struct Inbox {
     connections: Arc<Mutex<Connections>>,
+    /// The connection that writes.
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
+    /// What answers that change nothing are read on.
+    readers: [Arc<tokio::sync::RwLock<Client>>; 2],
     pub(super) ready: Arc<tokio::sync::Notify>,
     signals: broadcast::Sender<Arc<huddles::Signal>>,
     updates: broadcast::Sender<Update>,
@@ -39,6 +53,7 @@ impl Inbox {
             limit("HYPERIDLE_WS_TOKEN_MAX").unwrap_or(1000),
         );
         Self {
+            readers: [db.clone(), db.clone()],
             db,
             ready: Arc::default(),
             signals: broadcast::channel(128).0,
@@ -47,6 +62,21 @@ impl Inbox {
             seq: Arc::new(AtomicU64::new(0)),
             connections: Default::default(),
             tickets: Arc::new(Mutex::new(tickets)),
+        }
+    }
+
+    /// Reads on connections of their own, so that a send never waits for a read. The server
+    /// gives two that are read-only at the database. Without them the one connection does both.
+    pub fn reading_on(mut self, readers: [Client; 2]) -> Self {
+        self.readers = readers.map(|db| Arc::new(tokio::sync::RwLock::new(db)));
+        self
+    }
+
+    /// The first reading connection to be free.
+    pub(super) async fn reader(&self) -> tokio::sync::RwLockWriteGuard<'_, Client> {
+        tokio::select! {
+            db = self.readers[0].write() => db,
+            db = self.readers[1].write() => db,
         }
     }
 
@@ -274,7 +304,7 @@ async fn serve(
                 }
                 match (msg["type"].as_str(), topic) {
                     (Some("subscribe"), Some(requested)) => {
-                        match crate::visibility::topic(&*inbox.db.read().await, &actor, requested).await {
+                        match crate::visibility::topic(&*inbox.reader().await, &actor, requested).await {
                             Ok(true) => {
                                 events.get_or_insert_with(|| inbox.updates.subscribe());
                                 subscribed.entry(requested.to_owned()).or_insert(inbox.seq.load(Ordering::Acquire));
@@ -308,7 +338,7 @@ async fn serve(
                         let allowed = if id.is_empty() || to.is_empty() {
                             Ok(false)
                         } else {
-                            huddles::allowed(&*inbox.db.read().await, id, &actor, to).await
+                            huddles::allowed(inbox, id, &actor, to).await
                         };
                         match allowed {
                             Ok(true) => {
@@ -344,7 +374,7 @@ async fn serve(
                     break;
                 }
                 match huddles::allowed(
-                    &*inbox.db.read().await,
+                    inbox,
                     &signal.huddle_id,
                     &signal.from,
                     &actor,
@@ -366,7 +396,7 @@ async fn serve(
                 let Ok(Update(seq, topic, payload)) = event else { break };
                 if subscribed.get(&topic).is_none_or(|&since| seq <= since) { continue }
                 if !check_access(&ws, &actor, &hash).await.unwrap_or(false) { break }
-                match crate::visibility::topic(&*inbox.db.read().await, &actor, &topic).await {
+                match crate::visibility::topic(&*inbox.reader().await, &actor, &topic).await {
                     Ok(true) => {}
                     Ok(false) => {
                         subscribed.remove(&topic);
@@ -385,7 +415,7 @@ async fn serve(
                         (t.host_kind <> 'document' OR EXISTS (
                           SELECT FROM documents d WHERE d.id=t.host_id AND {}))",
                           crate::document_rows::VISIBLE);
-                    match inbox.db.read().await.query_opt(&sql, &[&actor,&id]).await {
+                    match inbox.reader().await.query_opt(&sql, &[&actor,&id]).await {
                         Ok(Some(_)) => {}
                         Ok(None) => continue,
                         Err(_) => break,

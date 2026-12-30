@@ -72,17 +72,14 @@ pub(super) async fn list_requests(
     }
     let input = action_body(headers, body)?;
     request_input(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::requests::list(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let result = crate::requests::list(
+        &snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?,
+        &actor,
+        &input,
+    )
+    .await;
     let data = result.map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
@@ -192,7 +189,7 @@ pub(super) async fn search_workflows(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, parse_search)?;
-    let rows = crate::workflows::search(&*ws.inbox.db.read().await, &actor, search)
+    let rows = crate::workflows::search(&*ws.inbox.reader().await, &actor, search)
         .await
         .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
@@ -225,17 +222,14 @@ pub(super) async fn read_message(
     }
     let input = action_body(headers, body)?;
     read_input::parse(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::reads::read(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let result = crate::reads::read(
+        &snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?,
+        &actor,
+        &input,
+    )
+    .await;
     let fail = |code: &str, message: &str| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -361,7 +355,9 @@ pub(super) async fn search_sessions(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, session_input)?;
-    let rows = crate::sessions::search(&*ws.inbox.db.read().await, &actor, search)
+    let mut db = ws.inbox.reader().await;
+    let tx = snapshot(&mut db).await.map_err(crate::internal)?;
+    let rows = crate::sessions::search(tx.client(), &actor, search)
         .await
         .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
@@ -619,7 +615,9 @@ pub(super) async fn open_user(
     // First start uses the unbound deployment key to discover that no profile exists.
     let (target, unread) = profile_input(action_body(headers, body)?)?;
     let Some(data) = crate::profile::open(
-        &*ws.inbox.db.read().await,
+        &snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?,
         &actor,
         target.as_deref(),
         unread,
@@ -724,9 +722,14 @@ pub(super) async fn search_users(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, directory_input)?;
-    let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
-        .await
-        .map_err(crate::internal)?;
+    let mut rows = crate::directory::rows(
+        &snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?,
+        &input,
+    )
+    .await
+    .map_err(crate::internal)?;
     rows.sort_by(|a, b| {
         sort::names(
             a["name"].as_str().unwrap_or_default(),
@@ -857,11 +860,12 @@ pub(super) async fn search_tasks(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, task_input)?;
-    let db = ws.inbox.db.read().await;
-    let mut tasks = crate::task_rows::rows(&db, &input)
+    let mut db = ws.inbox.reader().await;
+    let tx = snapshot(&mut db).await.map_err(crate::internal)?;
+    let mut tasks = crate::task_rows::rows(tx.client(), &input)
         .await
         .map_err(crate::internal)?;
-    crate::task_search::annotate(&db, &actor, &mut tasks)
+    crate::task_search::annotate(tx.client(), &actor, &mut tasks)
         .await
         .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":tasks})))
@@ -996,9 +1000,16 @@ pub(super) async fn open_task(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
-    let Some(data) = crate::task_view::open(&*ws.inbox.db.read().await, &actor, &id)
-        .await
-        .map_err(crate::internal)?
+    let Some(data) = crate::task_view::open(
+        (&snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?)
+            .client(),
+        &actor,
+        &id,
+    )
+    .await
+    .map_err(crate::internal)?
     else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1046,9 +1057,16 @@ pub(super) async fn search_documents(
             }
         }
     } else {
-        crate::document_rows::search(&*ws.inbox.db.read().await, &actor, &input, titles_only)
-            .await
-            .map_err(crate::internal)?
+        crate::document_rows::search(
+            &snapshot(&mut *ws.inbox.reader().await)
+                .await
+                .map_err(crate::internal)?,
+            &actor,
+            &input,
+            titles_only,
+        )
+        .await
+        .map_err(crate::internal)?
     };
     Ok(Json(json!({"ok":true,"data":data})))
 }
@@ -1235,17 +1253,15 @@ async fn conversations(
         crate::conversations::parse
     };
     let input = action_input(headers, body, &actor, |v| parse(v).map_err(validation))?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let data = crate::conversations::search(&tx, &actor, &input, open).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let data = crate::conversations::search(
+        &snapshot(&mut *ws.inbox.reader().await)
+            .await
+            .map_err(crate::internal)?,
+        &actor,
+        &input,
+        open,
+    )
+    .await;
     let Some(data) = data.map_err(crate::internal)? else {
         return Err(refused(vec![json!({
             "code": "not_found",
@@ -1338,11 +1354,12 @@ pub(super) async fn search_plugins(
     let input = action_input(headers, body, &actor, |v| {
         plugins::parse(v).map_err(validation)
     })?;
-    let db = ws.inbox.db.read().await;
-    let rows = plugins::installed(&*db, &actor)
+    let mut db = ws.inbox.reader().await;
+    let tx = snapshot(&mut db).await.map_err(crate::internal)?;
+    let rows = plugins::installed(&tx, &actor)
         .await
         .map_err(crate::internal)?;
-    let teams = db
+    let teams = tx
         .query("SELECT team_id FROM user_teams WHERE user_id=$1", &[&actor])
         .await
         .map_err(crate::internal)?
@@ -1350,6 +1367,7 @@ pub(super) async fn search_plugins(
         .map(|row| row.try_get::<_, String>(0))
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::internal)?;
+    drop(tx);
     drop(db);
     let data = tokio::task::spawn_blocking(move || {
         plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
