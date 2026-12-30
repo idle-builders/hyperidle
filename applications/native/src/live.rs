@@ -252,7 +252,12 @@ impl Socket {
                 self.who = who;
             }
             Order::Topics(topics) => self.topics = topics,
-            Order::Huddle(huddle) => self.huddle = huddle,
+            Order::Huddle(huddle) => {
+                if self.huddle != huddle && huddle.is_some() && self.said == huddle {
+                    self.said = None;
+                }
+                self.huddle = huddle;
+            }
             Order::Goodbye(_done) => {
                 self.who = None;
                 self.unsay();

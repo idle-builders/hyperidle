@@ -226,8 +226,13 @@ impl Request {
             return Err(BodyError::TooLarge);
         }
         if std::mem::take(&mut self.expects_continue) && !self.body.done() {
-            let go_on = self.stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
-            if !matches!(tokio::time::timeout(IO_TIME, go_on).await, Ok(Ok(()))) {
+            if !write(
+                &mut self.stream,
+                b"HTTP/1.1 100 Continue\r\n\r\n",
+                &self.stop,
+            )
+            .await
+            {
                 return Err(BodyError::Broken);
             }
         }
@@ -424,9 +429,8 @@ async fn read(stream: &mut TcpStream, buf: &mut Vec<u8>) -> std::io::Result<usiz
     stream.read_buf(buf).await
 }
 
-/// Serves `listener` until `stop` ends or this future is dropped. Either way no further
-/// connection or request is taken, and a request that is being answered is finished; `stop`
-/// also waits for that.
+/// Serves `listener` until `stop` ends or this future is dropped. Existing connections
+/// get a moment to send a final request. Only `stop` waits for the answers.
 pub async fn serve<H>(listener: TcpListener, stop: impl Future<Output = ()>, handler: H)
 where
     H: for<'a> Fn(&'a mut Request) -> Handled<'a> + Send + Sync + 'static,
@@ -521,6 +525,11 @@ async fn connection<H>(
         request.expects_continue = http11 && head.headers.has("expect", "100-continue");
         request.head = head;
         let mut response = handler(&mut request).await;
+        let stopping = stop.has_changed().unwrap_or(true);
+        if stopping && response.switch.is_some() {
+            // A 101 would promise a protocol handler that the stop immediately cancels.
+            response = Response::new(503);
+        }
         if let Some((answer, run)) = response.switch.take() {
             if write(&mut request.stream, answer.as_bytes(), &stop).await {
                 let early = std::mem::take(&mut request.buf);
@@ -533,7 +542,7 @@ async fn connection<H>(
             return;
         }
         // Neither a body that nobody read and is still on its way, nor a stop, is waited for.
-        let again = keep && request.skip_body() && !stop.has_changed().unwrap_or(true);
+        let again = keep && request.skip_body() && !stopping;
         if !request
             .send(response, http11, again, head_only, &stop)
             .await

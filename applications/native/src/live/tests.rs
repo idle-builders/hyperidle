@@ -863,3 +863,20 @@ fn a_change_of_person_leaves_the_call_and_reconnecting_does_not() {
     live.order(Order::Send("next".into()));
     assert_eq!(heard(&mut peer), "next");
 }
+
+#[test]
+fn coalesced_leave_and_rejoin_still_restates_the_huddle() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks"]);
+    let now = Instant::now();
+    tick(&mut socket, now);
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    socket.apply(Order::Huddle(Some("h1".into())), &mut |_, _| {});
+    tick(&mut socket, now);
+    assert_eq!(heard(&mut peer), r#"{"huddleId":"h1","type":"huddle"}"#);
+    socket.apply(Order::Huddle(None), &mut |_, _| {});
+    socket.apply(Order::Huddle(Some("h1".into())), &mut |_, _| {});
+    tick(&mut socket, now);
+    assert_eq!(heard(&mut peer), r#"{"huddleId":"h1","type":"huddle"}"#);
+}

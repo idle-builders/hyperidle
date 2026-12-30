@@ -210,8 +210,11 @@ mod mac {
                         eprintln!("huddle tone {}", event["hz"]);
                     }
                     let mut queue = ivars.queue.borrow_mut();
-                    if queue.len() < MAX_QUEUED_EVENTS
-                        && (event["type"] != "samples" || queue.len() < MAX_QUEUED_EVENTS / 2)
+                    let capped =
+                        matches!(event["type"].as_str(), Some("samples" | "signal" | "tone"));
+                    if !capped
+                        || (queue.len() < MAX_QUEUED_EVENTS
+                            && (event["type"] != "samples" || queue.len() < MAX_QUEUED_EVENTS / 2))
                     {
                         queue.push(event);
                         drop(queue);
@@ -434,7 +437,7 @@ mod mac {
                 eval_command(&self.web, &data);
             } else {
                 let mut pending = ivars.pending.borrow_mut();
-                if pending.len() < MAX_PENDING_COMMANDS {
+                if data["op"] != "signal" || pending.len() < MAX_PENDING_COMMANDS {
                     pending.push(data);
                 }
             }

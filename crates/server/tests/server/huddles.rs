@@ -298,6 +298,12 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(status, 200, "{body}");
     let _rejoin_ev = next_ws(&mut ada).await;
     ben.send(in_call.clone()).await.unwrap();
+    ben.send(Message::Text(
+        json!({"type":"unsubscribe","topic":"x"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_ws(&mut ben).await["type"], "unsubscribed");
     db.read()
         .await
         .execute(
@@ -325,6 +331,12 @@ async fn exercise(url: &str, schema: &str) {
     let _ = next_ws(&mut ben2).await;
     let _ = next_ws(&mut ada).await;
     ben2.send(in_call.clone()).await.unwrap();
+    ben2.send(Message::Text(
+        json!({"type":"unsubscribe","topic":"x"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_ws(&mut ben2).await["type"], "unsubscribed");
 
     db.read()
         .await

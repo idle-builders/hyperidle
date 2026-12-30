@@ -7,7 +7,11 @@
 const report=event=>window.webkit?.messageHandlers?.call?.postMessage(JSON.stringify(event));
 const peers=new Map(), waiting=new Map();
 // Who else is in: whether we make the offers to them, and since when their link has not worked.
-const links=new Map(), early=new Map();
+const links=new Map();
+// Offers that wait for the microphone, or for the roster to name who sent them.
+const early=new Map();
+// Each person's messages in their order; one person's do not hold up another's.
+const chains=new Map();
 let local, ended=false, muted=false, sequence=Promise.resolve();
 const media={};
 media.config={iceServers:[{urls:"stun:stun.cloudflare.com:3478"}]};
@@ -21,6 +25,9 @@ media.play=stream=>{
 };
 
 /*TEST*/
+function later(id,run){
+  chains.set(id,(chains.get(id)??sequence).then(run).catch(()=>undefined));
+}
 function remove(id){
   if(typeof id!=="string"||!id)return;
   links.delete(id);
@@ -147,9 +154,9 @@ function look(){
     if(p?.pc.connectionState==="connected")link.since=now;
     else if(now-link.since>=media.repair.after){
       link.since=now;
-      if(link.offers)sequence=sequence.then(()=>{
+      if(link.offers)later(id,()=>{
         if(links.get(id)===link&&peers.get(id)===p&&p?.pc.connectionState!=="connected")return offer(id);
-      }).catch(()=>undefined);
+      });
       else report({type:"signal",to:id,data:{type:"repair",mark:p?.mark}});
     }
   }
@@ -158,6 +165,16 @@ function roster(others){
   const now=Date.now(), known=new Map(links);
   links.clear();
   for(const [id,offers] of others)links.set(id,known.get(id)??{offers,since:now});
+  // Who came and left between two readings must not go on listening.
+  for(const id of [...peers.keys()])if(!links.has(id))remove(id);
+  admit();
+}
+function admit(){
+  if(!local)return;
+  for(const [id,cmd] of [...early])if(links.has(id)){
+    early.delete(id);
+    later(id,()=>signal(cmd));
+  }
 }
 async function signal(cmd){
   if(!cmd||typeof cmd!=="object")return;
@@ -165,7 +182,7 @@ async function signal(cmd){
   if(typeof id!=="string"||!id||ended||!local)return;
   let p=peers.get(id), pc=p?.pc;
   if(op==="offer"){
-    if(!pc)await offer(id);
+    if(!pc&&links.has(id))await offer(id);
     return;
   }
   if(op!=="signal"||!data||typeof data!=="object")return;
@@ -183,9 +200,12 @@ async function signal(cmd){
   }
   if(!["offer","answer"].includes(data.type)||data.sdp?.type!==data.type||typeof data.sdp.sdp!=="string")return;
   if(data.type==="offer"){
+    if(typeof data.mark!=="string"||!data.mark)return;
+    const link=links.get(id);
+    if(!link){early.set(id,cmd);return}
     if(p&&data.mark===p.mark)return;
     // Only the other end of this link may replace it. Crossed offers favour the repair side.
-    const crossed=pc?.signalingState==="have-local-offer"&&links.get(id)?.offers;
+    const crossed=pc?.signalingState==="have-local-offer"&&link.offers;
     if((crossed||pc?.connectionState==="connected")&&data.replaces!==p.mark)return;
     const next=makePeer(id,data.mark);
     try{
@@ -194,11 +214,10 @@ async function signal(cmd){
       next.pc.close();
       return;
     }
-    if(ended){next.pc.close();return}
+    if(ended||links.get(id)!==link){next.pc.close();return}
     drop(id);
     peers.set(id,next);
-    const link=links.get(id);
-    if(link)link.since=Date.now();
+    link.since=Date.now();
     if(next.pendingTrack){
       next.stop=media.play(new MediaStream([next.pendingTrack]));
       next.pendingTrack=null;
@@ -226,6 +245,7 @@ async function signal(cmd){
   }
 }
 function queue(id,data){
+  if(JSON.stringify(data).length>4096)return;
   const q=waiting.get(id)??[];
   // The newest: the latest attempt's.
   if(q.push(data)>64)q.shift();
@@ -237,27 +257,24 @@ window.dispatchCall=function dispatchCall(cmd){
   if(cmd.op==="speech"){requested=Boolean(cmd.enabled);return updateSpeech()}
   if(cmd.op==="mute")return setMute(cmd.muted);
   if(ended)return;
+  if(cmd.op==="remove")return remove(cmd.peer);
+  if(cmd.op==="roster")return roster(cmd.others);
   if(!local){
-    if(cmd.op==="remove")return remove(cmd.peer);
-    if(cmd.op==="roster")return roster(cmd.others);
     if(cmd.op==="signal"){
       if(cmd.data?.type==="offer")early.set(cmd.peer,cmd);
       if(cmd.data?.type==="candidate"&&typeof cmd.data.candidate?.candidate==="string")queue(cmd.peer,cmd.data);
       return;
     }
   }
-  if(cmd.op==="roster"){sequence=sequence.then(()=>roster(cmd.others)).catch(()=>undefined);return}
-  sequence=sequence.then(()=>cmd.op==="remove"?remove(cmd.peer):signal(cmd)).catch(()=>undefined);
+  later(cmd.peer,()=>signal(cmd));
 };
 const timer=setInterval(look,media.repair.every);
-sequence=Promise.resolve().then(media.capture).then(async stream=>{
+sequence=Promise.resolve().then(media.capture).then(stream=>{
   if(ended){for(const t of stream.getTracks())t.stop();return}
   local=stream;
   if(muted)for(const t of local.getAudioTracks())t.enabled=false;
   for(const link of links.values())link.since=Date.now();
-  for(const cmd of early.values())await signal(cmd);
-  early.clear();
-  if(ended)return;
+  admit();
   void updateSpeech();
   report({type:"ready"});
 }).catch(e=>{if(ended)return;report({type:"microphone_failed",name:String(e?.name??""),message:String(e?.message??e)});finish()});

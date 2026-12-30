@@ -26,6 +26,7 @@ pub(super) enum Command {
     Hello,
     Subscribe(String),
     Unsubscribe(String),
+    Huddle(Option<String>),
     Signal {
         huddle: String,
         to: String,
@@ -366,8 +367,11 @@ impl Seen<'_> {
         to: &str,
         huddle: &str,
     ) -> Result<(), Error> {
-        let receives =
-            |c: &Connection| c.actor == to && c.huddle.as_ref().is_some_and(|(id, _)| id == huddle);
+        let receives = |c: &Connection| {
+            c.out.is_some()
+                && c.actor == to
+                && c.huddle.as_ref().is_some_and(|(id, _)| id == huddle)
+        };
         let receivers: Vec<_> = ws
             .inbox
             .open()
@@ -399,7 +403,7 @@ impl Seen<'_> {
                 continue;
             };
             if self.holds(to, &c.hash) {
-                open.send(receiver, Out::Frame(frame.clone()));
+                open.send_signal(receiver, Out::Frame(frame.clone()));
             } else {
                 open.revoke(receiver);
             }
@@ -435,6 +439,30 @@ impl Seen<'_> {
             Command::Unsubscribe(topic) => {
                 inbox.open().unfollow(id, &topic);
                 Some(json!({"type":"unsubscribed","topic":topic}))
+            }
+            Command::Huddle(call) => {
+                let huddle = if let Some(call) = call {
+                    let sql =
+                        "SELECT join_id FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2";
+                    let row = self.tx.query_opt(sql, &[&call, &actor]).await?;
+                    row.map(|row| (call, row.get(0)))
+                } else {
+                    None
+                };
+                let left = inbox.open().all.get_mut(&id).and_then(|c| {
+                    let before = std::mem::replace(&mut c.huddle, huddle);
+                    before.filter(|b| c.huddle.as_ref() != Some(b))
+                });
+                if let Some(left) = left {
+                    // Answered after it, so that nobody can pile them up.
+                    let (inbox, actor) = (inbox.clone(), actor.to_owned());
+                    tokio::spawn(async move {
+                        inbox.clone().leave(left, actor).await;
+                        inbox.open().send(id, Out::Answer(None));
+                    });
+                    return Ok(());
+                }
+                None
             }
             Command::Signal { huddle, to, frame } => {
                 let allowed = frame.is_some()
