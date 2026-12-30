@@ -120,6 +120,7 @@ if not os.path.exists(data):
 subprocess.run([pg + "/pg_ctl", "-D", data, "-w", "-l", home + "/database.log", "-o",
                 f"-c listen_addresses='' -k {sockets}", "start"], check=True, capture_output=True)
 settings = os.environ | {
+    "DYLD_LIBRARY_PATH": os.path.join(root, "target/PostgreSQL runtime/lib"),
     "DATABASE_URL": f"host={sockets} user=hyperidle dbname=postgres", "HYPERIDLE_TRUST_PROXY": "true",
     "HYPERIDLE_API_KEY": secrets.token_hex(32), "HYPERIDLE_SIGN_IN_ISSUER": issuer,
     "HYPERIDLE_SIGN_IN_CLIENT_ID": "desktop", "HYPERIDLE_BUNDLED_PLUGINS_DIR": root + "/plugins"}
