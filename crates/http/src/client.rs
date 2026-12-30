@@ -86,6 +86,18 @@ impl Request {
         Self::new("POST", url)
     }
 
+    /// A call to our own server: `{base}/api/{path}` as the holder of `key`, with a JSON body.
+    pub fn action(
+        base: impl std::fmt::Display,
+        path: &str,
+        key: &str,
+        body: impl std::fmt::Display,
+    ) -> Self {
+        Self::post(format!("{base}/api/{path}"))
+            .header("X-API-Key", key)
+            .json(body)
+    }
+
     pub fn header(mut self, name: &str, value: impl Into<String>) -> Self {
         self.headers.push((name.to_owned(), value.into()));
         self

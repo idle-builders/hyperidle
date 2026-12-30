@@ -40,13 +40,8 @@ pub(crate) mod tests {
     impl Request for Users {
         type Output = usize;
         fn run(self, client: &Client, session: &Session) -> navigation::Result<usize> {
-            let data = post(
-                client,
-                &session.link,
-                "/api/actions/search_users",
-                object([]),
-            )
-            .map_err(|_| "Unavailable.")?;
+            let data = post(client, &session.link, "actions/search_users", object([]))
+                .map_err(|_| "Unavailable.")?;
             data.as_array().map(Vec::len).ok_or("Unexpected.")
         }
     }

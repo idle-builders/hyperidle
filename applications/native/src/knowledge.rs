@@ -120,19 +120,13 @@ impl Request for Write {
         true
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
-        let url = format!("{}/api/actions/{}", session.link.endpoint, self.0);
-        let request = HttpRequest::post(url)
-            .header("X-API-Key", &session.link.key)
-            .header("Content-Type", "application/json")
-            .timeout(Duration::from_secs(5))
-            .body(self.1.to_string().into_bytes());
+        let link = &session.link;
+        let path = format!("actions/{}", self.0);
+        let request = HttpRequest::action(&link.endpoint, &path, &link.key, self.1)
+            .timeout(Duration::from_secs(5));
         Ok(crate::transport::send(client, &request)
             .ok()
-            .and_then(|reply| {
-                let reason = reply.reason().to_owned();
-                let bytes = reply.read_to_end_limited(8 * 1024 * 1024).ok()?;
-                written(&reason, &bytes)
-            }))
+            .and_then(|reply| written(&reply.reason, &reply.body)))
     }
 }
 

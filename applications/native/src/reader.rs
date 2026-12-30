@@ -195,20 +195,14 @@ pub(crate) fn post(
     path: &str,
     body: Value,
 ) -> Result<Value, Failure> {
-    let request = Request::post(format!("{}{}", link.endpoint, path))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(body.to_string().into_bytes());
-    let response = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
-    let status = response.status();
+    let request =
+        Request::action(&link.endpoint, path, &link.key, body).timeout(Duration::from_secs(5));
+    let reply = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
+    let status = reply.status;
     if matches!(status, 401 | 403 | 404) {
         return Err(Failure::Other);
     }
-    let bytes = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .map_err(|_| Failure::Other)?;
-    let data = std::str::from_utf8(&bytes)
+    let data = std::str::from_utf8(&reply.body)
         .ok()
         .and_then(json)
         .ok_or(Failure::Other)?;
@@ -302,17 +296,11 @@ pub(crate) fn ask(
     path: &str,
     body: &Value,
 ) -> navigation::Result<std::result::Result<Value, Option<String>>> {
-    let request = Request::post(format!("{}/api/{path}", link.endpoint))
-        .header("X-API-Key", &link.key)
-        .header("Content-Type", "application/json")
-        .timeout(Duration::from_secs(5))
-        .body(body.to_string().into_bytes());
-    let response = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
-    let reason = response.reason().to_owned();
-    let bytes = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .map_err(|_| UNSENT)?;
-    let mut body = std::str::from_utf8(&bytes)
+    let request =
+        Request::action(&link.endpoint, path, &link.key, body).timeout(Duration::from_secs(5));
+    let reply = crate::transport::send(client, &request).map_err(|_| UNSENT)?;
+    let reason = reply.reason;
+    let mut body = std::str::from_utf8(&reply.body)
         .ok()
         .and_then(json)
         .ok_or(UNSENT)?;
