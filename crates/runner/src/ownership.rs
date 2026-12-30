@@ -47,7 +47,8 @@ impl From<postgres::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 pub struct Owner {
-    db: Client,
+    /// The runner's one blocking connection: it holds the profile lock and admits runs.
+    pub(crate) db: Client,
     addr: Server,
     http: Blocking,
     person: String,

@@ -221,7 +221,6 @@ pub struct Worker {
     active: Vec<Active>,
     pool: Pool,
     pauses: Pauses,
-    db: Client,
     inbox: inbox::Memory,
     /// Retired runs whose key goes back once the cleanup under way ends.
     releasing: Vec<AgentRunnerKeyRow>,
@@ -309,12 +308,11 @@ impl Worker {
         {
             return Err(Error::Busy);
         }
-        let owner = Owner::open(Client::connect(url, NoTls)?, addr.clone(), person)
-            .map_err(map_owner_error)?;
+        let mut owner = Owner::open(db, addr.clone(), person).map_err(map_owner_error)?;
         let runtime = Runtime::new()?;
         let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;
         runtime.spawn(driver);
-        sessions::recover(&mut db, &ownership::now())?;
+        sessions::recover(&mut owner.db, &ownership::now())?;
         let pool = match executor {
             Executor::Live => Pool::discover(),
             #[cfg(test)]
@@ -334,7 +332,6 @@ impl Worker {
             addr,
             root: root.into(),
             active: vec![],
-            db,
             inbox: inbox::Memory::default(),
             releasing: vec![],
             notices: vec![],
@@ -351,11 +348,15 @@ impl Worker {
             awake: None,
         })
     }
+    /// The process's one runtime, for what the program itself waits on.
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.rt().handle().clone()
+    }
     fn rt(&self) -> &Runtime {
         self.runtime.as_ref().expect("worker runtime active")
     }
     fn cancel_claimed(&mut self, lease: &Lease) -> Result<()> {
-        self.db.execute(
+        self.owner.db.execute(
             "UPDATE agent_session_requests
              SET status='cancelled',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$3
              WHERE id=$1 AND status='claimed' AND claim_token=$2",
@@ -367,12 +368,19 @@ impl Worker {
     fn drain(&mut self, now: Instant) -> Result<()> {
         let (mut agents, mut requests) = (vec![], vec![]);
         loop {
-            let Some(lease) =
-                queue::claim(&mut self.db, "runner", None, LEASE_MS, &agents, &requests)?
+            let Some(lease) = queue::claim(
+                &mut self.owner.db,
+                "runner",
+                None,
+                LEASE_MS,
+                &agents,
+                &requests,
+            )?
             else {
                 return Ok(());
             };
             let harness: Option<String> = self
+                .owner
                 .db
                 .query_opt(
                     "SELECT harness_type FROM agent_run_config WHERE agent_user_id=$1",
@@ -390,7 +398,7 @@ impl Worker {
             ];
             let scopes: Vec<&str> = scopes.iter().map(String::as_str).collect();
             if !self.pauses.check_and_open_probe(&scopes, &lease.id, now) {
-                queue::release(&mut self.db, &lease)?;
+                queue::release(&mut self.owner.db, &lease)?;
                 agents.push(lease.agent);
                 continue;
             }
@@ -418,6 +426,7 @@ impl Worker {
         };
         let cancel = owner_token.child_token();
         let held = self
+            .owner
             .db
             .query_opt(
                 "SELECT FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
@@ -428,7 +437,7 @@ impl Worker {
             self.cancel_claimed(&lease)?;
             return Ok(false);
         }
-        if !queue::renew(&mut self.db, &lease, LEASE_MS)? {
+        if !queue::renew(&mut self.owner.db, &lease, LEASE_MS)? {
             return Ok(false);
         }
         let config = &lease.payload["agentConfig"];
@@ -439,7 +448,7 @@ impl Worker {
             );
             return self.refuse(&lease, "TargetAgentNotRunnableError", &reason);
         }
-        let config = match crate::spaces::resolve(&mut self.db, &self.root, &lease) {
+        let config = match crate::spaces::resolve(&mut self.owner.db, &self.root, &lease) {
             Ok(config) => config,
             Err(crate::spaces::Error::Storage(e)) => return Err(e.into()),
             Err(err) => return self.refuse(&lease, "Error", &err.to_string()),
@@ -451,7 +460,7 @@ impl Worker {
         ) {
             Ok(slot) => slot,
             Err(Refusal::Full) => {
-                sessions::wait(&mut self.db, &lease, &ownership::now())?;
+                sessions::wait(&mut self.owner.db, &lease, &ownership::now())?;
                 agents.push(lease.agent);
                 return Ok(false);
             }
@@ -477,7 +486,7 @@ impl Worker {
         }
         let at = ownership::now();
         let Some(session) = sessions::admit(
-            &mut self.db,
+            &mut self.owner.db,
             &lease,
             "default",
             &space.to_string_lossy(),
@@ -494,7 +503,7 @@ impl Worker {
             Err(e) => {
                 let reason = e.to_string();
                 if !sessions::settle(
-                    &mut self.db,
+                    &mut self.owner.db,
                     &lease.id,
                     &session,
                     ResultOfTurn::Failed {
@@ -667,7 +676,7 @@ impl Worker {
         Ok(true)
     }
     fn refuse(&mut self, lease: &Lease, name: &str, reason: &str) -> Result<bool> {
-        sessions::refuse(&mut self.db, lease, name, reason, &ownership::now())?;
+        sessions::refuse(&mut self.owner.db, lease, name, reason, &ownership::now())?;
         if name == "NoEligibleHarnessError" && self.unsigned.insert(lease.agent.clone()) {
             self.paused("No agent program is signed in. Install Claude Code and sign in to it.");
         }
@@ -687,7 +696,7 @@ impl Worker {
         agent: &str,
         send: impl FnOnce(&Server, &str) + Send + 'static,
     ) -> Result<()> {
-        let held = self.db.query_opt(
+        let held = self.owner.db.query_opt(
             "SELECT agent_key FROM agent_runner_keys WHERE agent_id=$1 AND moved_away=0",
             &[&agent],
         )?;
@@ -759,7 +768,7 @@ impl Worker {
         else {
             return Ok(None);
         };
-        let row = self.db.query_opt(
+        let row = self.owner.db.query_opt(
             "SELECT sandbox_snapshot FROM sessions WHERE task_id=$1 AND agent_id=$2
              ORDER BY started_at DESC LIMIT 1",
             &[&task, &agent],
@@ -770,6 +779,7 @@ impl Worker {
     /// Whether a retired run still has live work or unsent reports that need its key.
     fn retired_busy(&mut self, agent: &str) -> Result<bool> {
         Ok(self
+            .owner
             .db
             .query_one(
                 "SELECT EXISTS(SELECT FROM sessions WHERE agent_id=$1 AND state='active')
@@ -858,7 +868,7 @@ impl Worker {
             let db_stopped = if shutdown {
                 true
             } else {
-                match self.db.query_opt(
+                match self.owner.db.query_opt(
                     "SELECT FROM agent_session_requests WHERE id=$1 AND status='running' AND termination_reason IS NULL",
                     &[&self.active[index].lease.id],
                 ) {
@@ -1023,7 +1033,7 @@ impl Worker {
             self.pauses.release_probe(&a.lease.id);
             let notes = handover(&a.space);
             match sessions::settle(
-                &mut self.db,
+                &mut self.owner.db,
                 &a.lease.id,
                 &a.session,
                 outcome,
@@ -1057,7 +1067,7 @@ impl Worker {
     }
     fn flush(&mut self) -> Result<()> {
         delivery::flush(
-            &mut self.db,
+            &mut self.owner.db,
             self.addr.clone(),
             |_| Ok(ownership::now()),
             &CancellationToken::new(),
@@ -1098,7 +1108,7 @@ impl Worker {
         if !self.active.is_empty() {
             return Ok(1);
         }
-        let row = self.db.query_one(
+        let row = self.owner.db.query_one(
             "WITH due AS (
                 SELECT coalesce(q.retry_after::timestamptz,now()) AS at
                 FROM agent_session_requests q
@@ -1125,7 +1135,7 @@ impl Worker {
         Ok(notice.map_or(wait, |left| wait.min(left.as_secs() + 1)))
     }
     fn sync_live(&mut self) -> Result<Vec<AgentRunnerKeyRow>> {
-        let keys = load_held_agent_runner_keys(&mut self.db)?;
+        let keys = load_held_agent_runner_keys(&mut self.owner.db)?;
         let rt = self.runtime.as_ref().expect("worker runtime active");
         self.live.sync(rt, self.addr.clone(), &self.person, &keys);
         Ok(keys)
@@ -1169,12 +1179,13 @@ impl Worker {
                     _ => json!({"ok":false,"code":"AGENT_NOT_FOUND"}),
                 });
             };
-            let Ok(existing) = crate::spaces::existing_agent_root(&mut self.db, &self.root, &user)
+            let Ok(existing) =
+                crate::spaces::existing_agent_root(&mut self.owner.db, &self.root, &user)
             else {
                 return error;
             };
             return match crate::folders::execute_with(existing.as_deref(), &request, || {
-                crate::spaces::agent_root(&mut self.db, &self.root, &user)
+                crate::spaces::agent_root(&mut self.owner.db, &self.root, &user)
                     .map_err(|_| io::Error::other("space"))
             }) {
                 Ok(data) => folders(data),
@@ -1196,7 +1207,8 @@ impl Worker {
         if self.sync_live().is_err() {
             return error;
         }
-        let Ok(moved) = hyperidle_storage::keys::load_moved_away_agent_ids(&mut self.db) else {
+        let Ok(moved) = hyperidle_storage::keys::load_moved_away_agent_ids(&mut self.owner.db)
+        else {
             return error;
         };
         let mut reply = state();
@@ -1257,7 +1269,7 @@ impl Worker {
                 .map(Active::reach)
                 .collect();
             let picked = inbox::pickup(
-                &mut self.db,
+                &mut self.owner.db,
                 self.addr.clone(),
                 &key.agent_id,
                 &ownership::now(),
@@ -1303,7 +1315,7 @@ impl Worker {
     }
     fn retire(&mut self) -> Result<()> {
         let at = ownership::now();
-        let mut tx = self.db.transaction()?;
+        let mut tx = self.owner.db.transaction()?;
         tx.execute(
             "UPDATE agent_runner_keys SET moved_away=1,updated_at=$1 WHERE moved_away=0",
             &[&at],
@@ -1339,7 +1351,7 @@ impl Worker {
         let at = ownership::now();
         for a in &self.active {
             if !a.cancel.is_cancelled()
-                && let Err(err) = self.db.execute(
+                && let Err(err) = self.owner.db.execute(
                     "UPDATE agent_session_requests
                      SET termination_reason='shutdown',termination_requested_at=$2,updated_at=$2
                      WHERE id=$1 AND status='running' AND termination_reason IS NULL",
