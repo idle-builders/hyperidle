@@ -219,6 +219,7 @@ fn verify_early_commands_and_two_way_audio() {
     // Issue mute(true) and offer("ben") IMMEDIATELY before didFinishNavigation / ready!
     // Both must be buffered and honored once the page loads.
     a.mute(true);
+    b.roster(&[("ada", false)]);
     a.offer("ben");
 
     // Also deliver malformed signals immediately before ready.
@@ -368,6 +369,7 @@ fn verify_dropping_stops_audio() {
     assert_non_persistent_and_no_real_capture(&a);
     assert_non_persistent_and_no_real_capture(&b);
 
+    b.roster(&[("ada", false)]);
     a.offer("ben");
     let mut heard_both = [false; 2];
     let start = Instant::now();
@@ -421,6 +423,7 @@ fn verify_dropping_stops_audio() {
 fn verify_peer_remove_stops_audio() {
     let a = Call::synthetic(440).unwrap();
     let b = Call::synthetic(880).unwrap();
+    b.roster(&[("ada", false)]);
     a.offer("ben");
     let mut heard_both = [false; 2];
     let start = Instant::now();
@@ -475,7 +478,10 @@ fn verify_peer_remove_stops_audio() {
 fn verify_waiting_candidates() {
     let script = include_str!("tone.inc").replace("FREQ", "440")
         + r#"
-        window.checkQueue=()=>sequence.then(()=>{
+        window.checkQueue=()=>chains.get("late").then(()=>{
+          const kept=waiting.get("late").length;
+          dispatchCall({op:"remove",peer:"late"});
+          report({type:"kept",count:kept});
           report({type:"signal",data:{type:"offer",sdp:"x".repeat(70000)},count:waiting.size});
           finish();
           report({type:"remaining",count:waiting.size});
@@ -486,11 +492,13 @@ fn verify_waiting_candidates() {
     run(
         &call,
         r#"for(let i=0;i<300;i++) dispatchCall({op:"signal",peer:"late",data:{type:"candidate",candidate:{candidate:""}}});
-        dispatchCall({op:"remove",peer:"late"});
         checkQueue()"#,
     );
     let mut received = false;
     until("candidate queue cleared", &[&call], |_, event| {
+        if event["type"] == "kept" {
+            assert_eq!(event["count"], 64);
+        }
         if event["type"] == "signal" {
             assert_eq!(event["count"], 0);
             assert_eq!(event["data"]["sdp"].as_str().unwrap().len(), 70000);
@@ -712,6 +720,7 @@ fn verify_offer_while_asking() {
     let asking = Call::create(&asking_page()).unwrap();
     let other = Call::synthetic(880).unwrap();
     until("asking", &[&asking], |_, e| e["type"] == "asking");
+    asking.roster(&[("ben", true)]);
     other.offer("ada");
     let mut offered = false;
     until("the offer", &[&other], |_, e| {
@@ -1187,6 +1196,7 @@ fn verify_in_the_apps_window(window: &NSWindow) {
             heard == [true, true]
         });
     };
+    b.roster(&[("ada", false)]);
     a.offer("ben");
     flow("sound in the window");
     window.orderOut(None);
@@ -1235,6 +1245,8 @@ pub fn verify() {
     verify_a_late_answer_changes_nothing();
     verify_mute_stays_through_a_repair();
     verify_offers_wait_for_the_microphone();
+    verify_only_the_roster_gets_links();
+    verify_early_signal_flood_keeps_mute_and_rejects_markless_offers();
     verify_in_the_apps_window(&window);
     window.close();
 }
@@ -1285,6 +1297,7 @@ fn verify_speech_samples() {
     let b = Call::synthetic(880).unwrap();
     assert_non_persistent_and_no_real_capture(&a);
     assert_non_persistent_and_no_real_capture(&b);
+    b.roster(&[("ada", false)]);
     a.offer("ben");
     let mut heard = [false; 2];
     let start = Instant::now();
@@ -1441,6 +1454,7 @@ fn verify_speech_samples() {
     let a = Call::create(&broken_page).unwrap();
     let b = Call::synthetic(880).unwrap();
     a.transcribe(true);
+    b.roster(&[("ada", false)]);
     a.offer("ben");
     let mut speech_failed = false;
     let mut heard = [false; 2];
@@ -1477,4 +1491,186 @@ fn verify_speech_samples() {
     println!(
         "16 kHz local-only speech capture, mute, resume, stop, and failure isolation verified"
     );
+}
+
+/// Only whom the roster names has a link: who came and left between two readings hears nothing.
+fn verify_only_the_roster_gets_links() {
+    let page = |hz: u32| {
+        let mut s = include_str!("tone.inc").replace("FREQ", &hz.to_string());
+        s += "window.stats=()=>report({type:'stats',peers:peers.size,waitingBytes:[...waiting.values()].reduce((a,q)=>a+JSON.stringify(q).length,0)});";
+        include_str!("call.html").replace("/*TEST*/", &s)
+    };
+    let ada = Call::create(&page(440)).unwrap();
+    let eve = Call::create(&page(880)).unwrap();
+    assert_non_persistent_and_no_real_capture(&ada);
+    assert_non_persistent_and_no_real_capture(&eve);
+    ada.roster(&[("bob", true), ("eve", false)]);
+    eve.offer("ada");
+    let mut eve_heard = false;
+    let mut sample_offer = Value::Null;
+    let start = Instant::now();
+    while !(eve_heard && !sample_offer.is_null()) {
+        pump(0.02);
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "eve setup timeout"
+        );
+        for ev in ada.drain() {
+            if ev["type"] == "signal" {
+                eve.receive("ada", &ev["data"]);
+            }
+        }
+        for ev in eve.drain() {
+            if ev["type"] == "signal" {
+                if ev["data"]["type"] == "offer" {
+                    sample_offer = ev["data"].clone();
+                }
+                ada.receive("eve", &ev["data"]);
+            } else if ev["type"] == "tone" && (ev["hz"].as_f64().unwrap() - 440.).abs() < 18. {
+                eve_heard = true;
+            }
+        }
+    }
+    // A roster that omits Eve must immediately cut Eve's audio.
+    ada.roster(&[("bob", true)]);
+    let mut silent = 0;
+    let cut = Instant::now();
+    while silent < 3 {
+        pump(0.02);
+        assert!(
+            cut.elapsed() < Duration::from_secs(5),
+            "unlisted peer kept hearing audio after roster update"
+        );
+        for ev in eve.drain() {
+            if ev["type"] == "tone" {
+                if ev["hz"].as_f64().unwrap() < 18. {
+                    silent += 1;
+                } else {
+                    silent = 0;
+                }
+            }
+        }
+    }
+    // Nobody gets a link whom the roster does not name, and candidates full of junk are dropped.
+    let junk = "J".repeat(64_000);
+    for k in 0..100 {
+        let mut fo = sample_offer.clone();
+        fo["mark"] = json!("m1");
+        ada.receive(&format!("fake-{k}"), &fo);
+    }
+    for k in 0..16 {
+        ada.receive(
+            "bob",
+            &json!({"type":"candidate","mark":"m1","candidate":{"candidate":"candidate:1 1 UDP 1 127.0.0.1 9 typ host"},"junk":junk,"k":k}),
+        );
+    }
+    pump(0.5);
+    ada.drain();
+    run(&ada, "window.stats()");
+    until("stats", &[&ada], |_, ev| {
+        if ev["type"] == "stats" {
+            assert_eq!(ev["peers"], 0, "a link to somebody not in the call: {ev}");
+            assert!(
+                ev["waitingBytes"].as_u64().unwrap() < 16_384,
+                "candidate junk retained: {ev}"
+            );
+            return true;
+        }
+        false
+    });
+    ada.end();
+    eve.end();
+    println!("only the roster gets links verified");
+}
+
+/// Incoming signals before the page finishes loading cannot drop `mute(true)`, markless offers
+/// are ignored, and so are offers from somebody not in the call.
+fn verify_early_signal_flood_keeps_mute_and_rejects_markless_offers() {
+    let ada = Call::synthetic(440).unwrap();
+    let ben = Call::synthetic(880).unwrap();
+    assert_non_persistent_and_no_real_capture(&ada);
+    assert_non_persistent_and_no_real_capture(&ben);
+    for i in 0..260 {
+        ada.receive("ben", &json!({"type":"junk","i":i}));
+    }
+    ada.mute(true);
+    let wait_load = Instant::now();
+    while !ada.loaded() {
+        pump(0.02);
+        assert!(
+            wait_load.elapsed() < Duration::from_secs(10),
+            "ada never loaded"
+        );
+    }
+    ada.roster(&[("ben", true)]);
+    ben.offer("ada");
+    let mut ada_heard_880 = 0;
+    let mut ben_heard_silent = 0;
+    let mut sample_offer = Value::Null;
+    let start = Instant::now();
+    while !(ada_heard_880 >= 3 && ben_heard_silent >= 3 && !sample_offer.is_null()) {
+        pump(0.02);
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "early flood mute timeout: ada={ada_heard_880} silent={ben_heard_silent}"
+        );
+        for ev in ada.drain() {
+            if ev["type"] == "signal" {
+                ben.receive("ada", &ev["data"]);
+            } else if ev["type"] == "tone" && (ev["hz"].as_f64().unwrap() - 880.).abs() < 18. {
+                ada_heard_880 += 1;
+            }
+        }
+        for ev in ben.drain() {
+            if ev["type"] == "signal" {
+                if ev["data"]["type"] == "offer" {
+                    sample_offer = ev["data"].clone();
+                }
+                ada.receive("ben", &ev["data"]);
+            } else if ev["type"] == "tone" {
+                let hz = ev["hz"].as_f64().unwrap();
+                assert!(
+                    (hz - 440.).abs() >= 18.,
+                    "muted microphone leaked 440Hz after early signal flood"
+                );
+                if hz < 18. {
+                    ben_heard_silent += 1;
+                }
+            }
+        }
+    }
+
+    // Markless offer must be rejected.
+    let mut markless = sample_offer.clone();
+    markless.as_object_mut().unwrap().remove("mark");
+    ada.roster(&[("ben", true), ("stranger", false)]);
+    ada.receive("stranger", &markless);
+    pump(0.3);
+    for ev in ada.drain() {
+        assert!(
+            !(ev["type"] == "signal" && ev["to"] == "stranger" && ev["data"]["type"] == "answer"),
+            "markless offer was answered: {ev}"
+        );
+    }
+
+    // Not in the roster: no answer, however many offers.
+    let mut flooded = sample_offer;
+    for k in 0..200 {
+        flooded["mark"] = json!(format!("f-{k}"));
+        ada.receive("spammer", &flooded);
+    }
+    let mut answers = 0usize;
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_millis(600) {
+        pump(0.02);
+        for ev in ada.drain() {
+            if ev["type"] == "signal" && ev["to"] == "spammer" && ev["data"]["type"] == "answer" {
+                answers += 1;
+            }
+        }
+    }
+    assert_eq!(answers, 0);
+    ada.end();
+    ben.end();
+    println!("mute through a flood and refused offers verified");
 }

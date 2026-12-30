@@ -525,13 +525,18 @@ impl State {
             self.end_huddle();
             return true;
         }
-        // A workspace restart changes the address without a socket drop event.
+        // A workspace restart changes the address without a socket drop event, and may be
+        // connected already.
         if let Some(call) = &mut self.huddle.call
             && let Ok(session) = &self.status
             && call.session != *session
         {
             call.session = session.clone();
+            let connected = self.huddle.offline.is_none();
             self.huddle_dropped();
+            if connected {
+                self.huddle_again();
+            }
         }
         let mut changed = false;
         if let Some(joining) = &mut self.huddle.joining
@@ -680,11 +685,20 @@ impl State {
             return false;
         };
         let again = std::mem::take(&mut call.changed);
-        if let Ok(Ok(data)) = answer
-            && let Some(message) = data.get("message")
-            && string(message, "type") == Some("huddle")
-        {
-            let members = inside(message);
+        // A huddle that was edited into something else, was deleted, or may no longer be read is
+        // over. Any other failure says nothing.
+        let members = match answer {
+            Ok(Ok(data)) => data.get("message").map(|message| {
+                if string(message, "type") == Some("huddle") {
+                    inside(message)
+                } else {
+                    vec![]
+                }
+            }),
+            Ok(Err(Some(words))) if words == "Not found" => Some(vec![]),
+            _ => None,
+        };
+        if let Some(members) = members {
             if !members.iter().any(|(id, _)| id == &call.session.user) {
                 // Ended or taken out elsewhere: the microphone must not stay on.
                 let thread = call.thread.clone();

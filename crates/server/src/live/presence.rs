@@ -21,11 +21,14 @@ const PRESENT: &str = "INSERT INTO presence(copy,user_id,runner,until)
 const ABSENT: &str = "DELETE FROM presence WHERE copy=$1 AND user_id=$2 RETURNING true";
 const RENEW: &str = "INSERT INTO presence(copy,user_id,runner,until)
     SELECT $1,user_id,user_id=ANY($3::text[]),clock_timestamp()+interval '30 seconds'
-    FROM unnest($2::text[]) user_id
+    FROM unnest($2::text[]) user_id ORDER BY user_id
     ON CONFLICT(copy,user_id) DO UPDATE SET runner=excluded.runner,
         until=clock_timestamp()+interval '30 seconds'
     RETURNING old.until IS NULL OR old.until<=clock_timestamp() OR old.runner<>new.runner";
-const EXPIRED: &str = "DELETE FROM presence WHERE until<=clock_timestamp() RETURNING true";
+/// Another copy may be renewing or removing the same rows: whoever has them is right.
+const EXPIRED: &str = "DELETE FROM presence WHERE (copy,user_id) IN (
+    SELECT copy,user_id FROM presence WHERE until<=clock_timestamp()
+    ORDER BY copy,user_id FOR UPDATE SKIP LOCKED) RETURNING true";
 /// Only rows that are there: nobody gets into a call by saying so.
 const SEEN: &str = "UPDATE huddle_presence SET seen=clock_timestamp()
     WHERE (huddle_id,user_id) IN (
@@ -92,7 +95,9 @@ impl Inbox {
             let (huddles, people): (Vec<String>, Vec<String>) = calls.into_iter().unzip();
             db.execute(SEEN, &[&huddles, &people]).await?;
             db.execute(
-                "DELETE FROM signals WHERE at < clock_timestamp() - interval '1 minute'",
+                "DELETE FROM signals WHERE id IN (
+                    SELECT id FROM signals WHERE at < clock_timestamp() - interval '1 minute'
+                    ORDER BY id FOR UPDATE SKIP LOCKED)",
                 &[],
             )
             .await?;

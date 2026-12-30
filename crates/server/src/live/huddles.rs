@@ -49,11 +49,12 @@ impl Inbox {
                     SELECT id, sum(octet_length(frame)) OVER newest AS bytes,
                         row_number() OVER newest AS nth
                     FROM signals WHERE sender=$1 WINDOW newest AS (ORDER BY id DESC)) kept
-                WHERE bytes + octet_length($4::text) > $5 OR nth >= $6)),
+                WHERE bytes + octet_length($4::text) > $5 OR nth >= $6 ORDER BY id)),
             new AS (INSERT INTO signals(sender,recipient,huddle_id,frame,sender_hash)
                 VALUES($1,$2,$3,$4,$7) RETURNING id)
             SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
                 json_build_array(id,$2::text,$3::text)::text) FROM new";
+        let _turn = self.signal_writes.lock().await;
         let db = self.db.read().await;
         db.execute(
             sql,

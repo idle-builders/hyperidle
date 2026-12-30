@@ -35,6 +35,8 @@ pub struct Inbox {
     copy: Arc<str>,
     /// Held while rows of `presence` are written, so that the last state wins.
     writing: Arc<tokio::sync::Mutex<()>>,
+    /// One signal is written at a time, so that a flood of large ones leaves room for others.
+    signal_writes: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
@@ -66,8 +68,9 @@ struct Connection {
 }
 
 impl Open {
-    /// Never waits: a connection that is this far behind is ended.
-    fn send(&mut self, id: u64, out: Out) {
+    /// Never waits: a connection that is this far behind is ended unless `drop_if_full` drops
+    /// the frame instead (for best-effort peer signals).
+    fn push(&mut self, id: u64, out: Out, drop_if_full: bool) {
         if let Some(connection) = self.all.get_mut(&id)
             && let Some(way) = &connection.out
         {
@@ -79,7 +82,9 @@ impl Open {
                     .saturating_add(bytes)
                     > MAX_QUEUED_BYTES
                 {
-                    connection.out = None;
+                    if !drop_if_full {
+                        connection.out = None;
+                    }
                     return;
                 }
                 connection.queued.fetch_add(bytes, Ordering::AcqRel);
@@ -88,9 +93,19 @@ impl Open {
                 if bytes > 0 {
                     connection.queued.fetch_sub(bytes, Ordering::AcqRel);
                 }
-                connection.out = None;
+                if !drop_if_full {
+                    connection.out = None;
+                }
             }
         }
+    }
+
+    fn send(&mut self, id: u64, out: Out) {
+        self.push(id, out, false);
+    }
+
+    fn send_signal(&mut self, id: u64, out: Out) {
+        self.push(id, out, true);
     }
 
     /// Ends a connection whose key no longer holds.
@@ -171,6 +186,7 @@ impl Inbox {
                 .expect("the system gives random bytes")
                 .into(),
             writing: Arc::default(),
+            signal_writes: Arc::default(),
         }
     }
 
@@ -284,17 +300,14 @@ impl Inbox {
     }
 
     /// Takes a person out of a call now, unless a connection here still states it.
-    fn leave(&self, (huddle, join): (String, i64), actor: String) {
-        let inbox = self.clone();
-        tokio::spawn(async move {
-            if inbox.take_out(&huddle, &actor, 0, join).await.is_err() {
-                hyperidle_domain::log::warn(
-                    "server",
-                    "Could not leave a huddle",
-                    serde_json::Value::Null,
-                )
-            }
-        });
+    async fn leave(self, (huddle, join): (String, i64), actor: String) {
+        if self.take_out(&huddle, &actor, 0, join).await.is_err() {
+            hyperidle_domain::log::warn(
+                "server",
+                "Could not leave a huddle",
+                serde_json::Value::Null,
+            )
+        }
     }
 
     fn ask(&self, id: u64, command: Command) {
@@ -311,7 +324,10 @@ fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
     }
     let heard = if payload == KEYS {
         Work::KeysEnded
-    } else if let Ok((id, to, huddle)) = serde_json::from_str::<(i64, String, String)>(payload) {
+    } else if let Ok((id, to, huddle)) = serde_json::from_str::<(i64, String, String)>(payload)
+        && !to.contains('\0')
+        && !huddle.contains('\0')
+    {
         Work::Signal { id, to, huddle }
     } else if let Ok((topic, thread, _)) =
         serde_json::from_str::<(String, Option<String>, usize)>(payload)
@@ -373,7 +389,7 @@ impl Drop for Entry {
             });
         }
         if let Some(huddle) = left {
-            self.inbox.leave(huddle, actor);
+            tokio::spawn(self.inbox.clone().leave(huddle, actor));
         }
     }
 }
@@ -533,26 +549,16 @@ async fn serve(
                     (Some("unsubscribe"), Some(topic)) => Command::Unsubscribe(topic),
                     // Not answered. A NUL would fail the renewal for everybody.
                     (Some("huddle"), _) => {
-                        if runner || deployment { continue; }
-                        let huddle = msg["huddleId"].as_str()
-                            .filter(|h| !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0'))
-                            .map(str::to_owned);
-                        let huddle = if let Some(call) = huddle {
-                            let sql = "SELECT join_id FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2";
-                            match inbox.reader().await.query_opt(sql, &[&call, &actor]).await {
-                                Ok(Some(row)) => Some((call, row.get(0))),
-                                Ok(None) => None,
-                                Err(error) => { crate::log_cause(&error); break; }
-                            }
-                        } else { None };
-                        let left = inbox.open().all.get_mut(&id).and_then(|c| {
-                            let before = std::mem::replace(&mut c.huddle, huddle);
-                            before.filter(|b| c.huddle.as_ref() != Some(b))
-                        });
-                        if let Some(left) = left {
-                            inbox.leave(left, actor.clone());
+                        if runner || deployment {
+                            continue;
                         }
-                        continue;
+                        let huddle = msg["huddleId"]
+                            .as_str()
+                            .filter(|h| {
+                                !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0')
+                            })
+                            .map(str::to_owned);
+                        Command::Huddle(huddle)
                     }
                     (kind, _) => {
                         // Anything that is not a command comes back word for word.
@@ -681,7 +687,7 @@ mod tests {
             .await
             .batch_execute(
                 "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz,join_id bigint);
-                 CREATE TEMP TABLE signals(at timestamptz)",
+                 CREATE TEMP TABLE signals(id bigint,at timestamptz)",
             )
             .await
             .unwrap();

@@ -280,3 +280,95 @@ fn only_a_statement_takes_a_person_out_at_once() {
         assert!(here(&db, "ada", &two).await);
     });
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_huddle_flood_or_signal_burst_does_not_starve_or_disconnect_others() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    support::migrated(async |url, name| {
+        let database = format!("{url} dbname={name}");
+        let db = connect(&database).await;
+        db.batch_execute(SEED).await.unwrap();
+        db.batch_execute(CALLS).await.unwrap();
+        let (_a, a) = copy(&database, "a", None);
+        let (_b, b) = copy(&database, "b", None);
+        let call = start(a, "c1").await;
+
+        // 1. Flooding `huddle` statements on 8 sockets must not starve another user's reads/writes.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut flooders = Vec::new();
+        for _ in 0..8 {
+            let stop = stop.clone();
+            let call_id = call.clone();
+            flooders.push(tokio::spawn(async move {
+                let mut ws = open(a, "/api/ws", "ada").await;
+                let f1 = Message::Text(json!({"type":"huddle","huddleId":call_id}).to_string());
+                let f2 = Message::Text(json!({"type":"huddle","huddleId":"missing"}).to_string());
+                for i in 0usize.. {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if ws
+                        .send(if i % 2 == 0 { f1.clone() } else { f2.clone() })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        for _ in 0..5 {
+            let (s, body) = tokio::time::timeout(
+                Duration::from_secs(2),
+                support::action(a, "open_thread", Some("bob"), json!({"id":"c1"})),
+            )
+            .await
+            .expect("open_thread starved by huddle flood");
+            assert_eq!(s, 200, "{body}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        for f in flooders {
+            f.abort();
+        }
+        let _ = support::action(
+            a,
+            "adjust_thread",
+            Some("ada"),
+            json!({"id":"c1","message":{"id":call,"huddle":"join"}}),
+        )
+        .await;
+
+        // 2. A burst of 1 MiB signals during a brief read pause must not disconnect the receiver
+        //    nor starve another user's writes.
+        let room = (1 << 20) - signal(&call, "bob", &json!("")).to_string().len();
+        let big = signal(&call, "bob", &json!("x".repeat(room)));
+        let mut ada1 = window(a, "ada", &call).await;
+        let mut ada2 = window(a, "laptop", &call).await;
+        let mut ada3 = window(a, "ada", &call).await;
+        let mut bob = window(b, "bob", &call).await;
+        for _ in 0..2 {
+            tokio::join!(
+                say(&mut ada1, big.clone()),
+                say(&mut ada2, big.clone()),
+                say(&mut ada3, big.clone()),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        while let Ok(res) = tokio::time::timeout(Duration::from_millis(300), bob.receive()).await {
+            assert!(
+                !matches!(res, Ok(Message::Close(_)) | Err(_)),
+                "peer signal burst closed victim websocket: {res:?}"
+            );
+        }
+        say(&mut ada1, signal(&call, "bob", &json!({"alive":1}))).await;
+        assert_eq!(
+            sockets::next_ws(&mut bob).await,
+            relayed(&call, "ada", &json!({"alive":1}))
+        );
+    });
+}

@@ -1041,3 +1041,64 @@ fn the_live_connection_is_told_which_call_the_app_is_in() {
     press(&mut app, "leave-huddle");
     until(&mut app, "none", |app| stated(app).is_none());
 }
+
+#[test]
+fn editing_deleting_or_redacting_the_huddle_ends_the_call_and_closes_the_microphone() {
+    for (label, answer) in [
+        (
+            "edited to plain",
+            r#"{"message":{"id":"h1","threadId":"t","senderId":"maya","type":"plain","createdAt":"2026-10-20T10:00:00.000Z","payload":{"text":"cancelled"}}}"#,
+        ),
+        (
+            "deleted or inaccessible",
+            r#"={"ok":false,"problems":[{"code":"not_found","message":"Not found"}]}"#,
+        ),
+        (
+            "redacted",
+            r#"{"message":{"id":"h1","threadId":"t","senderId":"maya","type":"huddle","redactedAt":"2026-10-20T10:05:00.000Z","payload":{"redacted":true}}}"#,
+        ),
+    ] {
+        let mut app = open(&[huddle("h1", false, &[("maya", false)])]);
+        join(&mut app);
+        page_says(json!({"type":"ready"}));
+        app.poll();
+        app.answer("read_message", answer);
+        app.rt.update(|s, _| s.changed("thread:t"));
+        until(&mut app, label, |app| !app.rt.state.huddle.active());
+        assert!(told().contains(&"1 closed".into()), "{label}");
+    }
+
+    // A transient 500 error without `ok:false` must not end the call prematurely.
+    let mut app = open(&[huddle("h1", false, &[("maya", false)])]);
+    join(&mut app);
+    app.answer(
+        "read_message",
+        r#"={"error":"Internal server error","code":"INTERNAL_ERROR"}"#,
+    );
+    app.rt.update(|s, _| s.changed("thread:t"));
+    until(&mut app, "transient error handled", |app| {
+        app.rt
+            .state
+            .huddle
+            .call
+            .as_ref()
+            .is_some_and(|c| c.roster.is_none())
+            && app.asked().iter().any(|a| a == "read_message")
+    });
+    assert!(app.rt.state.huddle.active());
+}
+
+#[test]
+fn a_restart_while_joining_still_reads_the_roster_on_the_new_boot() {
+    let mut app = open(&[]);
+    app.answer(
+        "open_thread",
+        &thread("t", &[huddle("h1", false, &[("u", false)])]),
+    );
+    roster_answer(&app, &[("u", false)]);
+    press(&mut app, "start-huddle");
+    app.rt.state.status.as_mut().unwrap().link.boot.push('2');
+    app.rt.state.huddle_again();
+    until(&mut app, "confirmed on new boot", confirmed);
+    assert!(app.rt.state.huddle.active());
+}
