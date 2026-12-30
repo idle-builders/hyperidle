@@ -12,6 +12,7 @@ copy listens on this computer only. Commands, one per line, on stdin or as
     replace   a new copy for each old one, one after the other, as a rolling update does
     kill      ends one copy without warning and starts another
     cut       nobody gets through, open connections break; `mend` ends that
+    together  from now on every device signs in as the same person; `apart` ends that
     status    what runs
     quit
 """
@@ -67,7 +68,7 @@ if not os.path.exists(key):
     subprocess.run(["openssl", "genrsa", "-out", key, "2048"], check=True, capture_output=True)
     os.chmod(key, 0o600)
 modulus = subprocess.check_output(["openssl", "rsa", "-in", key, "-modulus", "-noout"]).decode().split("=")[1]
-codes = {}
+codes, everybody = {}, None
 
 
 class SignIn(Quiet):
@@ -86,6 +87,7 @@ class SignIn(Quiet):
         device = devices.get(self.headers.get("X-Forwarded-For", ""))
         if not device or asked.get("redirect_uri") != "http://127.0.0.1:52817/callback":
             return self.reply(403, {"error": "unknown device"})
+        device = everybody or device
         code = secrets.token_urlsafe(24)
         codes[code] = (device, asked["code_challenge"], asked["client_id"])
         say("signs in:", device)
@@ -184,7 +186,7 @@ def front(listener):
 
 
 def do(command):
-    global cut
+    global cut, everybody
     with gate:
         if command == "replace":
             for old in list(copies):
@@ -206,6 +208,8 @@ def do(command):
                 except OSError:
                     pass
             say("line", command)
+        elif command in ("together", "apart"):
+            everybody = "everybody" if command == "together" else None
         elif command == "quit":
             os.kill(os.getpid(), signal.SIGTERM)
         elif command != "status":

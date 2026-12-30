@@ -7,8 +7,10 @@ Start it on both Macs; the first waits ten minutes for the other. Both write int
 time and listen on a live connection. At the end each compares what the server holds with what both
 wrote, and what it heard live. Exit 0 and `GOOD` when nothing is lost, double or out of order.
 """
-import base64, collections, hashlib, http.client, json, os, secrets, ssl, statistics, struct, sys
+import base64, collections, http.client, json, secrets, ssl, statistics, struct, sys
 import socket, threading, time, urllib.parse
+sys.dont_write_bytecode = True
+from client import ask, sign_in
 
 server, partner = sys.argv[1].rstrip("/"), sys.argv[2]
 seconds = int(sys.argv[3]) if len(sys.argv) > 3 else 120
@@ -20,38 +22,7 @@ def say(*words):
     print(time.strftime("%H:%M:%S"), *words, flush=True)
 
 
-def ask(method, url, body=None, headers={}):
-    to = urllib.parse.urlsplit(url)
-    line = http.client.HTTPSConnection(to.netloc, timeout=15)
-    try:
-        line.request(method, (to.path or "/") + ("?" + to.query if to.query else ""), body, headers)
-        reply = line.getresponse()
-        return reply.status, reply.headers, reply.read()
-    finally:
-        line.close()
-
-
-def sign_in():
-    provider = json.loads(ask("GET", server + "/api/join")[2])
-    verifier, state = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    back = "http://127.0.0.1:52817/callback"
-    status, headers, _ = ask("GET", provider["authorizationEndpoint"] + "?" + urllib.parse.urlencode({
-        "response_type": "code", "client_id": provider["clientId"], "redirect_uri": back, "state": state,
-        "scope": "openid profile", "code_challenge": challenge, "code_challenge_method": "S256"}))
-    assert status == 302, f"sign-in says {status}"
-    code = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(headers["Location"]).query))["code"]
-    token = json.loads(ask("POST", provider["tokenEndpoint"], urllib.parse.urlencode({
-        "grant_type": "authorization_code", "code": code, "redirect_uri": back,
-        "client_id": provider["clientId"], "code_verifier": verifier}),
-        {"Content-Type": "application/x-www-form-urlencoded"})[2])["id_token"]
-    status, _, body = ask("POST", server + "/api/join", json.dumps({"company": "Two Macs"}),
-                          {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-    assert status == 200, body
-    return json.loads(body)["key"]
-
-
-key = sign_in()
+key = sign_in(server)
 
 
 def act(name, **input):
