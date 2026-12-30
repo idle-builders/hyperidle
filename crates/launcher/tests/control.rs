@@ -515,6 +515,10 @@ fn join_rolls_back_new_dir_rejects_symlink_marker_and_validates_joined_discovery
         "stop accepted empty address in joined discovery"
     );
 
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "Account mismatch"
+    );
     stop_flag.store(true, std::sync::atomic::Ordering::Relaxed);
     server.join().unwrap();
     drop(lock);

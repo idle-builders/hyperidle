@@ -118,7 +118,7 @@ fn private_file(path: &Path, make: impl FnOnce() -> Result<String>) -> Result<St
         Ok(_) => {}
         Err(e) => return Err(e.into()),
     }
-    Ok(read_private(path, 64 * 1024)?.trim().into())
+    Ok(read_private(path)?.trim().into())
 }
 
 fn probe_socket(sock: &Path) -> Result<bool> {
@@ -268,7 +268,7 @@ impl Profile {
                 )
             }
         };
-        if key.is_empty() || !key.bytes().all(|c| c.is_ascii_graphic()) {
+        if !hyperidle_profile::valid_key(&key) {
             return Err("Invalid profile key".into());
         }
 
@@ -908,8 +908,22 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
             .map_err(|_| "Stop this profile before signing in again")?;
     }
     if exists(&path.join(JOINED))? {
-        let joined = hyperidle_profile::joined_identity(path)?.ok_or("Invalid joined profile")?;
-        if joined.address != server {
+        hyperidle_profile::reject_local_files(path)?;
+        let read = |name: &str, max: u64| -> Result<String> {
+            let text = std::io::read_to_string(
+                hyperidle_profile::open_private(&path.join(name))?.take(max + 1),
+            )?;
+            if text.len() as u64 > max {
+                return Err("Invalid profile file".into());
+            }
+            Ok(text)
+        };
+        let meta: serde_json::Value =
+            serde_json::from_str(&read(JOINED, 16384)?).map_err(|_| "Invalid joined profile")?;
+        if !hyperidle_profile::valid_binding(&meta, &read(WORKSPACE_ID, 64)?) {
+            return Err("Invalid joined profile".into());
+        }
+        if meta["address"] != server {
             return Err("Choose a new profile for another workspace".into());
         }
     } else if fs::read_dir(path)?.next().is_some() {
@@ -2054,6 +2068,16 @@ mod tests {
         // Signed-out profile is still a valid rejoin target for the same canonical address.
         write_private(&rejoin.join("signed-out"), "");
         validate_join_target(&rejoin, "https://team.example").unwrap();
+
+        fs::set_permissions(rejoin.join(JOINED), fs::Permissions::from_mode(0o644)).unwrap();
+        let error = || {
+            validate_join_target(&rejoin, "https://team.example")
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(error(), "Expected a private profile file");
+        write_private(&rejoin.join(KEY), "local");
+        assert_eq!(error(), "Invalid joined profile");
     }
 
     #[test]

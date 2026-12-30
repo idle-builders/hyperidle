@@ -133,22 +133,22 @@ pub fn exists(path: &Path) -> io::Result<bool> {
 pub fn is_private(meta: &fs::Metadata) -> bool {
     meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0 && meta.uid() == euid()
 }
-/// The text of a private file of at most `max` bytes. A link is not followed.
-pub fn read_private(path: &Path, max: u64) -> io::Result<String> {
-    let bad = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+/// Opens a private file, not following a link, and judges the file it got.
+pub fn open_private(path: &Path) -> io::Result<File> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !is_private(&file.metadata()?) {
-        return Err(bad("Expected a private profile file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a private profile file",
+        ));
     }
-    let mut text = String::new();
-    file.take(max + 1).read_to_string(&mut text)?;
-    if text.len() as u64 > max {
-        return Err(bad("Invalid profile file"));
-    }
-    Ok(text)
+    Ok(file)
+}
+pub fn read_private(path: &Path) -> io::Result<String> {
+    io::read_to_string(open_private(path)?)
 }
 /// The host of this profile, over a socket of this person's.
 pub fn host_socket(profile: &Path) -> io::Result<UnixStream> {
@@ -205,21 +205,29 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     private(&path.join(WORKSPACE_ID), false)?
         .take(64)
         .read_to_string(&mut id)?;
-    if !uuid::is_uuid(&id)
-        || metadata.as_object().is_none_or(|o| o.len() != 4)
-        || metadata["id"] != id
-    {
+    if !valid_binding(&metadata, &id) {
         return Err(invalid());
     }
-    for k in ["address", "team", "person"] {
-        field(&metadata, k)?;
-    }
+    reject_local_files(path)?;
+    Ok(Some(metadata))
+}
+/// Whether this is what `joined.json` holds for the workspace `id`.
+pub fn valid_binding(metadata: &Value, id: &str) -> bool {
+    uuid::is_uuid(id)
+        && metadata.as_object().is_some_and(|o| o.len() == 4)
+        && metadata["id"] == id
+        && ["address", "team", "person"]
+            .iter()
+            .all(|k| field(metadata, k).is_ok())
+}
+/// A joined profile holds nothing that a local one has.
+pub fn reject_local_files(path: &Path) -> io::Result<()> {
     for rel in [KEY, "postgres"].into_iter().chain(OLD_DATABASES) {
         if exists(&path.join(rel))? {
             return Err(invalid());
         }
     }
-    Ok(Some(metadata))
+    Ok(())
 }
 fn open_marker(path: &Path) -> io::Result<Option<Value>> {
     let normalized = normalize_path(path)?;

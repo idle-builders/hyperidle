@@ -3,7 +3,7 @@ use hyperidle_domain::{startup::StartFailure, uuid::is_uuid};
 use hyperidle_http::{Blocking, ClientRequest, Config};
 use hyperidle_profile::{
     CONNECTION, HOST_LOCK, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, euid, exists, is_private,
-    read_private, valid_key,
+    open_private, valid_field, valid_key,
 };
 use serde_json::Value;
 use std::{
@@ -65,8 +65,12 @@ fn binary(name: &str) -> Result<PathBuf> {
     Ok(bin.join(name))
 }
 
-fn read_profile_file(path: &Path) -> io::Result<String> {
-    read_private(path, MAX_PROFILE_FILE_BYTES)
+fn read_profile_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    open_private(path)?
+        .take(MAX_PROFILE_FILE_BYTES)
+        .read_to_end(&mut data)?;
+    Ok(data)
 }
 
 fn connect_host_socket(path: &Path, timeout: Duration) -> io::Result<UnixStream> {
@@ -124,10 +128,12 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
             DiscoveryError::Mismatch(e.to_string())
         }
     })?;
-    let workspace = Some(raw_workspace.trim())
+    let workspace = std::str::from_utf8(&raw_workspace)
+        .map(str::trim)
+        .ok()
         .filter(|s| is_uuid(s))
         .ok_or_else(|| DiscoveryError::Mismatch("Invalid workspace-id".into()))?;
-    let data: Value = serde_json::from_str(&raw_conn)
+    let data: Value = serde_json::from_slice(&raw_conn)
         .map_err(|_| DiscoveryError::Mismatch("Invalid connection.json".into()))?;
     if data["bootId"] != id || data["protocol"] != 1 || data["workspaceId"] != workspace {
         return Err(DiscoveryError::Mismatch(
@@ -137,10 +143,17 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
     let has_joined =
         exists(&path.join(JOINED)).map_err(|e| DiscoveryError::Mismatch(e.to_string()))?;
     if has_joined || data.get("address").is_some() {
-        let account = hyperidle_profile::joined_identity(path)
-            .map_err(|_| DiscoveryError::Mismatch("Invalid account".into()))?
-            .ok_or_else(|| DiscoveryError::Mismatch("Missing account".into()))?;
-        if data["address"].as_str() != Some(account.address.as_str()) || data.get("port").is_some()
+        let Some(address) = data["address"].as_str().filter(|s| valid_field(s)) else {
+            return Err(DiscoveryError::Mismatch("Account mismatch".into()));
+        };
+        let marker = read_profile_file(&path.join(JOINED))
+            .map_err(|_| DiscoveryError::Mismatch("Missing account".into()))?;
+        let binding: Value = serde_json::from_slice(&marker)
+            .map_err(|_| DiscoveryError::Mismatch("Invalid account".into()))?;
+        if exists(&path.join(KEY)).map_err(|e| DiscoveryError::Mismatch(e.to_string()))?
+            || !hyperidle_profile::valid_binding(&binding, workspace)
+            || binding["address"] != address
+            || data.get("port").is_some()
         {
             return Err(DiscoveryError::Mismatch("Account mismatch".into()));
         }
@@ -158,7 +171,7 @@ fn probe(path: &Path) -> Result<String> {
     let (id, port) = verify_host(path)?;
     let Some(port) = port else { return Ok(id) };
     let raw_key = read_profile_file(&path.join(KEY))?;
-    let key = raw_key.trim();
+    let key = std::str::from_utf8(&raw_key)?.trim();
     if !valid_key(key) {
         return Err("Invalid profile key".into());
     }

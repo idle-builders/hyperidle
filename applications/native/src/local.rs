@@ -117,7 +117,7 @@ pub fn connection(profile: &Path) -> Result<Connection, &'static str> {
     }
     let offline = crate::api::OFFLINE;
     hyperidle_profile::host_socket(profile).map_err(|_| offline)?;
-    let read = |name: &str| read_private(&profile.join(name), 64 * 1024);
+    let read = |name: &str| read_private(&profile.join(name));
     let workspace = read(WORKSPACE_ID).map_err(|_| PROFILE)?;
     let workspace = Some(workspace.trim())
         .filter(|id| is_uuid(id))
