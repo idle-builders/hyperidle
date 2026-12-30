@@ -1,9 +1,9 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::inbox::pickup;
 use hyperidle_runner::queue;
 use hyperidle_runner::sessions::{ResultOfTurn, admit, settle};
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,14 +23,14 @@ impl Harness {
     fn new() -> Self {
         let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
         let mut temp = support::Databases {
-            admin: Client::connect(&url, NoTls).unwrap(),
+            admin: Client::connect(&url).unwrap(),
             names: vec![],
         };
         let remote = temp.prepare(&url, "ws", Store::LocalWorkspace, "db");
         let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
-        let mut db = Client::connect(&local, NoTls).unwrap();
+        let mut db = Client::connect(&local).unwrap();
         persist_agent_runner_key(&mut db, "bot", "secret", NOW).unwrap();
-        let mut ws = Client::connect(&remote, NoTls).unwrap();
+        let mut ws = Client::connect(&remote).unwrap();
         ws.batch_execute(
             r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
  ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex')),
@@ -44,7 +44,7 @@ impl Harness {
         .unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let addr = rt.block_on(async {
-            let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+            let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
             tokio::spawn(driver);
             let app = hyperidle_server::router(
                 hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),

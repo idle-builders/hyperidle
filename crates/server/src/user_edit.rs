@@ -1,7 +1,7 @@
 use crate::{changes::alone, document_rows::VISIBLE, user_links, user_teams};
 use hyperidle_domain::sha::{Sha256, hex};
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 
 pub struct Saved {
     pub revoked: Vec<String>,
@@ -34,8 +34,8 @@ pub enum Error {
     Unavailable,
 }
 
-impl From<tokio_postgres::Error> for Error {
-    fn from(error: tokio_postgres::Error) -> Self {
+impl From<hyperidle_pg::Error> for Error {
+    fn from(error: hyperidle_pg::Error) -> Self {
         crate::log_cause(&error);
         Self::Unavailable
     }
@@ -208,7 +208,7 @@ impl Edit<'_> {
         name: &str,
         v: &Value,
         creating: bool,
-    ) -> Result<Later, tokio_postgres::Error> {
+    ) -> Result<Later, hyperidle_pg::Error> {
         let mut later = Later::default();
         if let Some(body) = v.get("identity")
             && alone(self.tx, self.identity(id, kind, name, body))

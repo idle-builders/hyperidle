@@ -10,19 +10,19 @@ fn adjust_thread() {
     support::migrated(exercise);
 }
 
-async fn connect(url: &str, schema: &str) -> tokio_postgres::Client {
+async fn connect(url: &str, schema: &str) -> hyperidle_pg::Client {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
     db
 }
 
-async fn wait_for_lock_waiters(db: &tokio_postgres::Client, schema: &str, expected: i64) {
+async fn wait_for_lock_waiters(db: &hyperidle_pg::Client, schema: &str, expected: i64) {
     for _ in 0..100 {
         let waiting: i64 = db
             .query_one(

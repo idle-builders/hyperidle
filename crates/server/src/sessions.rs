@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use hyperidle_pg::Client;
 use serde_json::Value;
-use tokio_postgres::Client;
 
 pub(super) const PROJECTION: &str = "json_build_object(
             'id', id, 'agentId', agent_id, 'taskId', task_id, 'threadId', thread_id,
@@ -23,7 +23,7 @@ pub async fn search(
     db: &Client,
     actor: &str,
     input: Search,
-) -> Result<Vec<Value>, tokio_postgres::Error> {
+) -> Result<Vec<Value>, hyperidle_pg::Error> {
     const BATCH_SIZE: i64 = 50;
     let mut sessions = Vec::new();
     if input.limit == 0 || actor.is_empty() {
@@ -37,9 +37,8 @@ pub async fn search(
         }
     }
 
-    let query = db
-        .prepare(&format!(
-            "SELECT thread_id, {PROJECTION}
+    let query = format!(
+        "SELECT thread_id, {PROJECTION}
          FROM agent_sessions
          WHERE ($1::text IS NULL OR task_id = $1)
            AND ($2::text IS NULL OR thread_id = $2)
@@ -49,8 +48,7 @@ pub async fn search(
                 (state = 'ended' AND ended_at IS NOT NULL AND handover_notes IS NOT NULL))
          ORDER BY CASE WHEN $5 THEN ended_at ELSE queued_at END DESC NULLS LAST, id DESC
          LIMIT $6 OFFSET $7"
-        ))
-        .await?;
+    );
 
     let page_size = if input.thread_id.is_some() {
         i64::try_from(input.limit).unwrap_or(i64::MAX)
@@ -108,10 +106,10 @@ pub async fn search(
 }
 
 pub(super) async fn stop_agents(
-    tx: &tokio_postgres::Transaction<'_>,
+    tx: &hyperidle_pg::Transaction<'_>,
     ids: &[String],
     at: &str,
-) -> Result<Vec<String>, tokio_postgres::Error> {
+) -> Result<Vec<String>, hyperidle_pg::Error> {
     let mut topics = Vec::new();
     let ended = tx.query(
         "UPDATE agent_sessions SET state='ended',outcome='stopped',ended_at=$2
@@ -147,15 +145,13 @@ pub(super) async fn stop_agents(
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio_postgres::NoTls;
 
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn searches_visible_sessions_in_order_with_typescript_filters_and_projection() {
-        let (db, connection) =
-            tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
-                .await
-                .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "CREATE TEMP TABLE users(id text,owner_user_id text);

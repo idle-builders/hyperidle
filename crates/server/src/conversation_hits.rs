@@ -1,5 +1,5 @@
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::Value;
-use tokio_postgres::{Error, GenericClient};
 
 pub async fn candidates(
     db: &impl GenericClient,
@@ -216,12 +216,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn literal_matches_respect_membership_redaction_and_cursor() {
-        let (db, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(connection);
         db.batch_execute(
             r#"SET search_path = pg_temp;
@@ -284,12 +281,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn backslash_literals_private_participants_redaction_and_cursor_ties() {
-        let (db, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(connection);
         db.batch_execute(
             r#"SET search_path = pg_temp;
@@ -385,12 +379,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn find_and_apps_modes_respect_ordering_membership_and_cursors() {
-        let (db, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(connection);
         db.batch_execute(
             r#"SET search_path = pg_temp;

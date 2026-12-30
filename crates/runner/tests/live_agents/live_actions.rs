@@ -1,7 +1,6 @@
 use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{Bridge, Program, Run, actions::Actions};
 use std::{sync::Arc, time::Duration};
-use tokio_postgres::NoTls;
 
 #[tokio::test]
 #[ignore = "local only, requires both signed-in programs and disposable PostgreSQL"]
@@ -9,7 +8,7 @@ async fn read_work_through_mcp() {
     assert!(std::env::var_os("CI").is_none());
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let connect = || async {
-        let (db, io) = tokio_postgres::connect(&url, NoTls).await.unwrap();
+        let (db, io) = hyperidle_pg::connect(&url).await.unwrap();
         tokio::spawn(io);
         db.batch_execute("SET search_path=pg_temp").await.unwrap();
         db

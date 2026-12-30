@@ -6,7 +6,7 @@ use hyperidle_domain::{
     plugin_manifest,
     sha::{Sha256, hex},
 };
-use postgres::{Client, IsolationLevel};
+use hyperidle_pg::blocking::{Client, Error as PgError, IsolationLevel, Transaction};
 use serde_json::Value;
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
@@ -261,7 +261,7 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
 }
 
 /// Keeps with each install what its folder holds, for `plugins.manifest` and `mcp_servers`.
-pub fn read_in_plugins(tx: &mut postgres::Transaction<'_>) -> Result<(), postgres::Error> {
+pub fn read_in_plugins(tx: &mut Transaction<'_>) -> Result<(), PgError> {
     for row in tx.query(
         "SELECT id,install_path FROM plugins WHERE install_path<>''",
         &[],
@@ -283,7 +283,7 @@ pub fn read_in_plugins(tx: &mut postgres::Transaction<'_>) -> Result<(), postgre
 }
 
 /// PostgreSQL's code and message, or why it was not reached. Never DETAIL, which can hold rows.
-pub fn reason(error: &postgres::Error) -> String {
+pub fn reason(error: &PgError) -> String {
     match (error.as_db_error(), error.source()) {
         (Some(db), _) => format!("{error}: {} {}", db.code().code(), db.message()),
         (None, Some(cause)) => format!("{error}: {cause}"),

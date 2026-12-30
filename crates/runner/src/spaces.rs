@@ -1,6 +1,6 @@
 //! Local runner preferences and stable working directories.
 use crate::queue::Lease;
-use postgres::Client;
+use hyperidle_pg::blocking::Client;
 use serde_json::Value;
 use std::{
     fmt, fs, io,
@@ -10,7 +10,7 @@ use std::{
 #[derive(Debug)]
 pub enum Error {
     Invalid(String),
-    Storage(postgres::Error),
+    Storage(hyperidle_pg::blocking::Error),
     Io(io::Error),
 }
 impl fmt::Display for Error {
@@ -23,8 +23,8 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-impl From<postgres::Error> for Error {
-    fn from(e: postgres::Error) -> Self {
+impl From<hyperidle_pg::blocking::Error> for Error {
+    fn from(e: hyperidle_pg::blocking::Error) -> Self {
         Self::Storage(e)
     }
 }

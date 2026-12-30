@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 /// Ends the connection `pid` once it waits for a lock that `lock` holds.
-pub async fn when_blocked(lock: &impl tokio_postgres::GenericClient, pid: i32) {
+pub async fn when_blocked(lock: &impl hyperidle_pg::GenericClient, pid: i32) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let blocked = lock

@@ -1,8 +1,8 @@
 use crate::input::{Field, Rule::*, parse_fields};
 use hyperidle_domain::{plugin_manifest, sort};
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
-use tokio_postgres::{Error, GenericClient};
 
 pub fn parse(v: Value) -> Result<Value, Vec<Value>> {
     parse_fields(

@@ -1,6 +1,6 @@
 //! Runner-owned persistence for agent keys.
 
-use postgres::{Error, GenericClient};
+use hyperidle_pg::blocking::{Error, GenericClient};
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -102,7 +102,7 @@ pub fn load_moved_away_agent_ids(db: &mut impl GenericClient) -> Result<Vec<Stri
 mod tests {
     use super::*;
     use crate::reports::{delete_pending_report, load_pending_reports, persist_pending_report};
-    use postgres::{Client, NoTls};
+    use hyperidle_pg::blocking::Client;
 
     #[test]
     fn debug_redacts_agent_key() {
@@ -119,11 +119,9 @@ mod tests {
 
     #[test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
-    fn tracks_key_ownership_and_timestamps() -> Result<(), postgres::Error> {
-        let mut db = Client::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").expect("set HYPERIDLE_TEST_PG"),
-            NoTls,
-        )?;
+    fn tracks_key_ownership_and_timestamps() -> Result<(), hyperidle_pg::blocking::Error> {
+        let mut db =
+            Client::connect(&std::env::var("HYPERIDLE_TEST_PG").expect("set HYPERIDLE_TEST_PG"))?;
         db.batch_execute(
             "CREATE TEMP TABLE pending_session_reports (
                 sequence serial PRIMARY KEY,

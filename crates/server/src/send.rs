@@ -4,8 +4,8 @@ use crate::{
     send_rules,
     send_target::Target,
 };
+use hyperidle_pg::{Row, Transaction};
 use serde_json::{Value, json};
-use tokio_postgres::{Row, Transaction};
 
 fn fail(code: &str, message: impl AsRef<str>) -> Error {
     problem(json!({"code":code,"message":message.as_ref()}))

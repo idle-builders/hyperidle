@@ -1,7 +1,7 @@
 use crate::support;
 use hyperidle_http::{Blocking, ClientRequest, Config};
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read},
@@ -346,13 +346,13 @@ fn real_process_handoff(program: &str) {
         .expect("HYPERIDLE_TEST_SERVER must point to the hyperidle-server binary");
 
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "process_ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "process_local", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
 
     let (mut server, raw_addr) = Process::start(

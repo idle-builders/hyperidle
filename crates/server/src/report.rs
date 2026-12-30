@@ -1,6 +1,6 @@
 use crate::effects::{self, Effect};
+use hyperidle_pg::{Error, Transaction};
 use serde_json::Value;
-use tokio_postgres::{Error, Transaction};
 
 /// The receipt, session, and task accounting share the same commit.
 /// A late non-terminal report may carry usage but cannot reopen a session.

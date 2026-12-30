@@ -22,7 +22,6 @@ opt-level = 1
 [profile.dev.package]
 syn.opt-level = 0
 serde_derive.opt-level = 0
-async-trait.opt-level = 0
 tokio-macros.opt-level = 0
 cc.opt-level = 0
 

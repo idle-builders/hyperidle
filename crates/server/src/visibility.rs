@@ -1,6 +1,6 @@
 use hyperidle_domain::access::{can_read_document, can_read_thread};
+use hyperidle_pg::{Error, GenericClient, Row};
 use std::collections::HashSet;
-use tokio_postgres::{Error, GenericClient, Row};
 
 /// What [`readable`] judges a conversation `t` by, with the join [`DOCUMENT`]; `$1` is who asks.
 pub(crate) const COLUMNS: &str =
@@ -58,10 +58,7 @@ pub(crate) enum Shared {
 
 /// The conversation as [`COLUMNS`] has it, unless a document hosts it: then its row judges
 /// everybody.
-pub(crate) async fn of_everyone(
-    db: &tokio_postgres::Client,
-    thread: &str,
-) -> Result<Shared, Error> {
+pub(crate) async fn of_everyone(db: &hyperidle_pg::Client, thread: &str) -> Result<Shared, Error> {
     if thread.is_empty() {
         return Ok(Shared::Missing);
     }
@@ -117,7 +114,7 @@ pub(crate) fn readable(row: &Row, actor: &str, subscribing: bool) -> Result<bool
     Ok(can_read_thread(actor, host, &members, document))
 }
 
-pub async fn topic(db: &tokio_postgres::Client, actor: &str, topic: &str) -> Result<bool, Error> {
+pub async fn topic(db: &hyperidle_pg::Client, actor: &str, topic: &str) -> Result<bool, Error> {
     if actor.is_empty() {
         return Ok(false);
     }
@@ -169,12 +166,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
     async fn of_everyone_matches_topic_across_generated_rows() {
-        let (db, driver) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(driver);
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, owner_user_id text);

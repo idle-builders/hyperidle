@@ -4,7 +4,7 @@ use super::*;
 
 /// Ends the database session that holds the profile lock, as a lost connection would.
 fn lose_lock(local: &str) {
-    let mut db = Client::connect(local, NoTls).unwrap();
+    let mut db = Client::connect(local).unwrap();
     let holder = "SELECT pid FROM pg_locks WHERE locktype='advisory' AND classid=106517
                   AND database=(SELECT oid FROM pg_database WHERE datname=current_database())";
     let lost = db
@@ -149,7 +149,7 @@ fn a_report_sent_again_by_the_second_runner_counts_once() {
     let (sent, received) = std::sync::mpsc::channel();
     let remote = h.remote.clone();
     *h.applied.lock().unwrap() = Some(Box::new(move || {
-        let mut db = Client::connect(&remote, NoTls).unwrap();
+        let mut db = Client::connect(&remote).unwrap();
         sent.send(server_runs(&mut db)).unwrap();
     }));
     two.tick().unwrap();

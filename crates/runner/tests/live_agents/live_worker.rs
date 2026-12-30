@@ -1,7 +1,7 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::worker::Worker;
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[test]
@@ -10,15 +10,15 @@ fn assigned_work() {
     assert!(std::env::var_os("CI").is_none());
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     persist_agent_runner_key(&mut db, "bot", "secret", now).unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex'));
  INSERT INTO teams(id,name,created_at) VALUES('t','Test','2025');
  INSERT INTO user_teams(user_id,team_id) VALUES('bot','t');
@@ -29,7 +29,7 @@ fn assigned_work() {
  UPDATE tasks SET description='Use only HyperIdle MCP edit_task with id a, appendNote equal to PROOF-1 and state done. Do not access files or run shell commands. Then reply done.';"#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -163,7 +163,7 @@ fn linked_folders() {
     assert!(std::env::var_os("CI").is_none());
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "linked_ws", Store::LocalWorkspace, "db");
@@ -213,14 +213,14 @@ fn linked_folders() {
         std::os::unix::fs::symlink(target, space.join(target.file_name().unwrap())).unwrap();
     }
 
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     persist_agent_runner_key(&mut db, "bot", "secret", "2026-01-01T00:00:00.000Z").unwrap();
     db.execute(
         "INSERT INTO agent_run_config(agent_user_id,space_path) VALUES('bot',$1)",
         &[&space.to_str().unwrap()],
     )
     .unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex')),('person','Person','human','member','active','2025',encode(sha256('person-key'),'hex'));
  INSERT INTO teams(id,name,created_at) VALUES('t','Test','2025');
  INSERT INTO user_teams(user_id,team_id) VALUES('bot','t');
@@ -229,7 +229,7 @@ fn linked_folders() {
  INSERT INTO inbox(id,user_id,reason,key,object_id,created_at) VALUES('i','bot','task_run','request','a','2025');"#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),

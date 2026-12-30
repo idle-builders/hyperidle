@@ -50,7 +50,7 @@ pub async fn action(addr: SocketAddr, name: &str, key: Option<&str>, input: Valu
 
 pub fn migrated(exercise: impl AsyncFn(&str, &str)) {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut admin = hyperidle_pg::blocking::Client::connect(&url).unwrap();
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let schema = format!(
         "server_test_{}_{}",
@@ -61,10 +61,10 @@ pub fn migrated(exercise: impl AsyncFn(&str, &str)) {
         .batch_execute(&format!("CREATE DATABASE {schema}"))
         .unwrap();
     let test = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut config = url.parse::<postgres::Config>().unwrap();
+        let mut config = url.parse::<hyperidle_pg::blocking::Config>().unwrap();
         config.dbname(&schema);
         hyperidle_storage::migrate(
-            &mut config.connect(postgres::NoTls).unwrap(),
+            &mut config.connect().unwrap(),
             hyperidle_storage::Store::LocalWorkspace,
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle"),
         )

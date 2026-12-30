@@ -1,18 +1,18 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::queue::*;
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use serde_json::json;
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn lease_and_recovery() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "queue", Store::Runner, "runner-db");
-    let connect = || Client::connect(&local, NoTls).unwrap();
+    let connect = || Client::connect(&local).unwrap();
     let mut a = connect();
     let mut b = connect();
     let now = "2026-01-01T00:00:00.000Z";
@@ -58,11 +58,11 @@ fn lease_and_recovery() {
 fn one_stream_is_claimed_side_by_side_and_only_a_live_claim_renews_or_starts() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "queue_renew", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let mut add = |agent: &str, key: &str, at: &str| {
         enqueue(&mut db,&json!({"sourceKind":"task","sourceId":key,"taskId":key,"defaultAgentId":agent,"streamId":"one","sourceCorrelation":{}}),key,at).unwrap()
     };
@@ -94,11 +94,11 @@ fn one_stream_is_claimed_side_by_side_and_only_a_live_claim_renews_or_starts() {
 fn enqueue_projection_validation_and_idempotency() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "queue_enqueue", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
 
     // Reject malformed inputs: empty/non-string optional ids, invalid timestamps, unknown sourceKind.
@@ -208,11 +208,11 @@ fn enqueue_projection_validation_and_idempotency() {
 fn malformed_legacy_payload_does_not_block_healthy_streams() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "queue_malformed", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let t0 = "2026-01-01T00:00:00.000Z";
     let t1 = "2026-01-01T00:00:01.000Z";
     let t2 = "2026-01-01T00:00:02.000Z";
@@ -298,11 +298,11 @@ fn malformed_legacy_payload_does_not_block_healthy_streams() {
 fn timestamps_expiry_boundary_and_column_cleanup() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "queue_time", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
 
     // Claim at timestamp without fractional seconds; expiry is 2026-01-01T00:00:05.500Z.
     let id = enqueue(

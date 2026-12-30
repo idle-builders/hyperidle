@@ -3,8 +3,8 @@ use crate::CancellationToken;
 use crate::Server;
 use hyperidle_domain::{dates::parse_rfc3339, log::timestamp};
 use hyperidle_http::{Blocking, ClientRequest};
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::keys::*;
-use postgres::Client;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,7 @@ use std::{
 };
 #[derive(Debug)]
 pub enum Error {
-    Storage(postgres::Error),
+    Storage(hyperidle_pg::blocking::Error),
     Unavailable,
     Refused,
     Revoked,
@@ -33,15 +33,15 @@ impl Error {
     }
 }
 
-pub(crate) fn format_pg_error(e: &postgres::Error) -> String {
+pub(crate) fn format_pg_error(e: &hyperidle_pg::blocking::Error) -> String {
     match e.as_db_error() {
         Some(db) => format!("db error: {} {}", db.code().code(), db.message()),
         None => e.to_string(),
     }
 }
 
-impl From<postgres::Error> for Error {
-    fn from(e: postgres::Error) -> Self {
+impl From<hyperidle_pg::blocking::Error> for Error {
+    fn from(e: hyperidle_pg::blocking::Error) -> Self {
         Self::Storage(e)
     }
 }

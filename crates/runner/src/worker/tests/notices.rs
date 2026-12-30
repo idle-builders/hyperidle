@@ -621,7 +621,7 @@ fn could_not_finish_truncates_covers_not_returned_and_stays_quiet_on_stop_or_han
         move |req: TurnRequest| {
             let local = local.clone();
             async move {
-                let (db, io) = tokio_postgres::connect(&local, NoTls).await.unwrap();
+                let (db, io) = hyperidle_pg::connect(&local).await.unwrap();
                 tokio::spawn(io);
                 db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
                     .await

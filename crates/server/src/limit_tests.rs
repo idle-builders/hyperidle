@@ -10,12 +10,9 @@ use tokio::{
 const KEY: &str = "human-key";
 
 async fn start(change: impl FnOnce(&mut App)) -> SocketAddr {
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(driver);
     db.batch_execute(
         "create temp table users(id text, kind text, key_hash text);
@@ -290,12 +287,9 @@ async fn a_proxy_supplied_key_does_not_admit_a_foreign_page() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn doubled_key_hash_in_local_mode_identifies_neither_user() {
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(driver);
     db.batch_execute(
         "create temp table users(id text, kind text, key_hash text);

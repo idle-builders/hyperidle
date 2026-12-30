@@ -2,7 +2,7 @@
 //! each connection its frames. It never waits for a connection.
 use super::*;
 use crate::visibility::{self, Shared};
-use tokio_postgres::{Error, Transaction};
+use hyperidle_pg::{Error, Transaction};
 
 pub(super) enum Work {
     Idle,

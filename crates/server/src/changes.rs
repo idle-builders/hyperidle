@@ -1,11 +1,11 @@
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 pub enum Error {
     Problems(Vec<Value>),
     Unavailable,
 }
-impl From<tokio_postgres::Error> for Error {
-    fn from(error: tokio_postgres::Error) -> Self {
+impl From<hyperidle_pg::Error> for Error {
+    fn from(error: hyperidle_pg::Error) -> Self {
         crate::log_cause(&error);
         Self::Unavailable
     }
@@ -22,7 +22,7 @@ pub fn unavailable(cause: impl std::fmt::Display) -> Error {
 pub async fn alone<T, E>(
     tx: &Transaction<'_>,
     step: impl Future<Output = Result<T, E>>,
-) -> Result<Result<T, E>, tokio_postgres::Error> {
+) -> Result<Result<T, E>, hyperidle_pg::Error> {
     tx.batch_execute("SAVEPOINT alone").await?;
     let done = step.await;
     tx.batch_execute(match done {

@@ -1,7 +1,7 @@
 use crate::changes::{Effects, Error, alone, problem};
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 use std::time::SystemTime;
-use tokio_postgres::Transaction;
 const SYSTEM: &str = "system:propagation";
 fn fail(code: &str, message: impl AsRef<str>, path: &str) -> Error {
     problem(json!({"code":code,"message":message.as_ref(),"path":path}))

@@ -1,4 +1,5 @@
 //! Local runner for a migrated profile. File descriptor 3 belongs to the native parent.
+use hyperidle_pg::config::{Host, SslMode};
 use hyperidle_runner::worker::{Error, Worker};
 use std::{
     env,
@@ -7,7 +8,6 @@ use std::{
     path::PathBuf,
 };
 use tokio::signal::unix::{SignalKind, signal};
-use tokio_postgres::config::{Host, SslMode};
 
 fn required(name: &'static str) -> Result<String, &'static str> {
     env::var(name)
@@ -68,6 +68,8 @@ fn control_socket(
 }
 
 fn main() -> Result<(), &'static str> {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { hyperidle_pg::forget_environment() };
     // The host transfers fd 3 at exec. Take it before runtime initialization.
     let parent = unsafe { hyperidle_storage::parent_pipe()? };
     let control_std = control_socket(parent.is_some())?;
@@ -85,8 +87,12 @@ fn main() -> Result<(), &'static str> {
         .ok()
         .map(|v| v.trim().to_owned());
     let url = required("DATABASE_URL")?;
+    hyperidle_pg::load().map_err(|why| {
+        hyperidle_domain::log::error("runner", &why, serde_json::Value::Null);
+        "Runner unavailable"
+    })?;
     let cfg = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .map_err(|_| "Invalid DATABASE_URL")?;
     if (cfg.get_hosts().is_empty() && cfg.get_hostaddrs().is_empty())
         || cfg.get_hosts().iter().any(|host| match host {

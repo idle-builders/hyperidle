@@ -11,16 +11,19 @@ fn fresh(
     name: &str,
     store: Store,
     folder: &str,
-) -> (postgres::Config, postgres::Client) {
-    let mut admin = postgres::Client::connect(url, postgres::NoTls).unwrap();
+) -> (
+    hyperidle_pg::blocking::Config,
+    hyperidle_pg::blocking::Client,
+) {
+    let mut admin = hyperidle_pg::blocking::Client::connect(url).unwrap();
     let drop = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
     admin.batch_execute(&drop).unwrap();
     admin
         .batch_execute(&format!("CREATE DATABASE {name}"))
         .unwrap();
-    let mut config: postgres::Config = url.parse().unwrap();
+    let mut config: hyperidle_pg::blocking::Config = url.parse().unwrap();
     config.dbname(name);
-    let mut client = config.connect(postgres::NoTls).unwrap();
+    let mut client = config.connect().unwrap();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
     migrate(&mut client, store, &folder).unwrap();
     (config, client)
@@ -115,10 +118,10 @@ fn the_real_server_reads_what_the_old_database_holds() {
 
 async fn read(url: &str, name: &str, world: &Value) {
     let (db, connection) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(name)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(connection);

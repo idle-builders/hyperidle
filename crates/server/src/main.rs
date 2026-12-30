@@ -23,6 +23,8 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SET_SCHEMA: &str = "SELECT set_config('search_path',quote_ident($1),false)";
 
 fn main() -> Result<(), &'static str> {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { hyperidle_pg::forget_environment() };
     // The host transfers fd 3 at exec. Take it before runtime initialization.
     let parent = unsafe { hyperidle_storage::parent_pipe()? };
     let mut args: Vec<_> = env::args_os().skip(1).collect();
@@ -60,9 +62,9 @@ fn schema_name(name: &OsString) -> Result<String, &'static str> {
 }
 
 fn migrate_shared(name: Option<&str>, path: &Path) -> Result<(), &'static str> {
-    let (config, tls) = database()?;
-    let mut db = postgres::Config::from(config)
-        .connect(tls)
+    let (config, _authorities) = database()?;
+    let mut db = hyperidle_pg::blocking::Config::from(config)
+        .connect()
         .map_err(unavailable)?;
     if let Some(name) = name {
         db.query_one(SET_SCHEMA, &[&name])
@@ -160,9 +162,9 @@ async fn serve(
         return Err("Shared schema requires sign-in configuration");
     }
 
-    let (config, tls) = database()?;
+    let (config, _authorities) = database()?;
     let schema = schema.as_deref();
-    let (db, writing) = connect(&config, &tls, schema).await?;
+    let (db, writing) = connect(&config, schema).await?;
     db.batch_execute(
         "SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0;
          SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0;
@@ -186,8 +188,8 @@ async fn serve(
     .await
     .map_err(|_| "Cannot initialize workspace")?;
 
-    let (first, reading) = connect_reader(&config, &tls, schema).await?;
-    let (second, also_reading) = connect_reader(&config, &tls, schema).await?;
+    let (first, reading) = connect_reader(&config, schema).await?;
+    let (second, also_reading) = connect_reader(&config, schema).await?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db))).reading_on([first, second]);
     let mut app = match sign_in {
         Some((issuer, client)) => {

@@ -9,11 +9,8 @@ use tokio::{
 #[ignore = "requires disposable PostgreSQL"]
 async fn only_one_stop_notification() {
     let cfg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let ((db, driver), (runner, rdriver)) = tokio::try_join!(
-        tokio_postgres::connect(&cfg, tokio_postgres::NoTls),
-        tokio_postgres::connect(&cfg, tokio_postgres::NoTls),
-    )
-    .unwrap();
+    let ((db, driver), (runner, rdriver)) =
+        tokio::try_join!(hyperidle_pg::connect(&cfg), hyperidle_pg::connect(&cfg),).unwrap();
     tokio::spawn(driver);
     tokio::spawn(rdriver);
     let q = "select 'stop_http_' || replace(gen_random_uuid()::text, '-', '')";

@@ -2,8 +2,8 @@
 pub mod stand_in;
 
 use hyperidle_http::{Blocking, ClientRequest, Config};
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use std::path::Path;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +32,7 @@ impl Databases {
         self.names.push(db.clone());
         let cfg = format!("{url} dbname={db}");
         hyperidle_storage::migrate(
-            &mut Client::connect(&cfg, NoTls).unwrap(),
+            &mut Client::connect(&cfg).unwrap(),
             store,
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../framework")

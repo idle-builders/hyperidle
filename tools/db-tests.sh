@@ -65,6 +65,7 @@ tests() {
 }
 # Named tests only: a package, then what cargo test takes.
 if [ $# -gt 0 ]; then tests "$@"; exit $status; fi
+tests hyperidle-pg --test postgres -- --ignored
 tests hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
 tests hyperidle-server --lib --bins --tests -- --include-ignored
 tests hyperidle-runner --lib -- --ignored

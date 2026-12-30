@@ -42,12 +42,12 @@ impl Drop for TempDir {
 async fn connect_and_seed(
     url: &str,
     schema: &str,
-) -> Arc<tokio::sync::RwLock<tokio_postgres::Client>> {
+) -> Arc<tokio::sync::RwLock<hyperidle_pg::Client>> {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -78,7 +78,7 @@ async fn connect_and_seed(
 }
 
 async fn serve(
-    db: Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    db: Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
     bundles: Option<PathBuf>,
 ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
     let inbox = hyperidle_server::Inbox::new(db);

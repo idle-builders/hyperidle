@@ -1,7 +1,7 @@
 use crate::cron::{CronError, parse};
 use serde_json::{Value, json};
 
-use tokio_postgres::{Error, Transaction};
+use hyperidle_pg::{Error, Transaction};
 
 /// Validate the rules that apply after the step input shape has been checked.
 pub async fn problem(
@@ -99,11 +99,10 @@ pub async fn problem(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_postgres::NoTls;
 
-    async fn connect() -> tokio_postgres::Client {
+    async fn connect() -> hyperidle_pg::Client {
         let config = std::env::var("HYPERIDLE_TEST_PG").expect("set HYPERIDLE_TEST_PG");
-        let (client, connection) = tokio_postgres::connect(&config, NoTls).await.unwrap();
+        let (client, connection) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         client
     }

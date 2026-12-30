@@ -1,6 +1,6 @@
+use hyperidle_pg::types::{FromSql, Type};
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
-use tokio_postgres::types::{FromSql, Type};
-use tokio_postgres::{Error, GenericClient};
 
 const PAGE_SIZE: usize = 50;
 
@@ -118,13 +118,12 @@ pub async fn visible(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_postgres::NoTls;
 
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG pointing at PostgreSQL"]
     async fn inbox_orders_and_fills_visible_pages() -> Result<(), Error> {
         let connection_string = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, connection) = tokio_postgres::connect(&connection_string, NoTls).await?;
+        let (db, connection) = hyperidle_pg::connect(&connection_string).await?;
         tokio::spawn(connection);
         db.batch_execute(
             r#"

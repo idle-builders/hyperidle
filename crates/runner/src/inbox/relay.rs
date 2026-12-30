@@ -1,6 +1,6 @@
 use super::{Door, Error, Memory, Result, lock_queue, queue_error, verify_key, verify_key_tx};
 use crate::{bake, queue, relay_input};
-use postgres::{Client, GenericClient, error::SqlState};
+use hyperidle_pg::blocking::{Client, GenericClient, error::SqlState};
 use serde_json::{Value, json};
 
 enum Prior {
@@ -9,7 +9,7 @@ enum Prior {
     Resume(Value),
 }
 
-fn map_ts(e: postgres::Error) -> Error {
+fn map_ts(e: hyperidle_pg::blocking::Error) -> Error {
     if matches!(
         e.code(),
         Some(&SqlState::INVALID_DATETIME_FORMAT | &SqlState::DATETIME_FIELD_OVERFLOW)

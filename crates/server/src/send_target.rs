@@ -1,6 +1,6 @@
 use hyperidle_domain::sort;
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
-use tokio_postgres::{Error, GenericClient};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
@@ -152,15 +152,13 @@ async fn direct_target(
 mod tests {
     use super::*;
     use serde_json::json;
-    use tokio_postgres::NoTls;
 
     #[tokio::test]
     #[ignore]
     async fn resolves_send_targets() {
-        let (db, connection) =
-            tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
-                .await
-                .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "SET search_path=pg_temp;
@@ -286,10 +284,9 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn sole_human_matches_locale_compare_and_direct_hosts() {
-        let (db, connection) =
-            tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
-                .await
-                .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "SET search_path=pg_temp;

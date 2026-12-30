@@ -7,13 +7,13 @@ use hyperidle_http::{
     Place, Request, form_decode,
     websocket::{self, Message, WebSocket},
 };
+use hyperidle_pg::Client;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::{net::TcpStream, time::Instant};
-use tokio_postgres::Client;
 
 #[derive(Clone)]
 pub struct Inbox {
@@ -479,12 +479,9 @@ mod tests {
     use super::*;
 
     async fn inbox() -> Inbox {
-        let (db, driver) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         tokio::spawn(driver);
         Inbox::new(Arc::new(tokio::sync::RwLock::new(db)))
     }

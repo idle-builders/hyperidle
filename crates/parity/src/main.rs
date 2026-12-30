@@ -38,6 +38,8 @@ fn parse_args(args: &[OsString]) -> Result<(PathBuf, Option<SystemTime>)> {
 }
 
 fn main() -> Result {
+    // SAFETY: nothing has started a thread yet.
+    unsafe { hyperidle_pg::forget_environment() };
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (profile, moment) = parse_args(&args)?;
     if !profile.is_absolute() || fs::read_dir(&profile)?.next().is_some() {

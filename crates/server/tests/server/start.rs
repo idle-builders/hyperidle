@@ -11,15 +11,15 @@ async fn serve(
     url: &str,
     schema: &str,
 ) -> (
-    std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
     SocketAddr,
     tokio::task::JoinHandle<()>,
 ) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

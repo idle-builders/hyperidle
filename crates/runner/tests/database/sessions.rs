@@ -1,7 +1,7 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::{queue, sessions::*};
 use hyperidle_storage::{Store, reports::*};
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 
 #[test]
@@ -9,11 +9,11 @@ use serde_json::{Value, json};
 fn interrupted_turn() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "attempts", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
     let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"callingThreadId":"thread"});
@@ -77,7 +77,7 @@ fn interrupted_turn() {
         .unwrap();
     assert_ne!(second_id, id);
     drop(db);
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     assert_eq!(recover(&mut db, later).unwrap(), 1);
     assert_eq!(recover(&mut db, later).unwrap(), 0);
     assert!(
@@ -138,11 +138,11 @@ fn interrupted_turn() {
 fn stopped_session_state_and_no_retry_after_termination_request() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "stopped_state", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
 
@@ -242,11 +242,11 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
 fn settle_atomicity_and_completed_preserves_existing_notes() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "settle_atomic", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
 
@@ -334,11 +334,11 @@ fn settle_atomicity_and_completed_preserves_existing_notes() {
 fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "recover_cases", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
 
@@ -499,11 +499,11 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
 fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "stop_retries", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
     let even_later = "2026-01-01T00:00:10.000Z";
@@ -705,11 +705,11 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
 fn concurrent_stop_races_with_retry_and_admit() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "stop_races", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
 
@@ -731,7 +731,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
         let (req_id, s_a, s_b) = (lease.id.clone(), sid.clone(), sid.clone());
 
         let t1 = std::thread::spawn(move || {
-            let mut c = Client::connect(&u1, NoTls).unwrap();
+            let mut c = Client::connect(&u1).unwrap();
             b1.wait();
             settle(
                 &mut c,
@@ -749,7 +749,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
             .unwrap()
         });
         let t2 = std::thread::spawn(move || {
-            let mut c = Client::connect(&u2, NoTls).unwrap();
+            let mut c = Client::connect(&u2).unwrap();
             b2.wait();
             stop(&mut c, "bot", &s_b, later).unwrap()
         });
@@ -812,12 +812,12 @@ fn concurrent_stop_races_with_retry_and_admit() {
         let l2_id = l2.id.clone();
 
         let t1 = std::thread::spawn(move || {
-            let mut c = Client::connect(&u1, NoTls).unwrap();
+            let mut c = Client::connect(&u1).unwrap();
             b1.wait();
             admit(&mut c, &l2, "workhorse", &l2.stream, later).unwrap()
         });
         let t2 = std::thread::spawn(move || {
-            let mut c = Client::connect(&u2, NoTls).unwrap();
+            let mut c = Client::connect(&u2).unwrap();
             b2.wait();
             stop(&mut c, "bot", &s1_b, later).unwrap()
         });
@@ -860,11 +860,11 @@ fn concurrent_stop_races_with_retry_and_admit() {
 fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "multi_retry", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let t1 = "2026-01-01T00:00:00.000Z";
     let t2 = "2026-01-01T00:00:05.000Z";
     let t3 = "2026-01-01T00:00:10.000Z";
@@ -1043,11 +1043,11 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
 fn work_already_returned_is_not_repeated() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "returned_work", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     for (end, expected_status, expected_outcome, expected_code) in [
         // As in the old app, crash recovery reports an active session lost even if work was handed in.
@@ -1131,11 +1131,11 @@ fn work_already_returned_is_not_repeated() {
 fn a_stop_that_ran_out_of_time_is_not_continued() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "slow_stop", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:05:00.000Z";
     let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"}});
@@ -1176,11 +1176,11 @@ fn a_stop_that_ran_out_of_time_is_not_continued() {
 fn refuse_keeps_request_session_id_null_and_handles_retry_refusal() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "refuse_cases", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:01:00.000Z";
 

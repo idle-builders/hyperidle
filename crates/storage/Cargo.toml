@@ -6,8 +6,8 @@ publish.workspace = true
 
 [dependencies]
 hyperidle-domain = { path = "../domain" }
-postgres = "0.19"
 serde_json = "1"
+hyperidle-pg = { path = "../pg" }
 libc = "0.2"
 
 [dev-dependencies]

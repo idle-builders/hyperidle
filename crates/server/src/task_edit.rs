@@ -1,8 +1,8 @@
 use crate::changes::{Effects, Error, alone, problem, record_change};
 use hyperidle_domain::dependencies::parse_task_dependencies;
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 use std::time::SystemTime;
-use tokio_postgres::Transaction;
 
 mod parents;
 
@@ -514,7 +514,7 @@ impl Graph<'_> {
             .ok_or_else(|| crate::changes::unavailable("task persist: invalid position"))?;
         let criteria = next["doneWhen"].to_string();
         let reasons = next["reasons"].to_string();
-        let args: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+        let args: &[&(dyn hyperidle_pg::types::ToSql + Sync)] = &[
             &id,
             &parent,
             &team,
@@ -882,10 +882,10 @@ mod support;
 fn dispatch_attempts_follow_the_previous_state_and_share_the_edit_transaction() {
     support::migrated(async |url, db| {
         let (mut client, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(db)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);

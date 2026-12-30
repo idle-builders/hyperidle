@@ -1,24 +1,30 @@
 //! `DATABASE_URL`, with the old server's choices for TLS.
+use hyperidle_domain::temp::TempDir;
 use hyperidle_http::form_decode;
-use native_tls::{Certificate, TlsConnector};
-use postgres_native_tls::MakeTlsConnector;
-use std::{env, fs, time::Duration};
+use hyperidle_pg::{Client, Config, SslMode};
+use std::{env, ffi::OsString, fs, time::Duration};
 use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, config::SslMode};
 
-/// What `tokio_postgres` cannot read for itself. A client certificate was never used.
+/// What is read here and not left to libpq. A client certificate was never used.
 const TLS_PARAMETERS: [&str; 4] = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
 
-pub fn database() -> Result<(Config, MakeTlsConnector), &'static str> {
+/// The address, and the file made for it, which lives as long as connections are opened.
+pub type Database = (Config, Option<TempDir>);
+
+pub fn database() -> Result<Database, &'static str> {
     let url = match env::var("DATABASE_URL") {
         Ok(u) if !u.trim().is_empty() => u,
         Ok(_) | Err(env::VarError::NotPresent) => return Err("Missing DATABASE_URL"),
         Err(env::VarError::NotUnicode(_)) => return Err("Invalid DATABASE_URL"),
     };
-    parse(&url)
+    hyperidle_pg::load().map_err(|why| {
+        hyperidle_domain::log::error("server", &why, serde_json::Value::Null);
+        "Workspace unavailable"
+    })?;
+    parse(&url, env::var_os("SSL_CERT_FILE"))
 }
 
-fn parse(url: &str) -> Result<(Config, MakeTlsConnector), &'static str> {
+fn parse(url: &str, cert_file: Option<OsString>) -> Result<Database, &'static str> {
     let is_url = url.starts_with("postgres://") || url.starts_with("postgresql://");
     let (mut mode, mut root) = (None, None);
     let mut rest = url.to_owned();
@@ -48,45 +54,76 @@ fn parse(url: &str) -> Result<(Config, MakeTlsConnector), &'static str> {
         };
     }
     let mut config = rest.parse::<Config>().map_err(|_| "Invalid DATABASE_URL")?;
-    if !is_url && config.get_ssl_mode() == SslMode::Require {
-        mode = Some("require".into());
+    if !is_url {
+        match config.get_ssl_mode() {
+            SslMode::Require => mode = Some("require".into()),
+            SslMode::VerifyCa | SslMode::VerifyFull => return Err("Invalid DATABASE_URL"),
+            SslMode::Disable | SslMode::Prefer => {}
+        }
     }
-    let mut tls = TlsConnector::builder();
+    let mut made = None;
     match mode.as_deref() {
         None | Some("" | "disable") => {
             config.ssl_mode(SslMode::Disable);
         }
         Some(mode) => {
-            config.ssl_mode(SslMode::Require);
+            if !hyperidle_pg::encrypts() {
+                return Err("This server's database connection cannot be encrypted on a Mac");
+            }
             if matches!(mode, "require" | "prefer" | "allow") {
-                tls.danger_accept_invalid_certs(true)
-                    .danger_accept_invalid_hostnames(true);
+                config.ssl_mode(SslMode::Require);
             } else {
+                config.ssl_mode(if mode == "verify-ca" {
+                    SslMode::VerifyCa
+                } else {
+                    SslMode::VerifyFull
+                });
                 // A file that cannot be read leaves the computer's own authorities.
-                if let Some(pem) = root.and_then(|path| fs::read(path).ok()) {
-                    for certificate in Certificate::stack_from_pem(&pem)
-                        .map_err(|_| "Invalid sslrootcert certificate")?
-                    {
-                        tls.add_root_certificate(certificate);
+                match root.and_then(|path| Some((fs::read(&path).ok()?, path))) {
+                    Some((pem, path)) => {
+                        if !pem.windows(11).any(|at| at == b"-----BEGIN ") {
+                            return Err("Invalid sslrootcert certificate");
+                        }
+                        config.ssl_root_cert(&path);
                     }
-                    tls.disable_built_in_roots(true);
+                    // libpq takes `system` only when it checks the name as well.
+                    None if mode == "verify-ca" => {
+                        let (file, dir) = authorities(cert_file)?;
+                        config.ssl_root_cert(&file);
+                        made = dir;
+                    }
+                    None => {
+                        config.ssl_root_cert("system");
+                    }
                 }
-                tls.danger_accept_invalid_hostnames(mode == "verify-ca");
             }
         }
     }
     config.connect_timeout(Duration::from_secs(30));
-    let tls = tls.build().map_err(|_| "Cannot set up TLS")?;
-    Ok((config, MakeTlsConnector::new(tls)))
+    Ok((config, made))
+}
+
+/// The computer's own authorities as one file: the image's list, and `SSL_CERT_FILE` beside it.
+fn authorities(cert_file: Option<OsString>) -> Result<(String, Option<TempDir>), &'static str> {
+    const LIST: &str = "/etc/ssl/certs/ca-certificates.crt";
+    let Some(mut pem) = cert_file.and_then(|path| fs::read(path).ok()) else {
+        return Ok((LIST.into(), None));
+    };
+    let failed = "Cannot set up TLS";
+    pem.push(b'\n');
+    pem.extend(fs::read(LIST).unwrap_or_default());
+    let dir = TempDir::new().map_err(|_| failed)?;
+    let file = dir.path().join("authorities.pem");
+    fs::write(&file, pem).map_err(|_| failed)?;
+    Ok((file.to_str().ok_or(failed)?.into(), Some(dir)))
 }
 
 /// A connection in the workspace's schema, and the task that ends when it is lost.
 pub async fn connect(
     config: &Config,
-    tls: &MakeTlsConnector,
     schema: Option<&str>,
-) -> Result<(Client, JoinHandle<Result<(), tokio_postgres::Error>>), &'static str> {
-    let (db, driver) = config.connect(tls.clone()).await.map_err(unavailable)?;
+) -> Result<(Client, JoinHandle<Result<(), hyperidle_pg::Error>>), &'static str> {
+    let (db, driver) = config.connect().await.map_err(unavailable)?;
     let driver = tokio::spawn(driver);
     if let Some(name) = schema {
         db.query_one(crate::SET_SCHEMA, &[&name])
@@ -107,10 +144,9 @@ pub async fn connect(
 /// The same, but the database itself refuses every write on it.
 pub async fn connect_reader(
     config: &Config,
-    tls: &MakeTlsConnector,
     schema: Option<&str>,
-) -> Result<(Client, JoinHandle<Result<(), tokio_postgres::Error>>), &'static str> {
-    let (db, driver) = connect(config, tls, schema).await?;
+) -> Result<(Client, JoinHandle<Result<(), hyperidle_pg::Error>>), &'static str> {
+    let (db, driver) = connect(config, schema).await?;
     db.batch_execute("SET default_transaction_read_only=on")
         .await
         .map_err(unavailable)?;
@@ -118,7 +154,7 @@ pub async fn connect_reader(
 }
 
 /// Why the database could not be reached. Neither the address nor the password is in it.
-pub fn unavailable(error: tokio_postgres::Error) -> &'static str {
+pub fn unavailable(error: hyperidle_pg::Error) -> &'static str {
     let reason = hyperidle_storage::reason(&error);
     hyperidle_domain::log::error("server", &reason, serde_json::Value::Null);
     "Workspace unavailable"
@@ -129,12 +165,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
     async fn the_database_refuses_a_write_on_a_reading_connection() {
-        let (config, tls) = super::parse(&std::env::var("HYPERIDLE_TEST_PG").unwrap()).unwrap();
-        let (db, _) = super::connect_reader(&config, &tls, None).await.unwrap();
+        let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
+        let (config, _) = super::parse(&url, None).unwrap();
+        let (db, _) = super::connect_reader(&config, None).await.unwrap();
         let refused = db.batch_execute("CREATE TABLE written(id int)").await;
         assert_eq!(
             refused.unwrap_err().code(),
-            Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
+            Some(&hyperidle_pg::error::SqlState::READ_ONLY_SQL_TRANSACTION)
         );
     }
 }

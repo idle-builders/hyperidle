@@ -1,5 +1,5 @@
 use super::*;
-use tokio_postgres::Error;
+use hyperidle_pg::Error;
 
 fn live(payload: &str) -> Option<Value> {
     let raw: Value = serde_json::from_str(payload).ok()?;

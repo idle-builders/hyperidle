@@ -10,10 +10,10 @@ fn send_message() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -97,10 +97,10 @@ async fn exercise(url: &str, schema: &str) {
         .get(0);
     assert_eq!(count, 2);
     let (second, driver) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(driver);
@@ -266,10 +266,10 @@ async fn exercise(url: &str, schema: &str) {
 fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
     support::migrated(async |url, schema| {
         let (db, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);
@@ -535,10 +535,10 @@ fn review_lifecycle_retires_run_blocks_unfinished_deps_and_diffs_changes() {
 fn system_actor_run_header_document_anchor_and_ws_projection() {
     support::migrated(async |url, schema| {
         let (db, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);
@@ -690,10 +690,10 @@ fn system_actor_run_header_document_anchor_and_ws_projection() {
 fn approved_review_releases_ready_dependents_alone_and_in_races() {
     support::migrated(async |url, schema| {
         let (db, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);
@@ -735,10 +735,10 @@ fn approved_review_releases_ready_dependents_alone_and_in_races() {
         let server1 = tokio::spawn(hyperidle_server::serve(listener, app));
 
         let (db2, conn2) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn2);

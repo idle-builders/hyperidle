@@ -1,7 +1,7 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::worker::Worker;
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 #[test]
@@ -29,15 +29,15 @@ fn resume_filed_question(program: &str) {
     assert!(std::env::var_os("CI").is_none());
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     persist_agent_runner_key(&mut db, "bot", "secret", now).unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex'));
  INSERT INTO teams(id,name,created_at) VALUES('t','Test','2025');
  INSERT INTO user_teams(user_id,team_id) VALUES('bot','t');
@@ -48,7 +48,7 @@ fn resume_filed_question(program: &str) {
  UPDATE tasks SET description='First call only hyperidle send_message with threadId th and questionnaire {title: Choice, question: Which?, options: [A,B]}. Then stop. When you get the answer, use hyperidle edit_task id a with appendNote equal to RESUMED followed by the selected option, and state done. Never access files or run shell commands.';"#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),

@@ -86,7 +86,9 @@ fn shared_https_restart() {
     let (backend, public) = ports();
     let command = || {
         let mut c = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
-        c.env_clear().env("DATABASE_URL", &db);
+        c.env_clear()
+            .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))
+            .env("DATABASE_URL", &db);
         c
     };
     let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");

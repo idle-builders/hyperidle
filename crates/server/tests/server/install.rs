@@ -1,4 +1,5 @@
 use crate::support;
+use hyperidle_pg::Client;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -7,16 +8,15 @@ use std::{
     sync::Arc,
 };
 use tokio::net::TcpListener;
-use tokio_postgres::{Client, NoTls};
 
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 
 async fn connect(url: &str, schema: &str) -> Client {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

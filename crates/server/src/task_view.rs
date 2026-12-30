@@ -1,6 +1,6 @@
+use hyperidle_pg::{Client, Error};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tokio_postgres::{Client, Error};
 
 const MAX_TASK_DEPTH: i32 = 32;
 

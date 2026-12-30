@@ -1,18 +1,18 @@
 use super::{TICK, cadence};
+use hyperidle_pg::{Client, Transaction};
 use std::time::{Duration, SystemTime};
 use tokio::sync::{mpsc, oneshot};
-use tokio_postgres::{Client, NoTls, Transaction};
 
 async fn tick(
     db: &mut Client,
     now: SystemTime,
-    fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), tokio_postgres::Error>,
-) -> Result<usize, tokio_postgres::Error> {
+    fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), hyperidle_pg::Error>,
+) -> Result<usize, hyperidle_pg::Error> {
     super::tick(db, now, fire, |()| {}).await
 }
 
 async fn connect() -> Client {
-    let (db, conn) = tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
+    let (db, conn) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -45,7 +45,7 @@ async fn drop_schema(db: &Client, schema: &str) {
         .unwrap();
 }
 
-async fn record(tx: &Transaction<'_>, step: String) -> Result<(), tokio_postgres::Error> {
+async fn record(tx: &Transaction<'_>, step: String) -> Result<(), hyperidle_pg::Error> {
     tx.execute("insert into fired values ($1)", &[&step])
         .await?;
     Ok(())
@@ -71,7 +71,7 @@ async fn two_clocks_and_restart() {
     b.batch_execute(&set).await.unwrap();
 
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1767355400);
-    async fn fail(tx: &Transaction<'_>, step: String) -> Result<(), tokio_postgres::Error> {
+    async fn fail(tx: &Transaction<'_>, step: String) -> Result<(), hyperidle_pg::Error> {
         record(tx, step).await?;
         tx.batch_execute("select 1/0").await
     }
@@ -477,10 +477,9 @@ async fn unpause_and_lost_connection() {
     assert_eq!(tick(&mut a, now, record).await.unwrap(), 0);
 
     // Lost database connection mid-step returns an error and commits neither claim nor fire.
-    let (mut doomed, conn) =
-        tokio_postgres::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls)
-            .await
-            .unwrap();
+    let (mut doomed, conn) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     let driver = tokio::spawn(conn);
     doomed.batch_execute(&set).await.unwrap();
     admin

@@ -3,7 +3,7 @@ use hyperidle_domain::{
     dates::{from_unix_nanos, parse_rfc3339, unix_nanos},
     log::timestamp,
 };
-use postgres::Client;
+use hyperidle_pg::blocking::Client;
 use serde_json::Value;
 use std::time::SystemTime;
 use std::{error::Error, fs, os::unix::fs::symlink, path::Path, process::Command};

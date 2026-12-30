@@ -1,4 +1,4 @@
-use tokio_postgres::{Error, Transaction};
+use hyperidle_pg::{Error, Transaction};
 
 pub struct Effect<'a> {
     pub task: &'a str,
@@ -89,8 +89,8 @@ async fn add_tokens(
 #[cfg(test)]
 mod tests {
     use super::{Effect, apply};
+    use hyperidle_pg::Client;
     use tokio::sync::Notify;
-    use tokio_postgres::{Client, NoTls};
 
     const DDL: &str = "CREATE TABLE tasks (id text PRIMARY KEY, state text NOT NULL, updated_at text NOT NULL, tokens_actual_json text); CREATE TABLE task_dispatch_attempts (task_id text NOT NULL, agent_id text NOT NULL, status text NOT NULL, updated_at text NOT NULL);";
 
@@ -107,7 +107,7 @@ mod tests {
     }
     async fn pg(schema: &str) -> Client {
         let url = std::env::var("HYPERIDLE_TEST_PG").expect("HYPERIDLE_TEST_PG");
-        let (db, conn) = tokio_postgres::connect(&url, NoTls).await.unwrap();
+        let (db, conn) = hyperidle_pg::connect(&url).await.unwrap();
         tokio::spawn(conn);
         if !schema.is_empty() {
             let q = format!("SET search_path TO {schema}, pg_catalog");
@@ -115,7 +115,7 @@ mod tests {
         }
         db
     }
-    async fn run(db: &mut Client, fx: Effect<'_>) -> Result<(), tokio_postgres::Error> {
+    async fn run(db: &mut Client, fx: Effect<'_>) -> Result<(), hyperidle_pg::Error> {
         let tx = db.transaction().await?;
         apply(&tx, fx).await?;
         tx.commit().await

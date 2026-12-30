@@ -3,8 +3,8 @@ use crate::{
     ownership::canonical,
     queue::{self, End, Error, Lease},
 };
+use hyperidle_pg::blocking::{Client, Transaction};
 use hyperidle_storage::reports::persist_pending_report;
-use postgres::{Client, Transaction};
 use serde_json::{Value, json};
 
 const SESSION_LOCK_NAMESPACE: i32 = 106_516;

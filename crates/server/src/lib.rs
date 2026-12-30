@@ -152,7 +152,7 @@ impl Workspace {
     async fn holder(
         &self,
         hash: &str,
-    ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
+    ) -> Result<Option<(String, Credential)>, hyperidle_pg::Error> {
         // Whatever is sent at once is answered in turn: hundreds of these would hold up every write.
         let _turn = self.inbox.lookups.acquire().await;
         self.holder_on(&*self.inbox.db.read().await, hash).await
@@ -161,13 +161,13 @@ impl Workspace {
     // A key can change while both readers are busy. Check it in the snapshot it opens.
     async fn snapshot<'a>(
         &self,
-        db: &'a mut tokio_postgres::Client,
+        db: &'a mut hyperidle_pg::Client,
         actor: &str,
         hash: &str,
-    ) -> Result<tokio_postgres::Transaction<'a>, Failure> {
+    ) -> Result<hyperidle_pg::Transaction<'a>, Failure> {
         let tx = db
             .build_transaction()
-            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .isolation_level(hyperidle_pg::IsolationLevel::RepeatableRead)
             .read_only(true)
             .start()
             .await
@@ -186,18 +186,18 @@ impl Workspace {
 
     async fn holder_on(
         &self,
-        db: &tokio_postgres::Client,
+        db: &hyperidle_pg::Client,
         hash: &str,
-    ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
+    ) -> Result<Option<(String, Credential)>, hyperidle_pg::Error> {
         Ok(self.holders_on(db, &[hash]).await?.remove(hash))
     }
 
     /// Whose each of the keys is, those that are somebody's.
     async fn holders_on(
         &self,
-        db: &tokio_postgres::Client,
+        db: &hyperidle_pg::Client,
         hashes: &[&str],
-    ) -> Result<HashMap<String, (String, Credential)>, tokio_postgres::Error> {
+    ) -> Result<HashMap<String, (String, Credential)>, hyperidle_pg::Error> {
         let rows = if let Some(issuer) = &self.issuer {
             db.query(
                 "SELECT key_hash,min(id),bool_or(device) FROM (
@@ -689,7 +689,7 @@ fn format_cause(error: &(dyn std::error::Error + 'static)) -> String {
     let mut line = error.to_string();
     let mut next = error.source();
     while let Some(cause) = next {
-        line += &match cause.downcast_ref::<tokio_postgres::error::DbError>() {
+        line += &match cause.downcast_ref::<hyperidle_pg::error::DbError>() {
             Some(db) => format!(": {} {}", db.code().code(), db.message()),
             None => format!(": {cause}"),
         };
@@ -803,12 +803,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
     async fn rejected_and_unavailable_logs_never_contain_secrets() {
-        let (db, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         let driver = tokio::spawn(connection);
         db.batch_execute(
             "create temp table users(id text, kind text, key_hash text);
@@ -901,12 +898,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
     async fn format_cause_includes_sqlstate_and_omits_detail() {
-        let (db, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+            .await
+            .unwrap();
         let driver = tokio::spawn(connection);
         db.batch_execute(
             "create temp table secrets(id text primary key);

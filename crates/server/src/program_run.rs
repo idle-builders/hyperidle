@@ -1,12 +1,12 @@
 pub async fn create(
-    tx: &tokio_postgres::Transaction<'_>,
+    tx: &hyperidle_pg::Transaction<'_>,
     actor: &str,
     team_id: Option<&str>,
     program: &str,
     discipline: Option<&str>,
     source_document_id: Option<&str>,
     now: &str,
-) -> Result<String, tokio_postgres::Error> {
+) -> Result<String, hyperidle_pg::Error> {
     let team = tx
         .query_opt(
             "SELECT id, name FROM teams
@@ -81,11 +81,11 @@ pub async fn create(
 }
 
 pub async fn retire(
-    tx: &tokio_postgres::Transaction<'_>,
+    tx: &hyperidle_pg::Transaction<'_>,
     actor: &str,
     existing_members: &[String],
     program: &str,
-) -> Result<Vec<String>, tokio_postgres::Error> {
+) -> Result<Vec<String>, hyperidle_pg::Error> {
     if existing_members.is_empty() {
         return Ok(Vec::new());
     }
@@ -115,13 +115,11 @@ fn js_whitespace(c: char) -> bool {
 mod tests {
     use super::*;
 
-    async fn database() -> tokio_postgres::Client {
-        let (client, connection) = tokio_postgres::connect(
-            &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-            tokio_postgres::NoTls,
-        )
-        .await
-        .unwrap();
+    async fn database() -> hyperidle_pg::Client {
+        let (client, connection) =
+            hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+                .await
+                .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         client.batch_execute("
             SET search_path=pg_temp;

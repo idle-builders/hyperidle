@@ -32,12 +32,9 @@ async fn http(
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn apply_once() {
-    let (db, conn) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, conn) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(conn);
     db.batch_execute("create temp table users(id text, key_hash text, owner_user_id text);
  insert into users values('bot',encode(sha256('bot'),'hex'),null),('other',encode(sha256('other'),'hex'),null);

@@ -12,8 +12,8 @@ use crate::{
     retry::*,
     sessions::{self, ResultOfTurn},
 };
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::keys::{AgentRunnerKeyRow, load_held_agent_runner_keys};
-use postgres::{Client, NoTls};
 use std::{
     collections::HashSet,
     io,
@@ -54,8 +54,8 @@ pub enum Error {
     Unavailable,
     Runtime,
 }
-impl From<postgres::Error> for Error {
-    fn from(_: postgres::Error) -> Self {
+impl From<hyperidle_pg::blocking::Error> for Error {
+    fn from(_: hyperidle_pg::blocking::Error) -> Self {
         Self::Database
     }
 }
@@ -219,7 +219,7 @@ pub struct Worker {
     person: String,
     owner: Owner,
     runtime: Option<Runtime>,
-    local: Arc<tokio_postgres::Client>,
+    local: Arc<hyperidle_pg::Client>,
     addr: Server,
     root: PathBuf,
     active: Vec<Active>,
@@ -302,7 +302,7 @@ impl Worker {
         root: &Path,
         executor: Executor,
     ) -> Result<Self> {
-        let mut db = Client::connect(url, NoTls)?;
+        let mut db = Client::connect(url)?;
         if !db
             .query_one(
                 "SELECT pg_try_advisory_lock(106517,hashtext(COALESCE(current_schema(),'')))",
@@ -314,7 +314,7 @@ impl Worker {
         }
         let mut owner = Owner::open(db, addr.clone(), person).map_err(map_owner_error)?;
         let runtime = Runtime::new()?;
-        let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;
+        let (local, driver) = runtime.block_on(hyperidle_pg::connect(url))?;
         runtime.spawn(driver);
         sessions::recover(&mut owner.db, &ownership::now())?;
         let pool = match executor {

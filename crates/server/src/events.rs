@@ -4,8 +4,8 @@ use crate::{
     changes::{Error, alone},
     workflow_edit::{self, Trigger},
 };
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 
 // Check scope both when the change happens and before firing.
 const HOSTS: &str =
@@ -23,7 +23,7 @@ const REACH: &str = "CASE
 
 // Record only steps listening at write time. A newly created workflow must
 // never pick up an earlier change after a restart.
-pub async fn enqueue(tx: &Transaction<'_>, change: &str) -> Result<(), tokio_postgres::Error> {
+pub async fn enqueue(tx: &Transaction<'_>, change: &str) -> Result<(), hyperidle_pg::Error> {
     tx.execute(
         &format!(
             "INSERT INTO pending_workflow_events(change_id,step_id)
@@ -95,8 +95,8 @@ async fn deliver(tx: &Transaction<'_>, sequence: i64) -> Result<Option<Effects>,
 
 #[derive(Debug)]
 pub struct DeliveryFailed;
-impl From<tokio_postgres::Error> for DeliveryFailed {
-    fn from(_: tokio_postgres::Error) -> Self {
+impl From<hyperidle_pg::Error> for DeliveryFailed {
+    fn from(_: hyperidle_pg::Error) -> Self {
         Self
     }
 }

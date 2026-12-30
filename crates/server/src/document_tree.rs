@@ -1,5 +1,5 @@
+use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
-use tokio_postgres::{Error, Transaction};
 
 fn scope_rank(scope: &str) -> i32 {
     match scope {
@@ -155,14 +155,13 @@ pub async fn narrow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio_postgres::NoTls;
 
     #[tokio::test]
     async fn postgres_document_tree() {
         let Ok(dsn) = std::env::var("HYPERIDLE_TEST_PG") else {
             return;
         };
-        let (mut client, connection) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        let (mut client, connection) = hyperidle_pg::connect(&dsn).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         let tx = client.transaction().await.unwrap();
         tx.batch_execute(

@@ -1,8 +1,8 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::CancellationToken;
 use hyperidle_runner::delivery::flush;
 use hyperidle_storage::{Store, keys::*, reports::*};
-use postgres::{Client, NoTls};
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener},
@@ -72,20 +72,20 @@ fn spawn_scripted_http(
 fn interrupted_ack() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
     let remote = temp.prepare(&url, "remote", Store::LocalWorkspace, "db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex'));
  INSERT INTO teams(id,name,created_at) VALUES('t','Test','2025');
  INSERT INTO threads(id,host_kind,host_id,initiator_id,participants,created_at,last_active_at) VALUES ('th','team','t','bot','["bot"]','2025','2025');
  INSERT INTO tasks(id,team_id,title,state,thread_id,created_at,updated_at) VALUES('a','t','Proof','accepted','th','2025','2025');"#).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let addr = runtime.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -132,7 +132,7 @@ fn interrupted_ack() {
         assert_eq!(row.get::<_, i32>(2), usage);
     };
     check(&mut ws, "running", 4, 1);
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     runner
         .batch_execute("DROP TRIGGER deny ON pending_session_reports")
         .unwrap();
@@ -166,11 +166,11 @@ fn interrupted_ack() {
 fn local_only_and_redirect_guard() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "local_only", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
     persist_agent_runner_key(&mut runner, "bot", "secret-key", now).unwrap();
@@ -220,11 +220,11 @@ fn local_only_and_redirect_guard() {
 fn permanent_refusal_and_ack_validation() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "ack", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
     persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();
@@ -280,11 +280,11 @@ fn permanent_refusal_and_ack_validation() {
 fn cancellation_stops_between_reports() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "cancel", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();
     persist_pending_report(&mut runner, "s1", "bot", r#"{"state":"running"}"#, now).unwrap();
@@ -344,12 +344,12 @@ fn cancellation_stops_between_reports() {
 fn key_handling_moved_away_and_mid_flush_revocation() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "keys", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
-    let mut peer = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
+    let mut peer = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
 
@@ -421,7 +421,7 @@ fn key_handling_moved_away_and_mid_flush_revocation() {
     let local_for_flush = local.clone();
     let cancel_for_flush = cancel.clone();
     let flusher = thread::spawn(move || {
-        let mut conn = Client::connect(&local_for_flush, NoTls).unwrap();
+        let mut conn = Client::connect(&local_for_flush).unwrap();
         flush(&mut conn, addr, |_| Ok(now.into()), &cancel_for_flush).unwrap();
     });
 
@@ -453,12 +453,12 @@ fn key_handling_moved_away_and_mid_flush_revocation() {
 fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "conc", Store::Runner, "runner-db");
-    let mut runner1 = Client::connect(&local, NoTls).unwrap();
-    let mut runner2 = Client::connect(&local, NoTls).unwrap();
+    let mut runner1 = Client::connect(&local).unwrap();
+    let mut runner2 = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
 
@@ -491,7 +491,7 @@ fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
     let local1 = local.clone();
     let cancel1 = cancel.clone();
     let t1 = thread::spawn(move || {
-        let mut conn = Client::connect(&local1, NoTls).unwrap();
+        let mut conn = Client::connect(&local1).unwrap();
         flush(&mut conn, addr, |_| Ok(now.into()), &cancel1).unwrap();
     });
 
@@ -548,11 +548,11 @@ fn concurrency_advisory_lock_skips_overlap_and_releases_after_error() {
 fn request_timeout_matches_five_seconds() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "timeout", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
     persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();
@@ -588,11 +588,11 @@ fn request_timeout_matches_five_seconds() {
 fn a_report_that_cannot_go_holds_back_only_its_own_session() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "held", Store::Runner, "runner-db");
-    let mut runner = Client::connect(&local, NoTls).unwrap();
+    let mut runner = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let cancel = CancellationToken::new();
     persist_agent_runner_key(&mut runner, "bot", "secret", now).unwrap();

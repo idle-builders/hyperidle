@@ -29,7 +29,7 @@ fn refused(code: &str) -> (u16, Value) {
 /// A working folder against a server that only writes down what it is sent.
 struct Rig {
     dir: hyperidle_domain::temp::TempDir,
-    db: Arc<tokio_postgres::Client>,
+    db: Arc<hyperidle_pg::Client>,
     actions: Actions,
     server: Arc<Mutex<Server>>,
 }
@@ -37,9 +37,7 @@ struct Rig {
 impl Rig {
     async fn new() -> Self {
         let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, driver) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (db, driver) = hyperidle_pg::connect(&url).await.unwrap();
         tokio::spawn(driver);
         db.batch_execute(
             "CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer);

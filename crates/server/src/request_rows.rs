@@ -1,6 +1,6 @@
 use hyperidle_domain::dates::{from_unix_nanos, parse_rfc3339, unix_nanos, utc};
+use hyperidle_pg::{Error, GenericClient};
 use std::borrow::Cow;
-use tokio_postgres::{Error, GenericClient};
 
 pub struct Row {
     pub message_id: String,

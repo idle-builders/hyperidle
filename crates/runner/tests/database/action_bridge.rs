@@ -14,7 +14,6 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::Notify,
 };
-use tokio_postgres::NoTls;
 
 const EXPECTED_CATALOG: &[&str] = &[
     "search_documents",
@@ -35,9 +34,9 @@ const EXPECTED_CATALOG: &[&str] = &[
     "return_status",
 ];
 
-async fn temp_local_db() -> Arc<tokio_postgres::Client> {
+async fn temp_local_db() -> Arc<hyperidle_pg::Client> {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let (db, io) = tokio_postgres::connect(&url, NoTls).await.unwrap();
+    let (db, io) = hyperidle_pg::connect(&url).await.unwrap();
     tokio::spawn(io);
     db.batch_execute(
         "SET search_path=pg_temp;

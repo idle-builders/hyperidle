@@ -1,5 +1,5 @@
+use hyperidle_pg::{Client, Error};
 use serde_json::{Value, json};
-use tokio_postgres::{Client, Error};
 
 pub struct Search {
     pub ids: Option<Vec<String>>,

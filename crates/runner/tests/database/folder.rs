@@ -1,18 +1,18 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::{queue::*, sessions::admit};
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use serde_json::json;
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn one_active_session_per_agent_and_folder() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "folder", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     let mut busy = vec![];
     for (id, agent, folder, expected) in [
@@ -58,11 +58,11 @@ fn one_active_session_per_agent_and_folder() {
 fn two_workers_admitting_the_same_working_folder_never_run_together() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "folder_race", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     for i in 0..8 {
         let folder = format!("/root/shared-{i}");
@@ -86,11 +86,11 @@ fn two_workers_admitting_the_same_working_folder_never_run_together() {
         let (r1, r2) = std::thread::scope(|s| {
             let (b1, u1, f1) = (barrier.clone(), local.clone(), folder.clone());
             let t1 = s.spawn(move || {
-                let mut c = Client::connect(&u1, NoTls).unwrap();
+                let mut c = Client::connect(&u1).unwrap();
                 b1.wait();
                 admit(&mut c, &l1, "default", &f1, now).unwrap()
             });
-            let mut c = Client::connect(&local, NoTls).unwrap();
+            let mut c = Client::connect(&local).unwrap();
             barrier.wait();
             let second = admit(&mut c, &l2, "default", &folder, now).unwrap();
             (t1.join().unwrap(), second)

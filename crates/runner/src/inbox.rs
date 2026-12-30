@@ -7,7 +7,7 @@ use crate::{
     queue,
 };
 use hyperidle_http::Blocking;
-use postgres::{Client, GenericClient, Transaction};
+use hyperidle_pg::blocking::{Client, GenericClient, Transaction};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},

@@ -9,10 +9,10 @@ fn workflow_events() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -70,10 +70,10 @@ async fn exercise(url: &str, schema: &str) {
         1
     );
     let (other, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -521,10 +521,10 @@ async fn exercise(url: &str, schema: &str) {
     // so a restarted server delivers it once.
     let before_tidy = count("SELECT count(*) FROM tasks WHERE workflow_step_id='tidy'").await;
     let (drop_db, drop_conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(drop_conn);
@@ -540,10 +540,10 @@ async fn exercise(url: &str, schema: &str) {
     let drop_inbox =
         hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(drop_db)));
     let (mut lock_db, lock_conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(lock_conn);

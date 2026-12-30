@@ -8,7 +8,7 @@ Codex and Claude reviewed the app apart from each other; the lead joined the lis
 
 ## Agreed, in this order
 
-All of it is on `rust`, **A** with today's database client. What became of the runner's inbox read: it stays one read of the profile, two queries. An update names only its topic.
+All of it is on `rust`; the database client is PostgreSQL's own `libpq` (T-ywmedm). What became of the runner's inbox read: it stays one read of the profile, two queries. An update names only its topic.
 
 | Task | What | Conditions |
 |---|---|---|
@@ -16,7 +16,7 @@ All of it is on `rust`, **A** with today's database client. What became of the r
 | | **C** titles and visibility from the conversation row already read; an inserted message returned by its INSERT | visibility before the limit; document and ownership checks; replies to a repeated send; review and task effects |
 | | **D** one read per list for all events of one drain; "again" while a read runs, not a second one | also after a failed read; results of an old screen or person are dropped |
 | T-bmjq6v | **H** one client for calling actions, in window and runner; the tool call without a blocking hop | with our HTTP client (T-p3bkmp) |
-| T-x3t5we | **A** two read-only connections beside the one that writes | with libpq (T-ywmedm); traps below |
+| T-x3t5we | **A** two read-only connections beside the one that writes | traps below |
 | T-82y8kk | **F** no SQL that only formats our own clock; **J** one runtime, one owner of admission and ownership | comparisons against database deadlines keep the database's time; session records, tool calls and clean-up still progress during a blocking call |
 | T-x6wfkp | **I** the key in the request's head instead of a ticket; events carry topic and id; what a person may see is asked once per person and event. **E** the runner reads the inbox of the agent a wake names | with our WebSocket (T-aphry6); traps below |
 | T-qretk2 | **G** one wrapper around writing actions; **L** shared profile parsing and helpers, test-only paths out; repeated input checks into one style, bit by bit | with the server without axum (T-wwt26z) |
@@ -29,7 +29,7 @@ All of it is on `rust`, **A** with today's database client. What became of the r
 
 ## Not now, both agree
 
-- The server in plain blocking code: libpq serves both kinds of callers.
+- The server in plain blocking code: `crates/pg` serves both kinds of callers.
 - One socket for all agents, one tool server for all runs: they mix the rights of several keys.
 - Single rows instead of lists in a window, batched inbox inserts, the host's loop, one registry for a window's reads: measure again after the steps above.
 - One identity check instead of three around a change in the window: only once the server itself refuses a key of somebody else.

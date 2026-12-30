@@ -267,7 +267,7 @@ impl Files {
     pub(super) async fn follow(
         &mut self,
         actions: &Actions,
-        local: &tokio_postgres::Client,
+        local: &hyperidle_pg::Client,
         session: &str,
         ended: &CancellationToken,
     ) {
@@ -296,7 +296,7 @@ impl Files {
     pub(super) async fn save(
         &mut self,
         actions: &Actions,
-        local: &tokio_postgres::Client,
+        local: &hyperidle_pg::Client,
         session: &str,
     ) -> BTreeMap<PathBuf, Stamp> {
         let now = look(&self.space);

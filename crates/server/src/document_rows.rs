@@ -1,8 +1,8 @@
 pub const VISIBLE: &str = "(d.parent_kind IN ('task', 'thread') OR d.scope_kind <> 'user'
                 OR d.slot <> 'ordinary' OR d.scope_id = $1
                 OR EXISTS (SELECT FROM users u WHERE u.id = d.scope_id AND u.owner_user_id = $1))";
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::Value;
-use tokio_postgres::{Error, GenericClient};
 
 macro_rules! document_as {
     () => {
@@ -145,9 +145,7 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn document_search_in_postgres() {
         let connection_string = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, connection) = tokio_postgres::connect(&connection_string, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&connection_string).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, owner_user_id text);

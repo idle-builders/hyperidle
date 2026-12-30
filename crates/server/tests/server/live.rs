@@ -12,10 +12,10 @@ fn a_connection_that_stops_reading_holds_up_nobody_and_is_ended() {
 
 async fn exercise(url: &str, schema: &str) {
     let (db, connection) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(connection);
@@ -70,10 +70,10 @@ fn a_change_while_a_subscription_is_being_checked_is_told_after_it() {
 async fn change_during_check(url: &str, schema: &str) {
     let connect = async || {
         let (db, connection) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(connection);
@@ -156,10 +156,10 @@ fn nul_in_topic_or_signal_does_not_abort_shared_delivery_for_others() {
 async fn nul_isolation(url: &str, schema: &str) {
     let connect = async || {
         let (db, connection) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(connection);

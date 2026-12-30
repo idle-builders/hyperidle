@@ -1,4 +1,4 @@
-use postgres::{Error, GenericClient};
+use hyperidle_pg::blocking::{Error, GenericClient};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSessionReport {
@@ -87,12 +87,12 @@ pub fn record_pending_report_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postgres::{Client, NoTls};
+    use hyperidle_pg::blocking::Client;
 
     #[test]
     #[ignore = "requires HYPERIDLE_TEST_PG pointing to PostgreSQL"]
     fn queues_retries_and_deletes_reports() {
-        let mut db = Client::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap(), NoTls).unwrap();
+        let mut db = Client::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap()).unwrap();
         db.batch_execute(
             "CREATE TEMP TABLE pending_session_reports (
                 sequence serial PRIMARY KEY,

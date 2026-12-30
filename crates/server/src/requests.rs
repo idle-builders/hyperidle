@@ -1,7 +1,7 @@
 use hyperidle_domain::needs::{ThreadMessage, compute_thread_need};
+use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use tokio_postgres::{Error, Transaction};
 
 pub async fn list(tx: &Transaction<'_>, actor: &str, input: &Value) -> Result<Value, Error> {
     let human: bool = tx

@@ -4,7 +4,7 @@ use hyperidle_domain::{
     dates::{self, DAY},
     temp::TempDir,
 };
-use postgres::{Config, NoTls};
+use hyperidle_pg::blocking::Config;
 use std::{
     collections::HashMap,
     error::Error,
@@ -374,7 +374,7 @@ fn back_up(
     let source = fs::canonicalize(data)?;
     let copy = staging.path().join("data");
 
-    let mut db = config.clone().dbname("postgres").connect(NoTls)?;
+    let mut db = config.clone().dbname("postgres").connect()?;
     // Holds on to the WAL the copy needs. It goes when this connection does, as does the backup.
     db.batch_execute(
         "SELECT pg_create_physical_replication_slot('hyperidle_backup_' || pg_backend_pid(), true, true)",

@@ -11,10 +11,10 @@ fn task_edit() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -156,15 +156,15 @@ async fn connect_seeded(
     url: &str,
     schema: &str,
 ) -> (
-    std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
     std::net::SocketAddr,
     tokio::task::JoinHandle<()>,
 ) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -1309,10 +1309,10 @@ fn completion_releases_only_ready_dependents() {
 
         // Competing connections finishing the last two dependencies concurrently release and dispatch once.
         let (db2, conn2) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn2);
@@ -1585,10 +1585,10 @@ fn parent_races_over_200_parallel_rounds() {
     support::migrated(async |url, schema| {
         let (db, addr1, server1) = connect_seeded(url, schema).await;
         let (db2, conn2) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn2);
@@ -1984,10 +1984,10 @@ fn alone_savepoint_rollback_nesting_ws_silence_and_lost_connection() {
 
         // 3. Lost database connection during a follow-on step returns 500 (never answers "saved").
         let (db_drop, conn_drop) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn_drop);

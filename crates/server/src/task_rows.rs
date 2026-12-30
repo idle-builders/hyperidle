@@ -1,5 +1,5 @@
+use hyperidle_pg::{Client, Error, types::ToSql};
 use serde_json::Value;
-use tokio_postgres::{Client, Error, types::ToSql};
 
 const PROJECTION: &str = "SELECT json_build_object(
     'id', id,

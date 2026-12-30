@@ -14,10 +14,10 @@ fn messages_follow_the_old_rules() {
 
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -456,10 +456,10 @@ fn follow_on_steps_propagation_parallel_races_and_lost_connection() {
 async fn exercise_follow_on_and_races(url: &str, schema: &str) {
     let connect = async || {
         let (db, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);

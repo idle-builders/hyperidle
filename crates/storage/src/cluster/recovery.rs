@@ -1,5 +1,5 @@
 use super::*;
-use postgres::error::SqlState;
+use hyperidle_pg::blocking::error::SqlState;
 use std::{
     io::{ErrorKind, Seek, Write},
     os::unix::fs::{FileTypeExt, MetadataExt},
@@ -128,7 +128,7 @@ fn connect_previous(dir: &Path) -> Result<Option<Client>> {
             .user("hyperidle")
             .dbname("postgres")
             .connect_timeout(Duration::from_secs(2))
-            .connect(NoTls)
+            .connect()
         {
             Ok(db) => return Ok(Some(db)),
             Err(e) if is_stale_socket(&e) => return Ok(None),
@@ -142,7 +142,7 @@ fn connect_previous(dir: &Path) -> Result<Option<Client>> {
     }
 }
 
-fn is_stale_socket(err: &postgres::Error) -> bool {
+fn is_stale_socket(err: &hyperidle_pg::blocking::Error) -> bool {
     let mut source = err.source();
     while let Some(cause) = source {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
