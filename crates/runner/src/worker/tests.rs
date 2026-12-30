@@ -47,7 +47,11 @@ struct Harness {
     spaces: hyperidle_domain::temp::TempDir,
     /// Paths the server answers with 503.
     broken: Arc<Mutex<Vec<&'static str>>>,
+    /// Runs once, after the server has applied the next report and before it answers.
+    applied: Applied,
 }
+
+type Applied = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 impl Harness {
     /// Stops the workspace server, which goes on answering for a moment after it is told to.
@@ -72,6 +76,8 @@ impl Harness {
         let remote_clone = remote.clone();
         let broken: Arc<Mutex<Vec<&'static str>>> = Arc::default();
         let gate = broken.clone();
+        let applied: Applied = Arc::default();
+        let after = applied.clone();
         let addr = rt.block_on(async move {
             let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
             tokio::spawn(driver);
@@ -84,13 +90,20 @@ impl Harness {
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let down = gate.lock().unwrap().contains(&req.uri().path());
+                    let then = (req.uri().path() == "/api/actions/edit_session")
+                        .then(|| after.lock().unwrap().take())
+                        .flatten();
                     async move {
                         if down {
                             return axum::response::IntoResponse::into_response(
                                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                             );
                         }
-                        next.run(req).await
+                        let response = next.run(req).await;
+                        if let Some(then) = then {
+                            tokio::task::spawn_blocking(then).await.unwrap();
+                        }
+                        response
                     }
                 },
             ));
@@ -113,6 +126,7 @@ impl Harness {
             local,
             spaces: hyperidle_domain::temp::TempDir::new().unwrap(),
             broken,
+            applied,
         }
     }
 
@@ -148,6 +162,7 @@ impl Harness {
     }
 }
 
+mod lost_lock;
 mod notices;
 mod steer;
 mod writeback;
