@@ -1031,7 +1031,7 @@ fn sign_in(path: PathBuf, server: &str, company: Option<&str>) -> Result<()> {
     let account = wait_for_login(async {
         let login = Login::start(&server, |url| {
             if Command::new("/usr/bin/open")
-                .arg(url.as_str())
+                .arg(url)
                 .status()
                 .is_ok_and(|s| s.success())
             {

@@ -2,7 +2,7 @@
 //! connection subscribes by difference and says which of them changed.
 
 use crate::local::{Connection, json};
-use rune_http::{Client, Request};
+use crate::transport::{Client, Request};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,

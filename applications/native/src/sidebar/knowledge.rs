@@ -2,6 +2,7 @@
 //! every team's documents.
 
 use super::{Entry, Sidebar, Spine, Ways, entries, mode, rows};
+use crate::transport::Client;
 use crate::{
     State,
     app::Session,
@@ -13,7 +14,6 @@ use crate::{
     sidebar_lists::Doc,
 };
 use rune::{El, Tx, col};
-use rune_http::Client;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 

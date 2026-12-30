@@ -68,12 +68,8 @@ impl Harness {
 
     fn send(&mut self, key: &str, thread: &str, mut body: Value) -> String {
         body["threadId"] = json!(thread);
-        let mut reply = ureq::post(format!("http://{}/api/actions/send_message", self.addr))
-            .header("X-API-Key", key)
-            .header("Content-Type", "application/json")
-            .send(body.to_string().as_str())
-            .unwrap();
-        let text = reply.body_mut().read_to_string().unwrap();
+        let url = format!("http://{}/api/actions/send_message", self.addr);
+        let text = support::post(url, key, &body);
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["ok"], true, "send_message failed: {text}");
         v["data"]["message"]["id"].as_str().unwrap().to_owned()

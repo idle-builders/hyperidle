@@ -1,5 +1,5 @@
 use crate::local::{Connection, json};
-use rune_http::{Client, Request};
+use crate::transport::{Client, Request};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -181,7 +181,6 @@ fn refusal(root: &Value, lookup: bool) -> Option<Receipt> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune_http::{ClientConfig, ProxyConfig};
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -218,7 +217,7 @@ mod tests {
             endpoint: crate::local::Endpoint::Local(listener.local_addr().unwrap().port()),
             key: "test-key".into(),
         };
-        let client = Client::with_config(ClientConfig::new().proxy(ProxyConfig::None));
+        let client = crate::transport::client();
         thread::scope(|scope| {
             let server = scope.spawn(move || {
                 listener.set_nonblocking(true).unwrap();

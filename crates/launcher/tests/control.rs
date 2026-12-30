@@ -1,3 +1,4 @@
+use hyperidle_http::{Blocking, ClientRequest, Config, Reply};
 use serde_json::Value;
 use std::{
     env,
@@ -35,14 +36,20 @@ fn read_connection(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path.join("connection.json")).unwrap()).unwrap()
 }
 
+/// Sends one request, which must be answered 200.
+fn send(request: ClientRequest) -> Reply {
+    let res = Blocking::new(Config::default())
+        .send(&request, 1 << 20)
+        .unwrap();
+    assert_eq!(res.status, 200);
+    res
+}
+
 fn auth_user_id(path: &Path, conn: &Value) -> String {
     let key = fs::read_to_string(path.join("key")).unwrap();
-    let mut res = ureq::get(format!("http://127.0.0.1:{}/api/health/auth", conn["port"]))
-        .header("X-API-Key", key.trim())
-        .call()
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    let data: Value = serde_json::from_slice(&res.body_mut().read_to_vec().unwrap()).unwrap();
+    let url = format!("http://127.0.0.1:{}/api/health/auth", conn["port"]);
+    let res = send(ClientRequest::get(url).header("X-API-Key", key.trim()));
+    let data: Value = serde_json::from_slice(&res.body).unwrap();
     data["userId"].as_str().unwrap().to_owned()
 }
 
@@ -197,12 +204,12 @@ fn concurrent_open_reopen_and_stop() {
     let mut ack = [0u8; 2];
     assert!(wrong_stop.read_exact(&mut ack).is_err());
 
-    let res = ureq::post(format!("http://127.0.0.1:{}/api/start", a["port"]))
-        .header("X-API-Key", key.trim())
-        .header("Content-Type", "application/json")
-        .send(r#"{"name":"Ada","company":"Studio"}"#)
-        .unwrap();
-    assert_eq!(res.status(), 200);
+    let url = format!("http://127.0.0.1:{}/api/start", a["port"]);
+    send(
+        ClientRequest::post(url)
+            .header("X-API-Key", key.trim())
+            .json(r#"{"name":"Ada","company":"Studio"}"#),
+    );
     checked(&p, cmd(&p, "start").output().unwrap());
     assert_eq!(a, read_connection(&p));
 

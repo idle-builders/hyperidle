@@ -1,4 +1,5 @@
 //! `DATABASE_URL`, with the old server's choices for TLS.
+use hyperidle_http::form_decode;
 use native_tls::{Certificate, TlsConnector};
 use postgres_native_tls::MakeTlsConnector;
 use std::{env, fs, time::Duration};
@@ -21,11 +22,17 @@ fn parse(url: &str) -> Result<(Config, MakeTlsConnector), &'static str> {
     let (mut mode, mut root) = (None, None);
     let mut rest = url.to_owned();
     if let Some((base, query)) = url.split_once('?').filter(|_| is_url) {
-        let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid DATABASE_URL")?;
-        for (name, value) in parsed.query_pairs() {
+        // As a URL is read: a fragment, outer blanks, tabs and line ends are not part of it.
+        let asked = query
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(|c| c <= ' ')
+            .replace(['\t', '\n', '\r'], "");
+        for (name, value) in form_decode(&asked) {
             match &*name {
-                "sslmode" => mode = mode.or(Some(value.into_owned())),
-                "sslrootcert" => root = root.or(Some(value.into_owned())),
+                "sslmode" => mode = mode.or(Some(value)),
+                "sslrootcert" => root = root.or(Some(value)),
                 _ => {}
             }
         }

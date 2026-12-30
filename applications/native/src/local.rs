@@ -100,7 +100,7 @@ fn joined_discovery(
             .get("team")
             .is_some_and(|v| v.as_str() != Some(joined.identity.team.as_str()))
         || hyperidle_connect::address(&base).as_ref() != Ok(&base)
-        || rune_http::Url::parse(&base).is_err()
+        || crate::transport::address(&base).is_none()
     {
         return Err(PROFILE);
     }

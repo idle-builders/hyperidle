@@ -1,4 +1,5 @@
 use crate::support;
+use hyperidle_http::{Blocking, ClientRequest, Config};
 use hyperidle_storage::Store;
 use postgres::{Client, NoTls};
 use serde_json::{Value, json};
@@ -372,25 +373,18 @@ fn real_process_handoff(program: &str) {
         "expected loopback server address with nonzero port, got {addr}"
     );
 
-    let http = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .proxy(None)
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build()
-        .new_agent();
+    let http = Blocking::new(Config {
+        timeout: Some(Duration::from_secs(10)),
+        ..Config::default()
+    });
     let api = |path: &str, input: Value| -> Value {
-        let mut reply = http
-            .post(format!("http://{addr}/api/{path}"))
+        let request = ClientRequest::post(format!("http://{addr}/api/{path}"))
             .header("X-API-Key", "test-deployment")
-            .header("Content-Type", "application/json")
-            .send(input.to_string().as_str())
-            .unwrap_or_else(|err| panic!("POST /api/{path} transport error: {err}"));
-        let status = reply.status().as_u16();
-        let bytes = reply
-            .body_mut()
-            .read_to_vec()
-            .unwrap_or_else(|err| panic!("POST /api/{path} body read error: {err}"));
+            .json(input);
+        let reply = http
+            .send(&request, 16 << 20)
+            .unwrap_or_else(|err| panic!("POST /api/{path} failed: {err}"));
+        let (status, bytes) = (reply.status, reply.body);
         let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|err| {
             panic!(
                 "POST /api/{path} returned non-JSON ({status}): {err}; body={:?}",

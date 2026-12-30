@@ -1,5 +1,6 @@
 //! Local profile commands. The host owns all services independently of the window.
 use hyperidle_domain::startup::StartFailure;
+use hyperidle_http::{Blocking, ClientRequest, Config};
 use serde_json::Value;
 use std::{
     env,
@@ -222,20 +223,20 @@ fn probe(path: &Path) -> Result<String> {
     if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Invalid profile key".into());
     }
-    let http = ureq::Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(2)))
-        .build()
-        .new_agent();
-    let mut res = http
-        .get(format!("http://127.0.0.1:{port}/api/health/auth"))
-        .header("X-API-Key", key)
-        .call()
-        .map_err(|_| "Workspace authentication failed")?;
-    let body: Value =
-        serde_json::from_slice(&res.body_mut().with_config().limit(4096).read_to_vec()?)?;
-    if res.status() != 200 || !body["userId"].is_string() {
+    let http = Blocking::new(Config {
+        timeout: Some(Duration::from_secs(2)),
+        ..Config::default()
+    });
+    let request = ClientRequest::get(format!("http://127.0.0.1:{port}/api/health/auth"))
+        .header("X-API-Key", key);
+    let res = http
+        .open(&request)
+        .ok()
+        .filter(|res| res.status() < 400)
+        .ok_or("Workspace authentication failed")?;
+    let status = res.status();
+    let body: Value = serde_json::from_slice(&res.read_to_end_limited(4096)?)?;
+    if status != 200 || !body["userId"].is_string() {
         return Err("Workspace unavailable".into());
     }
     Ok(id)

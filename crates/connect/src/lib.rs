@@ -1,7 +1,12 @@
+#[cfg(target_os = "macos")]
+mod idna;
+
 use hyperidle_domain::base64;
 use hyperidle_domain::sha::Sha256;
-use hyperidle_http::{Head, Response};
-use reqwest::{Client, StatusCode, Url, header::HeaderValue};
+use hyperidle_http::{
+    Address, Client, ClientRequest, ClientResponse, Config, Head, Response, form_decode,
+    form_encode,
+};
 use serde_json::{Value, json};
 use std::{sync::Mutex, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot};
@@ -10,23 +15,6 @@ use tokio::{net::TcpListener, sync::oneshot};
 const CALLBACK_PORT: u16 = 52817;
 /// Largest JSON response read from a remote server or identity provider.
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
-
-async fn read_json(mut res: reqwest::Response) -> Option<Value> {
-    if res
-        .content_length()
-        .is_some_and(|len| len > MAX_RESPONSE as u64)
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.ok()? {
-        if chunk.len() > MAX_RESPONSE - bytes.len() {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).ok()
-}
 
 #[derive(Clone)]
 pub struct Login {
@@ -100,23 +88,23 @@ impl std::fmt::Display for Error {
     }
 }
 
-fn parse_url(s: &str, allow_any_http: bool) -> Result<Url, Error> {
+/// An international host name is taken on the Mac, where a person types it; elsewhere an
+/// address is given in its stored form.
+fn read_address(s: &str) -> Option<Address> {
+    #[cfg(target_os = "macos")]
+    return Address::parse_with(s, idna::ascii);
+    #[cfg(not(target_os = "macos"))]
+    Address::parse(s)
+}
+
+fn parse_url(s: &str, allow_any_http: bool) -> Result<Address, Error> {
     if s != s.trim() || s.bytes().any(|b| b.is_ascii_control()) {
         return Err(Error::Address);
     }
-    let url = Url::parse(s).map_err(|_| Error::Address)?;
-    let scheme_ok = match url.scheme() {
-        "https" => true,
-        "http" if allow_any_http => true,
-        "http" => matches!(url.host_str(), Some("127.0.0.1" | "[::1]")),
-        _ => false,
-    };
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || !scheme_ok
-        || url.host_str().is_none()
-    {
+    let url = read_address(s).ok_or(Error::Address)?;
+    let scheme_ok =
+        url.secure || allow_any_http || matches!(url.host.as_str(), "127.0.0.1" | "[::1]");
+    if url.credentials || url.fragment.is_some() || !scheme_ok {
         return Err(Error::Address);
     }
     Ok(url)
@@ -131,10 +119,10 @@ pub fn address(s: &str) -> Result<String, Error> {
     } else {
         parse_url(&format!("https://{s}"), true)?
     };
-    if url.query().is_some() {
+    if url.query.is_some() {
         return Err(Error::Address);
     }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
+    Ok(url.to_string().trim_end_matches('/').to_owned())
 }
 
 fn non_empty<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
@@ -155,11 +143,14 @@ fn required<'a>(data: &'a Value, key: &str) -> Result<&'a str, Error> {
     non_empty(data, key).ok_or(Error::Unavailable)
 }
 
-fn provider_config<'a>(base: &str, provider: &'a Value) -> Result<(&'a str, Url, Url), Error> {
+fn provider_config<'a>(
+    base: &str,
+    provider: &'a Value,
+) -> Result<(&'a str, Address, Address), Error> {
     let client = required(provider, "clientId")?;
     let auth = parse_url(required(provider, "authorizationEndpoint")?, false)?;
     let token_url = parse_url(required(provider, "tokenEndpoint")?, false)?;
-    if base.starts_with("https://") && (auth.scheme() != "https" || token_url.scheme() != "https") {
+    if base.starts_with("https://") && !(auth.secure && token_url.secure) {
         return Err(Error::Address);
     }
     Ok((client, auth, token_url))
@@ -171,35 +162,38 @@ fn random<const N: usize>() -> Result<String, Error> {
     Ok(base64::encode_url(data))
 }
 
-async fn credential_read(request: reqwest::RequestBuilder) -> Result<Value, Error> {
-    let response = request.send().await.map_err(|_| Error::Unavailable)?;
-    if response.status() == StatusCode::UNAUTHORIZED {
+async fn credential_read(http: &Client, request: ClientRequest) -> Result<Value, Error> {
+    let response = http.send(&request).await.map_err(|_| Error::Unavailable)?;
+    if response.status() == 401 {
         return Err(Error::Revoked);
     }
     decode_response(response).await
 }
-async fn decode_response(res: reqwest::Response) -> Result<Value, Error> {
+async fn decode_response(res: ClientResponse) -> Result<Value, Error> {
     match res.status() {
-        StatusCode::OK => read_json(res).await.ok_or(Error::Unavailable),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Denied),
+        200 => json_body(res).await.ok_or(Error::Unavailable),
+        401 | 403 => Err(Error::Denied),
         _ => Err(Error::Unavailable),
     }
 }
 
+async fn json_body(response: ClientResponse) -> Option<Value> {
+    serde_json::from_slice(&response.bytes(MAX_RESPONSE).await.ok()?).ok()
+}
+
 /// A request to the server itself, so that silence can name the address.
-async fn ask(request: reqwest::RequestBuilder, base: &str) -> Result<reqwest::Response, Error> {
-    request
-        .send()
+async fn ask(http: &Client, request: ClientRequest, base: &str) -> Result<ClientResponse, Error> {
+    http.send(&request)
         .await
         .map_err(|_| Error::Unanswered(base.to_owned()))
 }
 
 async fn authorize(
-    mut url: Url,
+    mut url: Address,
     client: &str,
     verifier: &str,
     port: u16,
-    browser: impl FnOnce(Url) -> Result<(), Error>,
+    browser: impl FnOnce(String) -> Result<(), Error>,
 ) -> Result<(String, String), Error> {
     let state = random::<16>()?;
     let listener = TcpListener::bind(("127.0.0.1", port))
@@ -210,7 +204,7 @@ async fn authorize(
         })?;
     let port = listener.local_addr().map_err(|_| Error::Listen)?.port();
     let redirect = format!("http://127.0.0.1:{port}/callback");
-    url.query_pairs_mut().clear().extend_pairs([
+    url.query = Some(form_encode([
         ("response_type", "code"),
         ("client_id", client),
         ("redirect_uri", redirect.as_str()),
@@ -222,7 +216,7 @@ async fn authorize(
         ),
         ("code_challenge_method", "S256"),
         ("state", &state),
-    ]);
+    ]));
     let (tx, rx) = oneshot::channel();
     let tx = Mutex::new(Some(tx));
     let expected_host = format!("127.0.0.1:{port}");
@@ -230,7 +224,7 @@ async fn authorize(
         let response = callback(&request.head, &expected_host, &state, &tx);
         Box::pin(std::future::ready(response))
     });
-    browser(url)?;
+    browser(url.to_string())?;
     // Keep the listener in this future so dropping an attempt immediately frees the fixed port.
     tokio::select! {
         () = server => Err(Error::Listen),
@@ -257,9 +251,7 @@ fn callback(head: &Head, expected_host: &str, state: &str, tx: &Mutex<Option<Cod
         return Response::new(405).with("allow", "GET");
     }
     let fail = Response::text(400, "Sign-in did not finish.");
-    let mut query = Url::parse("http://127.0.0.1/").expect("a fixed URL");
-    query.set_query(head.query());
-    let q: Vec<(String, String)> = query.query_pairs().into_owned().collect();
+    let q = form_decode(head.query().unwrap_or_default());
     let mut states = q
         .iter()
         .filter(|(k, _)| k == "state")
@@ -299,7 +291,7 @@ fn callback(head: &Head, expected_host: &str, state: &str, tx: &Mutex<Option<Cod
 impl Login {
     pub async fn start(
         server: &str,
-        browser: impl FnOnce(Url) -> Result<(), Error>,
+        browser: impl FnOnce(String) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         Self::start_at(server, CALLBACK_PORT, browser).await
     }
@@ -310,37 +302,39 @@ impl Login {
     pub async fn start_at(
         server: &str,
         port: u16,
-        browser: impl FnOnce(Url) -> Result<(), Error>,
+        browser: impl FnOnce(String) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let (http, mut base) = client(server)?;
         // The desktop removed one slash. Any left belong to the join path.
         base.push_str(&server[server.trim_end_matches('/').len()..]);
-        let found = ask(http.get(format!("{base}/api/join")), &base).await?;
+        let found = ask(&http, ClientRequest::get(format!("{base}/api/join")), &base).await?;
         let provider: Value = match found.status() {
-            StatusCode::OK => read_json(found).await.ok_or(Error::SignInService)?,
-            StatusCode::NOT_FOUND => return Err(Error::NoSignIn),
+            200 => json_body(found).await.ok_or(Error::SignInService)?,
+            404 => return Err(Error::NoSignIn),
             _ => return Err(Error::SignInService),
         };
         // The desktop checks the version on opening the signed-in workspace.
         let (client, auth, token_url) = provider_config(&base, &provider)?;
         let verifier = random::<32>()?;
         let (code, redirect) = authorize(auth, client, &verifier, port, browser).await?;
-        let token_reply = http
-            .post(token_url)
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", &redirect),
-                ("client_id", client),
-                ("code_verifier", &verifier),
-            ])
-            .send()
+        let form = form_encode([
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", &redirect),
+            ("client_id", client),
+            ("code_verifier", &verifier),
+        ]);
+        let request = ClientRequest::post(token_url.to_string())
+            .content("application/x-www-form-urlencoded", form);
+        let answer = http
+            .send(&request)
             .await
             // The old app showed its runtime's own words here.
             .map_err(|_| Error::Refused("fetch failed".into()))?;
-        let reply: Value = read_json(token_reply).await.unwrap_or_default();
+        let reply = json_body(answer).await.unwrap_or_default();
         let token = non_empty(&reply, "id_token")
-            .filter(|token| HeaderValue::from_str(token).is_ok())
+            // What a header can carry.
+            .filter(|token| token.bytes().all(|b| b == b'\t' || !b.is_ascii_control()))
             .ok_or(Error::NoToken)?;
         Ok(Self {
             http,
@@ -355,19 +349,17 @@ impl Login {
             None => json!({}),
         };
         let base = &self.base;
-        let request = self
-            .http
-            .post(format!("{base}/api/join"))
-            .bearer_auth(&self.token)
+        let request = ClientRequest::post(format!("{base}/api/join"))
+            .header("authorization", format!("Bearer {}", self.token))
             .json(&data);
-        let reply = ask(request, base).await?;
+        let reply = ask(&self.http, request, base).await?;
         let status = reply.status();
-        let joined: Value = read_json(reply).await.unwrap_or_default();
-        let Some(key) = non_empty(&joined, "key").filter(|_| status == StatusCode::OK) else {
+        let joined = json_body(reply).await.unwrap_or_default();
+        let Some(key) = non_empty(&joined, "key").filter(|_| status == 200) else {
             let words = joined["error"].as_str().unwrap_or("That did not work.");
             return Err(if joined["details"]["needsTeam"] == true {
                 Error::Company(words.to_owned())
-            } else if status == StatusCode::UNAUTHORIZED {
+            } else if status == 401 {
                 Error::Expired(words.to_owned())
             } else {
                 Error::Refused(words.to_owned())
@@ -389,16 +381,16 @@ impl Login {
 }
 fn client(server: &str) -> Result<(Client, String), Error> {
     let base = address(server)?;
-    let http = Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .no_proxy()
-        .build()
-        .map_err(|_| Error::Unavailable)?;
+    let http = Client::new(Config {
+        timeout: Some(Duration::from_secs(12)),
+        keep: Some(Duration::from_secs(90)),
+        ..Config::default()
+    });
     Ok((http, base))
 }
 async fn check_version(http: &Client, base: &str, version: &str) -> Result<(), Error> {
-    let health = ask(http.get(format!("{base}/api/health")), base).await?;
+    let request = ClientRequest::get(format!("{base}/api/health"));
+    let health = ask(http, request, base).await?;
     let status = decode_response(health).await?;
     if status["status"] != "ok" {
         return Err(Error::Unavailable);
@@ -422,19 +414,14 @@ pub async fn sign_out(server: &str, version: &str, key: &str) -> Result<(), Erro
     }
     let (http, base) = client(server)?;
     check_version(&http, &base, version).await?;
-    let reply = http
-        .post(format!("{base}/api/auth/sign-out"))
-        .header("X-API-Key", key)
-        .send()
-        .await
-        .map_err(|_| Error::Unavailable)?;
+    let request = ClientRequest::post(format!("{base}/api/auth/sign-out")).header("X-API-Key", key);
+    let reply = http.send(&request).await.map_err(|_| Error::Unavailable)?;
     match reply.status() {
-        StatusCode::UNAUTHORIZED => Ok(()),
-        StatusCode::FORBIDDEN => Err(Error::Denied),
-        StatusCode::OK
-            if read_json(reply)
-                .await
-                .is_some_and(|data| data["ok"] == true) =>
+        401 => Ok(()),
+        403 => Err(Error::Denied),
+        200 if json_body(reply)
+            .await
+            .is_some_and(|data| data["ok"] == true) =>
         {
             Ok(())
         }
@@ -466,21 +453,16 @@ async fn account(http: &Client, base: &str, key: &str) -> Result<Account, Error>
     if !valid_key(key) {
         return Err(Error::Identity);
     }
-    let auth = credential_read(
-        http.get(format!("{base}/api/health/auth"))
-            .header("X-API-Key", key),
-    )
-    .await?;
+    let request = ClientRequest::get(format!("{base}/api/health/auth")).header("X-API-Key", key);
+    let auth = credential_read(http, request).await?;
     if auth["status"] != "ok" {
         return Err(Error::Identity);
     }
     let person = valid_field(&auth, "userId").ok_or(Error::Identity)?;
-    let current = credential_read(
-        http.post(format!("{base}/api/actions/open_user"))
-            .header("X-API-Key", key)
-            .json(&json!({})),
-    )
-    .await?;
+    let request = ClientRequest::post(format!("{base}/api/actions/open_user"))
+        .header("X-API-Key", key)
+        .json(json!({}));
+    let current = credential_read(http, request).await?;
     let user = &current["data"]["user"];
     if current["ok"] != true || user["id"] != person || user["kind"] != "human" {
         return Err(Error::Identity);

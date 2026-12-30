@@ -4,6 +4,7 @@ use crate::load::{self, Answer};
 use crate::local::json;
 use crate::reader::string;
 use crate::route::{Page, Removed, Route};
+use crate::transport::Request;
 use crate::{
     State,
     app::Session,
@@ -11,7 +12,6 @@ use crate::{
     transport,
 };
 use rune::Tx;
-use rune_http::Request;
 use serde_json::Value;
 use std::time::Duration;
 

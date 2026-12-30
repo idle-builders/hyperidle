@@ -4,6 +4,7 @@
 use crate::design::content::{self, js_space};
 use crate::design::controls;
 use crate::design::{compose, palette, theme};
+use crate::transport::Client;
 use crate::{
     State,
     app::Session,
@@ -15,7 +16,6 @@ use crate::{
     transport::WriteKey,
 };
 use rune::{El, ScrollSpec, Tx, col, row, text};
-use rune_http::Client;
 use serde_json::Value;
 use std::collections::HashSet;
 

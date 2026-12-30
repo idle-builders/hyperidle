@@ -385,9 +385,11 @@ fn signed_in(joins: Vec<(&'static str, &'static str)>) -> (String, hyperidle_con
         .unwrap();
     // A free callback port: the app's own one may be taken, by it or by another test run.
     let login = runtime.block_on(hyperidle_connect::Login::start_at(&address, 0, |url| {
+        let query = url.split_once('?').unwrap().1;
+        let pairs = hyperidle_http::form_decode(query);
         let asked = |name| {
-            let found = url.query_pairs().find(|(k, _)| k == name);
-            found.unwrap().1.into_owned()
+            let found = pairs.iter().find(|(k, _)| k == name);
+            found.unwrap().1.clone()
         };
         let (state, redirect) = (asked("state"), asked("redirect_uri"));
         thread::spawn(move || {

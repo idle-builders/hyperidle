@@ -781,12 +781,11 @@ fn what_waits_is_saved_on_stop_and_quit_but_never_without_the_key_or_on_sudden_l
         match end {
             "stop" => {
                 let session = text(&mut local, "SELECT id FROM sessions");
-                let reply = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-                    .header("X-API-Key", "person-key")
-                    .header("Content-Type", "application/json")
-                    .send(json!({"id":session}).to_string().as_str())
-                    .unwrap();
-                assert_eq!(reply.status(), 200);
+                support::post(
+                    format!("http://{}/api/actions/stop_session", h.addr),
+                    "person-key",
+                    &json!({"id":session}),
+                );
                 wait_until(Duration::from_secs(10), || {
                     worker.tick().unwrap();
                     text(&mut local, "SELECT state FROM sessions") == "stopped"

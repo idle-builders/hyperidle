@@ -1,6 +1,6 @@
 //! Keep the configured base path across actions, reports and live subscriptions.
+use hyperidle_http::{Address, Blocking, Client, ClientRequest, Config};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 #[derive(Clone)]
 pub struct Server(Arc<str>);
@@ -9,19 +9,11 @@ impl Server {
         if input.is_empty() || input != input.trim() || input.chars().any(char::is_control) {
             return None;
         }
-        let url = reqwest::Url::parse(input).ok()?;
-        if url.query().is_some()
-            || url.fragment().is_some()
-            || url.port() == Some(0)
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
+        let url = Address::parse(input)?;
+        if url.query.is_some() || url.fragment.is_some() || url.port == Some(0) || url.credentials {
             return None;
         }
-        if !matches!(url.scheme(), "http" | "https") {
-            return None;
-        }
-        Some(Self(url.as_str().trim_end_matches('/').into()))
+        Some(Self(url.to_string().trim_end_matches('/').into()))
     }
     pub(crate) fn allowed(&self) -> bool {
         !self.0.is_empty()
@@ -46,12 +38,12 @@ pub async fn outdated(addr: &Server, runner: &str) -> Option<String> {
     let health = async {
         let url = addr.api("health");
         // As long as the old app waited for a server that says nothing.
-        let request = client()?.get(url).timeout(Duration::from_secs(300));
-        let reply = request.send().await?;
-        if !reply.status().is_success() {
-            return Ok(None);
+        let request = ClientRequest::get(url).timeout(Duration::from_secs(300));
+        let reply = Client::default().send(&request).await?;
+        if !(200..300).contains(&reply.status()) {
+            return Ok::<_, hyperidle_http::Error>(None);
         }
-        reply.bytes().await.map(Some)
+        reply.bytes(64 * 1024).await.map(Some)
     };
     let body = match health.await {
         Ok(Some(body)) => body,
@@ -82,32 +74,16 @@ impl From<SocketAddr> for Server {
         })
     }
 }
-pub(crate) fn client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .tls_backend_native()
-        .no_proxy()
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+/// For the calls about work: straight to the server, a connection kept a short while.
+pub(crate) fn http(timeout: Duration) -> Blocking {
+    Blocking::new(config(timeout))
 }
-
-pub(crate) fn http(timeout: Duration) -> ureq::Agent {
-    with_roots(timeout, RootCerts::PlatformVerifier)
-}
-fn with_roots(timeout: Duration, roots: RootCerts) -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .tls_config(
-            TlsConfig::builder()
-                .provider(TlsProvider::NativeTls)
-                .root_certs(roots)
-                .build(),
-        )
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .proxy(None)
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent()
+fn config(timeout: Duration) -> Config {
+    Config {
+        timeout: Some(timeout),
+        keep: Some(Duration::from_secs(15)),
+        ..Config::default()
+    }
 }
 
 #[cfg(test)]
@@ -157,7 +133,7 @@ mod tests {
             .unwrap();
             incoming.get_mut().flush().unwrap();
         });
-        let ask = |agent: &ureq::Agent| {
+        let ask = |agent: &Blocking| {
             crate::ownership::post(
                 agent,
                 &server,
@@ -167,14 +143,16 @@ mod tests {
             )
         };
         assert!(ask(&http(Duration::from_secs(3))).is_err());
-        let roots = RootCerts::new_with_certs(&[ureq::tls::Certificate::from_pem(include_bytes!(
-            "../../server/tests/certificates/ca.pem"
-        ))
-        .unwrap()]);
-        assert_eq!(
-            ask(&with_roots(Duration::from_secs(3), roots)).unwrap(),
-            json!({"id":"ada"})
-        );
+        let ca = include_bytes!("../../server/tests/certificates/ca.pem");
+        let trusted = native_tls::TlsConnector::builder()
+            .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
+            .build()
+            .unwrap();
+        let trusting = Blocking::new(Config {
+            tls: Some(trusted),
+            ..config(Duration::from_secs(3))
+        });
+        assert_eq!(ask(&trusting).unwrap(), json!({"id":"ada"}));
         task.join().unwrap();
     }
 
@@ -226,6 +204,28 @@ mod tests {
         // Nobody answers.
         let gone = Server::parse("http://127.0.0.1:1").unwrap();
         assert_eq!(outdated(&gone, "1.0.0").await, None);
+
+        // Oversized health response is refused instead of buffering unboundedly.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = Server::from(listener.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let mut incoming = BufReader::new(listener.accept().unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(incoming.read_line(&mut head).unwrap() > 0);
+            }
+            let body = format!(
+                r#"{{"status":"ok","version":"2.0.0","pad":"{}"}}"#,
+                "a".repeat(70 * 1024)
+            );
+            let _ = write!(
+                incoming.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        assert_eq!(outdated(&addr, "1.0.0").await, None);
+        task.join().unwrap();
     }
 
     #[test]
@@ -295,6 +295,35 @@ mod tests {
                 "expected rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_revoked_key_stays_revoked_when_the_body_breaks() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = Server::from(listener.local_addr().unwrap());
+        let task = std::thread::spawn(move || {
+            let mut incoming = BufReader::new(listener.accept().unwrap().0);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(incoming.read_line(&mut head).unwrap() > 0);
+            }
+            incoming
+                .get_mut()
+                .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 8\r\n\r\nx")
+                .unwrap();
+        });
+        let result = crate::ownership::post(
+            &http(Duration::from_secs(2)),
+            &server,
+            "key",
+            "runner/claim",
+            json!({}),
+        );
+        task.join().unwrap();
+        assert!(
+            matches!(result, Err(crate::ownership::Error::Revoked)),
+            "{result:?}"
+        );
     }
 
     #[test]

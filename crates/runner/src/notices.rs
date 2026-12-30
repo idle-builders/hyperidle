@@ -1,6 +1,7 @@
 //! What people are told when an agent can't start, can't finish or is paused, and when a
 //! message is given up on. A notice that can't be delivered is logged and nothing more.
 use crate::{Server, ownership};
+use hyperidle_http::Blocking;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use std::time::Duration;
 struct Door<'a> {
     addr: &'a Server,
     key: &'a str,
-    http: ureq::Agent,
+    http: Blocking,
 }
 
 impl<'a> Door<'a> {

@@ -421,3 +421,43 @@ fn response_head_refuses_bad_names_framing_duplicates_and_204_content_length() {
         "{info}"
     );
 }
+
+#[test]
+fn answer_head_refuses_bare_lf_leading_lines_and_204_body_framing() {
+    for raw in [
+        &b"\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"[..],
+        b"\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        b"HTTP/1.1 200 OK\nContent-Length: 2\n\nok",
+        b"HTTP/1.1 200 OK\r\nX: a\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nX: a\n",
+    ] {
+        assert_eq!(answer_head(raw), Err(Bad::Syntax), "{raw:?}");
+    }
+    for (raw, ok) in [
+        ("HTTP/1.1 204 No Content\r\n\r\n", true),
+        ("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", true),
+        (
+            "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n",
+            false,
+        ),
+        (
+            "HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n",
+            false,
+        ),
+        (
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+            false,
+        ),
+    ] {
+        let (head, _) = answer_head(raw.as_bytes()).unwrap().unwrap();
+        assert_eq!(
+            head.framing("GET"),
+            if ok {
+                Ok(Some(Framing::Length(0)))
+            } else {
+                Err(Bad::Syntax)
+            },
+            "{raw:?}"
+        );
+    }
+}

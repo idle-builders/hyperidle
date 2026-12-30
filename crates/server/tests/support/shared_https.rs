@@ -1,4 +1,5 @@
 use super::*;
+use hyperidle_http::Config;
 use hyperidle_storage::cluster::{Cluster, Mode};
 use std::{fs, net::TcpListener, path::Path, process::Child, time::Duration};
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
@@ -108,12 +109,17 @@ fn shared_https_restart() {
     let mut proxy = proxy(tmp.path(), public, backend);
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let idp = Idp::start().await;
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(4))
-            .add_root_certificate(reqwest::Certificate::from_pem(ca).unwrap())
-            .build()
-            .unwrap();
+        let trusted = |ca: &[u8]| {
+            native_tls::TlsConnector::builder()
+                .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
+                .build()
+                .unwrap()
+        };
+        let client = Client::new(Config {
+            timeout: Some(Duration::from_secs(4)),
+            tls: Some(trusted(ca)),
+            ..Config::default()
+        });
         let api = format!("https://127.0.0.1:{public}/api");
         let mut key = None;
         let mut team = Value::Null;
@@ -136,10 +142,13 @@ fn shared_https_restart() {
                         "Apache failed to start"
                     );
                     assert!(server.0.try_wait().unwrap().is_none());
-                    if let Ok(r) = client.get(format!("{api}/health")).send().await
-                        && r.status().is_success()
+                    if let Ok(r) = client
+                        .send(&ClientRequest::get(format!("{api}/health")))
+                        .await
+                        && r.status() == 200
                     {
-                        let health = r.json::<Value>().await.unwrap();
+                        let health: Value =
+                            serde_json::from_slice(&r.bytes(4096).await.unwrap()).unwrap();
                         assert_eq!(health["status"], "ok");
                         assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
                         break;
@@ -149,81 +158,40 @@ fn shared_https_restart() {
             })
             .await
             .expect("HTTPS health check");
-            client
-                .get(format!("{api}/join"))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
+            let ask = async |request: ClientRequest| {
+                let response = client.send(&request).await.unwrap();
+                assert!((200..300).contains(&response.status()), "{}", request.url);
+                let body = response.bytes(1 << 20).await.unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            };
+            ask(ClientRequest::get(format!("{api}/join"))).await;
             if key.is_none() {
-                let joined = client
-                    .post(format!("{api}/join"))
-                    .bearer_auth(idp.sign(json!({})))
-                    .json(&json!({"company":"Studio"}))
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap()
-                    .json::<Value>()
-                    .await
-                    .unwrap();
+                let joined = ask(ClientRequest::post(format!("{api}/join"))
+                    .header("authorization", format!("Bearer {}", idp.sign(json!({}))))
+                    .json(json!({"company":"Studio"})))
+                .await;
                 key = Some(joined["key"].as_str().unwrap().to_owned());
-                let me = client
-                    .post(format!("{api}/actions/open_user"))
+                let me = ask(ClientRequest::post(format!("{api}/actions/open_user"))
                     .header("X-API-Key", key.as_ref().unwrap())
-                    .json(&json!({}))
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap()
-                    .json::<Value>()
-                    .await
-                    .unwrap();
+                    .json(json!({})))
+                .await;
                 team = me["data"]["user"]["teams"][0]["id"].clone();
                 assert!(team.is_string());
             }
-            client
-                .get(format!("{api}/health/auth"))
-                .header("X-API-Key", key.as_ref().unwrap())
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap();
+            let held = key.clone().unwrap();
+            ask(ClientRequest::get(format!("{api}/health/auth")).header("X-API-Key", &held)).await;
             if !previous.is_null() {
-                let opened = client
-                    .post(format!("{api}/actions/open_task"))
-                    .header("X-API-Key", key.as_ref().unwrap())
-                    .json(&json!({"id":previous}))
-                    .send()
-                    .await
-                    .unwrap()
-                    .error_for_status()
-                    .unwrap()
-                    .json::<Value>()
-                    .await
-                    .unwrap();
+                let opened = ask(ClientRequest::post(format!("{api}/actions/open_task"))
+                    .header("X-API-Key", &held)
+                    .json(json!({"id":previous})))
+                .await;
                 assert_eq!(opened["data"]["task"]["id"], previous);
                 assert_eq!(opened["data"]["task"]["title"], "Check shared delivery");
             }
-            let ticket = client
-                .post(format!("{api}/auth/ws-token"))
-                .header("X-API-Key", key.as_ref().unwrap())
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
-            let tls = native_tls::TlsConnector::builder()
-                .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
-                .build()
-                .unwrap();
+            let ticket =
+                ask(ClientRequest::post(format!("{api}/auth/ws-token")).header("X-API-Key", &held))
+                    .await;
+            let tls = trusted(ca);
             let url = format!(
                 "wss://127.0.0.1:{public}/api/ws?token={}",
                 ticket["token"].as_str().unwrap()
@@ -248,18 +216,10 @@ fn shared_https_restart() {
                 // A quiet call must outlive the general HTTP timeout.
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
-            let saved = client
-                .post(format!("{api}/actions/edit_task"))
-                .header("X-API-Key", key.as_ref().unwrap())
-                .json(&json!({"teamId":team,"title":"Check shared delivery"}))
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap();
+            let saved = ask(ClientRequest::post(format!("{api}/actions/edit_task"))
+                .header("X-API-Key", &held)
+                .json(json!({"teamId":team,"title":"Check shared delivery"})))
+            .await;
             assert_eq!(saved["ok"], true);
             previous = saved["data"]["task"]["id"].clone();
             assert!(previous.is_string());

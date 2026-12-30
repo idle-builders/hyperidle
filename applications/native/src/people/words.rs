@@ -670,12 +670,12 @@ pub fn default_runner_name<'a>(id: Option<&str>, users: &'a [Value]) -> Option<&
 pub fn lives(endpoint: &Endpoint) -> Pair {
     let server = match endpoint {
         Endpoint::Local(_) => None,
-        Endpoint::Joined { base, .. } => rune_http::Url::parse(base).ok(),
+        Endpoint::Joined { base, .. } => crate::transport::address(base),
     };
     // As `location.host`: the port only when it is not the usual one.
     let host = server
-        .filter(|url| !["localhost", "127.0.0.1", "::1"].contains(&url.host()))
-        .map(|url| url.host_header());
+        .filter(|url| !["localhost", "127.0.0.1", "::1"].contains(&url.bare_host()))
+        .map(|url| url.host_port());
     match host {
         None => Pair::new(
             "Lives on this computer",

@@ -1,10 +1,12 @@
 use super::support;
+use support::post;
 
 use crate::CancellationToken;
 use crate::{
     Turn, queue,
     worker::{Error, TurnRequest, Worker},
 };
+use hyperidle_http::{Client as HttpClient, Config};
 use hyperidle_storage::{Store, keys::*};
 use postgres::{Client, NoTls};
 use serde_json::json;
@@ -1318,12 +1320,11 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": stop_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": stop_sess}),
+    );
 
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
@@ -2170,12 +2171,11 @@ fn handover_notes_across_retries_stop_and_handoff() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": stop_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": stop_sess}),
+    );
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
         db.query_one("SELECT state FROM sessions WHERE id=$1", &[&stop_sess])
@@ -2258,12 +2258,11 @@ fn handover_notes_across_retries_stop_and_handoff() {
         )
         .unwrap()
         .get(0);
-    let resp = ureq::post(format!("http://{}/api/actions/stop_session", h.addr))
-        .header("X-API-Key", "person-key")
-        .header("Content-Type", "application/json")
-        .send(json!({"id": race_sess}).to_string().as_str())
-        .unwrap();
-    assert_eq!(resp.status(), 200);
+    post(
+        format!("http://{}/api/actions/stop_session", h.addr),
+        "person-key",
+        &json!({"id": race_sess}),
+    );
     // Let tick pick up user_done stop before releasing the turn to return Ok(Turn).
     wait_until(Duration::from_secs(3), || {
         worker.tick().unwrap();
@@ -3222,11 +3221,11 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
     let wss_sni = Arc::new(Mutex::new(false));
     let wss_sni_srv = wss_sni.clone();
     let tls_task = std::thread::spawn(move || {
-        // Attempt 1: default reqwest system TLS trust must reject self-signed cert.
+        // Attempt 1: the system's TLS trust must reject self-signed cert.
         let (tcp, _) = tls_listener.accept().unwrap();
         assert!(tls.accept(tcp).is_err());
 
-        // Attempt 2: custom-trusted reqwest client succeeds over HTTPS + base path.
+        // Attempt 2: a client that trusts our authority succeeds over HTTPS + base path.
         let (tcp, _) = tls_listener.accept().unwrap();
         let mut incoming = BufReader::new(tls.accept(tcp).unwrap());
         let mut head = String::new();
@@ -3257,17 +3256,16 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         rt.block_on(super::live::mint(&tls_server, "person-key", None)),
         super::live::Mint::Unavailable
     ));
-    let trusted_client = reqwest::Client::builder()
-        .tls_backend_native()
-        .no_proxy()
-        .pool_max_idle_per_host(0)
-        .redirect(reqwest::redirect::Policy::none())
-        .tls_certs_only([reqwest::Certificate::from_pem(include_bytes!(
-            "../../../server/tests/certificates/ca.pem"
-        ))
-        .unwrap()])
+    let ca = include_bytes!("../../../server/tests/certificates/ca.pem");
+    let trusted = native_tls::TlsConnector::builder()
+        .disable_built_in_roots(true)
+        .add_root_certificate(native_tls::Certificate::from_pem(ca).unwrap())
         .build()
         .unwrap();
+    let trusted_client = HttpClient::new(Config {
+        tls: Some(trusted),
+        ..Config::default()
+    });
     assert!(matches!(
         rt.block_on(super::live::mint_with(&trusted_client, &tls_server, "person-key", None)),
         super::live::Mint::Token(ref t) if t == "tls_tok"

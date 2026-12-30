@@ -3,6 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     routing::post,
 };
+use hyperidle_http::{Client, ClientRequest};
 use hyperidle_runner::{Bridge, actions::Actions};
 use serde_json::{Value, json};
 use std::{
@@ -634,14 +635,9 @@ async fn refusals_and_http_response_shapes() {
 }
 
 async fn mcp_rpc(url: String, payload: Value) -> Value {
-    let reply = reqwest::Client::new()
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .body(payload.to_string())
-        .send()
-        .await
-        .unwrap();
-    let text = reply.text().await.unwrap();
+    let request = ClientRequest::post(url).json(payload);
+    let reply = Client::default().send(&request).await.unwrap();
+    let text = String::from_utf8(reply.bytes(16 << 20).await.unwrap()).unwrap();
     serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 

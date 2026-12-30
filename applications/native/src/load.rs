@@ -1,12 +1,12 @@
 //! One way to load and to fail, the equal of the old `useAction` and `call`: the last good
 //! answer, the server's reason beside it, and `reload`.
+use crate::transport::{Client, Request};
 use crate::{
     app::Session,
     local::{Connection, json},
     navigation,
 };
 use rune::Waker;
-use rune_http::{Client, Request};
 use serde_json::Value;
 use std::{
     sync::{
@@ -60,7 +60,9 @@ pub struct Load {
     data: Option<Value>,
     problem: Option<Option<String>>,
     /// The read under way. Replacing or dropping it leaves its answer nowhere to go.
-    answer: Option<Receiver<Result<Value, Option<String>>>>,
+    answer: Option<Receiver<Answer>>,
+    /// Something changed: one more read at the next `poll` that finds none under way.
+    due: bool,
 }
 
 impl Load {
@@ -81,14 +83,15 @@ impl Load {
             data: None,
             problem: None,
             answer: None,
+            due: false,
         };
         load.reload();
         load
     }
 
-    /// A read is under way.
+    /// A read is under way, or due.
     pub fn pending(&self) -> bool {
-        self.answer.is_some()
+        self.answer.is_some() || self.due
     }
 
     /// The last good answer.
@@ -123,8 +126,14 @@ impl Load {
 
     pub fn changed(&mut self, topic: &str) {
         if self.topics.iter().any(|t| t == topic) {
-            self.reload();
+            self.reload_later();
         }
+    }
+
+    /// Reads again for a change: once, however many asked before the next `poll`, and only
+    /// after a read under way has ended.
+    pub fn reload_later(&mut self) {
+        self.due = true;
     }
 
     /// Like useAction, keep the last answer while a changed input is read.
@@ -141,9 +150,11 @@ impl Load {
         self.set_input(input);
     }
 
+    /// Reads now. A read under way is left behind: its answer goes nowhere.
     pub fn reload(&mut self) {
         let (send, receive) = mpsc::channel();
         self.answer = Some(receive);
+        self.due = false;
         let request = Request::post(format!(
             "{}/api/actions/{}",
             self.link.endpoint, self.action
@@ -157,42 +168,48 @@ impl Load {
         thread::spawn(move || {
             #[cfg(test)]
             let _under_way = under_way;
-            if let Some(answer) = call(&request)
-                && send.send(answer).is_ok()
-            {
+            // Also with no answer: a read that is due starts then.
+            if send.send(call(&request)).is_ok() {
                 wake();
             }
         });
     }
 
-    /// Takes an answer that has arrived. Returns whether there was one.
+    /// Takes an answer that has arrived and says whether there was one. After a change it is out
+    /// of date: it is dropped, and the read that is due starts.
     pub fn poll(&mut self) -> bool {
         let answer = match self.answer.as_ref().map(Receiver::try_recv) {
-            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
-            Some(answer) => answer,
+            Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(Ok(answer)) => answer,
+            _ => None,
         };
         self.answer = None;
-        // The server did not answer: what was read before stays.
-        let Ok(answer) = answer else {
+        if self.due {
+            self.reload();
             return false;
-        };
+        }
         match answer {
-            Ok(data) => {
+            Some(Ok(data)) => {
                 self.data = Some(data);
                 self.problem = None;
             }
-            Err(problem) => self.problem = Some(problem),
+            Some(Err(problem)) => self.problem = Some(problem),
+            // The server did not answer: what was read before stays.
+            _ => return false,
         }
         true
     }
 }
+
+/// Far above any conversation, but a server cannot fill the memory.
+const MOST: usize = 256 * 1024 * 1024;
 
 /// The data, or the reason for a refusal. `None` when the server did not answer: the old
 /// screens then stay as they are, since their `fetch` throws and nothing catches it.
 fn call(request: &Request) -> Answer {
     let response = CLIENT.send(request).ok()?;
     let reason = response.reason().to_owned();
-    let bytes = response.read_to_end_limited(usize::MAX).ok()?;
+    let bytes = response.read_to_end_limited(MOST).ok()?;
     read(&reason, &bytes)
 }
 

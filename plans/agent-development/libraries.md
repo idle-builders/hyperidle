@@ -19,6 +19,7 @@ Our own code or the system's now does what these did: `uuid`, `semver`, `subtle`
 ## Big jobs, begun
 
 - Web server: `crates/http` (ours, on `httparse`) serves the runner's tool connection and the sign-in callback. `axum` is left in the server's shipped code and in runner tests.
+- Web client: every request we send goes through `crates/http`. `reqwest`, `ureq` and `rune-http` are gone, and with them `url` and its Unicode tables.
 
 ## Original estimates after the first round
 

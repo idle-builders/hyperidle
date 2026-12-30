@@ -85,7 +85,7 @@ impl State {
             sidebar.data.changed(topic);
             let open = self.reader.thread_id();
             if open.is_some_and(|id| topic.strip_prefix("thread:") == Some(id)) {
-                sidebar.data.reload_users();
+                sidebar.data.users_changed();
             }
         }
         if let Some(pane) = &mut self.pane {
@@ -117,24 +117,13 @@ impl State {
 
     pub(crate) fn poll_live(&mut self) -> bool {
         let mut changed = false;
+        // The connection is back: read after the rest, so each list starts once.
+        let mut again = false;
         while let Some(event) = self.live.as_ref().and_then(live::Live::next) {
             changed = true;
             match event {
                 live::Event::Changed(topic) => self.changed(&topic),
-                live::Event::Again => {
-                    if let Some(sidebar) = &mut self.sidebar {
-                        sidebar.data.reload();
-                    }
-                    if let Some(pane) = &mut self.pane {
-                        pane.reload();
-                    }
-                    self.asked_reread();
-                    #[cfg(target_os = "macos")]
-                    self.read_roster();
-                    for (part, _) in self.parts() {
-                        self.reread_part(part);
-                    }
-                }
+                live::Event::Again => again = true,
                 live::Event::Signal { from, huddle, data } => {
                     #[cfg(target_os = "macos")]
                     self.huddle_signal(&huddle, &from, &data);
@@ -151,7 +140,25 @@ impl State {
                 }
             }
         }
+        if again {
+            self.read_again();
+        }
         changed
+    }
+
+    fn read_again(&mut self) {
+        if let Some(sidebar) = &mut self.sidebar {
+            sidebar.data.reload();
+        }
+        if let Some(pane) = &mut self.pane {
+            pane.reload();
+        }
+        self.asked_reread();
+        #[cfg(target_os = "macos")]
+        self.read_roster();
+        for (part, _) in self.parts() {
+            self.reread_part(part);
+        }
     }
 
     /// Tells the connection whose workspace this is and what is on screen.

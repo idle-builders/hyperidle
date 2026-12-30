@@ -1,6 +1,7 @@
 //! One blocking ownership loop per local runner database.
 use crate::CancellationToken;
 use crate::Server;
+use hyperidle_http::{Blocking, ClientRequest};
 use hyperidle_storage::keys::*;
 use postgres::Client;
 use serde_json::{Value, json};
@@ -47,7 +48,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Owner {
     db: Client,
     addr: Server,
-    http: ureq::Agent,
+    http: Blocking,
     person: String,
     active: HashMap<String, CancellationToken>,
 }
@@ -195,22 +196,16 @@ impl Owner {
             {
                 return Err(Error::Refused);
             }
-            let mut res = self
-                .http
-                .get(self.addr.api("health/auth"))
-                .header("X-API-Key", &row.agent_key)
-                .call()
-                .map_err(|_| Error::Unavailable)?;
-            match res.status().as_u16() {
+            let request = ClientRequest::get(self.addr.api("health/auth"))
+                .header("X-API-Key", &row.agent_key);
+            let res = self.http.open(&request).map_err(|_| Error::Unavailable)?;
+            match res.status() {
                 401 => {
                     self.rejected(&row.agent_id, &row.agent_key)?;
                 }
                 200 => {
                     let body = res
-                        .body_mut()
-                        .with_config()
-                        .limit(4096)
-                        .read_to_vec()
+                        .read_to_end_limited(4096)
                         .map_err(|_| Error::Unavailable)?;
                     let v: Value = serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?;
                     if v["userId"].as_str() != Some(row.agent_id.as_str()) {
@@ -248,11 +243,11 @@ impl Owner {
     }
 }
 
-pub(crate) fn client() -> ureq::Agent {
+pub(crate) fn client() -> Blocking {
     crate::server::http(Duration::from_secs(10))
 }
 pub(crate) fn post(
-    http: &ureq::Agent,
+    http: &Blocking,
     addr: &Server,
     key: &str,
     path: &str,
@@ -261,13 +256,11 @@ pub(crate) fn post(
     if !addr.allowed() {
         return Err(Error::Unavailable);
     }
-    let mut res = http
-        .post(addr.api(path))
+    let request = ClientRequest::post(addr.api(path))
         .header("X-API-Key", key)
-        .header("Content-Type", "application/json")
-        .send(body.to_string().as_str())
-        .map_err(|_| Error::Unavailable)?;
-    let status = res.status().as_u16();
+        .json(&body);
+    let res = http.open(&request).map_err(|_| Error::Unavailable)?;
+    let status = res.status();
     match status {
         200 | 422 => {}
         401 => return Err(Error::Revoked),
@@ -275,15 +268,12 @@ pub(crate) fn post(
         403 => return Err(Error::Refused),
         _ => return Err(Error::Unavailable),
     }
-    let bytes = res
-        .body_mut()
-        .with_config()
-        .limit(16 * 1024 * 1024)
-        .read_to_vec()
+    let body = res
+        .read_to_end_limited(16 * 1024 * 1024)
         .map_err(|_| Error::Unavailable)?;
     decode(
         status,
-        serde_json::from_slice(&bytes).map_err(|_| Error::Unavailable)?,
+        serde_json::from_slice(&body).map_err(|_| Error::Unavailable)?,
     )
 }
 fn decode(status: u16, mut reply: Value) -> Result<Value> {

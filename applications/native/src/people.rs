@@ -8,6 +8,7 @@ pub(crate) mod words;
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::transport::Client;
     use crate::work::tests::serve;
     use crate::{
         State,
@@ -18,7 +19,6 @@ pub(crate) mod tests {
         reader::{object, post},
     };
     use rune::{Env, Runtime};
-    use rune_http::Client;
     use std::{
         fs,
         io::{Read, Write},
@@ -153,8 +153,7 @@ pub(crate) mod tests {
     fn a_screens_request_is_refused_skipped_or_dropped_with_the_identity() {
         let session = session("w", "ada", 1);
         let (commands, jobs) = mpsc::channel();
-        let client =
-            Client::with_config(rune_http::ClientConfig::new().proxy(rune_http::ProxyConfig::None));
+        let client = crate::transport::client();
 
         // Unbound session is refused before dispatch.
         let unbound = session_with_user(&session, "");

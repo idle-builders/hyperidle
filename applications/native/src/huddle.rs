@@ -6,13 +6,13 @@ mod speech;
 #[cfg(test)]
 mod tests;
 
+use crate::transport::Client;
 use crate::{
     State, app,
     navigation::{self, Pending, UNSENT},
     reader::{ask, object, string},
 };
 use hyperidle_audio::Call as Page;
-use rune_http::Client;
 use serde_json::Value;
 use serde_json::{Value as Json, json};
 use speech::{Heard, Speech};
