@@ -303,6 +303,9 @@ fn accept_of(key: &[u8]) -> String {
 /// Opens a `ws` or `wss` address with `client`, within its time limits. The request is a `GET`
 /// of that address, with what else the server is to be told.
 pub async fn connect(client: &Client, mut request: ClientRequest) -> Result<WebSocket, Error> {
+    if !request.url.starts_with("ws://") && !request.url.starts_with("wss://") {
+        return Err(Error::Request);
+    }
     let rest = request.url.strip_prefix("ws").ok_or(Error::Request)?;
     request.url = format!("http{rest}");
     let mut nonce = [0; 16];

@@ -5022,3 +5022,53 @@ fn a_quitting_runner_saves_edits_notes_and_session_end_before_hosts_limit() {
     assert_eq!(sess.get::<_, Option<&str>>(1), Some("stopped"));
     assert_eq!(sess.get::<_, Option<&str>>(2), Some("handover before quit"));
 }
+
+/// A huge frame ends the connection, and a server that answers and closes at once is waited for
+/// longer each time.
+#[test]
+fn a_misbehaving_live_server_is_left_and_retried_more_slowly() {
+    use hyperidle_http::websocket::{self, Message};
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let opened = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let times = opened.clone();
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    rt.spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let times = times.clone();
+            tokio::spawn(async move {
+                let (_, mut ws) = websocket::accept(stream).await.unwrap();
+                let first = {
+                    let mut times = times.lock().unwrap();
+                    times.push(Instant::now());
+                    times.len() == 1
+                };
+                let _ = ws.receive().await;
+                let answer = json!({"type":"subscribed","topic":"users"}).to_string();
+                let _ = ws.send(Message::Text(answer)).await;
+                if first {
+                    let _ = ws.send(Message::Text("x".repeat(4 << 20))).await;
+                    std::future::pending::<()>().await;
+                }
+                let _ = ws.close().await;
+            });
+        }
+    });
+    let mut live = super::live::Live::with_timings(super::live::Timings {
+        connect: Duration::from_secs(5),
+        initial_delay: Duration::from_millis(30),
+        max_delay: Duration::from_millis(200),
+        ping: Duration::from_secs(30),
+    });
+    live.sync(&rt, addr, "person-key", &[]);
+    wait_until(Duration::from_secs(10), || {
+        opened.lock().unwrap().len() >= 5
+    });
+    live.stop(&rt);
+    let opened = opened.lock().unwrap();
+    // 30, 60, 120 and 200 milliseconds between them.
+    assert!(opened[4] - opened[0] >= Duration::from_millis(410));
+}

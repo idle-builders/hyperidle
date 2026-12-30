@@ -288,7 +288,10 @@ fn what_was_missed_is_read_again_only_once_every_subscription_is_answered() {
         .unwrap();
     assert_eq!(told(&mut socket, now), [Event::Again]);
 
-    // A server that never answers is a dead connection, and the reading is still owed.
+    // A connection that lasted is retried soon. A server that never answers is a dead connection,
+    // and the reading is still owed.
+    now += WAIT;
+    assert!(tick(&mut socket, now).is_empty());
     drop(peer);
     assert_eq!(told(&mut socket, now), [Event::Dropped]);
     now += Duration::from_secs(1);
@@ -702,4 +705,105 @@ fn a_silent_first_subscription_is_retried() {
     assert_eq!(heard(&mut retry), sub("subscribe", "tasks"));
     assert_eq!(tick(&mut socket, next + WAIT), [Event::Dropped]);
     assert_eq!(socket.retry, Some(next + WAIT + Duration::from_secs(2)));
+}
+
+#[test]
+fn a_misbehaving_server_is_left_and_retried_more_slowly() {
+    let srv = server();
+    let mut socket = listening(&srv, &["tasks", "thread:a"]);
+    let mut now = Instant::now();
+    // Initial open
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer = srv.peer();
+    assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer), sub("subscribe", "thread:a"));
+
+    // Hostile server sends 2 bogus "subscribed" frames for OTHER topics / missing topic!
+    peer.send(Message::Text(
+        r#"{"type":"subscribed","topic":"bogus"}"#.into(),
+    ))
+    .unwrap();
+    peer.send(Message::Text(r#"{"type":"subscribed"}"#.into()))
+        .unwrap();
+    // Tick twice to read both bogus answers.
+    let _ = tick(&mut socket, now);
+    let _ = tick(&mut socket, now);
+    // Neither "tasks" nor "thread:a" was answered: after WAIT, socket MUST drop!
+    now += WAIT;
+    assert_eq!(
+        tick(&mut socket, now),
+        [Event::Dropped],
+        "bogus 'subscribed' for wrong/missing topic must not satisfy pending subscriptions"
+    );
+    drop(peer);
+
+    // Reconnect: hostile server sends TWO "subscribed" for "tasks" and NEVER answers "thread:a"!
+    now += Duration::from_secs(1);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer2 = srv.peer();
+    assert_eq!(heard(&mut peer2), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer2), sub("subscribe", "thread:a"));
+    peer2
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    peer2
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    let _ = tick(&mut socket, now);
+    let _ = tick(&mut socket, now);
+    // Duplicate answer for "tasks" must NOT clear "thread:a" or emit Again!
+    now += WAIT;
+    assert_eq!(
+        tick(&mut socket, now),
+        [Event::Dropped],
+        "duplicate 'subscribed' for one topic must not satisfy another pending topic"
+    );
+    drop(peer2);
+
+    // Reconnect: hostile server sends an oversized 4 MiB text frame -> must drop, not buffer 64 MiB!
+    now += Duration::from_secs(15);
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer3 = srv.peer();
+    assert_eq!(heard(&mut peer3), sub("subscribe", "tasks"));
+    assert_eq!(heard(&mut peer3), sub("subscribe", "thread:a"));
+    peer3
+        .send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    peer3
+        .send(Message::Text(sub("subscribed", "thread:a")))
+        .unwrap();
+    assert_eq!(told(&mut socket, now), [Event::Again]);
+    let huge = format!(r#"{{"type":"update","topic":"{}"}}"#, "x".repeat(4 << 20));
+    let writer = thread::spawn(move || {
+        let _ = peer3.send(Message::Text(huge));
+    });
+    assert_eq!(
+        told(&mut socket, now),
+        [Event::Dropped],
+        "oversized 4 MiB frame from hostile server must drop socket"
+    );
+    let _ = writer.join();
+
+    // Immediate subscribe+close storm from a hostile server must back off, not spin at 1s.
+    let storm_srv = server();
+    let mut storm = listening(&storm_srv, &["tasks"]);
+    let mut t = Instant::now();
+    for expected_wait in [1u64, 2, 4, 8, 15] {
+        assert!(tick(&mut storm, t).is_empty());
+        let mut p = storm_srv.peer();
+        assert_eq!(heard(&mut p), sub("subscribe", "tasks"));
+        p.send(Message::Text(sub("subscribed", "tasks"))).unwrap();
+        drop(p);
+        let events = told(&mut storm, t);
+        // Either Again then Dropped, or Dropped directly.
+        if !events.contains(&Event::Dropped) {
+            assert_eq!(told(&mut storm, t), [Event::Dropped]);
+        }
+        assert_eq!(
+            storm.retry,
+            Some(t + Duration::from_secs(expected_wait)),
+            "hostile immediate subscribe+close storm must back off to {expected_wait}s"
+        );
+        t += Duration::from_secs(expected_wait);
+    }
 }

@@ -8,6 +8,7 @@ use hyperidle_http::{
     websocket::{self, Message, WebSocket},
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -35,6 +36,8 @@ struct Open {
     delivering: bool,
     last: u64,
     all: HashMap<u64, Connection>,
+    /// The connections of each topic that has any.
+    followers: HashMap<Arc<str>, HashSet<u64>>,
 }
 
 struct Connection {
@@ -42,7 +45,9 @@ struct Connection {
     actor: String,
     hash: String,
     runner: bool,
-    topics: HashSet<String>,
+    topics: HashSet<Arc<str>>,
+    /// Bytes currently queued in `out`.
+    queued: Arc<AtomicUsize>,
     /// `None` once it is to end.
     out: Option<mpsc::Sender<Out>>,
 }
@@ -52,9 +57,26 @@ impl Open {
     fn send(&mut self, id: u64, out: Out) {
         if let Some(connection) = self.all.get_mut(&id)
             && let Some(way) = &connection.out
-            && way.try_send(out).is_err()
         {
-            connection.out = None;
+            let bytes = out.bytes();
+            if bytes > 0 {
+                if connection
+                    .queued
+                    .load(Ordering::Acquire)
+                    .saturating_add(bytes)
+                    > MAX_QUEUED_BYTES
+                {
+                    connection.out = None;
+                    return;
+                }
+                connection.queued.fetch_add(bytes, Ordering::AcqRel);
+            }
+            if way.try_send(out).is_err() {
+                if bytes > 0 {
+                    connection.queued.fetch_sub(bytes, Ordering::AcqRel);
+                }
+                connection.out = None;
+            }
         }
     }
 
@@ -62,6 +84,54 @@ impl Open {
         if let Some(connection) = self.all.get_mut(&id) {
             connection.out = None;
         }
+    }
+
+    fn follow(&mut self, id: u64, topic: String) {
+        let Some(connection) = self.all.get_mut(&id) else {
+            return;
+        };
+        if connection.topics.contains(topic.as_str()) {
+            return;
+        }
+        let shared = match self.followers.get_key_value(topic.as_str()) {
+            Some((key, _)) => key.clone(),
+            None => Arc::from(topic),
+        };
+        connection.topics.insert(shared.clone());
+        self.followers.entry(shared).or_default().insert(id);
+    }
+
+    fn unfollow(&mut self, id: u64, topic: &str) {
+        if let Some(connection) = self.all.get_mut(&id)
+            && connection.topics.remove(topic)
+            && let Some(ids) = self.followers.get_mut(topic)
+        {
+            ids.remove(&id);
+            if ids.is_empty() {
+                self.followers.remove(topic);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Connection> {
+        let connection = self.all.remove(&id)?;
+        for topic in &connection.topics {
+            if let Some(ids) = self.followers.get_mut(topic.as_ref()) {
+                ids.remove(&id);
+                if ids.is_empty() {
+                    self.followers.remove(topic.as_ref());
+                }
+            }
+        }
+        Some(connection)
+    }
+
+    fn has_actor(&self, actor: &str) -> bool {
+        self.all.values().any(|c| c.actor == actor)
+    }
+
+    fn has_runner(&self, actor: &str) -> bool {
+        self.all.values().any(|c| c.actor == actor && c.runner)
     }
 }
 
@@ -145,28 +215,37 @@ impl Inbox {
         }
     }
 
-    fn connected(&self, actor: String, hash: String, runner: bool) -> (Entry, mpsc::Receiver<Out>) {
+    fn connected(
+        &self,
+        actor: String,
+        hash: String,
+        runner: bool,
+    ) -> (Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>) {
         let (out, queued) = mpsc::channel(128);
-        let told = !actor.is_empty();
-        let id = {
+        let queued_bytes = Arc::new(AtomicUsize::new(0));
+        let (id, presence_changed) = {
             let mut open = self.open();
+            let had_direct = !actor.is_empty() && open.has_actor(&actor);
+            let had_runner = !actor.is_empty() && runner && open.has_runner(&actor);
             open.last += 1;
             let id = open.last;
             let connection = Connection {
-                actor,
+                actor: actor.clone(),
                 hash,
                 runner,
                 topics: HashSet::new(),
+                queued: queued_bytes.clone(),
                 out: Some(out),
             };
             open.all.insert(id, connection);
-            id
+            let changed = !actor.is_empty() && (!had_direct || (runner && !had_runner));
+            (id, changed)
         };
-        if told {
+        if presence_changed {
             self.changed("users".into());
         }
         let inbox = self.clone();
-        (Entry { inbox, id }, queued)
+        (Entry { inbox, id }, queued, queued_bytes)
     }
 
     fn ask(&self, id: u64, command: Command) {
@@ -174,7 +253,7 @@ impl Inbox {
     }
 
     fn has(&self, actor: &str) -> bool {
-        self.open().all.values().any(|c| c.actor == actor)
+        self.open().has_actor(actor)
     }
 }
 
@@ -186,17 +265,27 @@ struct Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        let Some(Connection { actor, .. }) = self.inbox.open().all.remove(&self.id) else {
-            return;
+        let (actor, empty, presence_changed, still_here) = {
+            let mut open = self.inbox.open();
+            let Some(Connection { actor, runner, .. }) = open.remove(self.id) else {
+                return;
+            };
+            let empty = open.all.is_empty();
+            let still_here = !actor.is_empty() && open.has_actor(&actor);
+            let still_runner = !actor.is_empty() && runner && open.has_runner(&actor);
+            let presence_changed = !actor.is_empty() && (!still_here || (runner && !still_runner));
+            (actor, empty, presence_changed, still_here)
         };
-        if self.inbox.open().all.is_empty() {
+        if empty {
             let _ = self.inbox.work.send(Work::Idle);
         }
         if actor.is_empty() {
             return;
         }
-        self.inbox.changed("users".into());
-        if !self.inbox.has(&actor) {
+        if presence_changed {
+            self.inbox.changed("users".into());
+        }
+        if !still_here {
             let inbox = self.inbox.clone();
             tokio::spawn(async move {
                 if inbox.leave_huddles(&actor).await.is_err() {
@@ -214,7 +303,9 @@ impl Drop for Entry {
 // What one live connection, which anyone with a key may open, holds at most.
 /// A client sends commands and a huddle's setup, of a few kilobytes.
 const LARGEST_MESSAGE: usize = 1 << 20;
-/// Topics of one connection, and the length of one; a window or a runner follows some dozens.
+/// Queued outbound frame bytes per connection before a stalled reader is ended.
+const MAX_QUEUED_BYTES: usize = 2 << 20;
+/// Topics of one connection, and the length of one, which PostgreSQL takes without a NUL only; a window or a runner follows some dozens.
 const MOST_TOPICS: usize = if cfg!(test) { 2 } else { 4096 };
 const LONGEST_TOPIC: usize = 512;
 /// A ping this often, and the end of a connection that has said nothing for this long.
@@ -229,6 +320,7 @@ fn own_origin(head: &hyperidle_http::Head) -> bool {
     };
     let host = head.headers.get("host").unwrap_or_default();
     origins.next().is_none()
+        && !host.is_empty()
         && [&b"http://"[..], b"https://"].iter().any(|scheme| {
             origin
                 .strip_prefix(*scheme)
@@ -271,7 +363,7 @@ async fn serve(
 ) {
     let deployment = actor.is_empty();
     let inbox = &ws.inbox;
-    let (entry, mut queued) = inbox.connected(actor, hash, runner);
+    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner);
     delivery::start(&ws);
     let id = entry.id;
     // Entered first and checked second: a key that ends from here on ends this connection.
@@ -300,8 +392,12 @@ async fn serve(
             out = queued.recv() => {
                 // What is still queued for a connection that is to end is not sent.
                 let Some(out) = out.filter(|_| !queued.is_closed()) else { break };
+                let bytes = out.bytes();
+                if bytes > 0 {
+                    queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
+                }
                 match out {
-                    Out::Frame(frame) => reply = Some(frame),
+                    Out::Frame(frame) => reply = Some(frame.to_string()),
                     Out::Answer(answer) => {
                         waiting = false;
                         reply = answer;
@@ -333,10 +429,10 @@ async fn serve(
                         let full = || {
                             let open = inbox.open();
                             open.all.get(&id).is_some_and(|c| {
-                                c.topics.len() >= MOST_TOPICS && !c.topics.contains(&topic)
+                                c.topics.len() >= MOST_TOPICS && !c.topics.contains(topic.as_str())
                             })
                         };
-                        if topic.len() > LONGEST_TOPIC || full() {
+                        if topic.len() > LONGEST_TOPIC || topic.contains('\0') || full() {
                             reply = Some(json!({"type":"forbidden","error":"forbidden","topic":topic}).to_string());
                             continue;
                         }
@@ -354,7 +450,15 @@ async fn serve(
                         if deployment {
                             continue;
                         }
-                        Command::Signal { huddle, to, data: msg["data"].take() }
+                        // Text by now: what waits in the queue takes no more room than it did on
+                        // the wire. Numbers can grow when they are written anew.
+                        let frame = json!({"type":"signal","from":actor,"huddleId":huddle,"data":msg["data"].take()})
+                            .to_string();
+                        let frame = (frame.len() <= LARGEST_MESSAGE
+                            && !huddle.contains('\0')
+                            && !to.contains('\0'))
+                        .then(|| frame.into());
+                        Command::Signal { huddle, to, frame }
                     }
                 };
                 inbox.ask(id, command);

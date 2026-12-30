@@ -217,7 +217,8 @@ impl Workspace {
             ).await?
         } else {
             db.query(
-                "SELECT key_hash, id, false FROM users WHERE key_hash=ANY($1)",
+                "SELECT key_hash, min(id), false FROM users WHERE key_hash=ANY($1)
+                 GROUP BY key_hash HAVING count(*)=1",
                 &[&hashes],
             )
             .await?

@@ -1,8 +1,8 @@
 //! The one task that delivers. It takes all that is queued, looks at the database once and hands
 //! each connection its frames. It never waits for a connection.
 use super::*;
-use crate::visibility;
-use tokio_postgres::{Error, Row, Transaction};
+use crate::visibility::{self, Shared};
+use tokio_postgres::{Error, Transaction};
 
 pub(super) enum Work {
     Idle,
@@ -21,14 +21,24 @@ pub(super) enum Command {
     Signal {
         huddle: String,
         to: String,
-        data: Value,
+        /// `None` if it cannot be passed on.
+        frame: Option<Arc<str>>,
     },
 }
 
 pub(super) enum Out {
-    Frame(String),
+    Frame(Arc<str>),
     /// The command is done; this is what is said of it.
     Answer(Option<String>),
+}
+
+impl Out {
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::Frame(frame) => frame.len(),
+            Self::Answer(_) => 0,
+        }
+    }
 }
 
 /// Sees that the task runs, anew if it ever failed.
@@ -83,31 +93,37 @@ async fn deliver(ws: Workspace) {
 
 /// The connections that something in `batch` is for or from, each with its person and key.
 fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
-    let mut topics = HashSet::new();
     let mut people = HashSet::new();
     let mut ids = HashSet::new();
     for work in batch {
         match work {
             Work::Idle => {}
             Work::Changed { topic, .. } => {
-                topics.insert(topic);
+                if let Some(followers) = open.followers.get(topic.as_str()) {
+                    ids.extend(followers.iter().copied());
+                }
             }
             Work::Asked(id, command) => {
                 ids.insert(*id);
                 if let Command::Signal { to, .. } = command {
-                    people.insert(to);
+                    people.insert(to.as_str());
                 }
             }
         }
     }
-    open.all
-        .iter()
-        .filter(|(id, c)| {
-            ids.contains(id)
-                || people.contains(&c.actor)
-                || c.topics.iter().any(|t| topics.contains(t))
+    if !people.is_empty() {
+        for (&id, c) in &open.all {
+            if people.contains(c.actor.as_str()) {
+                ids.insert(id);
+            }
+        }
+    }
+    ids.into_iter()
+        .filter_map(|id| {
+            open.all
+                .get(&id)
+                .map(|c| (id, (c.actor.clone(), c.hash.clone())))
         })
-        .map(|(&id, c)| (id, (c.actor.clone(), c.hash.clone())))
         .collect()
 }
 
@@ -120,11 +136,12 @@ async fn look(
     let mut db = ws.inbox.reader().await;
     let tx = ws.snapshot(&mut db, "", "").await.map_err(|_| ())?;
     // The deployment key is nobody's and is not looked up.
-    let hashes: Vec<&str> = concerned
+    let hashes: HashSet<&str> = concerned
         .values()
         .filter(|(actor, _)| !actor.is_empty())
         .map(|(_, hash)| hash.as_str())
         .collect();
+    let hashes: Vec<&str> = hashes.into_iter().collect();
     let holders = if hashes.is_empty() {
         HashMap::new()
     } else {
@@ -132,6 +149,7 @@ async fn look(
             .await
             .map_err(|error| crate::log_cause(&error))?
     };
+    let coalesce = batch.len() > 64;
     let mut seen = Seen {
         tx,
         concerned,
@@ -139,19 +157,26 @@ async fn look(
         shared: HashMap::new(),
         topics: HashMap::new(),
         threads: HashMap::new(),
+        coalesce,
+        sent: HashSet::new(),
     };
     for work in batch.drain(..) {
         match work {
             Work::Idle => {}
-            Work::Changed { topic, thread } => seen.changed(&ws.inbox, topic, thread).await,
+            Work::Changed { topic, thread } => {
+                seen.changed(&ws.inbox, topic, thread).await?;
+            }
             Work::Asked(id, command) => {
                 let Some((actor, hash)) = concerned.get(&id) else {
                     continue;
                 };
                 if !seen.holds(actor, hash) {
                     ws.inbox.open().end(id);
-                } else if seen.asked(&ws.inbox, id, actor, command).await.is_err() {
+                } else if let Err(error) = seen.asked(&ws.inbox, id, actor, command).await {
                     ws.inbox.open().end(id);
+                    if seen.tx_aborted(&error) {
+                        return Err(());
+                    }
                 }
             }
         }
@@ -166,33 +191,46 @@ struct Seen<'a> {
     concerned: &'a HashMap<u64, (String, String)>,
     /// Whose each key is.
     holders: HashMap<String, (String, Credential)>,
-    /// The conversations whose row is the same for everybody, `None` for the others.
-    shared: HashMap<String, Option<Row>>,
+    /// What was learned about each conversation id without knowing who asks.
+    shared: HashMap<String, Shared>,
     /// By person and topic, and by person and conversation.
     topics: HashMap<(String, String), bool>,
     threads: HashMap<(String, String), bool>,
+    /// Coalesce duplicate content-free updates per connection on large backlog batches.
+    coalesce: bool,
+    sent: HashSet<(u64, String)>,
 }
 
 impl Seen<'_> {
+    /// After an error of the database the snapshot answers nothing more, to nobody.
+    fn tx_aborted(&self, error: &Error) -> bool {
+        error.as_db_error().is_some() || self.tx.client().is_closed()
+    }
+
     fn holds(&self, actor: &str, hash: &str) -> bool {
         actor.is_empty() || self.holders.get(hash).is_some_and(|(id, _)| id == actor)
     }
 
-    async fn shared(&mut self, thread: &str) -> Result<Option<&Row>, Error> {
+    async fn shared(&mut self, thread: &str) -> Result<&Shared, Error> {
         if !self.shared.contains_key(thread) {
             let row = visibility::of_everyone(self.tx.client(), thread)
                 .await
                 .inspect_err(|error| crate::log_cause(error))?;
             self.shared.insert(thread.to_owned(), row);
         }
-        Ok(self.shared[thread].as_ref())
+        Ok(&self.shared[thread])
     }
 
     async fn may_follow(&mut self, actor: &str, topic: &str) -> Result<bool, Error> {
-        if let Some(thread) = topic.strip_prefix("thread:")
-            && let Some(row) = self.shared(thread).await?
-        {
-            return visibility::readable(row, actor, true);
+        if actor.is_empty() {
+            return Ok(false);
+        }
+        if let Some(thread) = topic.strip_prefix("thread:") {
+            match self.shared(thread).await? {
+                Shared::Row(row) => return visibility::readable(row, actor, true),
+                Shared::Missing => return Ok(false),
+                Shared::Document => {}
+            }
         }
         let key = (actor.to_owned(), topic.to_owned());
         if let Some(&known) = self.topics.get(&key) {
@@ -208,7 +246,7 @@ impl Seen<'_> {
     /// Whether a change in this conversation concerns `actor`: a private discussion of a
     /// document does not.
     async fn sees(&mut self, actor: &str, thread: &str) -> Result<bool, Error> {
-        if self.shared(thread).await?.is_some() {
+        if matches!(self.shared(thread).await?, Shared::Row(_)) {
             return Ok(true);
         }
         let key = (actor.to_owned(), thread.to_owned());
@@ -231,15 +269,26 @@ impl Seen<'_> {
         Ok(sees)
     }
 
-    async fn changed(&mut self, inbox: &Inbox, topic: String, thread: Option<String>) {
-        let followers: Vec<_> = inbox
-            .open()
-            .all
-            .iter()
-            .filter(|(_, c)| c.out.is_some() && c.topics.contains(&topic))
-            .map(|(&id, c)| (id, c.actor.clone(), c.hash.clone()))
-            .collect();
-        let frame = json!({"type":"update","topic":topic}).to_string();
+    async fn changed(
+        &mut self,
+        inbox: &Inbox,
+        topic: String,
+        thread: Option<String>,
+    ) -> Result<(), ()> {
+        let followers: Vec<_> = {
+            let open = inbox.open();
+            open.followers
+                .get(topic.as_str())
+                .into_iter()
+                .flatten()
+                .filter_map(|&id| {
+                    let c = open.all.get(&id)?;
+                    c.out.as_ref()?;
+                    Some((id, c.actor.clone(), c.hash.clone()))
+                })
+                .collect()
+        };
+        let frame: Arc<str> = Arc::from(json!({"type":"update","topic":topic}).to_string());
         // Skipping one private discussion must not drop the global subscription.
         let thread = thread.filter(|_| topic == "conversations" || topic.starts_with("task:"));
         for (id, actor, hash) in followers {
@@ -247,30 +296,41 @@ impl Seen<'_> {
                 inbox.open().end(id);
                 continue;
             }
+            if self.coalesce && self.sent.contains(&(id, topic.clone())) {
+                continue;
+            }
             let may = self.may_follow(&actor, &topic).await;
             match (may, &thread) {
                 (Ok(true), Some(thread)) => match self.sees(&actor, thread).await {
                     Ok(true) => {}
                     Ok(false) => continue,
-                    Err(_) => {
+                    Err(error) => {
                         inbox.open().end(id);
+                        if self.tx_aborted(&error) {
+                            return Err(());
+                        }
                         continue;
                     }
                 },
                 (Ok(true), None) => {}
                 // Lost from sight: said once, then no longer followed.
                 (Ok(false), _) => {
-                    if let Some(c) = inbox.open().all.get_mut(&id) {
-                        c.topics.remove(&topic);
-                    }
+                    inbox.open().unfollow(id, &topic);
                 }
-                (Err(_), _) => {
+                (Err(error), _) => {
                     inbox.open().end(id);
+                    if self.tx_aborted(&error) {
+                        return Err(());
+                    }
                     continue;
                 }
             }
+            if self.coalesce {
+                self.sent.insert((id, topic.clone()));
+            }
             inbox.open().send(id, Out::Frame(frame.clone()));
         }
+        Ok(())
     }
 
     async fn asked(
@@ -284,12 +344,13 @@ impl Seen<'_> {
             Command::Hello => Some(json!({"type":"connected"})),
             Command::Subscribe(topic) => {
                 let may = self.may_follow(actor, &topic).await?;
-                if let Some(c) = inbox.open().all.get_mut(&id) {
-                    if may {
-                        c.topics.insert(topic.clone());
-                    } else {
-                        c.topics.remove(&topic);
+                if may {
+                    if self.coalesce {
+                        self.sent.remove(&(id, topic.clone()));
                     }
+                    inbox.open().follow(id, topic.clone());
+                } else {
+                    inbox.open().unfollow(id, &topic);
                 }
                 Some(if may {
                     json!({"type":"subscribed","topic":topic})
@@ -298,20 +359,17 @@ impl Seen<'_> {
                 })
             }
             Command::Unsubscribe(topic) => {
-                if let Some(c) = inbox.open().all.get_mut(&id) {
-                    c.topics.remove(&topic);
-                }
+                inbox.open().unfollow(id, &topic);
                 Some(json!({"type":"unsubscribed","topic":topic}))
             }
-            Command::Signal { huddle, to, data } => {
-                let allowed = !huddle.is_empty()
+            Command::Signal { huddle, to, frame } => {
+                let allowed = frame.is_some()
+                    && !huddle.is_empty()
                     && !to.is_empty()
                     && huddles::allowed(self.tx.client(), &huddle, actor, &to)
                         .await
                         .inspect_err(|error| crate::log_cause(error))?;
-                if allowed {
-                    let frame = json!({"type":"signal","from":actor,"huddleId":huddle,"data":data})
-                        .to_string();
+                if allowed && let Some(frame) = frame {
                     let mut open = inbox.open();
                     let receivers: Vec<_> = open
                         .all

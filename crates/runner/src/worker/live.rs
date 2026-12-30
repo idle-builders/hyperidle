@@ -12,6 +12,10 @@ use std::{
 };
 use tokio::{runtime::Runtime, sync::Notify, task::JoinHandle};
 
+/// Largest frame taken from the server. A huddle's signal of up to 1 MiB goes to every connection
+/// of a person, the runner's too.
+const MAX_SERVER_FRAME: usize = 2 << 20;
+
 #[derive(Clone, Copy)]
 pub(super) struct Timings {
     pub connect: Duration,
@@ -171,7 +175,7 @@ async fn listen(
             // Straight to the server, a connection each time.
             let request = ClientRequest::get(url).header("X-API-Key", key.as_str());
             let mut ws = match websocket::connect(&Client::default(), request).await {
-                Ok(ws) => ws,
+                Ok(ws) => ws.bounded(MAX_SERVER_FRAME),
                 Err(Error::Refused(401)) => {
                     all();
                     return None;
@@ -216,7 +220,7 @@ async fn listen(
             None
         };
         if let Ok(Some(mut ws)) = tokio::time::timeout(timings.connect, attempt).await {
-            delay = timings.initial_delay;
+            let opened = tokio::time::Instant::now();
             all();
             let mut ping =
                 tokio::time::interval_at(tokio::time::Instant::now() + timings.ping, timings.ping);
@@ -272,6 +276,9 @@ async fn listen(
                         awaiting_pong = true;
                     }
                 }
+            }
+            if opened.elapsed() >= timings.connect {
+                delay = timings.initial_delay;
             }
             all();
         }

@@ -459,3 +459,63 @@ async fn a_bounded_connection_gives_up_on_a_peer_that_reads_nothing() {
         .expect("the write had no end");
     assert_eq!(gave_up.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
+
+#[tokio::test]
+async fn connect_never_follows_redirects_or_leaks_key_in_errors() {
+    use tokio::net::TcpListener;
+    let secret = "CANARY-WS-KEY-0123456789";
+    let trap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let trap_addr = trap.local_addr().unwrap();
+    let redirector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redir_addr = redirector.local_addr().unwrap();
+
+    let srv = tokio::spawn(async move {
+        for status in [301u16, 302, 307, 308] {
+            let (mut tcp, _) = redirector.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tcp.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 {status} Redirect\r\nLocation: http://{trap_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = tcp.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let client = Client::default();
+    for expected in [301u16, 302, 307, 308] {
+        let req =
+            ClientRequest::get(format!("ws://{redir_addr}/api/ws")).header("X-API-Key", secret);
+        let err = match connect(&client, req).await {
+            Ok(_) => panic!("redirect {expected} must fail"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(err, Error::Refused(code) if code == expected),
+            "{err:?}"
+        );
+        assert!(!err.to_string().contains(secret));
+        assert!(!format!("{err:?}").contains(secret));
+    }
+    srv.await.unwrap();
+    // Trap must receive zero connections.
+    let hit = tokio::time::timeout(std::time::Duration::from_millis(100), trap.accept()).await;
+    assert!(hit.is_err(), "key leaked to redirect target!");
+
+    // Odd URLs & control characters in key must fail without leaking key.
+    for (url, key) in [
+        ("ws://user:pass@127.0.0.1:1/api/ws", secret),
+        ("ws:127.0.0.1:1/api/ws", secret),
+        ("WS://127.0.0.1:1/api/ws", secret),
+        ("http://127.0.0.1:1/api/ws", secret),
+        ("ws://127.0.0.1:1/api/ws", "bad\r\nX-Injected: 1"),
+        ("ws://127.0.0.1:1/api/ws", "bad\0key"),
+    ] {
+        let req = ClientRequest::get(url).header("X-API-Key", key);
+        let err = match connect(&client, req).await {
+            Ok(_) => panic!("expected refusal for {url:?} {key:?}"),
+            Err(e) => e,
+        };
+        assert!(!err.to_string().contains(key));
+        assert!(!format!("{err:?}").contains(key));
+    }
+}

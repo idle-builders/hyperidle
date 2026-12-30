@@ -8,7 +8,7 @@ use hyperidle_http::{
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
@@ -21,6 +21,8 @@ const WAIT: Duration = Duration::from_secs(8);
 const READ: Duration = Duration::from_millis(50);
 /// Silence before a WebSocket ping checks whether a half-open connection is still alive.
 const PING: Duration = Duration::from_secs(30);
+/// Largest frame taken from the server, which passes on a huddle's signal of up to 1 MiB.
+const MAX_SERVER_FRAME: usize = 2 << 20;
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -150,8 +152,9 @@ struct Socket {
     failures: usize,
     retry: Option<Instant>,
     was_open: bool,
-    /// Subscriptions sent on this connection and not yet answered.
-    owed: usize,
+    /// Subscriptions sent on this connection and not yet answered, counted by topic.
+    owed: HashMap<String, usize>,
+    opened: Instant,
     waiting_since: Option<Instant>,
     again: bool,
     heard: Instant,
@@ -160,6 +163,7 @@ struct Socket {
 
 impl Default for Socket {
     fn default() -> Self {
+        let now = Instant::now();
         Self {
             tls: None,
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -175,10 +179,11 @@ impl Default for Socket {
             failures: 0,
             retry: None,
             was_open: false,
-            owed: 0,
+            owed: HashMap::new(),
+            opened: now,
             waiting_since: None,
             again: false,
-            heard: Instant::now(),
+            heard: now,
             pinged: None,
         }
     }
@@ -247,25 +252,25 @@ impl Socket {
         if self.ws.is_none() {
             return false;
         }
-        let changes: Vec<_> = self
-            .topics
-            .difference(&self.subscribed)
-            .map(|t| ("subscribe", t))
+        let added: Vec<String> = self.topics.difference(&self.subscribed).cloned().collect();
+        let changes: Vec<_> = added
+            .iter()
+            .map(|t| ("subscribe", t.as_str()))
             .chain(
                 self.subscribed
                     .difference(&self.topics)
-                    .map(|t| ("unsubscribe", t)),
+                    .map(|t| ("unsubscribe", t.as_str())),
             )
             .map(|(kind, topic)| {
-                crate::reader::object([("type", kind.into()), ("topic", topic.as_str().into())])
-                    .to_string()
+                crate::reader::object([("type", kind.into()), ("topic", topic.into())]).to_string()
             })
             .collect();
-        let owed = self.topics.difference(&self.subscribed).count();
         let ok = changes
             .into_iter()
             .all(|frame| self.send(Message::Text(frame)));
-        self.owed += owed;
+        for topic in added {
+            *self.owed.entry(topic).or_default() += 1;
+        }
         if ok {
             self.subscribed.clone_from(&self.topics);
         }
@@ -297,14 +302,15 @@ impl Socket {
             self.retry = None;
             self.waiting_since = None;
             self.subscribed.clear();
-            self.owed = 0;
+            self.owed.clear();
+            self.opened = now;
             self.heard = now;
             self.again = std::mem::replace(&mut self.was_open, true);
         }
         if !self.sync_topics() {
             return self.drop_socket(clock(), emit);
         }
-        if self.owed > 0 {
+        if !self.owed.is_empty() {
             self.waiting_since.get_or_insert(now);
         }
         let Some(ws) = &mut self.ws else { return };
@@ -317,9 +323,14 @@ impl Socket {
                 self.heard = now;
                 self.pinged = None;
                 if let Message::Text(text) = msg {
-                    if answers(&text) {
-                        self.owed = self.owed.saturating_sub(1);
-                        self.waiting_since = (self.owed > 0).then_some(now);
+                    if let Some(topic) = answered_topic(&text) {
+                        if let Some(count) = self.owed.get_mut(&topic) {
+                            *count -= 1;
+                            if *count == 0 {
+                                self.owed.remove(&topic);
+                            }
+                            self.waiting_since = (!self.owed.is_empty()).then_some(now);
+                        }
                     } else if let Some(event) = event(&text) {
                         emit(self.epoch, event);
                     }
@@ -344,8 +355,11 @@ impl Socket {
         if self.ws.is_none() {
             return;
         }
-        if self.owed == 0 {
-            self.failures = 0;
+        if self.owed.is_empty() {
+            // A server that answers and closes at once is still waited for longer each time.
+            if now.saturating_duration_since(self.opened) >= WAIT {
+                self.failures = 0;
+            }
             if std::mem::take(&mut self.again) {
                 emit(self.epoch, Event::Again);
             }
@@ -358,14 +372,15 @@ impl Socket {
     }
 }
 
-/// Whether a frame answers a subscription.
-fn answers(text: &str) -> bool {
-    json(text).is_some_and(|frame| {
-        matches!(
-            frame.get("type").and_then(Value::as_str),
-            Some("subscribed" | "forbidden")
-        )
-    })
+/// The topic a subscription answer names, if the frame is one.
+fn answered_topic(text: &str) -> Option<String> {
+    let frame = json(text)?;
+    matches!(
+        frame.get("type").and_then(Value::as_str),
+        Some("subscribed" | "forbidden")
+    )
+    .then(|| frame.get("topic")?.as_str().map(str::to_owned))
+    .flatten()
 }
 
 /// What a frame says. Anything else is ignored.
@@ -402,7 +417,10 @@ fn dial(
         ..Config::default()
     });
     let request = ClientRequest::get(url).header("X-API-Key", &link.key);
-    runtime.block_on(websocket::connect(&client, request)).ok()
+    runtime
+        .block_on(websocket::connect(&client, request))
+        .ok()
+        .map(|ws| ws.bounded(MAX_SERVER_FRAME))
 }
 
 #[cfg(test)]
