@@ -67,7 +67,7 @@ tests() {
 if [ $# -gt 0 ]; then tests "$@"; exit $status; fi
 tests hyperidle-storage --lib --test postgres -- --include-ignored --skip backup::
 tests hyperidle-server --lib --bins --tests -- --include-ignored
-tests hyperidle-runner --lib worker:: -- --ignored
+tests hyperidle-runner --lib -- --ignored
 tests hyperidle-runner --test database -- --ignored
 tests hyperidle-parity --test compare -- --ignored the_rust
 if [ -n "${database-}" ]; then
