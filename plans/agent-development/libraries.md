@@ -20,6 +20,7 @@ Our own code or the system's now does what these did: `uuid`, `semver`, `subtle`
 
 - Web server: `crates/http` (ours, on `httparse`) serves the runner's tool connection and the sign-in callback. `axum` is left in the server's shipped code and in runner tests.
 - Web client: every request we send goes through `crates/http`. `reqwest`, `ureq` and `rune-http` are gone, and with them `url` and its Unicode tables.
+- Live connections: the window, the runner and the tests use our WebSocket in `crates/http`; `tungstenite`, `tokio-tungstenite` and `futures-util` are gone from them. `axum`'s socket in the server still brings them.
 
 ## Original estimates after the first round
 

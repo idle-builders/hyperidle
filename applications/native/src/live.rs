@@ -3,16 +3,18 @@
 
 use crate::local::{Connection, json};
 use crate::transport::{Client, Request};
+use hyperidle_http::{
+    Config,
+    websocket::{self, Message, WebSocket},
+};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
-    io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tokio::{runtime::Runtime, time::timeout};
 
 const RETRY: [u64; 5] = [1, 2, 4, 8, 15];
 const WAIT: Duration = Duration::from_secs(8);
@@ -138,12 +140,15 @@ fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
 
 struct Socket {
     client: Client,
+    /// Instead of the system's authorities.
     tls: Option<native_tls::TlsConnector>,
+    /// Runs the socket on this thread.
+    runtime: Runtime,
     epoch: u64,
     who: Who,
     topics: BTreeSet<String>,
     subscribed: BTreeSet<String>,
-    ws: Option<WebSocket<Stream>>,
+    ws: Option<WebSocket>,
     failures: usize,
     retry: Option<Instant>,
     was_open: bool,
@@ -155,7 +160,12 @@ impl Default for Socket {
     fn default() -> Self {
         Self {
             client: crate::transport::client(),
-            tls: native_tls::TlsConnector::new().ok(),
+            tls: None,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .expect("a runtime for the live connection"),
             epoch: 0,
             who: None,
             topics: BTreeSet::new(),
@@ -176,8 +186,9 @@ impl Socket {
         self.failures = 0;
         self.pinged = None;
         if let Some(mut ws) = self.ws.take() {
-            let _ = ws.close(None);
-            let _ = ws.flush();
+            let _ = self
+                .runtime
+                .block_on(async { timeout(WAIT, ws.close()).await });
             true
         } else {
             false
@@ -195,9 +206,7 @@ impl Socket {
             }
             Order::Topics(topics) => self.topics = topics,
             Order::Send(frame) => {
-                if let Some(ws) = &mut self.ws {
-                    let _ = ws.send(Message::text(frame));
-                }
+                self.send(Message::Text(frame));
             }
             Order::Reconnect => {
                 if self.close() {
@@ -205,6 +214,14 @@ impl Socket {
                 }
             }
         }
+    }
+
+    /// Whether it went out in time; `false` without a connection.
+    fn send(&mut self, message: Message) -> bool {
+        let Some(ws) = &mut self.ws else { return false };
+        self.runtime
+            .block_on(async { timeout(WAIT, ws.send(message)).await })
+            .is_ok_and(|sent| sent.is_ok())
     }
 
     fn later(&mut self, now: Instant) {
@@ -221,7 +238,9 @@ impl Socket {
     }
 
     fn sync_topics(&mut self) -> bool {
-        let Some(ws) = &mut self.ws else { return false };
+        if self.ws.is_none() {
+            return false;
+        }
         let changes: Vec<_> = self
             .topics
             .difference(&self.subscribed)
@@ -238,8 +257,7 @@ impl Socket {
             .collect();
         let ok = changes
             .into_iter()
-            .try_for_each(|frame| ws.send(Message::text(frame)))
-            .is_ok();
+            .all(|frame| self.send(Message::Text(frame)));
         if ok {
             self.subscribed.clone_from(&self.topics);
         }
@@ -261,7 +279,7 @@ impl Socket {
             self.ws = self
                 .who
                 .as_ref()
-                .and_then(|(link, _)| dial(&self.client, self.tls.as_ref(), link));
+                .and_then(|(link, _)| dial(&self.client, &self.runtime, self.tls.as_ref(), link));
             if self.ws.is_none() {
                 return self.later(now);
             }
@@ -278,9 +296,12 @@ impl Socket {
             emit(self.epoch, Event::Again);
         }
         let Some(ws) = &mut self.ws else { return };
-        match ws.read() {
-            Ok(Message::Close(_)) => self.drop_socket(now, emit),
-            Ok(msg) => {
+        let read = self
+            .runtime
+            .block_on(async { timeout(READ, ws.receive()).await });
+        match read {
+            Ok(Ok(Message::Close(_)) | Err(_)) => self.drop_socket(now, emit),
+            Ok(Ok(msg)) => {
                 self.heard = now;
                 self.pinged = None;
                 if let Message::Text(text) = msg
@@ -289,25 +310,20 @@ impl Socket {
                     emit(self.epoch, event);
                 }
             }
-            Err(tungstenite::Error::Io(e))
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) =>
-            {
+            // Nothing arrived in this round.
+            Err(_) => {
                 if let Some(at) = self.pinged {
                     if now.saturating_duration_since(at) >= WAIT {
                         self.drop_socket(now, emit);
                     }
                 } else if now.saturating_duration_since(self.heard) >= PING {
-                    if ws.send(Message::Ping(vec![].into())).is_ok() {
+                    if self.send(Message::Ping(Vec::new())) {
                         self.pinged = Some(now);
                     } else {
                         self.drop_socket(now, emit);
                     }
                 }
             }
-            Err(_) => self.drop_socket(now, emit),
         }
     }
 }
@@ -335,9 +351,10 @@ fn event(text: &str) -> Option<Event> {
 
 fn dial(
     client: &Client,
+    runtime: &Runtime,
     tls: Option<&native_tls::TlsConnector>,
     link: &Connection,
-) -> Option<WebSocket<Stream>> {
+) -> Option<WebSocket> {
     let reply = client
         .send(
             &Request::post(format!("{}/api/auth/ws-token", link.endpoint))
@@ -359,54 +376,12 @@ fn dial(
         base.strip_prefix("http")?,
         crate::percent::encode(token)
     );
-    let uri: tungstenite::http::Uri = url.parse().ok()?;
-    let secure = uri.scheme_str() == Some("wss");
-    let host = uri.host()?.trim_matches(['[', ']']);
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let tcp = (host, port)
-        .to_socket_addrs()
-        .ok()?
-        .find_map(|address| TcpStream::connect_timeout(&address, WAIT).ok())?;
-    tcp.set_read_timeout(Some(WAIT)).ok()?;
-    tcp.set_write_timeout(Some(WAIT)).ok()?;
-    let timer = tcp.try_clone().ok()?;
-    let stream = if secure {
-        Stream::Tls(Box::new(tls?.connect(host, tcp).ok()?))
-    } else {
-        Stream::Plain(tcp)
-    };
-    let (ws, _) = tungstenite::client(url.as_str(), stream).ok()?;
-    timer.set_read_timeout(Some(READ)).ok()?;
-    Some(ws)
-}
-
-enum Stream {
-    Plain(TcpStream),
-    Tls(Box<native_tls::TlsStream<TcpStream>>),
-}
-
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Stream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
+    let client = hyperidle_http::Client::new(Config {
+        timeout: Some(WAIT),
+        tls: tls.cloned(),
+        ..Config::default()
+    });
+    runtime.block_on(websocket::connect(&client, &url)).ok()
 }
 
 #[cfg(test)]

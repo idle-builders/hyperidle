@@ -137,9 +137,10 @@ pub struct Config {
     pub tls: Option<native_tls::TlsConnector>,
 }
 
-pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
-pub(crate) type Stream = Box<dyn Io>;
+/// A connection, encrypted or not.
+pub type Stream = Box<dyn Io>;
 
 struct Idle {
     /// The scheme, host and port the connection leads to.
@@ -533,7 +534,7 @@ impl Response {
     }
 
     /// The connection, after `101`, and what was already read from it.
-    pub fn upgrade(self) -> Option<(impl AsyncRead + AsyncWrite + Unpin + Send, Vec<u8>)> {
+    pub fn upgrade(self) -> Option<(Stream, Vec<u8>)> {
         let stream = self.stream.filter(|_| self.head.status == 101)?;
         Some((stream, self.buf))
     }

@@ -2512,12 +2512,11 @@ fn live_inbox_wakes_and_releases_presence() {
 
 #[test]
 fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
-    use futures_util::{SinkExt, StreamExt};
+    use hyperidle_http::websocket::{self, Message};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_hdr_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -2556,19 +2555,10 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
                         let _ = stream.write_all(resp.as_bytes()).await;
                         return;
                     }
-                    let mut uri = String::new();
-                    let Ok(mut ws) = accept_hdr_async(
-                        stream,
-                        |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                         resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            uri = req.uri().to_string();
-                            Ok(resp)
-                        },
-                    )
-                    .await
-                    else {
+                    let Ok((head, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
+                    let uri = head.target;
                     let is_agent = uri.contains("token=agent_tok");
                     let has_runner = uri.contains("runner=1");
                     if is_agent && has_runner {
@@ -2578,15 +2568,15 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
                         person_flag.store(true, Ordering::SeqCst);
                     }
                     let _ = ws
-                        .send(Message::text(json!({"type":"connected"}).to_string()))
+                        .send(Message::Text(json!({"type":"connected"}).to_string()))
                         .await;
-                    if let Some(Ok(Message::Text(text))) = ws.next().await
+                    if let Ok(Message::Text(text)) = ws.receive().await
                         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
                     {
                         let topic = v["topic"].as_str().unwrap_or_default();
                         if is_agent && ws_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"forbidden","error":"forbidden","topic":topic})
                                         .to_string(),
                                 ))
@@ -2595,11 +2585,11 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_stalled_mint() {
                             tokio::time::sleep(Duration::from_secs(10)).await;
                         } else {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":topic}).to_string(),
                                 ))
                                 .await;
-                            while ws.next().await.is_some() {}
+                            while ws.receive().await.is_ok() {}
                         }
                     }
                 });
@@ -2893,12 +2883,11 @@ fn shutdown_releases_presence_before_draining_turns() {
 
 #[test]
 fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
-    use futures_util::{SinkExt, StreamExt};
+    use hyperidle_http::websocket::{self, Message};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -2970,29 +2959,29 @@ fn live_socket_bounded_backoff_hung_subscribe_and_ping_timeout() {
                         let _ = stream.write_all(resp.as_bytes()).await;
                         return;
                     }
-                    let Ok(mut ws) = accept_async(stream).await else {
+                    let Ok((_, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
                     let attempt = ws_count.fetch_add(1, Ordering::SeqCst);
-                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                    if let Ok(Message::Text(_)) = ws.receive().await {
                         if attempt == 0 {
                             // Hung subscribe: hold open without sending subscribed.
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         } else if attempt == 1 {
                             // Subscribe succeeds, then stop polling so incoming Pings get no Pong!
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":"users"}).to_string(),
                                 ))
                                 .await;
                             tokio::time::sleep(Duration::from_secs(5)).await;
                         } else {
                             let _ = ws
-                                .send(Message::text(
+                                .send(Message::Text(
                                     json!({"type":"subscribed","topic":"users"}).to_string(),
                                 ))
                                 .await;
-                            while ws.next().await.is_some() {}
+                            while ws.receive().await.is_ok() {}
                         }
                     }
                 });
@@ -3071,13 +3060,12 @@ async fn return_requires_success_and_durable_ask_link() {
 
 #[test]
 fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
-    use futures_util::{SinkExt, StreamExt};
+    use hyperidle_http::websocket::{self, Message};
     use std::io::{BufRead, BufReader, Write};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
-    use tokio_tungstenite::{accept_hdr_async, connect_async, tungstenite::Message};
 
     let rt = tokio::runtime::Runtime::new().unwrap();
 
@@ -3143,31 +3131,22 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
                         let _ = stream.write_all(resp.as_bytes()).await;
                         return;
                     }
-                    let uri_capture = seen_ws_uri.clone();
-                    let Ok(mut ws) = accept_hdr_async(
-                        stream,
-                        move |req: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                              resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                            *uri_capture.lock().unwrap() = req.uri().to_string();
-                            Ok(resp)
-                        },
-                    )
-                    .await
-                    else {
+                    let Ok((head, mut ws)) = websocket::accept(stream).await else {
                         return;
                     };
-                    if let Some(Ok(Message::Text(_))) = ws.next().await {
+                    *seen_ws_uri.lock().unwrap() = head.target;
+                    if let Ok(Message::Text(_)) = ws.receive().await {
                         let _ = ws
-                            .send(Message::text(
+                            .send(Message::Text(
                                 json!({"type":"subscribed","topic":"users"}).to_string(),
                             ))
                             .await;
                         let _ = ws
-                            .send(Message::text(
+                            .send(Message::Text(
                                 json!({"type":"update","topic":"users"}).to_string(),
                             ))
                             .await;
-                        while ws.next().await.is_some() {}
+                        while ws.receive().await.is_ok() {}
                     }
                 });
             }
@@ -3243,7 +3222,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         .unwrap();
         incoming.get_mut().flush().unwrap();
 
-        // Attempt 3: default WSS connect_async uses TLS (with SNI) and rejects self-signed cert.
+        // Attempt 3: default WSS connect uses TLS (with SNI) and rejects self-signed cert.
         let (tcp, _) = tls_listener.accept().unwrap();
         // The name the client asks for stands in the clear in its first message.
         let mut hello = [0; 4096];
@@ -3271,7 +3250,10 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
         super::live::Mint::Token(ref t) if t == "tls_tok"
     ));
     let wss_url = format!("{}?token=tls_tok&runner=1", tls_server.ws("ws"));
-    assert!(rt.block_on(connect_async(wss_url)).is_err());
+    assert!(
+        rt.block_on(websocket::connect(&HttpClient::default(), &wss_url))
+            .is_err()
+    );
     tls_task.join().unwrap();
     assert!(*wss_sni.lock().unwrap());
 

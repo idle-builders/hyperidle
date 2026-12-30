@@ -6,10 +6,13 @@ mod dial;
 mod message;
 mod proxy;
 mod server;
+pub mod websocket;
 
 pub use address::{Address, form_decode, form_encode, percent_decode};
 pub use blocking::{Blocking, BlockingResponse, Reply};
-pub use client::{Client, Config, Error, Request as ClientRequest, Response as ClientResponse};
+pub use client::{
+    Client, Config, Error, Request as ClientRequest, Response as ClientResponse, Stream,
+};
 pub use message::{
     Answer, Bad, Decoder, Framing, Head, Headers, MAX_HEAD, answer_head, request_head,
     response_head,

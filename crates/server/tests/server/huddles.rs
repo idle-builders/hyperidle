@@ -1,21 +1,18 @@
 use crate::sockets;
 use crate::support;
-use futures_util::{SinkExt, StreamExt};
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use sockets::*;
 use std::{net::SocketAddr, time::Duration};
-use tokio::net::TcpStream;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
-type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+use crate::sockets::Ws;
 
 async fn next_text(ws: &mut Ws) -> String {
-    let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let frame = tokio::time::timeout(Duration::from_secs(2), ws.receive())
         .await
         .expect("ws frame")
-        .expect("ws open")
         .expect("ws ok");
-    frame.to_text().unwrap().to_owned()
+    sockets::text(&frame).to_owned()
 }
 
 async fn ws_token(addr: SocketAddr, key: &str) -> String {
@@ -33,7 +30,7 @@ async fn ws_token(addr: SocketAddr, key: &str) -> String {
 
 async fn ws_connect_runner(addr: SocketAddr, key: &str) -> Ws {
     let token = ws_token(addr, key).await;
-    let (mut ws, _) = connect_async(format!("ws://{addr}/api/ws?token={token}&runner=1"))
+    let mut ws = sockets::connect(format!("ws://{addr}/api/ws?token={token}&runner=1"))
         .await
         .unwrap();
     assert_eq!(next_ws(&mut ws).await, json!({"type":"connected"}));
@@ -41,11 +38,11 @@ async fn ws_connect_runner(addr: SocketAddr, key: &str) -> Ws {
 }
 
 async fn expect_closed(ws: &mut Ws) {
-    let frame = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let frame = tokio::time::timeout(Duration::from_secs(2), ws.receive())
         .await
         .expect("close frame timeout");
     assert!(
-        matches!(frame, None | Some(Ok(Message::Close(_)))),
+        matches!(frame, Ok(Message::Close(_))),
         "expected closed socket, got {frame:?}"
     );
 }
@@ -99,9 +96,7 @@ async fn exercise(url: &str, schema: &str) {
 
     let signal = |to: &str, data: Value| {
         Message::Text(
-            json!({"type":"signal","huddleId":id,"from":"cal","to":to,"data":data})
-                .to_string()
-                .into(),
+            json!({"type":"signal","huddleId":id,"from":"cal","to":to,"data":data}).to_string(),
         )
     };
     let denied = json!({"type":"signal_denied","huddleId":id});
@@ -163,9 +158,7 @@ async fn exercise(url: &str, schema: &str) {
     expect_no_ws(&mut cal).await;
 
     ben.send(Message::Text(
-        json!({"type":"signal","huddleId":id,"to":"ada"})
-            .to_string()
-            .into(),
+        json!({"type":"signal","huddleId":id,"to":"ada"}).to_string(),
     ))
     .await
     .unwrap();
@@ -204,13 +197,11 @@ async fn exercise(url: &str, schema: &str) {
         json!({"type":"signal","huddleId":123,"to":"ben"}).to_string(),
         json!({"type":"signal","huddleId":id,"to":456}).to_string(),
     ] {
-        ada.send(Message::Text(raw.clone().into())).await.unwrap();
+        ada.send(Message::Text(raw.clone())).await.unwrap();
         assert_eq!(next_text(&mut ada).await, raw);
     }
     // A binary frame is never relayed.
-    ada.send(Message::Binary(vec![0u8; 4096].into()))
-        .await
-        .unwrap();
+    ada.send(Message::Binary(vec![0u8; 4096])).await.unwrap();
     assert_eq!(next_text(&mut ada).await, "binary");
     expect_no_ws(&mut ben).await;
     // A large signal is relayed like any other.
@@ -220,9 +211,7 @@ async fn exercise(url: &str, schema: &str) {
 
     // Empty huddleId / empty to are denied without relaying.
     ada.send(Message::Text(
-        json!({"type":"signal","huddleId":"","to":"ben","data":{}})
-            .to_string()
-            .into(),
+        json!({"type":"signal","huddleId":"","to":"ben","data":{}}).to_string(),
     ))
     .await
     .unwrap();
@@ -231,9 +220,7 @@ async fn exercise(url: &str, schema: &str) {
         json!({"type":"signal_denied","huddleId":""})
     );
     ada.send(Message::Text(
-        json!({"type":"signal","huddleId":id,"to":"","data":{}})
-            .to_string()
-            .into(),
+        json!({"type":"signal","huddleId":id,"to":"","data":{}}).to_string(),
     ))
     .await
     .unwrap();
@@ -346,7 +333,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
     assert!(
-        connect_async(format!("ws://{addr}/api/ws?token={stale_ben_token}"))
+        sockets::connect(format!("ws://{addr}/api/ws?token={stale_ben_token}"))
             .await
             .is_err()
     );

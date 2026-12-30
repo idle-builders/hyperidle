@@ -1,3 +1,4 @@
+use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio::{
@@ -419,9 +420,7 @@ async fn health_defaults_empty_version_to_zero() {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn committed_inbox_changes_reach_only_the_current_owner() {
-    use futures_util::{SinkExt, StreamExt};
     use serde_json::json;
-    use tokio_tungstenite::{connect_async, tungstenite::Message};
     let (db, connection) = tokio_postgres::connect(
         &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
         tokio_postgres::NoTls,
@@ -456,45 +455,42 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     let url = |t: &str| format!("ws://{addr}/api/ws?token={t}");
     macro_rules! receive {
         ($s:expr) => {{
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.receive())
                 .await
                 .unwrap()
-                .unwrap()
                 .unwrap();
-            serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap()
+            serde_json::from_str::<Value>(crate::sockets::text(&frame)).unwrap()
         }};
     }
     macro_rules! send_msg {
         ($s:expr, $kind:expr, $topic:expr) => {
-            $s.send(Message::text(
-                json!({"type":$kind,"topic":$topic}).to_string(),
-            ))
+            $s.send(Message::Text(json!({"type":$kind,"topic":$topic}).to_string()))
             .await
             .unwrap()
         };
     }
     macro_rules! expect_closed {
         ($s:expr) => {{
-            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.next())
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), $s.receive())
                 .await
                 .unwrap();
-            assert!(matches!(frame, None | Some(Ok(Message::Close(_)))));
+            assert!(matches!(frame, Ok(Message::Close(_))));
         }};
     }
     let (status, err) = get_json(addr, "/api/ws", &[]).await;
     assert_eq!((status, err["code"].as_str()), (401, Some("UNAUTHORIZED")));
     assert_eq!(send(addr, "POST", "/api/auth/ws-token", &[]).await.0, 401);
-    assert!(connect_async(url("ada-key")).await.is_err());
+    assert!(crate::sockets::connect(url("ada-key")).await.is_err());
     let dup = token_for("ada-key").await;
     // A repeated `token` counts once: the first one.
-    let (mut first, _) = connect_async(format!("ws://{addr}/api/ws?token={dup}&token=other"))
+    let mut first = crate::sockets::connect(format!("ws://{addr}/api/ws?token={dup}&token=other"))
         .await
         .unwrap();
     assert_eq!(receive!(first), json!({"type":"connected"}));
     // Closing is answered, so the page sees a clean close.
-    first.close(None).await.unwrap();
-    assert!(matches!(first.next().await, Some(Ok(Message::Close(_)))));
-    let (mut deploy_sock, _) = connect_async(url(&token_for("deploy").await))
+    first.close().await.unwrap();
+    assert!(matches!(first.receive().await, Ok(Message::Close(_))));
+    let mut deploy_sock = crate::sockets::connect(url(&token_for("deploy").await))
         .await
         .unwrap();
     assert_eq!(receive!(deploy_sock), json!({"type":"connected"}));
@@ -507,12 +503,12 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     for topic in ["user:", "users", "thread:team"] {
         cmd!(deploy_sock, "subscribe", topic, "forbidden");
     }
-    deploy_sock.close(None).await.unwrap();
+    deploy_sock.close().await.unwrap();
 
     let ticket = token_for("ada-key").await;
-    let (mut socket, _) = connect_async(url(&ticket)).await.unwrap();
-    assert!(connect_async(url(&ticket)).await.is_err());
-    let (mut ben_sock, _) = connect_async(url(&token_for("ben-key").await))
+    let mut socket = crate::sockets::connect(url(&ticket)).await.unwrap();
+    assert!(crate::sockets::connect(url(&ticket)).await.is_err());
+    let mut ben_sock = crate::sockets::connect(url(&token_for("ben-key").await))
         .await
         .unwrap();
     assert_eq!(receive!(socket), json!({"type":"connected"}));
@@ -610,10 +606,10 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         )
         .await
         .unwrap();
-    assert!(connect_async(url(&stale_ticket)).await.is_err());
+    assert!(crate::sockets::connect(url(&stale_ticket)).await.is_err());
     send_msg!(socket, "subscribe", "user:ada");
     expect_closed!(socket);
-    let (next, _) = connect_async(url(&token_for("ada-key-2").await))
+    let next = crate::sockets::connect(url(&token_for("ada-key-2").await))
         .await
         .unwrap();
     socket = next;
@@ -639,14 +635,14 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     cmd!(ben_sock, "subscribe", "users", "subscribed");
     (0..130).for_each(|_| inbox.changed("users".to_owned()));
     expect_closed!(ben_sock);
-    let (mut ben_sock, _) = connect_async(url(&token_for("ben-key").await))
+    let mut ben_sock = crate::sockets::connect(url(&token_for("ben-key").await))
         .await
         .unwrap();
     assert_eq!(receive!(ben_sock), json!({"type":"connected"}));
     cmd!(ben_sock, "subscribe", "users", "subscribed");
     inbox.changed("users".to_owned());
     assert_eq!(receive!(ben_sock), json!({"type":"update","topic":"users"}));
-    ben_sock.close(None).await.unwrap();
+    ben_sock.close().await.unwrap();
     let ben_ticket = token_for("ben-key").await;
     driver.abort();
     let _ = driver.await;

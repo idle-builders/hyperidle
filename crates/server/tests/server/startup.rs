@@ -1,5 +1,6 @@
 //! A real server process, started with what a person setting one up would give it.
 use crate::support;
+use hyperidle_http::websocket::Message;
 #[allow(dead_code)]
 use serde_json::{Value, json};
 use std::{
@@ -185,14 +186,13 @@ async fn exercise(url: &str, schema: &str) {
 
     // SIGTERM drains an in-flight request, closes open sockets, and ends cleanly.
     let (_, ticket) = raw_path(addr, "POST", "/api/auth/ws-token", &headers, "").await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+    let mut socket = crate::sockets::connect(format!(
         "ws://{addr}/api/ws?token={}",
         ticket["token"].as_str().unwrap()
     ))
     .await
     .unwrap();
-    use futures_util::StreamExt;
-    assert!(socket.next().await.unwrap().is_ok());
+    socket.receive().await.unwrap();
 
     let (mut locker, locker_conn) = url
         .parse::<tokio_postgres::Config>()
@@ -241,8 +241,8 @@ async fn exercise(url: &str, schema: &str) {
         "in-flight request failed during SIGTERM: {reply}"
     );
     let closed = tokio::time::timeout(Duration::from_secs(5), async {
-        while let Some(Ok(frame)) = socket.next().await {
-            if frame.is_close() {
+        while let Ok(frame) = socket.receive().await {
+            if matches!(frame, Message::Close(_)) {
                 break;
             }
         }

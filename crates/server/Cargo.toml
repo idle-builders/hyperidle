@@ -18,6 +18,4 @@ tokio-postgres = "0.7"
 
 [dev-dependencies]
 hyperidle-connect = { path = "../connect" }
-futures-util = { version = "0.3", features = ["sink"] }
-tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 tokio = { version = "1", features = ["io-util","test-util"] }

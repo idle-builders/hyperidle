@@ -3,7 +3,7 @@
 #[cfg_attr(target_os = "macos", path = "sha/common_crypto.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "sha/openssl.rs")]
 mod system;
-pub use system::{Sha256, Sha512};
+pub use system::{Sha256, Sha512, sha1};
 
 macro_rules! digest {
     ($($name:ident $size:literal),*) => {$(
@@ -52,6 +52,11 @@ mod tests {
             assert_eq!(hex(Sha256::digest(text)), short);
             assert_eq!(hex(Sha512::digest(text)), long);
         }
+        // Only for protocols that name it (WebSocket).
+        assert_eq!(
+            hex(sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
     }
 
     #[test]

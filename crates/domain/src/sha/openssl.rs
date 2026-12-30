@@ -10,6 +10,8 @@ unsafe extern "C" {
     fn EVP_DigestInit_ex(context: *mut c_void, kind: *const c_void, engine: *mut c_void) -> i32;
     fn EVP_DigestUpdate(context: *mut c_void, data: *const u8, len: usize) -> i32;
     fn EVP_DigestFinal_ex(context: *mut c_void, digest: *mut u8, len: *mut u32) -> i32;
+    // <openssl/sha.h>: `unsigned char *SHA1(const unsigned char *d, size_t n, unsigned char *md)`.
+    fn SHA1(data: *const u8, len: usize, digest: *mut u8) -> *mut u8;
 }
 
 macro_rules! sha {
@@ -60,3 +62,12 @@ macro_rules! sha {
 
 sha!(Sha256, EVP_sha256, 32);
 sha!(Sha512, EVP_sha512, 64);
+
+/// Only for protocols that name it (WebSocket).
+pub fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut digest = [0; 20];
+    // SAFETY: `bytes` is readable for its length and the digest has SHA-1's 20 bytes.
+    let done = unsafe { SHA1(bytes.as_ptr(), bytes.len(), digest.as_mut_ptr()) };
+    assert!(!done.is_null());
+    digest
+}

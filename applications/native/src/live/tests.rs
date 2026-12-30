@@ -1,15 +1,73 @@
 use super::*;
 use crate::local::Endpoint;
 use crate::work::tests::serve;
+use hyperidle_http::{request_head, websocket::Reader};
 use std::{
-    net::TcpListener,
+    io::{self, Read, Write},
+    net::{TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
 
-type Peer = WebSocket<TcpStream>;
+/// The server's side of a socket, for a test that waits.
+struct Peer<S = TcpStream> {
+    stream: S,
+    /// The path and query the client asked for.
+    target: String,
+    reader: Reader,
+    input: Vec<u8>,
+}
+
+impl<S: Read + Write> Peer<S> {
+    fn accept(mut stream: S) -> Option<Self> {
+        let mut input = Vec::new();
+        let (head, length) = loop {
+            if let Some(found) = request_head(&input).ok()? {
+                break found;
+            }
+            let mut piece = [0; 1024];
+            let length = stream.read(&mut piece).ok().filter(|n| *n > 0)?;
+            input.extend_from_slice(&piece[..length]);
+        };
+        stream
+            .write_all(websocket::answer(&head)?.as_bytes())
+            .ok()?;
+        input.drain(..length);
+        Some(Self {
+            stream,
+            target: head.target,
+            reader: Reader::new(true),
+            input,
+        })
+    }
+
+    fn read(&mut self) -> io::Result<Message> {
+        loop {
+            let (used, message) = self.reader.read(&self.input).map_err(io::Error::other)?;
+            self.input.drain(..used);
+            if let Some(message) = message {
+                return Ok(message);
+            }
+            if used == 0 {
+                let mut piece = [0; 16 * 1024];
+                let length = self.stream.read(&mut piece)?;
+                if length == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                self.input.extend_from_slice(&piece[..length]);
+            }
+        }
+    }
+
+    fn send(&mut self, message: Message) -> io::Result<()> {
+        let mut frame = Vec::new();
+        websocket::write(&mut frame, &message, None);
+        self.stream.write_all(&frame)?;
+        self.stream.flush()
+    }
+}
 
 /// A real server: it answers the token request from `tokens`, then accepts (or refuses) the socket.
 struct Server {
@@ -67,7 +125,7 @@ fn server() -> Server {
                     stream,
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
-            } else if let Ok(ws) = tungstenite::accept(stream) {
+            } else if let Some(ws) = Peer::accept(stream) {
                 let _ = out.send(ws);
             }
         }
@@ -87,7 +145,7 @@ impl Server {
     }
     fn peer(&self) -> Peer {
         let peer = self.peers.recv_timeout(Duration::from_secs(3)).unwrap();
-        peer.get_ref()
+        peer.stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         peer
@@ -99,7 +157,10 @@ fn topics(names: &[&str]) -> BTreeSet<String> {
 }
 
 fn heard(peer: &mut Peer) -> String {
-    peer.read().unwrap().into_text().unwrap().to_string()
+    match peer.read().unwrap() {
+        Message::Text(text) => text,
+        other => panic!("not text: {other:?}"),
+    }
 }
 
 fn tick(socket: &mut Socket, now: Instant) -> Vec<Event> {
@@ -147,11 +208,11 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
         r#"{"type":"subscribed","topic":"tasks"}"#,
         r#"{"type":"update","topic":"tasks"}"#,
     ] {
-        peer.send(Message::text(frame)).unwrap();
+        peer.send(Message::Text(frame.into())).unwrap();
     }
     assert_eq!(told(&mut socket, now), [Event::Changed("tasks".into())]);
-    peer.send(Message::text(
-        r#"{"type":"signal","from":"ben","huddleId":"h","data":{"a":1}}"#,
+    peer.send(Message::Text(
+        r#"{"type":"signal","from":"ben","huddleId":"h","data":{"a":1}}"#.into(),
     ))
     .unwrap();
     assert_eq!(
@@ -232,7 +293,7 @@ fn leaving_every_topic_closes_cancels_the_retry_and_starts_afresh() {
     assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
     socket.apply(Order::Topics(topics(&[])), &mut |_, _| {});
     tick(&mut socket, now);
-    assert!(peer.read().unwrap().is_close());
+    assert!(matches!(peer.read().unwrap(), Message::Close(_)));
     socket.apply(Order::Topics(topics(&["tasks"])), &mut |_, _| {});
     assert!(tick(&mut socket, now).is_empty());
 }
@@ -252,7 +313,7 @@ fn reconnect_nudge_that_unsubscribes_last_listener_resets_fresh_connection() {
     // The reconnect nudge unsubscribes the last listener, closing the socket.
     socket.apply(Order::Topics(topics(&[])), &mut |_, _| {});
     tick(&mut socket, now);
-    assert!(second.read().unwrap().is_close());
+    assert!(matches!(second.read().unwrap(), Message::Close(_)));
     // A later fresh listener must NOT receive a spurious reconnect nudge on initial open.
     socket.apply(Order::Topics(topics(&["tasks"])), &mut |_, _| {});
     assert!(tick(&mut socket, now).is_empty());
@@ -270,11 +331,11 @@ fn another_person_gets_a_new_socket_and_nothing_from_the_old_one() {
         Order::Who(2, Some((server.link.clone(), "ben".into()))),
         &mut |_, _| {},
     );
-    let _ = old.send(Message::text(r#"{"type":"update","topic":"tasks"}"#));
+    let _ = old.send(Message::Text(r#"{"type":"update","topic":"tasks"}"#.into()));
     assert!(tick(&mut socket, now).is_empty());
     let mut new = server.peer();
     assert_eq!(heard(&mut new), sub("subscribe", "tasks"));
-    new.send(Message::text(r#"{"type":"update","topic":"users"}"#))
+    new.send(Message::Text(r#"{"type":"update","topic":"users"}"#.into()))
         .unwrap();
     assert_eq!(told(&mut socket, now), [Event::Changed("users".into())]);
 
@@ -396,21 +457,11 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
         drop(http);
 
         // 3. Trusted client upgrades GET /company/api/ws?token=ticket over wss://.
-        let ws_stream = accept_tls().unwrap();
-        let mut path = String::new();
-        let mut ws = tungstenite::accept_hdr(
-            ws_stream,
-            |req: &tungstenite::handshake::server::Request,
-             resp: tungstenite::handshake::server::Response| {
-                path = req.uri().to_string();
-                Ok(resp)
-            },
-        )
-        .unwrap();
-        assert_eq!(path, "/company/api/ws?token=ticket");
+        let mut ws = Peer::accept(accept_tls().unwrap()).unwrap();
+        assert_eq!(ws.target, "/company/api/ws?token=ticket");
         assert_eq!(
-            ws.read().unwrap().into_text().unwrap().to_string(),
-            sub("subscribe", "documents")
+            ws.read().unwrap(),
+            Message::Text(sub("subscribe", "documents"))
         );
         // Wait > READ (50ms) so the client experiences a real TLS read timeout before our frame.
         thread::sleep(Duration::from_millis(80));
@@ -418,7 +469,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
             r#"{{"type":"update","topic":"documents","data":"{}"}}"#,
             "y".repeat(128 * 1024)
         );
-        ws.send(Message::text(big)).unwrap();
+        ws.send(Message::Text(big)).unwrap();
         let _ = ready_rx.recv_timeout(Duration::from_secs(3));
     });
 

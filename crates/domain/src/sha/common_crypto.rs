@@ -53,3 +53,17 @@ sha!(
     CC_SHA512_Update,
     CC_SHA512_Final
 );
+
+unsafe extern "C" {
+    // `CC_SHA1(const void *data, CC_LONG len, unsigned char *md)`, `CC_LONG` is u32.
+    fn CC_SHA1(data: *const u8, len: u32, digest: *mut u8) -> *mut u8;
+}
+
+/// Only for protocols that name it (WebSocket). Input up to 4 GiB.
+pub fn sha1(bytes: &[u8]) -> [u8; 20] {
+    let mut digest = [0; 20];
+    let length = u32::try_from(bytes.len()).expect("too long for SHA-1");
+    // SAFETY: `bytes` is readable for its length and the digest has SHA-1's 20 bytes.
+    unsafe { CC_SHA1(bytes.as_ptr(), length, digest.as_mut_ptr()) };
+    digest
+}

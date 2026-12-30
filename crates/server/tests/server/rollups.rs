@@ -48,9 +48,7 @@ async fn setup(
 }
 
 async fn recv_topics(
-    ws: &mut tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-    >,
+    ws: &mut Ws,
     expected_topics: &[&str],
     kind: &str,
     object: &str,
