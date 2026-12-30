@@ -100,6 +100,20 @@ async fn exercise(url: &str, schema: &str) {
  "###).await.unwrap();
     let (status, v) = get("%20Notes%20").await;
     assert_eq!(status, 200, "{v}");
+    // A client that half-closes its send half after sending a search still gets its answer.
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(
+            b"GET /api/search?q=Notes HTTP/1.1\r\nHost: localhost\r\nX-API-Key: secret\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+        s.shutdown().await.unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).await.unwrap();
+        assert!(out.starts_with("HTTP/1.1 200 "), "{out}");
+    }
     assert!(!v.to_string().contains("hidden"));
     assert_eq!(v["conversations"][0]["snippet"], "Notes for May");
     assert_eq!(v["conversations"][1]["title"], "Notes & more");

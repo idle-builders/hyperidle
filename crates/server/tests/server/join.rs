@@ -296,7 +296,13 @@ fn join() {
         idp.fail_keys.store(true, Ordering::Relaxed);
         assert_eq!(post(a, &idp.sign(json!({})), json!({})).await.0, 502);
         idp.fail_keys.store(false, Ordering::Relaxed);
+        assert_eq!(
+            post(a, &idp.sign(json!({"exp": 1})), json!({})).await.0,
+            401
+        );
 
+        // The keys are kept: no refused token makes the server ask the provider again.
+        idp.fail_keys.store(true, Ordering::Relaxed);
         // Rejected tokens: expired, exp==now, future nbf, wrong/array iss, wrong aud, empty sub, forged, HS256.
         let now_ts = unix_seconds();
         for bad in [
@@ -351,6 +357,7 @@ fn join() {
 
         let token = idp.sign(json!({}));
         assert_eq!(post(a, &format!("{token}x"), json!({})).await.0, 401);
+        idp.fail_keys.store(false, Ordering::Relaxed);
         assert_eq!(post(a, &token, json!({"company": " "})).await.0, 400);
 
         // Unauthenticated POST /api/join must refuse with 401 before reading the body.
@@ -1138,9 +1145,6 @@ fn provider_logout() {
                 "Invalid logout token."
             );
         }
-        idp.fail_keys.store(true, Ordering::Relaxed);
-        assert_eq!(logout(json!({"sub":"ada"})).await, 502);
-        idp.fail_keys.store(false, Ordering::Relaxed);
         for bad in [
             json!({"sub":"ada","events":{}}),
             json!({}),

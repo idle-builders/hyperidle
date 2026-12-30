@@ -330,6 +330,8 @@ fn target_and_host_disagreements_and_malformed_targets_are_refused() {
         "GET :///a HTTP/1.1\r\nHost: a\r\n\r\n",
         "GET http://user:pass@a/x HTTP/1.1\r\nHost: a\r\n\r\n",
         "GET /caf\u{00e9} HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET /api/join#frag HTTP/1.1\r\nHost: a\r\n\r\n",
+        &format!("{} / HTTP/1.1\r\nHost: a\r\n\r\n", "A".repeat(100)),
     ] {
         assert_eq!(request_head(raw.as_bytes()), Err(Bad::Syntax), "{raw:?}");
     }

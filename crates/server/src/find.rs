@@ -17,7 +17,8 @@ pub(super) async fn get(
         id: actor, hash, ..
     }: Person,
     query: Option<&str>,
-) -> Result<Value, Failure> {
+    disconnected: impl std::future::Future<Output = ()>,
+) -> Result<Option<Value>, Failure> {
     let params = form_decode(query.unwrap_or_default());
     let q = params
         .iter()
@@ -30,9 +31,16 @@ pub(super) async fn get(
             json!({"error":"Query parameter 'q' is required (1–200 chars)","code":"VALIDATION_ERROR"}),
         ));
     }
-    let mut db = ws.inbox.reader().await;
+    let mut db = tokio::select! {
+        biased;
+        db = ws.inbox.reader() => db,
+        () = disconnected => return Ok(None),
+    };
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
-    search(&tx, &actor, q).await.map_err(crate::internal)
+    search(&tx, &actor, q)
+        .await
+        .map(Some)
+        .map_err(crate::internal)
 }
 
 fn snippet(text: &str, html: bool, fallback: &str, q: &str) -> Option<String> {

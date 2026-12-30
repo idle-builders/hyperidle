@@ -71,12 +71,13 @@ mod workflow_edit;
 mod workflow_input;
 mod workflows;
 use hyperidle_domain::sha::{Sha256, hex};
-use hyperidle_http::{BodyError, Head, Headers, Limits, Places, Request, Response};
+use hyperidle_http::{BodyError, Headers, Limits, Places, Request, Response, address_bucket};
 pub use live::Inbox;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
-use std::{fmt, future::Future, sync::Arc};
+use std::{fmt, future::Future, hash::BuildHasher, net::IpAddr, sync::Arc};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -127,11 +128,36 @@ enum Credential {
     Device,
 }
 
+/// Key lookups of one sender under way at once; more wait. A stranger who floods us with
+/// wrong keys queues behind themselves, not before everybody else.
+struct Lanes {
+    lanes: [Semaphore; 256],
+    /// Seeded at random: nobody can choose whom they share a lane with.
+    seed: std::hash::RandomState,
+}
+
+impl Lanes {
+    const EACH: usize = 4;
+
+    fn new() -> Self {
+        Self {
+            lanes: std::array::from_fn(|_| Semaphore::new(Self::EACH)),
+            seed: Default::default(),
+        }
+    }
+
+    fn of(&self, sender: Option<IpAddr>) -> &Semaphore {
+        &self.lanes[self.seed.hash_one(sender) as usize % self.lanes.len()]
+    }
+}
+
 impl Workspace {
     async fn holder(
         &self,
         hash: &str,
     ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
+        // Whatever is sent at once is answered in turn: hundreds of these would hold up every write.
+        let _turn = self.inbox.lookups.acquire().await;
         self.holder_on(&*self.inbox.db.read().await, hash).await
     }
 
@@ -200,7 +226,7 @@ impl Workspace {
             &now(),
             "ERROR",
             "workspace database unavailable",
-            json!({"method":method, "path":path}),
+            json!({"method":method, "path":log_path(path)}),
         ));
     }
 }
@@ -246,7 +272,8 @@ pub struct App {
     local_only: bool,
     connections: usize,
     /// Requests under way and live connections of each sender a trusted proxy names.
-    forwarded: Arc<Places<String>>,
+    forwarded: Arc<Places<Option<IpAddr>>>,
+    lanes: Arc<Lanes>,
 }
 
 impl fmt::Debug for App {
@@ -311,6 +338,7 @@ fn router_with_log(
         local_only: false,
         connections: CONNECTIONS,
         forwarded: Arc::new(Places::new(usize::MAX, PER_ADDRESS)),
+        lanes: Arc::new(Lanes::new()),
     })
 }
 
@@ -325,13 +353,16 @@ pub async fn serve_until(listener: TcpListener, mut app: App, stop: impl Future<
     app.local_only = app.sign_in.is_none()
         && !app.trust_proxy
         && listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    // Where few files may be open, one address does not get all the places either.
+    let per_address = PER_ADDRESS.min((app.connections / 4).max(1));
+    app.forwarded = Arc::new(Places::new(usize::MAX, per_address));
     let limits = Limits {
         connections: app.connections,
         // Behind a proxy every connection is the proxy's: senders are counted where it names them.
         per_address: if app.trust_proxy {
-            CONNECTIONS
+            app.connections
         } else {
-            PER_ADDRESS
+            per_address
         },
         idle: Some(IDLE),
     };
@@ -409,12 +440,13 @@ impl App {
         if self.local_only && !head.headers.get("host").is_none_or(is_this_computer) {
             return answered(Err(forbidden()));
         }
-        let sender = match source_ip(&head.headers, self.trust_proxy) {
-            Some(address) => match self.forwarded.take(address.to_owned()) {
+        let sender = if self.trust_proxy {
+            match self.forwarded.take(self.sender(request)) {
                 None => return Response::new(503),
                 place => place,
-            },
-            None => None,
+            }
+        } else {
+            None
         };
         let method = match head.method.as_str() {
             "HEAD" => "GET",
@@ -454,16 +486,19 @@ impl App {
             }
             _ => {}
         }
-        let who = match self.sign_in_of(&request.head).await {
+        let who = match self.sign_in_of(request).await {
             Ok(who) => who,
             Err(failure) => return answered(Err(failure)),
         };
         answered(match (method, route) {
             ("GET", "/health/auth") => Ok(auth_health(&who.id)),
-            ("GET", "/search") => tokio::select! {
-                result = find::get(ws, who, request.head.query()) => result,
-                _ = request.disconnected() => return Response::new(408),
-            },
+            ("GET", "/search") => {
+                match find::get(ws, who, request.head.query(), request.disconnected()).await {
+                    Ok(Some(found)) => Ok(found),
+                    Ok(None) => return Response::new(408),
+                    Err(failure) => Err(failure),
+                }
+            }
             ("POST", "/start") if self.sign_in.is_none() => {
                 start::create(ws, who, sent(request).await).await
             }
@@ -540,15 +575,26 @@ impl App {
         })
     }
 
-    async fn sign_in_of(&self, head: &Head) -> Result<Person, Failure> {
-        let ws = &self.ws;
+    /// Who is counted as one: an address, or the network of an IPv6 one. `None` for all whom a
+    /// proxy does not name.
+    fn sender(&self, request: &Request) -> Option<IpAddr> {
+        let address = if self.trust_proxy {
+            source_ip(&request.head.headers, true)?
+        } else {
+            request.peer
+        };
+        Some(address_bucket(address))
+    }
+
+    async fn sign_in_of(&self, request: &Request) -> Result<Person, Failure> {
+        let (ws, head) = (&self.ws, &request.head);
         let (method, path) = (head.method.as_str(), head.path());
         let rejected = || {
             (ws.log)(&format_auth_log(
                 &now(),
                 "WARN",
                 "rejected request: invalid or missing API key",
-                json!({"method": method, "path": path, "sourceIp": source_ip(&head.headers, self.trust_proxy)}),
+                json!({"method": method, "path": log_path(path), "sourceIp": source_ip(&head.headers, self.trust_proxy)}),
             ));
             unauthorized()
         };
@@ -567,6 +613,7 @@ impl App {
         }
         let digest = key.finish();
         let hash = hex(digest);
+        let _lane = self.lanes.of(self.sender(request)).acquire().await;
         let (id, credential) = match ws.holder(&hash).await.map_err(|error| {
             ws.log_db_unavailable(method, path);
             internal(error)
@@ -591,14 +638,25 @@ fn now() -> String {
     timestamp(SystemTime::now())
 }
 /// The sender as a trusted proxy names it: the last address, which the proxy itself wrote.
-/// Whatever stands before it came from the sender.
-fn source_ip(headers: &Headers, trust_proxy: bool) -> Option<&str> {
+/// Whatever stands before it came from the sender, in any bytes.
+fn source_ip(headers: &Headers, trust_proxy: bool) -> Option<IpAddr> {
     if !trust_proxy {
         return None;
     }
-    let value = headers.all("x-forwarded-for").last()?;
-    let last = visible(value)?.rsplit(',').next()?.trim();
-    (!last.is_empty()).then_some(last)
+    let last = headers
+        .all("x-forwarded-for")
+        .flat_map(|value| value.split(|&b| b == b','))
+        .map(<[u8]>::trim_ascii)
+        .rfind(|item| !item.is_empty())?;
+    let last = str::from_utf8(last).ok()?;
+    // Some proxies add the port.
+    let with_port = || last.parse::<std::net::SocketAddr>().map(|a| a.ip());
+    last.parse().or_else(|_| with_port()).ok()
+}
+
+/// Enough of a path for the log, which a stranger must not fill.
+fn log_path(path: &str) -> &str {
+    &path[..path.floor_char_boundary(256)]
 }
 
 fn format_auth_log(timestamp: &str, level: &str, message: &str, fields: Value) -> String {
@@ -711,6 +769,28 @@ mod tests {
         assert!(line.contains("\"method\":\"GET\""));
         assert!(line.contains("\\nforged"));
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn the_sender_is_the_last_address_whatever_stands_before_it() {
+        for (sent, expected) in [
+            (&b"X-Forwarded-For: \x80, 192.0.2.9"[..], Some("192.0.2.9")),
+            (
+                b"X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-For: ",
+                Some("192.0.2.9"),
+            ),
+            (
+                b"X-Forwarded-For: 192.0.2.1\r\nX-Forwarded-For: 192.0.2.9:4711",
+                Some("192.0.2.9"),
+            ),
+            (b"X-Forwarded-For: 192.0.2.9, \x80", None),
+            (b"Accept: *", None),
+        ] {
+            let raw = [b"GET / HTTP/1.1\r\nHost: a\r\n", sent, b"\r\n\r\n"].concat();
+            let (head, _) = hyperidle_http::request_head(&raw).unwrap().unwrap();
+            let expected = expected.map(|address| address.parse().unwrap());
+            assert_eq!(source_ip(&head.headers, true), expected);
+        }
     }
 
     #[tokio::test]

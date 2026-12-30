@@ -18,5 +18,6 @@ pub use message::{
     response_head,
 };
 pub use server::{
-    BodyError, Handled, Limits, Place, Places, Request, Response, serve, serve_limited,
+    BodyError, Handled, Limits, Place, Places, Request, Response, address_bucket, serve,
+    serve_limited,
 };

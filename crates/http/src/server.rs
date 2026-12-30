@@ -5,13 +5,13 @@ use std::{
     fmt,
     future::Future,
     hash::Hash,
-    net::IpAddr,
+    net::{IpAddr, Ipv6Addr},
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::watch,
 };
@@ -176,9 +176,21 @@ pub enum BodyError {
     Broken,
 }
 
+/// The address that counts: of IPv6 the network, as one line has a whole `/64` to choose from.
+pub fn address_bucket(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            let [a, b, c, d, ..] = v6.segments();
+            IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+        }
+    }
+}
+
 /// A request and the connection it came on. Its body is read only when asked for.
 pub struct Request {
     pub head: Head,
+    pub peer: IpAddr,
     stream: TcpStream,
     /// Read from the stream, not yet used.
     buf: Vec<u8>,
@@ -242,6 +254,13 @@ impl Request {
             self.buf.drain(..used);
             if let Some(failed) = failed {
                 return Err(failed);
+            }
+            if self
+                .body
+                .remaining_length()
+                .is_some_and(|left| left > (limit - body.len()) as u64)
+            {
+                return Err(BodyError::TooLarge);
             }
             if self.body.done() {
                 return Ok(body);
@@ -355,12 +374,28 @@ impl Request {
     }
 }
 
-/// Writes all of `out` for as long as the client keeps taking it.
-async fn write(stream: &mut TcpStream, mut out: &[u8], stop: &watch::Receiver<()>) -> bool {
+/// Writes all of `out` for as long as the client keeps taking it at least at 1,000 bytes/s.
+async fn write<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    mut out: &[u8],
+    stop: &watch::Receiver<()>,
+) -> bool {
+    let started = tokio::time::Instant::now();
+    let mut written = 0usize;
     let all = async {
         while !out.is_empty() {
-            match tokio::time::timeout(IO_TIME, stream.write(out)).await {
-                Ok(Ok(taken @ 1..)) => out = &out[taken..],
+            let deadline = started + IO_TIME + Duration::from_millis(written as u64);
+            let wait = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(IO_TIME);
+            if wait.is_zero() {
+                return false;
+            }
+            match tokio::time::timeout(wait, stream.write(out)).await {
+                Ok(Ok(taken @ 1..)) => {
+                    written += taken;
+                    out = &out[taken..];
+                }
                 _ => return false,
             }
         }
@@ -416,11 +451,12 @@ pub async fn serve_limited<H>(
         };
         match accepted {
             Ok((stream, from)) => {
-                if let Some(place) = places.take(from.ip()) {
+                let peer = from.ip().to_canonical();
+                if let Some(place) = places.take(address_bucket(peer)) {
                     let (stop, handler) = (alive.subscribe(), handler.clone());
                     let idle = limits.idle;
                     tokio::spawn(async move {
-                        connection(stream, stop, handler, idle).await;
+                        connection(stream, peer, stop, handler, idle).await;
                         drop(place);
                     });
                 }
@@ -439,6 +475,7 @@ pub async fn serve_limited<H>(
 
 async fn connection<H>(
     stream: TcpStream,
+    peer: IpAddr,
     stop: watch::Receiver<()>,
     handler: Arc<H>,
     idle: Option<Duration>,
@@ -447,6 +484,7 @@ async fn connection<H>(
 {
     let mut request = Request {
         head: Head::default(),
+        peer,
         stream,
         buf: Vec::new(),
         body: Decoder::new(crate::message::Framing::Length(0)),

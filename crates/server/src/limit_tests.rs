@@ -152,6 +152,61 @@ async fn each_sender_a_proxy_names_has_a_share_of_its_own() {
         let fields = format!("Host: localhost\r\nX-Forwarded-For: {sender}\r\n");
         assert_eq!(ask(addr, "GET /health", &fields).await.0, expected);
     }
+    // Non-ASCII bytes before the proxy's comma, or a trailing empty header, must not bypass the cap.
+    for raw_xff in [
+        &b"X-Forwarded-For: \x80, 192.0.2.1\r\n"[..],
+        b"X-Forwarded-For: 192.0.2.1\r\nX-Forwarded-For: \r\n",
+    ] {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut req = b"GET /health HTTP/1.1\r\nHost: localhost\r\n".to_vec();
+        req.extend_from_slice(raw_xff);
+        req.extend_from_slice(b"Connection: close\r\n\r\n");
+        stream.write_all(&req).await.unwrap();
+        let answer = rest(&mut stream).await;
+        assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    }
+    drop(held);
+
+    // IPv6 spellings and addresses within one /64 share a forwarded bucket; missing XFF is also capped.
+    let mut v6 = Vec::new();
+    for _ in 0..PER_ADDRESS {
+        let (head, stream) = open(addr, "X-Forwarded-For: 2001:db8:1:2::1\r\n").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        v6.push(stream);
+    }
+    for sender in ["2001:0DB8:0001:0002::1", "2001:db8:1:2::9"] {
+        let fields = format!("Host: localhost\r\nX-Forwarded-For: {sender}\r\n");
+        assert_eq!(ask(addr, "GET /health", &fields).await.0, 503, "{sender}");
+    }
+    drop(v6);
+
+    let mut missing = Vec::new();
+    for _ in 0..PER_ADDRESS {
+        let (head, stream) = open(addr, "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        missing.push(stream);
+    }
+    assert_eq!(ask(addr, "GET /health", "Host: localhost\r\n").await.0, 503);
+    drop(missing);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn one_address_does_not_get_all_the_places_of_a_small_server() {
+    let addr = start(|app| app.connections = 8).await;
+    // With 8 connections total, one address gets at most 2 (8/4), leaving room for others.
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        let (head, stream) = open(addr, "").await;
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        held.push(stream);
+    }
+    let mut extra = TcpStream::connect(addr).await.unwrap();
+    let _ = extra
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await;
+    assert_eq!(rest(&mut extra).await, "");
+    drop(held);
 }
 
 #[tokio::test]
@@ -206,4 +261,33 @@ async fn a_live_connection_that_stops_answering_pings_is_ended() {
 
     let (_, mut deaf) = open(addr, "").await;
     rest(&mut deaf).await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_sender_waits_behind_their_own_key_lookups_only() {
+    let mut lanes = None;
+    let addr = start(|app| {
+        app.trust_proxy = true;
+        lanes = Some(app.lanes.clone());
+    })
+    .await;
+    let lanes = lanes.unwrap();
+    let busy = lanes.of(Some([192, 0, 2, 1].into()));
+    // Addresses share lanes at random: one that got another lane.
+    let other = (2..=255)
+        .find(|&last| !std::ptr::eq(busy, lanes.of(Some([192, 0, 2, last].into()))))
+        .unwrap();
+    let held = busy.acquire_many(Lanes::EACH as u32).await.unwrap();
+    let asked = async |last: u8| {
+        let fields =
+            format!("Host: localhost\r\nX-API-Key: made-up\r\nX-Forwarded-For: 192.0.2.{last}\r\n");
+        ask(addr, "GET /api/health/auth", &fields).await.0
+    };
+    assert_eq!(asked(other).await, 401);
+    let mut waiting = std::pin::pin!(asked(1));
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut waiting).await;
+    assert!(early.is_err(), "{early:?}");
+    drop(held);
+    assert_eq!(waiting.await, 401);
 }

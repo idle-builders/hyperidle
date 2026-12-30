@@ -1,12 +1,15 @@
 use super::*;
 use crate::login_token::Token;
 use hyperidle_http::{Address, Client, ClientRequest, Config, Headers, form_decode};
-use std::time::Duration;
-use tokio::sync::OnceCell;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, OnceCell};
 
 const MAX_PROVIDER_BODY: usize = 256 * 1024;
 /// The one body read before anyone has signed in; a logout token is a few kilobytes.
-const MAX_LOGOUT_BODY: usize = 2 << 20;
+const MAX_LOGOUT_BODY: usize = 128 << 10;
+/// How long the provider's keys are kept, and how soon a token of none of them asks again.
+const KEEP_KEYS: Duration = Duration::from_secs(600);
+const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 struct Provider {
     issuer: String,
@@ -22,6 +25,7 @@ pub(super) struct SignIn {
     client_id: String,
     http: Client,
     provider: Arc<OnceCell<Provider>>,
+    keys: Arc<Mutex<Option<(Instant, Arc<Vec<Value>>)>>>,
 }
 
 fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
@@ -105,6 +109,7 @@ impl SignIn {
             client_id: id.into(),
             http,
             provider: Default::default(),
+            keys: Default::default(),
         })
     }
 
@@ -154,13 +159,30 @@ impl SignIn {
             .await
     }
 
+    /// The provider's keys, asked for no longer ago than `oldest`: a stranger's made-up tokens
+    /// must not make us flood the provider.
+    async fn keys(&self, url: &str, oldest: Duration) -> Result<Arc<Vec<Value>>, Failure> {
+        let mut kept = self.keys.lock().await;
+        if let Some((at, keys)) = &*kept
+            && at.elapsed() < oldest
+        {
+            return Ok(keys.clone());
+        }
+        let Value::Array(keys) = self.fetch(url).await?["keys"].take() else {
+            return Err(bad_provider());
+        };
+        let keys = Arc::new(keys);
+        *kept = Some((Instant::now(), keys.clone()));
+        Ok(keys)
+    }
+
     async fn verified(&self, token: &str, logout: bool) -> Result<Value, Failure> {
         let provider = self.discover().await?;
         let token = Token::read(token).ok_or_else(denied)?;
-        let jwks = self.fetch(&provider.keys).await?;
-        let keys = jwks["keys"].as_array().ok_or_else(bad_provider)?;
-        keys.iter()
-            .any(|key| token.signed_by(key))
+        let signed = |keys: Arc<Vec<Value>>| keys.iter().any(|key| token.signed_by(key));
+        let known = signed(self.keys(&provider.keys, KEEP_KEYS).await?)
+            || signed(self.keys(&provider.keys, ASK_AGAIN).await?);
+        known
             .then(|| token.claims(&provider.issuer, &self.client_id, logout))
             .flatten()
             .ok_or_else(denied)

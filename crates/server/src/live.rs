@@ -28,6 +28,8 @@ pub struct Inbox {
     revoked: broadcast::Sender<String>,
     seq: Arc<AtomicU64>,
     tickets: Arc<Mutex<Tokens>>,
+    /// Key lookups under way at once on the writing connection.
+    pub(super) lookups: Arc<tokio::sync::Semaphore>,
 }
 
 impl Inbox {
@@ -52,6 +54,7 @@ impl Inbox {
             seq: Arc::new(AtomicU64::new(0)),
             connections: Default::default(),
             tickets: Arc::new(Mutex::new(tickets)),
+            lookups: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
 
@@ -196,7 +199,7 @@ fn own_origin(head: &Head) -> bool {
 pub(super) async fn upgrade(
     ws: &Workspace,
     request: &mut Request,
-    sender: Option<Place<String>>,
+    sender: Option<Place<Option<std::net::IpAddr>>>,
 ) -> Response {
     let ws = ws.clone();
     let head = &request.head;

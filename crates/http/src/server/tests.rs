@@ -579,3 +579,97 @@ fn a_head_is_printed_without_what_may_hold_a_key() {
     let (head, _) = crate::request_head(sent).unwrap().unwrap();
     assert_eq!(format!("{head:?}"), "GET /ws");
 }
+
+#[tokio::test]
+async fn an_oversized_chunk_is_refused_before_its_bytes_arrive() {
+    let server = start().await;
+    let head =
+        "POST /big HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n";
+    let mut stream = server.connect(head).await;
+    let out = tokio::time::timeout(Duration::from_millis(500), rest(&mut stream))
+        .await
+        .expect("server waited for an oversized chunk");
+    assert_eq!(answers(&out), [(200, "/big TooLarge".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_panic_in_one_request_leaves_others_and_places_intact() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let limits = Limits {
+        connections: 1,
+        per_address: 1,
+        idle: None,
+    };
+    let ended = tokio::spawn(serve_limited(
+        listener,
+        limits,
+        async move {
+            let _ = stopped.await;
+        },
+        |request| {
+            let boom = request.head.path() == "/boom";
+            Box::pin(async move {
+                assert!(!boom, "handler panicked");
+                Response::text(200, "ok")
+            })
+        },
+    ));
+    let mut broken = TcpStream::connect(address).await.unwrap();
+    broken
+        .write_all(b"GET /boom HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(rest(&mut broken).await, "");
+
+    // The single place must be returned even after the panic.
+    let recovered = async {
+        loop {
+            if let (_, Some(200)) = ask(address).await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), recovered)
+        .await
+        .expect("place leaked after handler panic");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), ended)
+        .await
+        .expect("serve_limited hung after handler panic")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_trickle_reader_does_not_hold_a_response_past_its_rate() {
+    let (mut client, mut server) = tokio::io::duplex(16);
+    let (_tx, stop) = watch::channel(());
+    let reader = tokio::spawn(async move {
+        let mut byte = [0u8; 1];
+        while client.read_exact(&mut byte).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let payload = vec![b'X'; 2048];
+    let finished =
+        tokio::time::timeout(Duration::from_secs(6), write(&mut server, &payload, &stop))
+            .await
+            .expect("trickle reader held write() indefinitely");
+    assert!(!finished);
+    reader.abort();
+}
+
+#[test]
+fn ipv6_addresses_in_one_prefix_share_a_bucket_and_mapped_ipv4_unwraps() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+    let b: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+    let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+    assert_eq!(address_bucket(a), address_bucket(b));
+    assert_ne!(address_bucket(a), address_bucket(other));
+    let v4 = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let mapped = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc000, 0x0201));
+    assert_eq!(address_bucket(mapped), v4);
+}
