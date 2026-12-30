@@ -22,6 +22,7 @@ mod huddle_signals;
 mod huddles;
 mod install;
 mod join;
+mod live;
 mod messages;
 mod notices;
 mod plugins;

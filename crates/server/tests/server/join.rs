@@ -841,6 +841,7 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         // Same-process sign-out proactively closes an idle open WS (even subscribed to no topics),
         // without closing sibling device `ws2`.
         let mut ws3_idle = sockets::ws_connect(a, &key3, &[]).await;
+        let mut ws3_too = sockets::ws_connect(a, &key3, &["tasks"]).await;
         assert_eq!(
             raw_path(a, "POST", "/api/auth/sign-out", &[("X-API-Key", &key3)], "").await,
             (200, json!({"ok": true}))
@@ -849,6 +850,12 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
             tokio::time::timeout(std::time::Duration::from_secs(2), ws3_idle.receive())
                 .await
                 .expect("same-process sign-out should proactively close idle WS"),
+            Ok(Message::Close(_))
+        ));
+        assert!(matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), ws3_too.receive())
+                .await
+                .expect("the key's second connection should close too"),
             Ok(Message::Close(_))
         ));
         let (task2_st, task2_body) = support::action(
