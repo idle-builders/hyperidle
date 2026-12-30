@@ -354,6 +354,11 @@ impl State {
         }
     }
 
+    /// The huddle this app is in, told to the server over the live connection.
+    pub(crate) fn huddle_id(&self) -> Option<String> {
+        Some(self.huddle.call.as_ref()?.id.clone())
+    }
+
     /// The topic the call listens on, wherever the person is.
     pub(crate) fn huddle_topic(&self) -> Option<String> {
         let call = self.huddle.call.as_ref()?;
@@ -386,7 +391,7 @@ impl State {
         call.roster = navigation::dispatch(commands, &call.session, request);
     }
 
-    /// The server takes a person out when their connection drops, so the call ends too.
+    /// The call does not outlive its connection; the server takes a person who stays away out.
     pub(crate) fn huddle_dropped(&mut self) {
         if self.huddle.call.take().is_some() {
             self.call_problem(DROPPED.into());

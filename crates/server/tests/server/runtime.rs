@@ -435,8 +435,9 @@ fn server_process() {
                     .await
                     .unwrap();
                 let h: serde_json::Value = serde_json::from_str(row.get(0)).unwrap();
-                assert!(h["endedAt"].is_string());
-                assert_eq!(h["people"][0]["leftAt"], h["endedAt"]);
+                // A server that starts leaves a running call alone.
+                assert!(h["endedAt"].is_null());
+                assert!(h["people"][0]["leftAt"].is_null());
                 assert_eq!(h["people"][1]["leftAt"], "2025-01-01T00:00:00.000Z");
                 for (id, expect_redacted) in [("redacted-huddle", true), ("deleted-huddle", false)]
                 {

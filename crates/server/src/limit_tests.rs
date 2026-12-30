@@ -15,7 +15,8 @@ async fn start(change: impl FnOnce(&mut App)) -> SocketAddr {
         .unwrap();
     tokio::spawn(driver);
     db.batch_execute(
-        "create temp table users(id text, kind text, key_hash text);
+        "create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
+ create temp table users(id text, kind text, key_hash text);
          insert into users values ('ada', 'human', encode(sha256('human-key'), 'hex'));",
     )
     .await

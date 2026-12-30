@@ -457,6 +457,11 @@ pub async fn write(
         let old: Value = serde_json::from_str(r.try_get(1)?).map_err(|e| {
             crate::changes::unavailable(format!("stored target message payload JSON: {e}"))
         })?;
+        if old_kind == "huddle" {
+            tx.execute("DELETE FROM huddle_presence WHERE huddle_id=$1 AND user_id IN
+                (SELECT user_id FROM huddle_presence WHERE huddle_id=$1 ORDER BY user_id FOR UPDATE)", &[&id])
+                .await?;
+        }
         was_review = old_kind == "review";
         was_resolved = r.try_get::<_, Option<&str>>(3)?.is_some();
         if was_review && let Some(task) = task_of(&old) {
@@ -578,6 +583,9 @@ pub async fn write(
         tx.query_one(&format!("INSERT INTO messages(id,sender_id,thread_id,type,payload,client_key,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,COALESCE($5,gen_random_uuid()::text),$6) RETURNING {MESSAGE}"),&[&actor,&thread,&kind,&payload.to_string(),&text(input,"clientKey"),&now]).await?
     };
     let id: &str = stored.try_get("id")?;
+    if kind == "huddle" {
+        tx.execute(crate::adjust::IN_CALL, &[&id, &actor]).await?;
+    }
     let mut resolved = None;
     if let Some(target) = &reply {
         if tx

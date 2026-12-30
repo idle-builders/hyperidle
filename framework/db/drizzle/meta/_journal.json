@@ -974,6 +974,14 @@
 			"when": 1798722000000,
 			"tag": "0139_drop_plugin_folders",
 			"breakpoints": true
+		},
+		{
+			"idx": 140,
+			"version": "7",
+			"when": 1798808400000,
+			"tag": "0140_presence",
+			"breakpoints": true,
+			"adds": true
 		}
 	]
 }

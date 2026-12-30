@@ -3,8 +3,13 @@ use std::collections::HashMap;
 use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
 
-/// Builds the public directory rows before ordering, limiting, or adding live runner state.
-pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, Error> {
+/// Builds the public directory rows before ordering and limiting. `online` says of each whether
+/// they are connected, or an agent its owner's runner runs.
+pub async fn rows(
+    db: &impl GenericClient,
+    input: &Value,
+    online: bool,
+) -> Result<Vec<Value>, Error> {
     let ids = input["ids"].as_array().map(|ids| {
         ids.iter()
             .map(|id| id.as_str().expect("validated user ID"))
@@ -27,7 +32,12 @@ pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, 
             "
             SELECT u.id, u.kind, u.name, u.role, u.status, u.avatar_url, u.created_at,
                    u.agent_category, u.owner_user_id, u.health, u.discipline, u.what,
-                   COALESCE(u.run, false) AS run, u.program, u.key_hash IS NOT NULL AS has_key
+                   COALESCE(u.run, false) AS run, u.program, u.key_hash IS NOT NULL AS has_key,
+                   $9::bool AND (EXISTS (SELECT FROM presence p WHERE p.user_id = u.id
+                       AND p.until > clock_timestamp())
+                   OR COALESCE(u.run, false) AND EXISTS (SELECT FROM presence p
+                       WHERE p.user_id = u.owner_user_id AND p.runner
+                       AND p.until > clock_timestamp())) AS online
             FROM users u
             WHERE ($1::text[] IS NULL OR u.id = ANY($1))
               AND ($2::text IS NULL OR u.kind = $2)
@@ -50,6 +60,7 @@ pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, 
                 &discipline,
                 &team_id,
                 &runs,
+                &online,
             ],
         )
         .await?;
@@ -68,7 +79,7 @@ pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, 
         .iter()
         .zip(user_ids.iter())
         .map(|(user, &id)| {
-            Ok(json!({
+            let mut row = json!({
                 "id": id,
                 "kind": user.try_get::<_, &str>("kind")?,
                 "name": user.try_get::<_, &str>("name")?,
@@ -86,7 +97,11 @@ pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, 
                 "hasKey": user.try_get::<_, bool>("has_key")?,
                 "teams": teams.get(id).map(Vec::as_slice).unwrap_or_default(),
                 "edges": edges.get(id).map(Vec::as_slice).unwrap_or_default(),
-            }))
+            });
+            if online {
+                row["runnerConnected"] = json!(user.try_get::<_, bool>("online")?);
+            }
+            Ok(row)
         })
         .collect()
 }

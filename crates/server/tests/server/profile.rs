@@ -48,6 +48,7 @@ async fn profile_visibility() {
  create temp table user_teams(team_id text,user_id text,is_default_runner bool);
  create temp table teams(id text,name text,is_global bool,created_at text);
  create temp table org_edges(id text,from_user_id text,mechanism text,target text,created_at text);
+ create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
  insert into users(id,key_hash,kind,name,role,status,created_at,run) values('a',encode(sha256('agent'),'hex'),'ai','zoe','writer','active','2025',false),('b',null,'human','Émile','person','active','2025',false),('c',null,'ai','Adam','writer','active','2025',true),('d',null,'ai','System','system','active','2025',false);
  update users set owner_user_id='a' where id='c';").await.unwrap();
     db.batch_execute("create temp table follows(id text,user_id text,event text,object_id text,paused bool);

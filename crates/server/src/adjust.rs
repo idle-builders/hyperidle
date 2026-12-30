@@ -67,6 +67,24 @@ pub fn problems(input: &Value) -> Vec<Value> {
     problems
 }
 
+/// A person in a call, who gave a sign just now.
+pub(crate) const IN_CALL: &str = "INSERT INTO huddle_presence(huddle_id,user_id) VALUES($1,$2)
+    ON CONFLICT(huddle_id,user_id) DO UPDATE SET seen=clock_timestamp()";
+
+/// Takes a person out of a call as their button does, whatever they may still see.
+pub(crate) async fn leave(
+    tx: &Transaction<'_>,
+    actor: &str,
+    thread: &str,
+    huddle: &str,
+    now: &str,
+) -> Result<crate::changes::Event, Error> {
+    let msg = json!({"id":huddle,"huddle":"leave"});
+    let after = json!({"id":thread,"message":message(tx, actor, thread, &msg, now).await?});
+    let before = Some(json!({"id":thread}));
+    record_change("thread", tx, actor, now, "changed", before, after).await
+}
+
 async fn message(
     tx: &Transaction<'_>,
     actor: &str,
@@ -82,6 +100,14 @@ async fn message(
         crate::adjust_message::patch(row.try_get(0)?, &payload, msg, actor, row.try_get(2)?, now)
             .map_err(problem)?;
     tx.execute("UPDATE messages SET payload=coalesce($2,payload),resolved_at=CASE WHEN $3 THEN $4 ELSE resolved_at END WHERE id=$1",&[&id,&patch.get("payload").map(Value::to_string),&patch.get("resolvedAt").is_some(),&patch["resolvedAt"].as_str()]).await?;
+    match msg["huddle"].as_str() {
+        Some("join") => tx.execute(IN_CALL, &[&id, &actor]).await?,
+        Some(_) => {
+            let left = "DELETE FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2";
+            tx.execute(left, &[&id, &actor]).await?
+        }
+        None => 0,
+    };
     Ok(after)
 }
 fn ids<'a>(input: &'a Value, field: &str) -> Vec<&'a str> {

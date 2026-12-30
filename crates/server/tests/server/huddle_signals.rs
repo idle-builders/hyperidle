@@ -95,6 +95,8 @@ async fn exercise(url: &str, schema: &str) {
     let mut ada = socket(addr, "ada").await;
     let mut ada_too = socket(addr, "ada").await;
     let mut ben = socket(addr, "ben").await;
+    say(&mut ada, json!({"type":"huddle","huddleId":id})).await;
+    say(&mut ada_too, json!({"type":"huddle","huddleId":id})).await;
 
     // Relayed in the socket's own name, whoever the frame says it is from.
     let data = json!({"type":"offer","sdp":{"type":"offer","sdp":"test"}});
@@ -145,7 +147,7 @@ async fn exercise(url: &str, schema: &str) {
         .await
         .unwrap();
 
-    // Taken out only when the last socket closes.
+    // A goodbye takes out only once no window of theirs says the call.
     let inside = async || {
         let row = db
             .read()

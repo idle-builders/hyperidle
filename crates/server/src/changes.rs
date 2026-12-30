@@ -1,4 +1,4 @@
-use hyperidle_pg::{Client, Transaction};
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 
 /// Each copy of the server listens here, on the channel named after its schema.
@@ -82,10 +82,6 @@ impl Said {
         } else {
             tx.commit_after(ANNOUNCE, &[&self.payloads]).await
         }
-    }
-    /// For what has no transaction of its own.
-    pub async fn send(self, db: &Client) -> Result<(), hyperidle_pg::Error> {
-        db.execute(ANNOUNCE, &[&self.payloads]).await.map(drop)
     }
 }
 pub enum Error {

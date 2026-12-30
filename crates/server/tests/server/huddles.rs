@@ -76,6 +76,8 @@ async fn exercise(url: &str, schema: &str) {
     let id = body["data"]["message"]["id"].as_str().unwrap().to_owned();
     let heard = json!({"type":"update","topic":"thread:t"});
     assert_eq!(next_ws(&mut ada).await, heard);
+    let in_call = Message::Text(json!({"type":"huddle","huddleId":id}).to_string());
+    ada.send(in_call.clone()).await.unwrap();
 
     let signal = |to: &str, data: Value| {
         Message::Text(
@@ -262,12 +264,14 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap();
         serde_json::from_str(row.get(0)).unwrap()
     };
-    // Ben stays in the huddle while any socket is open, a runner's included.
-    drop(ben);
+    // A lost line takes nobody out; a goodbye from the window that says the call does at once,
+    // whatever else of theirs stays open.
+    drop(ben_runner);
     expect_no_ws(&mut ada).await;
     assert!(payload().await["people"][1]["leftAt"].is_null());
 
-    drop(ben_runner);
+    ben.send(in_call.clone()).await.unwrap();
+    ben.close().await.unwrap();
     assert_eq!(next_ws(&mut ada).await, heard);
     assert!(!payload().await["people"][1]["leftAt"].is_null());
     assert!(payload().await["endedAt"].is_null());
@@ -286,6 +290,7 @@ async fn exercise(url: &str, schema: &str) {
     .await;
     assert_eq!(status, 200, "{body}");
     let _rejoin_ev = next_ws(&mut ada).await;
+    ben.send(in_call.clone()).await.unwrap();
     db.read()
         .await
         .execute(
@@ -312,6 +317,7 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(status, 200, "{body}");
     let _ = next_ws(&mut ben2).await;
     let _ = next_ws(&mut ada).await;
+    ben2.send(in_call.clone()).await.unwrap();
 
     db.read()
         .await
@@ -325,7 +331,7 @@ async fn exercise(url: &str, schema: &str) {
     expect_closed(&mut ada).await;
     assert_eq!(next_ws(&mut ben2).await, heard);
 
-    drop(ben2);
+    ben2.close().await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         while payload().await["endedAt"].is_null() {
             tokio::time::sleep(Duration::from_millis(20)).await;

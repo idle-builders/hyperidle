@@ -438,6 +438,7 @@ pub(super) async fn search_users(
         &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
         &input,
+        true,
     )
     .await
     .map_err(crate::internal)?;
@@ -456,7 +457,6 @@ pub(super) async fn search_users(
             500
         });
     rows.truncate(limit);
-    ws.inbox.add_presence(&mut rows);
     Ok(json!({"ok":true,"data":rows}))
 }
 

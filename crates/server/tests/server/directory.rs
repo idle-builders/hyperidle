@@ -1,7 +1,7 @@
 use crate::heard;
 use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -50,6 +50,7 @@ async fn public_people() {
  create temp table user_teams(team_id text,user_id text,is_default_runner bool);
  create temp table teams(id text,name text,is_global bool,created_at text);
  create temp table org_edges(id text,from_user_id text,mechanism text,target text,created_at text);
+ create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
  insert into users(id,key_hash,kind,name,role,status,created_at,run) values('a',encode(sha256('agent'),'hex'),'ai','zoe','writer','active','2025',false),('b',null,'human','Émile','person','active','2025',false),('c',null,'ai','Adam','writer','active','2025',true),('d',null,'ai','System','system','active','2025',false);
  update users set owner_user_id='a' where id='c';").await.unwrap();
     let app = hyperidle_server::router(
@@ -147,6 +148,7 @@ async fn directory_filters_edges_teams_and_defects() {
          create temp table teams(id text,name text,is_global bool,created_at text);
          create temp table user_teams(team_id text,user_id text,is_default_runner bool);
          create temp table org_edges(id text,from_user_id text,mechanism text,target text,created_at text);
+ create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
          insert into users(id,key_hash,oidc_issuer,oidc_subject,kind,name,role,status,created_at,owner_user_id,discipline,run,program) values
            ('ada',encode(sha256('ada-key'),'hex'),'https://private.test','secret-ada','human','Ada 100%_Ready','founder','active','2025',null,'Design',false,null),
            ('bob',encode(sha256('bob-key'),'hex'),'https://private.test','secret-bob','human','Bob 100XXReady','member','idle','2025',null,'DESIGN',false,null),
@@ -258,10 +260,16 @@ async fn directory_filters_edges_teams_and_defects() {
         .await
         .unwrap();
     assert!(matches!(ada_ws.receive().await, Ok(Message::Close(_))));
-    assert_eq!(
-        search(addr, "bob-key", json!({"ids":["run1"]})).await.1["data"][0]["runnerConnected"],
-        false
-    );
+    // The row of a connection that ends is removed by a task.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while search(addr, "bob-key", json!({"ids":["run1"]})).await.1["data"][0]["runnerConnected"]
+            != false
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("run1 stays online");
 
     // Regression: NULL org_edges.mechanism returns 500 instead of panicking.
     let bad_edge = "insert into org_edges values ('bad','bob',null,'design','2025')";

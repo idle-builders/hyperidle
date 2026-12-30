@@ -19,6 +19,7 @@ async fn only_one_stop_notification() {
     let search_path = format!("set search_path = {schema}");
     db.batch_execute(&format!(
         "create schema {schema}; {search_path};
+         create table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
          create table users(id text primary key,owner_user_id text,kind text not null,key_hash text);
          insert into users values ('agent','owner','ai',null),('other','owner','ai',null),('owner',null,'human',null),('guest',null,'human',null),('peer',null,'human',null);
          update users set key_hash=encode(sha256(convert_to(id,'UTF8')),'hex');

@@ -1,6 +1,7 @@
 //! The live connections: who is connected, what each follows, and the way out to it.
 mod delivery;
 mod huddles;
+mod presence;
 use super::*;
 use crate::changes::{CHANNEL, KEYS, Said};
 use delivery::{Command, Out, Work};
@@ -30,6 +31,11 @@ pub struct Inbox {
     pub(super) ready: Arc<tokio::sync::Notify>,
     /// Key lookups under way at once on the writing connection.
     pub(super) lookups: Arc<tokio::sync::Semaphore>,
+    /// Which run of which copy a row of `presence` is of.
+    copy: Arc<str>,
+    /// Held while rows of `presence` are written, so that the last state wins. True once this
+    /// copy stopped: it writes no more.
+    writing: Arc<tokio::sync::Mutex<bool>>,
 }
 
 #[derive(Default)]
@@ -48,6 +54,10 @@ struct Connection {
     actor: String,
     hash: String,
     runner: bool,
+    /// The call its window says it is in.
+    huddle: Option<String>,
+    /// Ended by a goodbye or a dead key, not by a lost line: its call is left at once.
+    bye: bool,
     topics: HashSet<Arc<str>>,
     /// Bytes currently queued in `out`.
     queued: Arc<AtomicUsize>,
@@ -80,6 +90,18 @@ impl Open {
                 }
                 connection.out = None;
             }
+        }
+    }
+
+    /// Ends a connection whose key no longer holds.
+    fn revoke(&mut self, id: u64) {
+        self.bye(id);
+        self.end(id);
+    }
+
+    fn bye(&mut self, id: u64) {
+        if let Some(connection) = self.all.get_mut(&id) {
+            connection.bye = true;
         }
     }
 
@@ -149,6 +171,10 @@ impl Inbox {
             db,
             ready: Arc::default(),
             lookups: Arc::new(tokio::sync::Semaphore::new(32)),
+            copy: hyperidle_domain::uuid::v4()
+                .expect("the system gives random bytes")
+                .into(),
+            writing: Arc::default(),
         }
     }
 
@@ -218,41 +244,17 @@ impl Inbox {
         Ok(())
     }
 
-    /// Who is connected changed, here: the other copies hear it too.
-    async fn presence_changed(&self) {
-        let mut said = Said::default();
-        said.changed("users".into());
-        if let Err(error) = said.send(&*self.db.read().await).await {
-            crate::log_cause(&error);
-        }
-    }
-
-    pub(super) fn add_presence(&self, rows: &mut [Value]) {
-        let open = self.open();
-        let mut direct = HashSet::new();
-        let mut runners = HashSet::new();
-        for connection in open.all.values().filter(|c| !c.actor.is_empty()) {
-            direct.insert(connection.actor.as_str());
-            if connection.runner {
-                runners.insert(connection.actor.as_str());
-            }
-        }
-        for row in rows {
-            let direct = row["id"].as_str().is_some_and(|id| direct.contains(id));
-            let owned_run = row["run"] == true
-                && row["ownerUserId"]
-                    .as_str()
-                    .is_some_and(|id| runners.contains(id));
-            row["runnerConnected"] = json!(direct || owned_run);
-        }
-    }
-
     async fn connected(
         &self,
         actor: String,
         hash: String,
         runner: bool,
-    ) -> (Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>) {
+    ) -> Option<(Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>)> {
+        // Another window must wait for the first one's write before relying on it.
+        let stopped = self.writing.lock().await;
+        if *stopped {
+            return None;
+        }
         // One batch can change every topic before the writer runs, plus one pending answer.
         let (out, queued) = mpsc::channel(TOPIC_CAPACITY + 1);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
@@ -266,6 +268,8 @@ impl Inbox {
                 actor: actor.clone(),
                 hash,
                 runner,
+                huddle: None,
+                bye: false,
                 topics: HashSet::new(),
                 queued: queued_bytes.clone(),
                 out: Some(out),
@@ -277,18 +281,14 @@ impl Inbox {
         let inbox = self.clone();
         // Made first: a caller that gives up while this is announced still leaves.
         let entry = Entry { inbox, id };
-        if presence_changed {
-            self.presence_changed().await;
+        if presence_changed && !self.present(&actor).await {
+            return None;
         }
-        (entry, queued, queued_bytes)
+        Some((entry, queued, queued_bytes))
     }
 
     fn ask(&self, id: u64, command: Command) {
         let _ = self.work.send(Work::Asked(id, command));
-    }
-
-    fn has(&self, actor: &str) -> bool {
-        self.open().has_actor(actor)
     }
 }
 
@@ -330,35 +330,45 @@ struct Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
-        let (actor, empty, presence_changed, still_here) = {
+        let (actor, empty, presence_changed, left) = {
             let mut open = self.inbox.open();
-            let Some(Connection { actor, runner, .. }) = open.remove(self.id) else {
+            let Some(connection) = open.remove(self.id) else {
                 return;
             };
+            let Connection {
+                actor,
+                runner,
+                huddle,
+                bye,
+                ..
+            } = connection;
             let empty = open.all.is_empty();
             let still_here = !actor.is_empty() && open.has_actor(&actor);
             let still_runner = !actor.is_empty() && runner && open.has_runner(&actor);
             let presence_changed = !actor.is_empty() && (!still_here || (runner && !still_runner));
-            (actor, empty, presence_changed, still_here)
+            let left = huddle.filter(|_| bye);
+            (actor, empty, presence_changed, left)
         };
         if empty {
             let _ = self.inbox.work.send(Work::Idle);
         }
-        if actor.is_empty() {
-            return;
-        }
-        // A drop cannot wait: a task announces it.
+        // A drop cannot wait: tasks write what changed.
         if presence_changed {
-            let inbox = self.inbox.clone();
-            tokio::spawn(async move { inbox.presence_changed().await });
+            let (inbox, actor) = (self.inbox.clone(), actor.clone());
+            tokio::spawn(async move {
+                let stopped = inbox.writing.lock().await;
+                if !*stopped {
+                    inbox.present(&actor).await;
+                }
+            });
         }
-        if !still_here {
+        if let Some(huddle) = left {
             let inbox = self.inbox.clone();
             tokio::spawn(async move {
-                if inbox.leave_huddles(&actor).await.is_err() {
+                if inbox.take_out(&huddle, &actor, 0).await.is_err() {
                     hyperidle_domain::log::warn(
                         "server",
-                        "Could not leave disconnected huddles",
+                        "Could not leave a huddle",
                         serde_json::Value::Null,
                     )
                 }
@@ -437,7 +447,11 @@ async fn serve(
 ) {
     let deployment = actor.is_empty();
     let inbox = &ws.inbox;
-    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner).await;
+    let Some((entry, mut queued, queued_bytes)) =
+        inbox.connected(actor.clone(), hash, runner).await
+    else {
+        return;
+    };
     delivery::start(&ws);
     let id = entry.id;
     // Entered first and checked second: a key that ends from here on ends this connection.
@@ -487,7 +501,10 @@ async fn serve(
                         continue;
                     }
                     // It is answered before it is returned.
-                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Close(_)) => {
+                        inbox.open().bye(id);
+                        break;
+                    }
                     Ok(_) => continue,
                     // What broke a rule is told so; a connection that ended is not.
                     Err(error) => {
@@ -513,6 +530,17 @@ async fn serve(
                         Command::Subscribe(topic)
                     }
                     (Some("unsubscribe"), Some(topic)) => Command::Unsubscribe(topic),
+                    // Not answered. A NUL would fail the renewal for everybody.
+                    (Some("huddle"), _) => {
+                        if runner || deployment { continue; }
+                        let huddle = msg["huddleId"].as_str()
+                            .filter(|h| !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0'))
+                            .map(str::to_owned);
+                        if let Some(connection) = inbox.open().all.get_mut(&id) {
+                            connection.huddle = huddle;
+                        }
+                        continue;
+                    }
                     (kind, _) => {
                         // Anything that is not a command comes back word for word.
                         let (Some("signal"), Some(huddle), Some(to)) =
@@ -554,6 +582,12 @@ mod tests {
             .await
             .unwrap();
         tokio::spawn(driver);
+        db.batch_execute(
+            "CREATE TEMP TABLE presence(copy text, user_id text, runner boolean,
+            until timestamptz, PRIMARY KEY(copy,user_id))",
+        )
+        .await
+        .unwrap();
         Inbox::new(Arc::new(tokio::sync::RwLock::new(db)))
     }
 
@@ -572,8 +606,14 @@ mod tests {
             .await
             .unwrap();
         let app = router(inbox.clone(), "deployment", "1").unwrap();
-        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
-        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        let (ada, mut rx, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
+        let (other, mut failed, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
         inbox.open().follow(ada.id, "tasks".into());
         hear(&inbox.open, &inbox.work, r#"["tasks",null,0]"#);
         inbox.ask(ada.id, Command::Subscribe("tasks".into()));
@@ -598,6 +638,21 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
+    async fn another_window_waits_for_the_first_presence_write() {
+        let inbox = inbox().await;
+        let _db = inbox.db.write().await;
+        let connect = || inbox.connected("ada".into(), String::new(), false);
+        tokio::select! {
+            biased;
+            _ = connect() => panic!("first window connected before its write"),
+            _ = connect() => panic!("second window overtook the write"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(!inbox.open().has_actor("ada"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
     async fn live_presence_changes_only_for_first_and_last_window_or_runner() {
         let inbox = inbox().await;
         let config: hyperidle_pg::Config =
@@ -607,10 +662,27 @@ mod tests {
         // A schema of its own, so that no other test is heard.
         let schema = "CREATE SCHEMA IF NOT EXISTS presence; SET search_path=presence";
         inbox.db.read().await.batch_execute(schema).await.unwrap();
+        inbox
+            .db
+            .read()
+            .await
+            .batch_execute(
+                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz)",
+            )
+            .await
+            .unwrap();
         listening.batch_execute(schema).await.unwrap();
         tokio::spawn(inbox.listening(listening, heard).await.unwrap());
-        let _observer = inbox.connected(String::new(), String::new(), false).await;
-        let connect = |runner| inbox.connected("ada".into(), String::new(), runner);
+        let _observer = inbox
+            .connected(String::new(), String::new(), false)
+            .await
+            .unwrap();
+        let connect = async |runner| {
+            inbox
+                .connected("ada".into(), String::new(), runner)
+                .await
+                .unwrap()
+        };
         let mut work = inbox.queued.lock().await;
         // Announced by a task, and heard back from the database.
         let mut changed = async || {
@@ -619,6 +691,18 @@ mod tests {
         };
         let window = connect(false).await;
         assert!(changed().await);
+        inbox
+            .db
+            .read()
+            .await
+            .batch_execute("UPDATE presence SET until=clock_timestamp() WHERE user_id='ada'")
+            .await
+            .unwrap();
+        inbox.beat().await.map_err(|_| ()).unwrap();
+        assert!(
+            changed().await,
+            "renewing an expired row brings Ada back online"
+        );
         let other = connect(false).await;
         assert!(!changed().await);
         let runner = connect(true).await;
@@ -711,7 +795,10 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn a_flood_that_delivery_cannot_take_ends_the_connections() {
         let inbox = inbox().await;
-        let (ada, _rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        let (ada, _rx, _) = inbox
+            .connected("ada".into(), "key".into(), false)
+            .await
+            .unwrap();
         for _ in 0..MOST_WAITING {
             hear(&inbox.open, &inbox.work, KEYS);
         }
@@ -727,7 +814,10 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn live_queue_accepts_a_topic_burst_but_limits_large_signals() {
         let inbox = inbox().await;
-        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false).await;
+        let (entry, rx, _) = inbox
+            .connected(String::new(), String::new(), false)
+            .await
+            .unwrap();
         // Delivery can fill a batch before the writer gets its first turn.
         for i in 0..200 {
             inbox.open().send(

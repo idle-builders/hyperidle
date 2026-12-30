@@ -901,3 +901,20 @@ fn tab_order_and_accessibility_match_the_old_dom() {
     press(&mut app, "mute-huddle");
     assert_eq!(node(&app, "mute-huddle").label(), Some("Unmute"));
 }
+
+#[test]
+fn the_live_connection_is_told_which_call_the_app_is_in() {
+    let mut app = open(&[]);
+    app.rt
+        .update(|s, _| s.live = Some(crate::live::Live::start(|| {})));
+    let stated = |app: &Live| {
+        let live = app.rt.state.live.as_ref().unwrap();
+        live.stated().map(str::to_owned)
+    };
+    start(&mut app);
+    until(&mut app, "stated", |app| {
+        stated(app).as_deref() == Some("h1")
+    });
+    press(&mut app, "leave-huddle");
+    until(&mut app, "none", |app| stated(app).is_none());
+}

@@ -89,7 +89,7 @@ Anyone who can read a thread may also post to it (posting needs the same right a
 
 `adjust_thread { id: threadId, message: { id: huddleMessageId, huddle: "join" | "leave" } }` adds or removes the actor from the huddle's `people` list. Joining appends a new `{ id, joinedAt, leftAt: null }` entry (a person who left and rejoins gets a second entry). Leaving sets `leftAt` on the most-recent open entry. When the last person leaves `endedAt` is set on the payload and the huddle is over. Errors: `not_a_huddle`, `huddle_ended`, `huddle_corrupt`.
 
-The server auto-leaves any live huddles for a person when their last WebSocket connection closes (handled in `crates/server/src/live.rs`).
+A window says over its live connection which huddle it is in (`{"type":"huddle","huddleId":…}`, `null` for none). Who is not heard from for 75 seconds leaves; a window that closes its connection itself (quit, another account), or whose key ends, leaves at once. Code: `crates/server/src/live/presence.rs`.
 
 ## Wake rule
 

@@ -426,7 +426,8 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .await
         .unwrap();
     let driver = tokio::spawn(connection);
-    db.batch_execute("create temp table users(id text, key_hash text);
+    db.batch_execute("create temp table presence(copy text,user_id text,runner bool,until timestamptz,primary key(copy,user_id));
+ create temp table users(id text, key_hash text);
  insert into users values ('ada',encode(sha256('ada-key'),'hex')),('ben',encode(sha256('ben-key'),'hex'));
  ").await.unwrap();
     db.batch_execute(r#"alter table users add column owner_user_id text;
