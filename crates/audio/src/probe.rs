@@ -1108,7 +1108,7 @@ fn verify_offers_wait_for_the_microphone() {
     println!("offers while asking verified");
 }
 
-/// The window every call here sits in, as in the app's. Small, and it takes no focus.
+/// The window every call here sits in, as in the app's. Nobody at the Mac sees it, and it takes no focus.
 fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
     let window = unsafe {
@@ -1122,6 +1122,8 @@ fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
         window.setReleasedWhenClosed(false);
         window
     };
+    window.setAlphaValue(0.);
+    window.setIgnoresMouseEvents(true);
     window.orderFrontRegardless();
     window
 }

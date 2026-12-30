@@ -60,6 +60,14 @@ fn sealed(web: &WKWebView, direct: &str, name: &str, resize: impl Fn(f64)) {
     );
 }
 
+/// On screen, so that WebKit paints, but nobody at the Mac sees it or clicks it.
+#[cfg(target_os = "macos")]
+fn show(window: &NSWindow) {
+    window.setAlphaValue(0.);
+    window.setIgnoresMouseEvents(true);
+    window.orderFront(None);
+}
+
 /// A window with a plain view in it, as Rune gives a place to an app.
 #[cfg(target_os = "macos")]
 fn hosting(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<NSView>) {
@@ -76,7 +84,7 @@ fn hosting(mtm: MainThreadMarker) -> (Retained<NSWindow>, Retained<NSView>) {
         window.setReleasedWhenClosed(false);
         let host = NSView::initWithFrame(NSView::alloc(mtm), rect);
         window.contentView().unwrap().addSubview(&host);
-        window.orderFront(None);
+        show(&window);
         (window, host)
     }
 }

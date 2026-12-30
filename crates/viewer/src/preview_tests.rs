@@ -1,6 +1,6 @@
 //! Review preview checks against local servers.
 
-use super::wait;
+use super::{show, wait};
 
 #[path = "links_tests.rs"]
 mod links;
@@ -1209,7 +1209,7 @@ fn zooming(mtm: MainThreadMarker, host: &HostView) {
 
 pub(super) fn verify(mtm: MainThreadMarker) {
     let (window, host) = make_window(mtm, 880., 620.);
-    window.orderFront(None);
+    show(&window);
     pointing(&host);
     hostile(&host);
     modes(&window, &host);
