@@ -4,12 +4,6 @@
 use hyperidle_editor::Editor;
 use serde_json::Value;
 
-/// Where loading and saving is known not to give the old bytes, with why.
-const DIFFERENT: &[(&str, &str)] = &[
-    // markdown-it ends a list at an empty item followed by a blank line; pulldown-cmark goes on.
-    ("escapes_more", "the second load joins two lists"),
-];
-
 fn save(markdown: &str) -> String {
     Editor::load(markdown).save()
 }
@@ -24,7 +18,7 @@ fn load_then_save_matches_the_old_editor() {
         let name = text("name");
         let got = (save(text("in")), save(text("out")));
         let same = got.0 == text("out") && got.1 == text("again");
-        if same == DIFFERENT.iter().any(|d| d.0 == name) {
+        if !same {
             wrong.push(format!(
                 "{name}\n  old  {:?}\n  here {:?}\n  old again {:?}\n  here again {:?}",
                 text("out"),

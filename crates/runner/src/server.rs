@@ -3,7 +3,7 @@ use hyperidle_http::{Address, Blocking, Client, ClientRequest, Config};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 #[derive(Clone)]
-pub struct Server(Arc<str>);
+pub struct Server(pub(crate) Arc<str>);
 impl Server {
     pub fn parse(input: &str) -> Option<Self> {
         if input.is_empty() || input != input.trim() || input.chars().any(char::is_control) {
@@ -78,7 +78,7 @@ impl From<SocketAddr> for Server {
 pub(crate) fn http(timeout: Duration) -> Blocking {
     Blocking::new(config(timeout))
 }
-fn config(timeout: Duration) -> Config {
+pub(crate) fn config(timeout: Duration) -> Config {
     Config {
         timeout: Some(timeout),
         keep: Some(Duration::from_secs(15)),

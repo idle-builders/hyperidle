@@ -33,7 +33,7 @@ Starting from 261, each row assumes the changes above it. See the [separate audi
 | Name sorting | `icu_collator` | 132 |
 | Database client | `postgres`, `tokio-postgres`, `postgres-native-tls` | 83 |
 
-The last 83: Rune 40, Tokio and what it needs, the Mac bindings (`objc2` and its family), `serde_json`, `pulldown-cmark`, `native-tls`, `security-framework`, `libc`.
+The last 83: Rune 40, Tokio and what it needs, the Mac bindings (`objc2` and its family), `serde_json`, `native-tls`, `security-framework`, `libc`.
 
 ## Security work: small verified packages, not our own code
 
@@ -115,7 +115,7 @@ I ran deps.py on the six Mac roots and followed every normal edge, counting dist
 |postgres|68|Blocking storage, migrations, backup support, runner, server and parity queries. Wraps async driver with runtime and iterators.|Blocking facade over same connection worker, 250–450. Preserve transaction scope and borrowed rows.|OUT, HARD as group|Both other PG packages|
 |postgres-native-tls|78|MakeTlsConnector for server database. Tokio stream adaptation joins driver and native TLS.|Map database.rs modes and roots into replacement, 200–400. Verification semantics differ.|OUT, HARD|Both drivers, native-tls|
 |tokio-postgres|67|Connections, parameterized queries, batches, rows, transactions, isolation and SQL errors. Protocol, types, SCRAM, normalization, hashing, sockets, locks, futures.|Prefer libpq connection owner, parameter and row adapters, 1,900–3,000. Preserve concurrency, rollback, SQLSTATE and nulls. See below.|OUT, HARD|postgres and TLS adapter|
-|pulldown-cmark|3|Editor events and offsets, tables, strike. Website also renders task lists, smart punctuation, footnotes and metadata. Flags, byte search and case folding.|CommonMark parser and HTML writer 4,000–8,000. Nested delimiters, references and exact source spans affect edits.|STAYS, core parser and hard correctness|Website adds HTML escape helper separately|
+|pulldown-cmark|3|Editor and website Markdown.|`crates/editor/src/markdown` follows markdown-it's rules, the old app's reader.|OUT, done|unicase with it|
 |raw-window-handle|0|WindowHandle and AppKit view pointer exchanged with Rune viewer.|Use Rune re-export where already linked, 10–30. A private pointer type cannot satisfy Rune's interface.|STAYS, core interchange type|Rune requires same type|
 |rcgen|15 test, 19 with build|Self-signed loopback, CA, SAN, dated leaves and keys. Ring, ASN.1, PEM, time, random, C build tools.|Test-only certificate generator using system openssl or dated fixtures, 200–400. Keep expired and wrong-host cases deterministic.|OUT NOW|rustls, time|
 |reqwest|101|Runner health and token chunks, provider discovery/JWKS, Connect forms and bearer calls, parity, URL parsing including DATABASE_URL. Hyper/Tower, TLS, URL/IDNA, forms and JSON.|Shared HTTP client plus URL and form handling, 800–1,400 incremental. Preserve redirects policy, canonical hosts, escaped paths, streaming limits and timeout cancellation.|OUT, HARD|ureq, rune-http, ICU, Axum|
@@ -196,7 +196,7 @@ The other 31 by job, counting each once:
 * Mac (8) — objc2 and objc2-encode handle messages and typed methods, block2 owns callbacks, objc2-core-foundation and objc2-foundation supply object types, objc2-app-kit and objc2-web-kit expose UI and browsing, bitflags represents option sets.
 * Tokio (12 beyond libc) — tokio schedules, mio and socket2 handle sockets, bytes holds IO buffers, pin-project-lite pins futures, signal-hook-registry and errno handle signals and errors. tokio-macros uses syn, quote, proc-macro2 and unicode-ident for runtime and test attributes. There are 125 tokio::test uses plus production select and join calls. Revisit macro features separately after the driver cut.
 * JSON (5) — serde_json and serde_core supply values and visitors, itoa and zmij print integers and floats, memchr scans bytes.
-* Markdown (2 beyond shared helpers) — pulldown-cmark parses and unicase compares references. The website's HTML escape helper is outside the six programs.
+* Markdown — none: the reader is `crates/editor/src/markdown`. The website's HTML escape helper is outside the six programs.
 
 ## Where I disagree
 

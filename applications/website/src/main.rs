@@ -1,14 +1,13 @@
+mod article;
 mod highlight;
 mod links;
 mod nav;
 
+use article::render;
 use hyperidle_domain::dates;
 use nav::NAV;
-use pulldown_cmark::{
-    CodeBlockKind, Event, HeadingLevel, MetadataBlockKind, Options, Parser, Tag, TagEnd, html,
-};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -56,29 +55,6 @@ fn page(base: &str, title: &str, description: Option<&str>, body: &str) -> Strin
     }
     out.push_str(rest);
     out
-}
-
-fn frontmatter_title(yaml: &str) -> Option<String> {
-    for line in yaml.lines() {
-        let Some(value) = line.trim().strip_prefix("title:") else {
-            continue;
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        let unquoted = if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-            value[1..value.len() - 1]
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
-        } else if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
-            value[1..value.len() - 1].replace("''", "'")
-        } else {
-            value.to_owned()
-        };
-        return Some(unquoted);
-    }
-    None
 }
 
 fn docs(base: &str, current: &str, article: Option<&str>) -> String {
@@ -132,122 +108,6 @@ fn docs(base: &str, current: &str, article: Option<&str>) -> String {
         <div class="docs-main">{content}</div></div>"#,
         escape(here)
     )
-}
-
-fn render(
-    md: &str,
-    source: &str,
-    base: &str,
-    files: &BTreeMap<String, String>,
-) -> Result<(String, String)> {
-    let raw_events: Vec<_> = Parser::new_ext(
-        md,
-        Options::ENABLE_SMART_PUNCTUATION
-            | Options::ENABLE_TABLES
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS,
-    )
-    .collect();
-    let mut events = Vec::with_capacity(raw_events.len());
-    let mut in_yaml = false;
-    let mut yaml_buf = String::new();
-    let mut meta_title = None;
-    for event in raw_events {
-        match event {
-            Event::Start(Tag::MetadataBlock(MetadataBlockKind::YamlStyle)) => {
-                in_yaml = true;
-                yaml_buf.clear();
-            }
-            Event::End(TagEnd::MetadataBlock(MetadataBlockKind::YamlStyle)) => {
-                in_yaml = false;
-                if meta_title.is_none() {
-                    meta_title = frontmatter_title(&yaml_buf);
-                }
-            }
-            Event::Text(text) if in_yaml => yaml_buf.push_str(&text),
-            _ if in_yaml => {}
-            other => events.push(other),
-        }
-    }
-    let mut headings = HashSet::new();
-    let mut h1_title = None;
-    for i in 0..events.len() {
-        if let Event::Start(Tag::Heading { level, .. }) = events[i] {
-            let text: String = events[i + 1..]
-                .iter()
-                .take_while(|e| !matches!(e, Event::End(TagEnd::Heading(_))))
-                .filter_map(|e| match e {
-                    Event::Text(v) | Event::Code(v) => Some(v.as_ref()),
-                    Event::SoftBreak | Event::HardBreak => Some(" "),
-                    _ => None,
-                })
-                .collect();
-            if level == HeadingLevel::H1 && h1_title.is_none() {
-                h1_title = Some(text.clone())
-            }
-            let slug: String = text
-                .to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
-                .map(|c| if c == ' ' { '-' } else { c })
-                .collect();
-            let mut unique = slug.clone();
-            let mut n = 0;
-            while !headings.insert(unique.clone()) {
-                n += 1;
-                unique = format!("{slug}-{n}");
-            }
-            if let Event::Start(Tag::Heading { id, .. }) = &mut events[i] {
-                *id = Some(unique.into());
-            }
-        }
-        if let Event::Start(Tag::Link { dest_url, .. }) = &mut events[i]
-            && let Some(url) = links::href(dest_url, source, base)
-        {
-            if let Some(id) = url.strip_prefix(base).and_then(|s| s.strip_prefix("docs/")) {
-                let id = id.split(['?', '#']).next().unwrap().trim_end_matches('/');
-                if !files.contains_key(id) {
-                    return Err(format!("Broken link in {source} to {dest_url}").into());
-                }
-            }
-            *dest_url = url.into();
-        }
-    }
-    let mut wrapped = Vec::with_capacity(events.len());
-    let mut code: Option<(String, String)> = None;
-    for event in events {
-        match event {
-            Event::Start(Tag::CodeBlock(kind)) => {
-                let language = match &kind {
-                    CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
-                    CodeBlockKind::Indented => "",
-                };
-                code = Some((language.to_owned(), String::new()));
-            }
-            Event::Text(text) if code.is_some() => code.as_mut().unwrap().1.push_str(&text),
-            Event::End(TagEnd::CodeBlock) => {
-                let (language, text) = code.take().ok_or("Unopened code block")?;
-                wrapped.push(Event::Html(highlight::block(&language, &text).into()));
-            }
-            Event::Start(Tag::Table(_)) => {
-                wrapped.push(Event::Html(r#"<div class="table-wrap">"#.into()));
-                wrapped.push(event);
-            }
-            Event::End(TagEnd::Table) => {
-                wrapped.push(event);
-                wrapped.push(Event::Html("</div>".into()));
-            }
-            other => wrapped.push(other),
-        }
-    }
-    let mut body = String::new();
-    html::push_html(&mut body, wrapped.into_iter());
-    Ok((
-        meta_title.or(h1_title).unwrap_or_else(|| links::id(source)),
-        body,
-    ))
 }
 
 fn write(dir: &Path, name: &str, body: &str) -> Result<()> {
@@ -393,29 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn strips_yaml_frontmatter_and_prefers_its_title() {
-        let md = "---\ntitle: \"Frontmatter Title\"\n---\n\n# Body Heading\n\nHello.\n";
-        let (title, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
-        assert_eq!(title, "Frontmatter Title");
-        assert!(
-            !html.contains("Frontmatter Title"),
-            "frontmatter leaked into body: {html}"
-        );
-        assert!(!html.contains("<hr"), "frontmatter rendered as hr: {html}");
-        assert!(html.contains(r#"<h1 id="body-heading">Body Heading</h1>"#));
-    }
-
-    #[test]
-    fn wraps_markdown_tables_without_corrupting_raw_html_tables() {
-        let md =
-            "| A | B |\n| - | - |\n| 1 | 2 |\n\n<table class=\"raw\"><tr><td>x</td></tr></table>\n";
-        let (_, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
-        assert_eq!(html.matches("<div class=\"table-wrap\">").count(), 1);
-        assert_eq!(html.matches("</div>").count(), 1);
-        assert!(html.contains("<table class=\"raw\"><tr><td>x</td></tr></table>"));
-    }
-
-    #[test]
     fn preserves_space_across_multiline_heading_breaks() {
         let md = "Hello\nWorld\n=====\n";
         let (title, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
@@ -439,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_markdown_headings_notes_lists_footnotes_and_inline_html() {
+    fn renders_headings_quotes_lists_and_shows_html_as_text() {
         let md = "\
 # Top
 
@@ -451,7 +288,7 @@ mod tests {
 
 ## Duplicate heading
 
-## Heading with <span>HTML</span> inside
+## In <team>
 
 > [!NOTE]
 > Plain blockquote text.
@@ -459,11 +296,8 @@ mod tests {
 - Outer
   - Inner
     1. One
-  - [x] Done
 
-Ref[^1] and <kbd>Cmd+K</kbd>.
-
-[^1]: Footnote body.
+It's \"yes\" -- or 'no'... <kbd>Cmd+K</kbd>.
 ";
         let (title, html) = render(md, "docs/product/index.md", "/", &sample_files()).unwrap();
         assert_eq!(title, "Top");
@@ -479,9 +313,10 @@ Ref[^1] and <kbd>Cmd+K</kbd>.
         );
         assert!(html.contains(r#"<h2 id="duplicate-heading">Duplicate heading</h2>"#));
         assert!(html.contains(r#"<h2 id="duplicate-heading-1">Duplicate heading</h2>"#));
-        assert!(html.contains(
-            r#"<h2 id="heading-with-html-inside">Heading with <span>HTML</span> inside</h2>"#
-        ));
+        assert!(
+            html.contains(r#"<h2 id="in-team">In &lt;team&gt;</h2>"#),
+            "got: {html}"
+        );
         // [!NOTE] stays a plain blockquote like Astro (no GFM alert rewrite).
         assert!(
             html.contains("<blockquote>\n<p>[!NOTE]\nPlain blockquote text.</p>\n</blockquote>"),
@@ -489,10 +324,10 @@ Ref[^1] and <kbd>Cmd+K</kbd>.
         );
         assert!(!html.contains("markdown-alert-"));
         assert!(html.contains("<ul>\n<li>Outer\n<ul>\n<li>Inner\n<ol>\n<li>One</li>"));
-        assert!(html.contains(r#"<input disabled="" type="checkbox" checked=""/>"#));
-        assert!(html.contains("<kbd>Cmd+K</kbd>"));
-        assert!(html.contains(r##"<a href="#1">1</a>"##));
-        assert!(html.contains(r#"id="1""#));
+        assert!(
+            html.contains("<p>It’s “yes” – or ‘no’… &lt;kbd&gt;Cmd+K&lt;/kbd&gt;.</p>"),
+            "got: {html}"
+        );
     }
 
     #[test]

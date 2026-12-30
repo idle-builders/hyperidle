@@ -12,7 +12,9 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
+use tokio::sync::Notify;
 use tokio_postgres::NoTls;
 
 const EXPECTED_CATALOG: &[&str] = &[
@@ -64,6 +66,45 @@ async fn spawn_router(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (addr, handle)
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_call_dropped_half_way_is_still_carried_out() {
+    let local = temp_local_db().await;
+    local
+        .batch_execute("INSERT INTO agent_runner_keys VALUES ('bot', 'secret', 0)")
+        .await
+        .unwrap();
+    let (got, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let done = Arc::new(Notify::new());
+    let (got_it, go_on, did_it) = (got.clone(), go.clone(), done.clone());
+    // This server, like any, may give up on a request whose connection is closed.
+    let router = Router::new().route(
+        "/api/actions/edit_task",
+        post(move || {
+            let (got, go, done) = (got_it.clone(), go_on.clone(), did_it.clone());
+            async move {
+                got.notify_one();
+                go.notified().await;
+                done.notify_one();
+                Json(json!({"ok": true, "data": {}}))
+            }
+        }),
+    );
+    let (addr, server) = spawn_router(router).await;
+    let actions = Actions::new(local.clone(), addr, "bot", "s", None, None).unwrap();
+    tokio::select! {
+        _ = actions.call("edit_task", json!({})) => panic!("answered before it was let go"),
+        _ = got.notified() => {}
+    }
+    // Time for the server to see a closed connection, if the drop closed it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    go.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), done.notified())
+        .await
+        .expect("the server gave the work up");
+    server.abort();
 }
 
 #[tokio::test]

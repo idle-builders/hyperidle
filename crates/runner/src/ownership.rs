@@ -256,9 +256,7 @@ pub(crate) fn post(
     if !addr.allowed() {
         return Err(Error::Unavailable);
     }
-    let request = ClientRequest::post(addr.api(path))
-        .header("X-API-Key", key)
-        .json(&body);
+    let request = ClientRequest::action(&addr.0, path, key, body);
     let res = http.open(&request).map_err(|_| Error::Unavailable)?;
     let status = res.status();
     match status {

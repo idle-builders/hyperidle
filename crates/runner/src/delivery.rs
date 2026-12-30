@@ -21,9 +21,7 @@ fn send_report(http: &Blocking, addr: impl Into<Server>, key: &str, body: &Value
     if !addr.allowed() {
         return false;
     }
-    let request = ClientRequest::post(addr.api("actions/edit_session"))
-        .header("X-API-Key", key)
-        .json(body);
+    let request = ClientRequest::action(&addr.0, "actions/edit_session", key, body);
     let response = match http.open(&request) {
         Ok(response) => response,
         Err(err) => {

@@ -1,4 +1,4 @@
-use hyperidle_http::{Address, Blocking, Config};
+use hyperidle_http::{Address, Blocking, Config, Reply};
 use std::{cell::Cell, time::Duration};
 #[cfg(test)]
 use std::{
@@ -76,30 +76,8 @@ pub fn take_unsaved() -> bool {
     UNSAVED.take()
 }
 
-pub struct Reply {
-    status: u16,
-    reason: String,
-    body: Vec<u8>,
-}
-impl Reply {
-    pub fn status(&self) -> u16 {
-        self.status
-    }
-    pub fn reason(&self) -> &str {
-        &self.reason
-    }
-    pub fn read_to_end_limited(self, max: usize) -> std::result::Result<Vec<u8>, ()> {
-        (self.body.len() <= max).then_some(self.body).ok_or(())
-    }
-}
-
 fn exchange(client: &Client, request: &Request) -> Option<Reply> {
-    let reply = client.0.send(request, 8 * 1024 * 1024).ok()?;
-    Some(Reply {
-        status: reply.status,
-        reason: reply.reason,
-        body: reply.body,
-    })
+    client.0.send(request, 8 * 1024 * 1024).ok()
 }
 
 /// Sends a request. A write whose reply is lost is sent again under the same key. The server
@@ -278,7 +256,7 @@ fn a_write_without_a_reply_is_sent_again_with_its_key() {
 
     let (port, server) = serve(vec![None, Some((503, "")), Some((200, "saved"))]);
     let reply = post(port, "edit_task").unwrap();
-    assert_eq!(reply.read_to_end_limited(9).unwrap(), b"saved");
+    assert_eq!(reply.body, b"saved");
     assert!(!take_unsaved());
     let seen: Vec<_> = server.join().unwrap().iter().map(key).collect();
     assert!(seen[0].is_some());

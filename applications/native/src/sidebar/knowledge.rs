@@ -256,7 +256,7 @@ impl Request for Create {
         true
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<String> {
-        let data = crate::reader::post(client, &session.link, "/api/actions/edit_document", self.0)
+        let data = crate::reader::post(client, &session.link, "actions/edit_document", self.0)
             .map_err(|_| UNSENT)?;
         data.get("document")
             .and_then(|d| string(d, "id"))

@@ -155,13 +155,9 @@ impl Load {
         let (send, receive) = mpsc::channel();
         self.answer = Some(receive);
         self.due = false;
-        let request = Request::post(format!(
-            "{}/api/actions/{}",
-            self.link.endpoint, self.action
-        ))
-        .header("X-API-Key", &self.link.key)
-        .header("Content-Type", "application/json")
-        .body(self.input.as_bytes().to_vec());
+        let link = &self.link;
+        let path = format!("actions/{}", self.action);
+        let request = Request::action(&link.endpoint, &path, &link.key, &self.input);
         let wake = self.wake.clone();
         #[cfg(test)]
         let under_way = UNDER_WAY.with(std::sync::Arc::clone);
