@@ -693,6 +693,8 @@ fn inbox_http_statuses_review_thread_and_mark_read_when_notice_fails() {
 
     // 2. Even if send_message fails (503), the given-up row is still marked read.
     message_row(&h, "r_fail_notice");
+    // Written past the server, which would have woken the runner.
+    worker.full_at = None;
     h.broken.lock().unwrap().push("/api/actions/send_message");
     for _ in 0..3 {
         let _ = worker.tick();
@@ -837,6 +839,8 @@ fn inbox_http_statuses_review_thread_and_mark_read_when_notice_fails() {
             &[],
         )
         .unwrap();
+    // As above: the server would have closed the socket.
+    worker.full_at = None;
     worker.tick().unwrap();
     assert!(worker.owner.cancellation("bot").is_none());
     assert!(!worker.live.has("user:bot"));

@@ -204,7 +204,14 @@ impl Owner {
         Ok(())
     }
     pub fn check(&mut self) -> Result<()> {
+        self.check_of(None)
+    }
+    /// Asks the server about the held keys of these agents, or of all.
+    pub(crate) fn check_of(&mut self, only: Option<&HashSet<String>>) -> Result<()> {
         for row in load_held_agent_runner_keys(&mut self.db)? {
+            if only.is_some_and(|ids| !ids.contains(&row.agent_id)) {
+                continue;
+            }
             if row.agent_id.is_empty()
                 || row.agent_key.trim().is_empty()
                 || row.agent_key.bytes().any(|b| b.is_ascii_control())

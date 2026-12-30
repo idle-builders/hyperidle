@@ -74,6 +74,8 @@ type Result<T> = std::result::Result<T, Error>;
 const LEASE_MS: i32 = 30_000;
 /// On quitting, give the last save only a short moment so a hung server cannot stall exit.
 const QUIT_SAVE_LIMIT: Duration = Duration::from_secs(2);
+/// The longest the runner goes without looking at everything: a wake can be lost.
+const FULL_LOOK: Duration = Duration::from_secs(30);
 
 /// The reason kept for a run that is given up on, cut to the old length.
 fn shown_reason(message: &str) -> String {
@@ -212,6 +214,8 @@ mod writeback;
 pub struct Worker {
     revoked: bool,
     live: live::Live,
+    /// When everything was last looked at; `None` asks the next look to.
+    full_at: Option<Instant>,
     person: String,
     owner: Owner,
     runtime: Option<Runtime>,
@@ -327,6 +331,7 @@ impl Worker {
             owner,
             person: person.to_owned(),
             live: live::Live::default(),
+            full_at: None,
             runtime: Some(runtime),
             local: Arc::new(local),
             addr,
@@ -1130,7 +1135,12 @@ impl Worker {
             SELECT greatest(1,least(30,ceil(extract(epoch FROM min(at)-now()))))::bigint FROM due",
             &[],
         )?;
-        let wait = row.try_get::<_, i64>(0)? as u64;
+        let mut wait = row.try_get::<_, i64>(0)? as u64;
+        // Wakes for single agents must not put the full look off.
+        if let Some(at) = self.full_at {
+            let left = FULL_LOOK.saturating_sub(at.elapsed());
+            wait = wait.min(left.as_millis().div_ceil(1000).max(1) as u64);
+        }
         let notice = self.pauses.next_network_notice(Instant::now());
         Ok(notice.map_or(wait, |left| wait.min(left.as_secs() + 1)))
     }
@@ -1202,6 +1212,7 @@ impl Worker {
                 let _ = self.sync_live();
                 return error;
             }
+            self.full_at = None;
             self.live.ready.notify_one();
         }
         if self.sync_live().is_err() {
@@ -1230,7 +1241,39 @@ impl Worker {
                 "The server is unreachable. Agent runs are paused and will resume when the connection is restored."
             });
         }
-        if let Err(err) = self.owner.check() {
+        let looked = self.look(now);
+        // A look that failed as a whole is made again in full.
+        if looked.is_err() {
+            self.full_at = None;
+        }
+        looked?.map_or(Ok(()), Err)
+    }
+
+    /// Looks at what is due. Gives back the failure of one agent's inbox pass.
+    fn look(&mut self, now: Instant) -> Result<Option<Error>> {
+        let due = std::mem::take(&mut *self.live.due.lock().unwrap());
+        let full = due.all
+            || self
+                .full_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= FULL_LOOK);
+        // The agents to look at, or `None` for all.
+        let only = if full {
+            self.full_at = Some(now);
+            None
+        } else {
+            let mut agents = due.agents;
+            agents.extend(self.active.iter().map(|a| a.lease.agent.clone()));
+            // No run starts on a key, or past a stop, that this look did not ask about.
+            for row in self.owner.db.query(
+                "SELECT DISTINCT agent_id FROM agent_session_requests
+                 WHERE status IN ('pending','claimed')",
+                &[],
+            )? {
+                agents.insert(row.try_get(0)?);
+            }
+            Some(agents)
+        };
+        if let Err(err) = self.owner.check_of(only.as_ref()) {
             hyperidle_domain::log::error(
                 "agent-orchestration.runner",
                 "runner sweep failed",
@@ -1240,7 +1283,7 @@ impl Worker {
             let _ = self.collect(false, now);
             return Err(map_owner_error(err));
         }
-        if let Err(err) = self.owner.discover() {
+        if full && let Err(err) = self.owner.discover() {
             if matches!(err, ownership::Error::Revoked) {
                 self.saving.cancel();
                 for active in &self.active {
@@ -1261,7 +1304,10 @@ impl Worker {
         }
         let mut pickup_err: Option<Error> = None;
         let keys = self.sync_live()?;
-        for key in &keys {
+        for key in keys
+            .iter()
+            .filter(|k| only.as_ref().is_none_or(|ids| ids.contains(&k.agent_id)))
+        {
             self.inbox.live = self
                 .active
                 .iter()
@@ -1278,6 +1324,11 @@ impl Worker {
             for (key, row) in std::mem::take(&mut self.inbox.gave_up) {
                 let addr = self.addr.clone();
                 self.post_notice(move || notices::gave_up(&addr, &key, &row));
+            }
+            // What this pass could not finish is looked at again next time.
+            if std::mem::take(&mut self.inbox.left) || picked.is_err() {
+                let mut due = self.live.due.lock().unwrap();
+                due.agents.insert(key.agent_id.clone());
             }
             match picked {
                 Ok(acted) => self.cleanup_due |= acted > 0,
@@ -1308,10 +1359,7 @@ impl Worker {
             keys
         };
         self.start_cleanup(keys)?;
-        match pickup_err {
-            Some(err) => Err(err),
-            None => Ok(()),
-        }
+        Ok(pickup_err)
     }
     fn retire(&mut self) -> Result<()> {
         let at = ownership::now();
