@@ -46,7 +46,8 @@ pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value
  LEFT JOIN documents d ON c.kind='document' AND d.id=c.entity_id AND {}
  )
  SELECT p.id,p.name,p.version,p.description,p.state,p.scope_team_id,p.source_kind,p.source_address,
- p.installed_by,p.installed_at,p.updated_at,p.disabled_at,p.mcp_servers,
+ p.installed_by,p.installed_at,p.updated_at,p.disabled_at,
+ CASE WHEN row_number() OVER (PARTITION BY p.id ORDER BY c.seq)=1 THEN p.mcp_servers END,
  c.kind,c.entity_id,c.detached_at,c.detached_by,c.name,c.workflow,c.event,c.schedule,c.who,c.title,c.slot,c.parent_kind,c.parent_id
  FROM plugins p LEFT JOIN parts c ON c.plugin_id=p.id
  WHERE p.state<>'removed' ORDER BY p.installed_at,p.id,c.seq"#,

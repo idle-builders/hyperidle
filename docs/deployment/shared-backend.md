@@ -20,6 +20,8 @@ The server listens on port 3001, or on `PORT`. Without `--loopback` it listens o
 
 ## In a cluster
 
+**Upgrading a server that kept plugin files on disk?** Stop it first; older servers cannot read plugins afterwards. Copy the old pod's `/data` before it goes and run the new image's migration once with that copy at `/data`. Without the files everything the plugins added stays, but restore needs a reinstall.
+
 `deploy/chart/` is a Helm chart: a deployment, a service, an optional ingress and a `migrate` init-container. It runs the [server image](self-hosting.md#the-server-image), of the chart's version. To run an image you built, push it to a registry your cluster can pull from and name it.
 
 The namespace must already hold two secrets: `database-url` (key `DATABASE_URL`) and `app-secrets` (key `HYPERIDLE_API_KEY`).

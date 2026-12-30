@@ -19,7 +19,7 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
 | **Workflow** | a one-step workflow (a routine), plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
-| **MCP server** | nothing stored — listed on the plugin's page; agents' sessions do not get it | `mcp.json` |
+| **MCP server** | only the name, for the plugin's page. Agents' sessions do not get the server | `mcp.json` |
 
 Agents, workflow prompts and skills all end up as ordinary rows in the services that own them — `users` and `documents`. A plugin does not get a private world; it adds to yours, and what it adds is editable like anything else.
 

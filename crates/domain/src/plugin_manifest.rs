@@ -134,7 +134,8 @@ fn valid_name(name: &str) -> bool {
 fn read_contained(root: &Path, file: &Path) -> Option<String> {
     let real_root = root.canonicalize().ok()?;
     let real_file = file.canonicalize().ok()?;
-    if !real_file.starts_with(real_root) {
+    // A named pipe would wait for a writer during workspace migration.
+    if !real_file.starts_with(real_root) || !real_file.is_file() {
         return None;
     }
     Some(String::from_utf8_lossy(&fs::read(real_file).ok()?).into_owned())

@@ -26,6 +26,8 @@ Give Docker about 6 GB of memory for the build. It builds for the machine's own 
 
 ## Docker Compose
 
+**Upgrading a server that kept plugin files on disk?** Before the first `up` with the new image, stop the old server and back up the database. Run `docker compose run --rm -v EXISTING_VOLUME:/data:ro migrate` with the actual name of the old `server_data` volume. Migration 0138 reads those files once. Without them, installed contributions remain but restore needs a reinstall.
+
 `docker-compose.yml` runs PostgreSQL 18, a one-shot `migrate` container and the server. Only this host can reach the database (port 5432) and the server (port 3001). From the checkout, after building the image above:
 
 ```sh

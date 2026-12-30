@@ -334,7 +334,12 @@ impl Edit<'_, '_> {
             )
         };
         // Empty where the files of an older install could not be read.
-        let m: Value = serde_json::from_str(&stored).map_err(|_| missing())?;
+        let m: Value = tokio::task::spawn_blocking(move || serde_json::from_str(&stored))
+            .await
+            .map_err(|e| {
+                crate::changes::unavailable(format!("edit_plugin: manifest task failed: {e}"))
+            })?
+            .map_err(|_| missing())?;
         let name = m["name"].as_str().unwrap();
         match kind.as_str() {
             "document" => {

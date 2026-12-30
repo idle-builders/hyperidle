@@ -619,7 +619,31 @@ fn installed_plugins_are_read_in_before_their_folder_column_goes() {
     ] {
         db.execute(insert, &[&id, &path]).unwrap();
     }
+    db.batch_execute(
+        r#"INSERT INTO users(id,name,kind,role,status,created_at) VALUES
+        ('me','Me','human','member','active','2025');
+        INSERT INTO write_receipts(user_id,key,request,reply) VALUES
+        ('me',gen_random_uuid(),'a','{"id":"there","path":"/old","contributions":[]}'),
+        ('me',gen_random_uuid(),'b','{"data":{"contributions":[]}}'),
+        ('me',gen_random_uuid(),'c','{"id":"never","path":null,"contributions":[]}')"#,
+    )
+    .unwrap();
     migrate(&mut db, LocalWorkspace, &all).unwrap();
+
+    let replies: Vec<serde_json::Value> = db
+        .query("SELECT reply FROM write_receipts ORDER BY request", &[])
+        .unwrap()
+        .iter()
+        .map(|row| serde_json::from_str(row.get(0)).unwrap())
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            serde_json::json!({"id":"there","mcp":r#"["b","a"]"#,"contributions":[]}),
+            serde_json::json!({"data":{"contributions":[]}}),
+            serde_json::json!({"id":"never","mcp":null,"contributions":[]}),
+        ]
+    );
 
     let kept: Vec<(String, Option<String>, Option<String>)> = db
         .query(
