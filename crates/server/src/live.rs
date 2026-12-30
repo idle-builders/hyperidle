@@ -125,31 +125,6 @@ impl Inbox {
         self.changed(format!("user:{recipient}"));
     }
 
-    /// The caller supplies the authenticated recipient. The single statement
-    /// commits before the nudge. A receiver always rereads authoritative rows.
-    pub async fn mark_read(
-        &self,
-        recipient: &str,
-        ids: &[&str],
-    ) -> Result<u64, tokio_postgres::Error> {
-        if ids.is_empty() || recipient.is_empty() {
-            return Ok(0);
-        }
-        let count = self
-            .db
-            .read()
-            .await
-            .execute(
-                "UPDATE inbox SET read_at=$1,seen_at=$1 WHERE user_id=$2 AND id=ANY($3)",
-                &[&now(), &recipient, &ids],
-            )
-            .await?;
-        if count > 0 {
-            self.changed(format!("user:{recipient}"));
-        }
-        Ok(count)
-    }
-
     pub(super) fn add_presence(&self, rows: &mut [Value]) {
         let open = self.open();
         let mut direct = HashSet::new();
