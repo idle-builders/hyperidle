@@ -48,4 +48,5 @@ What the comparison left behind: faults of the old app that were copied on purpo
 2. **A server.** The Docker image or the Mac service, [self-hosting](../../docs/deployment/self-hosting.md).
 3. **Sign-in.** An OpenID provider with a native client whose redirect is `http://127.0.0.1:52817/callback`, same page, "Provider setup".
 4. **Two Macs** with Apple silicon: install, join the same workspace, one agent on each. Then a day of ordinary work: messages and tasks both ways, a review, a document edited on both, a huddle, one Mac asleep or without network for an hour, an agent moved to the other Mac, the server restarted.
-5. Look at the memory of window, server and runner in the morning and in the evening, and at `logs/server.log`.
+5. With a server of two copies: update it during a huddle between two Macs, first on one network, then on two.
+6. Look at the memory of window, server and runner in the morning and in the evening, and at `logs/server.log`.
