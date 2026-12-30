@@ -253,10 +253,13 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
     let mut busy = server
         .connect(&(post("/slow", "x") + &last("/never")))
         .await;
+    let mut kept = server.connect("").await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     server.stop.send(()).unwrap();
-    assert_eq!(rest(&mut idle).await, "");
-    assert_eq!(rest(&mut half).await, "");
+    kept.write_all(post("/kept", "x").as_bytes()).await.unwrap();
+    let answer = rest(&mut kept).await;
+    assert!(answer.contains("connection: close"), "{answer}");
+    assert_eq!(answers(&answer), [(200, "/kept 1".to_owned())]);
     finishing.write_all(b"y").await.unwrap();
     assert_eq!(
         answers(&rest(&mut finishing).await),
@@ -266,6 +269,8 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
         answers(&rest(&mut busy).await),
         [(200, "/slow 1".to_owned())]
     );
+    assert_eq!(rest(&mut idle).await, "");
+    assert_eq!(rest(&mut half).await, "");
     tokio::time::timeout(Duration::from_secs(1), server.ended)
         .await
         .expect("stop waited for an unfinished upload")

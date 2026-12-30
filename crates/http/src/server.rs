@@ -23,7 +23,7 @@ const HEAD_TIME: Duration = Duration::from_secs(30);
 /// How long the other side may neither send nor take a byte before the connection is dropped. Tests wait for real: a paused clock runs ahead of a socket.
 pub(crate) const IO_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
-/// Extra time an in-flight body read or response write gets once the server has been asked to stop.
+/// Extra time a request on its way and a response get once the server has been asked to stop.
 const STOP_IO_TIME: Duration = Duration::from_secs(1);
 
 /// The least room for one read.
@@ -499,11 +499,18 @@ async fn connection<H>(
     // Waited for once per connection, not anew for every request, which all would queue for.
     let mut waiting = stop.clone();
     let stopped = waiting.changed();
-    tokio::pin!(stopped);
+    // A client that keeps its connection may be sending just now: it is answered, and told then
+    // that the connection ends.
+    let mut last = stop.clone();
+    let late = async {
+        let _ = last.changed().await;
+        tokio::time::sleep(STOP_IO_TIME).await;
+    };
+    tokio::pin!(stopped, late);
     loop {
         let head = tokio::select! {
             biased;
-            _ = &mut stopped => return,
+            _ = &mut late => return,
             head = request.read_head(idle, &stop) => head,
         };
         let Some(head) = head else {
