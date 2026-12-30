@@ -3,7 +3,7 @@
 
     tools/two-macs/client.py <server address> <action> '<input as JSON>'
 """
-import base64, hashlib, http.client, json, secrets, sys, urllib.parse
+import base64, hashlib, http.client, json, secrets, socket, ssl, struct, sys, urllib.parse
 
 
 def ask(method, url, body=None, headers={}):
@@ -36,6 +36,52 @@ def sign_in(server):
                           {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
     assert status == 200, body
     return json.loads(body)["key"]
+
+
+class Live:
+    """The live connection the app holds."""
+
+    def __init__(self, server, key, topics, wait=60):
+        to = urllib.parse.urlsplit(server)
+        self.line = ssl.create_default_context().wrap_socket(
+            socket.create_connection((to.hostname, to.port or 443), 10), server_hostname=to.hostname)
+        self.line.sendall((f"GET /api/ws HTTP/1.1\r\nHost: {to.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {base64.b64encode(secrets.token_bytes(16)).decode()}\r\n"
+                           f"X-API-Key: {key}\r\n\r\n").encode())
+        self.read = self.line.makefile("rb")
+        if b" 101 " not in self.read.readline():
+            raise OSError("no live connection")
+        while self.read.readline().strip():
+            pass
+        for topic in topics:
+            self.send({"type": "subscribe", "topic": topic})
+        self.line.settimeout(wait)
+
+    def frame(self, op, data):
+        mask, size = secrets.token_bytes(4), len(data)
+        head = bytes([0x80 | size]) if size < 126 else bytes([0xFE]) + struct.pack(">H", size)
+        self.line.sendall(bytes([0x80 | op]) + head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def send(self, value):
+        self.frame(1, json.dumps(value).encode())
+
+    def next(self):
+        """The next message; an OSError or ValueError once the line is over."""
+        while True:
+            op, size = self.read.read(2)
+            size &= 127
+            if size > 125:
+                size = int.from_bytes(self.read.read(2 if size == 126 else 8), "big")
+            data = self.read.read(size)
+            if op & 15 == 9:
+                self.frame(10, data)
+            elif op & 15 == 8:
+                raise OSError("closed")
+            elif op & 15 == 1:
+                return json.loads(data)
+
+    def close(self):
+        self.line.close()
 
 
 if __name__ == "__main__":

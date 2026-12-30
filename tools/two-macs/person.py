@@ -7,10 +7,9 @@ Start it on both Macs; the first waits ten minutes for the other. Both write int
 time and listen on a live connection. At the end each compares what the server holds with what both
 wrote, and what it heard live. Exit 0 and `GOOD` when nothing is lost, double or out of order.
 """
-import base64, collections, http.client, json, secrets, ssl, statistics, struct, sys
-import socket, threading, time, urllib.parse
+import collections, http.client, json, statistics, sys, threading, time
 sys.dont_write_bytecode = True
-from client import ask, sign_in
+from client import Live, ask, sign_in
 
 server, partner = sys.argv[1].rstrip("/"), sys.argv[2]
 seconds = int(sys.argv[3]) if len(sys.argv) > 3 else 120
@@ -84,49 +83,23 @@ say("both are here:", room, paper)
 over = threading.Event()
 
 
-def frame(line, op, data):
-    mask = secrets.token_bytes(4)
-    size = bytes([0x80 | len(data)]) if len(data) < 126 else bytes([0xFE]) + struct.pack(">H", len(data))
-    line.sendall(bytes([0x80 | op]) + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
-
-
 def listen():
     """What the app does: hears that something changed, then reads it; after a break reads all."""
-    to, down = urllib.parse.urlsplit(server), None
+    down = None
     while not over.is_set():
         line = None
         try:
-            line = ssl.create_default_context().wrap_socket(
-                socket.create_connection((to.hostname, to.port or 443), 10), server_hostname=to.hostname)
-            line.sendall((f"GET /api/ws HTTP/1.1\r\nHost: {to.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                          f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {base64.b64encode(secrets.token_bytes(16)).decode()}\r\n"
-                          f"X-API-Key: {key}\r\n\r\n").encode())
-            read = line.makefile("rb")
-            assert b" 101 " in read.readline()
-            while read.readline().strip():
-                pass
-            for topic in ("thread:" + room, "document:" + paper):
-                frame(line, 1, json.dumps({"type": "subscribe", "topic": topic}).encode())
-            line.settimeout(60)
+            line = Live(server, key, ["thread:" + room, "document:" + paper])
             if down:
                 outages.append(time.monotonic() - down)
                 down = None
             while not over.is_set():
-                op, size = read.read(2)
-                size &= 127
-                if size > 125:
-                    size = int.from_bytes(read.read(2 if size == 126 else 8), "big")
-                data = read.read(size)
-                if op & 15 == 9:
-                    frame(line, 10, data)
-                elif op & 15 == 8:
-                    break
-                elif op & 15 == 1 and json.loads(data).get("topic") == "thread:" + room:
+                if line.next().get("topic") == "thread:" + room:
                     now = time.time()
                     for who, text in texts():
                         if who == other["id"] and text.startswith("n ") and text not in live:
                             live[text] = now - float(text.split()[2])
-        except (OSError, ValueError, AssertionError):
+        except (OSError, ValueError):
             pass
         finally:
             if line:
