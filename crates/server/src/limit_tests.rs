@@ -176,7 +176,8 @@ async fn a_quiet_connection_and_a_body_past_any_real_size_are_not_waited_for() {
 async fn a_live_connection_follows_only_so_many_and_takes_only_so_much() {
     let addr = start(|_| {}).await;
     let mut socket = live(addr).await;
-    let long = "x".repeat(513);
+    // A topic anyone may follow, were it not so long.
+    let long = format!("task:{}", "x".repeat(508));
     // Two topics under test.
     for (topic, answer) in [
         ("user:ada", "subscribed"),
