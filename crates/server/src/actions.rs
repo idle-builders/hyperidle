@@ -2,8 +2,8 @@ mod read_input;
 use super::*;
 use crate::changes::Effects;
 use crate::input::Rule::{
-    Array, Boolean, Closed, Datetime, Enum, Integer, Limit, Nonempty, Nullable, Positive,
-    String as Text, Uuid,
+    Array, Boolean, Datetime, Enum, Integer, Nonempty, Nullable, Object, Positive, String as Text,
+    Uuid,
 };
 use crate::input::{Field, Rule, check};
 use crate::receipts::{self, Receipt};
@@ -71,17 +71,30 @@ pub(super) async fn list_requests(
     Ok(json!({"ok":true,"data":data}))
 }
 
-const REQUEST_SEARCH: Rule = Closed(&[
-    Field("limit", Limit(50), false),
-    Field(
-        "before",
-        Closed(&[
-            Field("createdAt", Datetime, true),
-            Field("messageId", Nonempty, true),
-        ]),
-        false,
-    ),
-]);
+const REQUEST_SEARCH: Rule = Object(
+    &[
+        Field(
+            "limit",
+            Integer {
+                min: 1,
+                max: Some(50),
+            },
+            false,
+        ),
+        Field(
+            "before",
+            Object(
+                &[
+                    Field("createdAt", Datetime, true),
+                    Field("messageId", Nonempty, true),
+                ],
+                true,
+            ),
+            false,
+        ),
+    ],
+    true,
+);
 
 fn checked(rule: Rule, input: Value) -> Result<Value, Failure> {
     check(rule, &input).map_err(validation)?;
@@ -92,11 +105,14 @@ fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_owned)
 }
 
-const WORKFLOW_SEARCH: Rule = Closed(&[
-    Field("ids", Array(&Text, false), false),
-    Field("teamIds", Array(&Text, false), false),
-    Field("agentId", Text, false),
-]);
+const WORKFLOW_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("teamIds", Array(&Text, false), false),
+        Field("agentId", Text, false),
+    ],
+    true,
+);
 
 fn parse_search(input: Value) -> Result<Search, Failure> {
     let input = checked(WORKFLOW_SEARCH, input)?;
@@ -191,14 +207,24 @@ fn action_input<T>(
     }
     Ok(search)
 }
-const SESSION_SEARCH: Rule = Closed(&[
-    Field("taskId", Text, false),
-    Field("threadId", Text, false),
-    Field("agentId", Text, false),
-    Field("state", Enum(&["queued", "running", "ended"]), false),
-    Field("withHandoverNotes", Boolean, false),
-    Field("limit", Limit(100), false),
-]);
+const SESSION_SEARCH: Rule = Object(
+    &[
+        Field("taskId", Text, false),
+        Field("threadId", Text, false),
+        Field("agentId", Text, false),
+        Field("state", Enum(&["queued", "running", "ended"]), false),
+        Field("withHandoverNotes", Boolean, false),
+        Field(
+            "limit",
+            Integer {
+                min: 1,
+                max: Some(100),
+            },
+            false,
+        ),
+    ],
+    true,
+);
 
 fn session_input(input: Value) -> Result<crate::sessions::Search, Failure> {
     let input = checked(SESSION_SEARCH, input)?;
@@ -228,7 +254,7 @@ pub(super) async fn search_sessions(
     Ok(json!({"ok":true,"data":rows}))
 }
 fn id_input(input: Value) -> Result<String, Failure> {
-    let input = checked(Closed(&[Field("id", Text, true)]), input)?;
+    let input = checked(Object(&[Field("id", Text, true)], true), input)?;
     Ok(text(&input["id"]).unwrap_or_default())
 }
 
@@ -263,22 +289,25 @@ pub(super) async fn stop_session(
     Ok(json!({"ok":true,"data":null}))
 }
 
-const REPORT: Rule = Closed(&[
-    Field("id", Text, true),
-    Field("reportId", Uuid, false),
-    Field("taskId", Nullable(&Text), false),
-    Field("threadId", Nullable(&Text), false),
-    Field("failureReason", Nullable(&Text), false),
-    Field("handoverNotes", Nullable(&Text), false),
-    Field("tokensJson", Nullable(&Text), false),
-    Field("state", Enum(&["queued", "running", "ended"]), true),
-    Field(
-        "outcome",
-        Nullable(&Enum(&["completed", "failed", "stopped", "paused"])),
-        false,
-    ),
-    Field("attempt", Integer { min: 1, max: None }, false),
-]);
+const REPORT: Rule = Object(
+    &[
+        Field("id", Text, true),
+        Field("reportId", Uuid, false),
+        Field("taskId", Nullable(&Text), false),
+        Field("threadId", Nullable(&Text), false),
+        Field("failureReason", Nullable(&Text), false),
+        Field("handoverNotes", Nullable(&Text), false),
+        Field("tokensJson", Nullable(&Text), false),
+        Field("state", Enum(&["queued", "running", "ended"]), true),
+        Field(
+            "outcome",
+            Nullable(&Enum(&["completed", "failed", "stopped", "paused"])),
+            false,
+        ),
+        Field("attempt", Integer { min: 1, max: None }, false),
+    ],
+    true,
+);
 
 pub(super) async fn edit_session(
     ws: &Workspace,
@@ -340,10 +369,13 @@ fn action_body(headers: &Headers, body: Result<Vec<u8>, BodyError>) -> Result<Va
     serde_json::from_slice(&bytes).map_err(crate::internal)
 }
 
-const PROFILE: Rule = Closed(&[
-    Field("id", Nonempty, false),
-    Field("unread", Boolean, false),
-]);
+const PROFILE: Rule = Object(
+    &[
+        Field("id", Nonempty, false),
+        Field("unread", Boolean, false),
+    ],
+    true,
+);
 
 fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
     let input = checked(PROFILE, input)?;
@@ -377,21 +409,31 @@ pub(super) async fn open_user(
     };
     Ok(json!({"ok":true,"data":data}))
 }
-const USER_SEARCH: Rule = Closed(&[
-    Field("ids", Array(&Text, false), false),
-    Field("kind", Enum(&["human", "ai"]), false),
-    Field(
-        "status",
-        Enum(&["active", "idle", "inactive", "retired"]),
-        false,
-    ),
-    Field("teamId", Text, false),
-    Field("ownerUserId", Text, false),
-    Field("name", Nonempty, false),
-    Field("discipline", Nonempty, false),
-    Field("runs", Boolean, false),
-    Field("limit", Limit(500), false),
-]);
+const USER_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("kind", Enum(&["human", "ai"]), false),
+        Field(
+            "status",
+            Enum(&["active", "idle", "inactive", "retired"]),
+            false,
+        ),
+        Field("teamId", Text, false),
+        Field("ownerUserId", Text, false),
+        Field("name", Nonempty, false),
+        Field("discipline", Nonempty, false),
+        Field("runs", Boolean, false),
+        Field(
+            "limit",
+            Integer {
+                min: 1,
+                max: Some(500),
+            },
+            false,
+        ),
+    ],
+    true,
+);
 
 pub(super) async fn search_users(
     ws: &Workspace,
@@ -427,19 +469,22 @@ pub(super) async fn search_users(
     Ok(json!({"ok":true,"data":rows}))
 }
 
-const TASK_SEARCH: Rule = Closed(&[
-    Field("ids", Array(&Text, false), false),
-    Field("excludeIds", Array(&Text, false), false),
-    Field("parentTaskId", Nullable(&Text), false),
-    Field("ownerAgentId", Text, false),
-    Field("startedBy", Text, false),
-    Field("teamId", Text, false),
-    Field("threadId", Text, false),
-    Field("text", Text, false),
-    Field("state", crate::task_input::TASK_STATES, false),
-    Field("excludeKilled", Boolean, false),
-    Field("limit", Positive, false),
-]);
+const TASK_SEARCH: Rule = Object(
+    &[
+        Field("ids", Array(&Text, false), false),
+        Field("excludeIds", Array(&Text, false), false),
+        Field("parentTaskId", Nullable(&Text), false),
+        Field("ownerAgentId", Text, false),
+        Field("startedBy", Text, false),
+        Field("teamId", Text, false),
+        Field("threadId", Text, false),
+        Field("text", Text, false),
+        Field("state", crate::task_input::TASK_STATES, false),
+        Field("excludeKilled", Boolean, false),
+        Field("limit", Positive, false),
+    ],
+    true,
+);
 
 pub(super) async fn search_tasks(
     ws: &Workspace,

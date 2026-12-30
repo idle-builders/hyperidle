@@ -1,14 +1,20 @@
 use super::*;
 use crate::input::Rule::ClientKey;
 
-const BY_MESSAGE: Rule = Closed(&[
-    Field("threadId", Nonempty, true),
-    Field("messageId", Nonempty, true),
-]);
-const BY_KEY: Rule = Closed(&[
-    Field("threadId", Nonempty, true),
-    Field("clientKey", ClientKey(true), true),
-]);
+const BY_MESSAGE: Rule = Object(
+    &[
+        Field("threadId", Nonempty, true),
+        Field("messageId", Nonempty, true),
+    ],
+    true,
+);
+const BY_KEY: Rule = Object(
+    &[
+        Field("threadId", Nonempty, true),
+        Field("clientKey", ClientKey, true),
+    ],
+    true,
+);
 
 /// Either shape reads a message. Which problems a refusal names follows zod's union.
 pub(super) fn parse(input: &Value) -> Result<(), Failure> {

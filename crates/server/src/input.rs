@@ -12,17 +12,12 @@ pub(crate) enum Rule {
     Enum(&'static [&'static str]),
     Literal(&'static str),
     Object(&'static [Field], bool),
-    /// Strict as these actions always answered, not as zod: unknown keys sorted, names escaped.
-    Closed(&'static [Field]),
     Array(&'static Rule, bool),
     Integer {
         min: i64,
         max: Option<i64>,
     },
-    /// A page size from 1: these actions never named the safe-integer bounds a huge one breaks.
-    Limit(i64),
-    /// `true` counts its length as JavaScript does (UTF-16), as reading does; sending counts characters.
-    ClientKey(bool),
+    ClientKey,
     Uuid,
     Datetime,
     /// `"all"` or what the rule takes.
@@ -120,7 +115,7 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 issues.push(literal_issue(expected, path));
             }
         }
-        Object(fields, _) | Closed(fields) => {
+        Object(fields, strict) => {
             let Some(object) = input.and_then(Value::as_object) else {
                 issues.push(invalid_type("object", input, path));
                 return;
@@ -133,33 +128,24 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                     path.pop();
                 }
             }
-            if !matches!(rule, Object(_, true) | Closed(_)) {
+            if !strict {
                 return;
             }
             let mut keys: Vec<_> = object
                 .keys()
                 .filter(|key| !fields.iter().any(|field| field.0 == key.as_str()))
                 .collect();
-            let zod = matches!(rule, Object(..));
-            if zod {
-                // JavaScript enumerates array-index keys first, in numeric order.
-                keys.sort_by_key(|key| {
-                    key.parse::<u32>()
-                        .ok()
-                        .filter(|index| index.to_string() == **key)
-                        .unwrap_or(u32::MAX)
-                });
-            }
+            // JavaScript enumerates array-index keys first, in numeric order.
+            keys.sort_by_key(|key| {
+                key.parse::<u32>()
+                    .ok()
+                    .filter(|index| index.to_string() == **key)
+                    .unwrap_or(u32::MAX)
+            });
             if !keys.is_empty() {
                 let names = keys
                     .iter()
-                    .map(|&key| {
-                        if zod {
-                            format!("\"{key}\"")
-                        } else {
-                            json!(key).to_string()
-                        }
-                    })
+                    .map(|key| format!("\"{key}\""))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let suffix = if keys.len() == 1 { "" } else { "s" };
@@ -169,16 +155,12 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 }));
             }
         }
-        ClientKey(utf16) => {
+        ClientKey => {
             let Some(key) = input.and_then(Value::as_str) else {
                 issues.push(invalid_type("string", input, path));
                 return;
             };
-            let length = if utf16 {
-                key.encode_utf16().count()
-            } else {
-                key.chars().count()
-            };
+            let length = key.chars().count();
             if length < 8 {
                 issues.push(json!({"origin":"string","code":"too_small","minimum":8,"inclusive":true,"path":path,"message":"Too small: expected string to have >=8 characters"}));
             }
@@ -272,9 +254,8 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
                 }));
             }
         }
-        Integer { min, max } => validate_integer(input, min, true, max, true, path, issues),
-        Limit(max) => validate_integer(input, 1, true, Some(max), false, path, issues),
-        Positive => validate_integer(input, 0, false, None, true, path, issues),
+        Integer { min, max } => validate_integer(input, min, true, max, path, issues),
+        Positive => validate_integer(input, 0, false, None, path, issues),
     }
 }
 
@@ -283,7 +264,6 @@ fn validate_integer(
     min: i64,
     min_inclusive: bool,
     max: Option<i64>,
-    safe: bool,
     path: &[Value],
     issues: &mut Vec<Value>,
 ) {
@@ -300,8 +280,8 @@ fn validate_integer(
     }
 
     for (minimum, bound, inclusive, origin) in [
-        (true, safe.then_some(-SAFE_MAX), true, "int"),
-        (false, safe.then_some(SAFE_MAX), true, "int"),
+        (true, Some(-SAFE_MAX), true, "int"),
+        (false, Some(SAFE_MAX), true, "int"),
         (true, Some(min), min_inclusive, "number"),
         (false, max, true, "number"),
     ] {
@@ -505,16 +485,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_named_in_zods_order_or_as_held() {
+    fn unknown_keys_are_named_in_zods_order() {
         let input = json!({"10":1,"2":1,"01":1,"a\"":1});
         let named = |rule| check(rule, &input).unwrap_err()[0]["message"].clone();
         assert_eq!(
             named(Object(&[], true)),
             "Unrecognized keys: \"2\", \"10\", \"01\", \"a\"\""
-        );
-        assert_eq!(
-            named(Closed(&[])),
-            "Unrecognized keys: \"01\", \"10\", \"2\", \"a\\\"\""
         );
     }
 
@@ -535,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn huge_numbers_break_the_safe_bounds_except_in_a_page_size() {
+    fn a_huge_number_breaks_the_safe_bounds_too() {
         let huge = json!(9_007_199_254_740_992_i64);
         let problems = |rule| check(rule, &huge).unwrap_err();
         let unbounded = problems(Integer { min: 0, max: None });
@@ -546,22 +522,5 @@ mod tests {
             max: Some(5),
         });
         assert_eq!(bounded.len(), 2);
-        let page = problems(Limit(5));
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0]["origin"], "number");
-    }
-
-    #[test]
-    fn a_client_key_is_counted_two_ways() {
-        let key = json!("😀😀😀😀");
-        let codes = |rule| {
-            let problems = check(rule, &key).unwrap_err();
-            problems
-                .iter()
-                .map(|p| p["code"].as_str().unwrap().to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(codes(ClientKey(false)), ["too_small", "invalid_format"]);
-        assert_eq!(codes(ClientKey(true)), ["invalid_format"]);
     }
 }
