@@ -1,6 +1,6 @@
 use crate::{
     changes::{Error, Saved, problem, record_change},
-    input::{Field, validate},
+    input::{Field, check},
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -8,8 +8,7 @@ use tokio_postgres::Transaction;
 
 pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
     use crate::input::Rule::*;
-    let mut errors = vec![];
-    validate(
+    check(
         Object(
             &[
                 Field("id", Nonempty, false),
@@ -43,13 +42,8 @@ pub fn parse(mut input: Value) -> Result<Value, Vec<Value>> {
             ],
             true,
         ),
-        Some(&input),
-        &mut vec![],
-        &mut errors,
-    );
-    if !errors.is_empty() {
-        return Err(errors);
-    }
+        &input,
+    )?;
     if let Some(n) = input["position"].as_f64() {
         input["position"] = json!(n as i32);
     }

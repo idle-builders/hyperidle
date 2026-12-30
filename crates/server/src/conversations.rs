@@ -1,4 +1,4 @@
-use crate::input::{Field, Rule, validate};
+use crate::input::{Field, Rule, check};
 use crate::visibility::{COLUMNS, DOCUMENT};
 use hyperidle_domain::app_page;
 use serde_json::{Value, json};
@@ -36,13 +36,7 @@ pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
         ],
         true,
     );
-    let mut issues = vec![];
-    validate(SEARCH, Some(&input), &mut vec![], &mut issues);
-    if issues.is_empty() {
-        Ok(input)
-    } else {
-        Err(issues)
-    }
+    check(SEARCH, &input).map(|()| input)
 }
 
 fn app_shows(row: &Value, needle: &str) -> bool {
