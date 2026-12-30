@@ -74,14 +74,13 @@ impl From<SocketAddr> for Server {
         })
     }
 }
-/// For the calls about work: straight to the server, a connection kept a short while.
+/// A fresh connection for each action so a write cannot race a retiring server closing an idle socket.
 pub(crate) fn http(timeout: Duration) -> Blocking {
     Blocking::new(config(timeout))
 }
 pub(crate) fn config(timeout: Duration) -> Config {
     Config {
         timeout: Some(timeout),
-        keep: Some(Duration::from_secs(15)),
         ..Config::default()
     }
 }
@@ -118,6 +117,7 @@ mod tests {
                 assert!(incoming.read_line(&mut head).unwrap() > 0)
             }
             assert!(head.starts_with("POST /company/api/actions/open_user HTTP/1.1"));
+            assert!(head.to_ascii_lowercase().contains("connection: close"));
             assert!(head.to_ascii_lowercase().contains("x-api-key: test-person"));
             // The body too: closed with any of it unread, the connection is reset and the answer lost.
             let length = head.to_ascii_lowercase();

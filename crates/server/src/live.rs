@@ -33,13 +33,13 @@ pub struct Inbox {
     pub(super) lookups: Arc<tokio::sync::Semaphore>,
     /// Which run of which copy a row of `presence` is of.
     copy: Arc<str>,
-    /// Held while rows of `presence` are written, so that the last state wins. True once this
-    /// copy stopped: it writes no more.
-    writing: Arc<tokio::sync::Mutex<bool>>,
+    /// Held while rows of `presence` are written, so that the last state wins.
+    writing: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Default)]
 struct Open {
+    stopping: bool,
     delivering: bool,
     last: u64,
     all: HashMap<u64, Connection>,
@@ -247,15 +247,15 @@ impl Inbox {
         runner: bool,
     ) -> Option<(Entry, mpsc::Receiver<Out>, Arc<AtomicUsize>)> {
         // Another window must wait for the first one's write before relying on it.
-        let stopped = self.writing.lock().await;
-        if *stopped {
-            return None;
-        }
+        let _writing = self.writing.lock().await;
         // One batch can change every topic before the writer runs, plus one pending answer.
         let (out, queued) = mpsc::channel(TOPIC_CAPACITY + 1);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let (id, presence_changed) = {
             let mut open = self.open();
+            if open.stopping {
+                return None;
+            }
             let had_direct = !actor.is_empty() && open.has_actor(&actor);
             let had_runner = !actor.is_empty() && runner && open.has_runner(&actor);
             open.last += 1;
@@ -368,10 +368,8 @@ impl Drop for Entry {
         if presence_changed {
             let (inbox, actor) = (self.inbox.clone(), actor.clone());
             tokio::spawn(async move {
-                let stopped = inbox.writing.lock().await;
-                if !*stopped {
-                    inbox.present(&actor).await;
-                }
+                let _writing = inbox.writing.lock().await;
+                inbox.present(&actor).await;
             });
         }
         if let Some(huddle) = left {

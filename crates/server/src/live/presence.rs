@@ -38,6 +38,9 @@ impl Inbox {
     pub(super) async fn present(&self, actor: &str) -> bool {
         let (here, runner) = {
             let open = self.open();
+            if open.stopping {
+                return false;
+            }
             (open.has_actor(actor), open.has_runner(actor))
         };
         let db = self.db.read().await;
@@ -59,12 +62,12 @@ impl Inbox {
     /// silent out of their calls.
     pub async fn beat(&self) -> Result<(), crate::changes::Error> {
         {
-            let stopped = self.writing.lock().await;
-            if *stopped {
-                return Ok(());
-            }
+            let _writing = self.writing.lock().await;
             let (people, calls) = {
                 let open = self.open();
+                if open.stopping {
+                    return Ok(());
+                }
                 let mut people = HashMap::new();
                 let mut calls = HashSet::new();
                 for c in open.all.values().filter(|c| !c.actor.is_empty()) {
@@ -113,7 +116,13 @@ impl Inbox {
         all
     }
 
-    /// Beats until stopped, then removes this copy's rows.
+    /// Freeze arrivals and departures even if a beat is waiting for the database.
+    pub fn stop_presence(&self) {
+        self.open().stopping = true;
+    }
+
+    /// Beats until stopped, then gives this copy's rows ten more seconds: who connects to another
+    /// copy in that time is never offline, and whoever does not runs out.
     pub async fn run_presence_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
         crate::clock::cadence(EVERY, stop, async || {
             if self.beat().await.is_err() {
@@ -122,11 +131,11 @@ impl Inbox {
             !self.db.read().await.is_closed()
         })
         .await;
-        let mut stopped = self.writing.lock().await;
-        *stopped = true;
-        let all = telling_users("DELETE FROM presence WHERE copy=$1 RETURNING true");
+        let _writing = self.writing.lock().await;
+        let last =
+            "UPDATE presence SET until=clock_timestamp()+interval '10 seconds' WHERE copy=$1";
         let copy: &str = &self.copy;
-        if let Err(error) = self.db.read().await.execute(&all, &[&copy]).await {
+        if let Err(error) = self.db.read().await.execute(last, &[&copy]).await {
             crate::log_cause(&error);
         }
     }

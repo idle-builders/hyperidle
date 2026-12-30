@@ -3,7 +3,7 @@
 # The namespace must provide the secrets `database-url` (key DATABASE_URL) and
 # `app-secrets` (key HYPERIDLE_API_KEY).
 
-replicaCount: 1
+replicaCount: 2
 
 image:
   # Built from Dockerfile.deploy (docs/deployment/self-hosting.md). Publishing a

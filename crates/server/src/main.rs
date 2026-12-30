@@ -240,13 +240,24 @@ async fn serve(
         _ = &mut presence => return Err("Presence stopped"),
         _ = &mut http => return Err("API listener stopped"),
     }
-    let _ = shutdown.send(());
     let _ = stop_clock.send(());
     let _ = stop_events.send(());
     let _ = stop_cleanup.send(());
+    inbox.stop_presence();
     let _ = stop_presence.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (http, ..) = tokio::join!(http, clock, events, cleanup, presence);
+        // A locked row must not keep connections open. Let the write finish alongside HTTP then.
+        let served = async {
+            let late = tokio::time::timeout(Duration::from_secs(1), &mut presence)
+                .await
+                .is_err();
+            let _ = shutdown.send(());
+            if late {
+                presence.await;
+            }
+            http.await
+        };
+        let (http, ..) = tokio::join!(served, clock, events, cleanup);
         http.map_err(|_| "Worker stopped unexpectedly")
     })
     .await
