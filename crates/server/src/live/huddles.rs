@@ -23,10 +23,7 @@ fn joined(h: &Value, id: &str) -> bool {
             .any(|p| p["id"] == id && p["leftAt"].is_null())
     })
 }
-pub(super) async fn allowed(inbox: &Inbox, id: &str, from: &str, to: &str) -> Result<bool, Error> {
-    let mut db = inbox.reader().await;
-    let db = snapshot(&mut db).await?;
-    let db = db.client();
+pub(super) async fn allowed(db: &Client, id: &str, from: &str, to: &str) -> Result<bool, Error> {
     let Some(row)=db.query_opt("SELECT thread_id,payload FROM messages WHERE id=$1 AND type='huddle' AND deleted_at IS NULL AND redacted_at IS NULL",&[&id]).await? else{return Ok(false)};
     let Some(h) = live(row.try_get(1)?) else {
         return Ok(false);

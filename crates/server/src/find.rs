@@ -2,7 +2,6 @@ use crate::{
     AuthenticatedUser, Failure, Workspace,
     conversation_hits::{Mode, page},
     excerpt::{excerpt, trim},
-    snapshot,
 };
 use axum::{
     Extension, Json,
@@ -18,7 +17,7 @@ const LIMIT: usize = 5;
 
 pub(super) async fn get(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Result<Json<Value>, Failure> {
     let q = params
@@ -35,7 +34,7 @@ pub(super) async fn get(
         ));
     }
     let mut db = ws.inbox.reader().await;
-    let tx = snapshot(&mut db).await.map_err(crate::internal)?;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
     search(&tx, &actor, q)
         .await
         .map(Json)

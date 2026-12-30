@@ -600,22 +600,7 @@ fn a_send_does_not_wait_for_a_read_and_is_read_back_at_once() {
             .await
             .unwrap();
         let held = tokio::spawn(answered(addr, "search_plugins", json!({})));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while client
-                .query_one(
-                    "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='plugins'::regclass",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get::<_, i64>(0)
-                == 0
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        wait_for_readers(&client, 1).await;
 
         let topic = format!("thread:{thread}");
         let mut ws = sockets::ws_connect(addr, "test-deployment", &[&topic]).await;
@@ -712,4 +697,67 @@ fn a_lost_reading_connection_ends_the_server() {
         assert!(!exit.success());
         assert!(stderr.contains("Workspace disconnected"), "{stderr:?}");
     });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn queued_read_cannot_use_a_revoked_key() {
+    started(async |_process, addr, client, thread| {
+        client
+            .batch_execute("BEGIN; LOCK TABLE plugins IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        let held = [0, 1].map(|_| tokio::spawn(answered(addr, "search_plugins", json!({}))));
+        wait_for_readers(&client, 2).await;
+        client
+            .batch_execute("SET LOCAL stats_fetch_consistency='none'")
+            .await
+            .unwrap();
+        let before: std::time::SystemTime = client
+            .query_one("SELECT clock_timestamp()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let read = tokio::spawn(support::action(
+            addr,
+            "open_thread",
+            Some("test-deployment"),
+            json!({"id":thread}),
+        ));
+        // Wait for authentication on the writer before revoking the key.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !client.query_one(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT id, false FROM users WHERE key_hash=%')",
+                &[&before],
+            ).await.unwrap().get::<_,bool>(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        client.batch_execute("UPDATE users SET key_hash=encode(sha256('replacement'),'hex') WHERE key_hash=encode(sha256('test-deployment'),'hex'); COMMIT").await.unwrap();
+        let (status, body) = read.await.unwrap();
+        assert_eq!(status, 401, "{body}");
+        for h in held {
+            h.await.unwrap();
+        }
+    });
+}
+
+async fn wait_for_readers(client: &tokio_postgres::Client, count: i64) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while client
+            .query_one(
+                "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation='plugins'::regclass",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            != count
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }
