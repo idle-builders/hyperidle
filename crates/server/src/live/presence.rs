@@ -69,7 +69,7 @@ impl Inbox {
                 let mut calls = HashSet::new();
                 for c in open.all.values().filter(|c| !c.actor.is_empty()) {
                     *people.entry(c.actor.clone()).or_insert(false) |= c.runner;
-                    if let Some(huddle) = &c.huddle {
+                    if let Some((huddle, _)) = &c.huddle {
                         calls.insert((huddle.clone(), c.actor.clone()));
                     }
                 }
@@ -99,7 +99,7 @@ impl Inbox {
             .read()
             .await
             .query(
-                "SELECT huddle_id,user_id FROM huddle_presence
+                "SELECT huddle_id,user_id,join_id FROM huddle_presence
                  WHERE seen <= clock_timestamp() - $1::int * interval '1 second'",
                 &[&SILENT],
             )
@@ -108,7 +108,7 @@ impl Inbox {
         let mut all = Ok(());
         for row in silent {
             let (huddle, actor) = (row.try_get(0)?, row.try_get(1)?);
-            all = all.and(self.take_out(huddle, actor, SILENT).await);
+            all = all.and(self.take_out(huddle, actor, SILENT, row.try_get(2)?).await);
         }
         all
     }

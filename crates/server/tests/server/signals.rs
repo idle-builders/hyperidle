@@ -146,8 +146,9 @@ fn signals_reach_the_window_that_states_the_call_at_any_copy() {
         sockets::expect_no_ws(&mut runner).await;
         drop(near);
 
-        // About all the socket takes. What one sender keeps is bounded.
-        let large = json!("x".repeat(1_000_000));
+        // Exactly the socket limit, with escaped data.
+        let room = (1 << 20) - signal(&call, "bob", &json!("")).to_string().len();
+        let large = json!("\\".repeat(room / 2) + &"x".repeat(room % 2));
         for _ in 0..4 {
             say(&mut ada, signal(&call, "bob", &large)).await;
             assert_eq!(
@@ -156,7 +157,7 @@ fn signals_reach_the_window_that_states_the_call_at_any_copy() {
             );
         }
         let kept = count(&db, "signals WHERE sender='ada'").await;
-        assert_eq!(kept, 3, "two older within 2 MiB and the new one");
+        assert_eq!(kept, 1, "the relayed frame is slightly larger than 1 MiB");
 
         // A refused one leaves no row.
         db.batch_execute("DELETE FROM signals").await.unwrap();
@@ -218,6 +219,17 @@ fn a_kept_signal_is_checked_again_where_it_arrives() {
             .await
             .unwrap();
 
+        held(
+            "UPDATE device_sessions SET key_hash='away' WHERE key_hash=encode(sha256('ada'),'hex')",
+        )
+        .await;
+        sockets::expect_no_ws(&mut bob).await;
+        state(&mut bob, Some(&call)).await;
+        db.batch_execute(
+            "UPDATE device_sessions SET key_hash=encode(sha256('ada'),'hex') WHERE key_hash='away'",
+        )
+        .await
+        .unwrap();
         held("DELETE FROM device_sessions WHERE user_id='bob'").await;
         let end = tokio::time::timeout(Duration::from_secs(5), bob.receive()).await;
         assert!(matches!(end.expect("still open"), Ok(Message::Close(_))));
@@ -250,6 +262,15 @@ fn only_a_statement_takes_a_person_out_at_once() {
         assert!(here(&db, "ada", &one).await);
         state(&mut other, None).await;
         until(3, "left", async || !here(&db, "ada", &one).await).await;
+
+        // A delayed statement from before a leave and rejoin cannot cancel the new join.
+        adjust(a, "ada", "c1", &one, "join").await;
+        state(&mut ada, Some(&one)).await;
+        adjust(a, "ada", "c1", &one, "leave").await;
+        adjust(a, "ada", "c1", &one, "join").await;
+        state(&mut ada, None).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(here(&db, "ada", &one).await);
 
         // Going from one call to another leaves the first.
         adjust(a, "ada", "c1", &one, "join").await;

@@ -54,8 +54,8 @@ struct Connection {
     actor: String,
     hash: String,
     runner: bool,
-    /// The call its window says it is in.
-    huddle: Option<String>,
+    /// The call and the particular join this window can leave.
+    huddle: Option<(String, i64)>,
     /// Its key ended: its call is left at once, not as after a lost line.
     revoked: bool,
     topics: HashSet<Arc<str>>,
@@ -284,10 +284,10 @@ impl Inbox {
     }
 
     /// Takes a person out of a call now, unless a connection here still states it.
-    fn leave(&self, huddle: String, actor: String) {
+    fn leave(&self, (huddle, join): (String, i64), actor: String) {
         let inbox = self.clone();
         tokio::spawn(async move {
-            if inbox.take_out(&huddle, &actor, 0).await.is_err() {
+            if inbox.take_out(&huddle, &actor, 0, join).await.is_err() {
                 hyperidle_domain::log::warn(
                     "server",
                     "Could not leave a huddle",
@@ -536,6 +536,14 @@ async fn serve(
                         let huddle = msg["huddleId"].as_str()
                             .filter(|h| !h.is_empty() && h.len() <= LONGEST_TOPIC && !h.contains('\0'))
                             .map(str::to_owned);
+                        let huddle = if let Some(call) = huddle {
+                            let sql = "SELECT join_id FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2";
+                            match inbox.reader().await.query_opt(sql, &[&call, &actor]).await {
+                                Ok(Some(row)) => Some((call, row.get(0))),
+                                Ok(None) => None,
+                                Err(error) => { crate::log_cause(&error); break; }
+                            }
+                        } else { None };
                         let left = inbox.open().all.get_mut(&id).and_then(|c| {
                             let before = std::mem::replace(&mut c.huddle, huddle);
                             before.filter(|b| c.huddle.as_ref() != Some(b))
@@ -671,7 +679,7 @@ mod tests {
             .read()
             .await
             .batch_execute(
-                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz);
+                "CREATE TEMP TABLE huddle_presence(huddle_id text,user_id text,seen timestamptz,join_id bigint);
                  CREATE TEMP TABLE signals(at timestamptz)",
             )
             .await

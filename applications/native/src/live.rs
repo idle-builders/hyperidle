@@ -111,6 +111,7 @@ impl Live {
     pub fn show(&mut self, who: Who, topics: BTreeSet<String>) {
         if self.who != who {
             if !same_who(&self.who, &who) {
+                self.huddle = None;
                 self.epoch = self.epoch.wrapping_add(1);
             }
             self.who = who.clone();
@@ -253,7 +254,7 @@ impl Socket {
             Order::Topics(topics) => self.topics = topics,
             Order::Huddle(huddle) => self.huddle = huddle,
             Order::Goodbye(_done) => {
-                self.huddle = None;
+                self.who = None;
                 self.unsay();
                 self.close();
             }
@@ -331,10 +332,8 @@ impl Socket {
 
     /// Leaves the call told on this connection, at once: closing alone keeps the place.
     fn unsay(&mut self) {
-        if self.said.take().is_some() {
-            let frame = serde_json::json!({"type":"huddle","huddleId":null});
-            self.send(Message::Text(frame.to_string()));
-        }
+        self.huddle = None;
+        self.sync_huddle();
     }
 
     /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting

@@ -42,21 +42,30 @@ impl Inbox {
         to: &str,
         huddle: &str,
         frame: &str,
+        hash: &str,
     ) -> Result<(), Error> {
         let sql = "WITH old AS (DELETE FROM signals WHERE id IN (
                 SELECT id FROM (
                     SELECT id, sum(octet_length(frame)) OVER newest AS bytes,
                         row_number() OVER newest AS nth
                     FROM signals WHERE sender=$1 WINDOW newest AS (ORDER BY id DESC)) kept
-                WHERE bytes > $5 OR nth >= $6)),
-            new AS (INSERT INTO signals(sender,recipient,huddle_id,frame)
-                VALUES($1,$2,$3,$4) RETURNING id)
+                WHERE bytes + octet_length($4::text) > $5 OR nth >= $6)),
+            new AS (INSERT INTO signals(sender,recipient,huddle_id,frame,sender_hash)
+                VALUES($1,$2,$3,$4,$7) RETURNING id)
             SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
                 json_build_array(id,$2::text,$3::text)::text) FROM new";
         let db = self.db.read().await;
         db.execute(
             sql,
-            &[&from, &to, &huddle, &frame, &SIGNAL_BYTES, &SIGNAL_ROWS],
+            &[
+                &from,
+                &to,
+                &huddle,
+                &frame,
+                &SIGNAL_BYTES,
+                &SIGNAL_ROWS,
+                &hash,
+            ],
         )
         .await?;
         Ok(())
@@ -69,6 +78,7 @@ impl Inbox {
         huddle: &str,
         actor: &str,
         silent: i32,
+        join: i64,
     ) -> Result<(), Unsaved> {
         let mut db = self.db.write().await;
         let tx = db.transaction().await?;
@@ -85,8 +95,9 @@ impl Inbox {
         let gone = tx
             .execute(
                 "DELETE FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2
+                 AND join_id=$4
                  AND seen <= clock_timestamp() - $3::int * interval '1 second'",
-                &[&huddle, &actor, &silent],
+                &[&huddle, &actor, &silent, &join],
             )
             .await?;
         if gone == 0
@@ -94,7 +105,7 @@ impl Inbox {
                 .open()
                 .all
                 .values()
-                .any(|c| c.actor == actor && c.huddle.as_deref() == Some(huddle))
+                .any(|c| c.actor == actor && c.huddle.as_ref().is_some_and(|(id, _)| id == huddle))
         {
             tx.rollback().await?;
             return Ok(());

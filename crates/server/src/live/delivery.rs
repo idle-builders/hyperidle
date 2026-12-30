@@ -123,7 +123,7 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
     }
     if !calls.is_empty() {
         for (&id, c) in &open.all {
-            if let Some(huddle) = &c.huddle
+            if let Some((huddle, _)) = &c.huddle
                 && calls.contains(&(c.actor.as_str(), huddle.as_str()))
             {
                 ids.insert(id);
@@ -186,7 +186,7 @@ async fn look(
                 seen.changed(&ws.inbox, topic, thread).await?;
             }
             Work::Signal { id, to, huddle } => {
-                seen.signal(&ws.inbox, id, &to, &huddle)
+                seen.signal(ws, id, &to, &huddle)
                     .await
                     .map_err(|error| crate::log_cause(&error))?;
             }
@@ -361,34 +361,44 @@ impl Seen<'_> {
     /// if there are any.
     async fn signal(
         &mut self,
-        inbox: &Inbox,
+        ws: &Workspace,
         id: i64,
         to: &str,
         huddle: &str,
     ) -> Result<(), Error> {
-        let receivers: Vec<_> = inbox
+        let receives =
+            |c: &Connection| c.actor == to && c.huddle.as_ref().is_some_and(|(id, _)| id == huddle);
+        let receivers: Vec<_> = ws
+            .inbox
             .open()
             .all
             .iter()
-            .filter(|(_, c)| c.actor == to && c.huddle.as_deref() == Some(huddle))
-            // One that connected after the keys were looked up gets the next.
-            .filter(|(id, _)| self.concerned.contains_key(id))
-            .map(|(&id, c)| (id, c.hash.clone()))
+            .filter(|(id, c)| self.concerned.contains_key(id) && receives(c))
+            .map(|(&id, _)| id)
             .collect();
         if receivers.is_empty() {
             return Ok(());
         }
-        let sql = "SELECT sender,frame FROM signals WHERE id=$1 AND recipient=$2 AND huddle_id=$3";
+        let sql = "SELECT sender,frame,sender_hash FROM signals WHERE id=$1 AND recipient=$2 AND huddle_id=$3";
         let Some(row) = self.tx.query_opt(sql, &[&id, &to, &huddle]).await? else {
             return Ok(());
         };
-        if !huddles::allowed(self.tx.client(), huddle, row.try_get(0)?, to).await? {
+        let from: &str = row.try_get(0)?;
+        if !ws
+            .holder_on(self.tx.client(), row.try_get(2)?)
+            .await?
+            .is_some_and(|(user, _)| user == from)
+            || !huddles::allowed(self.tx.client(), huddle, from, to).await?
+        {
             return Ok(());
         }
         let frame: Arc<str> = row.try_get::<_, &str>(1)?.into();
-        let mut open = inbox.open();
-        for (receiver, hash) in receivers {
-            if self.holds(to, &hash) {
+        let mut open = ws.inbox.open();
+        for receiver in receivers {
+            let Some(c) = open.all.get(&receiver).filter(|c| receives(c)) else {
+                continue;
+            };
+            if self.holds(to, &c.hash) {
                 open.send(receiver, Out::Frame(frame.clone()));
             } else {
                 open.revoke(receiver);
@@ -436,9 +446,10 @@ impl Seen<'_> {
                 if allowed && let Some(frame) = frame {
                     // Written by a task of its own, so that delivery does not wait for it. The
                     // sender's next command is read only once this one is answered.
-                    let (inbox, from) = (inbox.clone(), actor.to_owned());
+                    let inbox = inbox.clone();
+                    let (from, hash) = self.concerned[&id].clone();
                     tokio::spawn(async move {
-                        match inbox.keep_signal(&from, &to, &huddle, &frame).await {
+                        match inbox.keep_signal(&from, &to, &huddle, &frame, &hash).await {
                             Ok(()) => inbox.open().send(id, Out::Answer(None)),
                             Err(error) => {
                                 crate::log_cause(&error);
