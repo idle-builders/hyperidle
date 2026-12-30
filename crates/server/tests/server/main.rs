@@ -43,3 +43,4 @@ mod user_edit;
 mod workflow_edit;
 mod workflows;
 mod write_receipts;
+mod writes;
