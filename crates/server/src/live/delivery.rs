@@ -5,6 +5,7 @@ use crate::visibility;
 use tokio_postgres::{Error, Row, Transaction};
 
 pub(super) enum Work {
+    Idle,
     Changed {
         topic: String,
         thread: Option<String>,
@@ -32,28 +33,41 @@ pub(super) enum Out {
 
 /// Sees that the task runs, anew if it ever failed.
 pub(super) fn start(ws: &Workspace) {
-    let mut task = ws.inbox.delivering.lock().unwrap();
-    if task.as_ref().is_none_or(JoinHandle::is_finished) {
-        *task = Some(tokio::spawn(deliver(ws.clone())));
+    let mut open = ws.inbox.open();
+    if !open.delivering {
+        open.delivering = true;
+        tokio::spawn(deliver(ws.clone()));
     }
 }
 
-/// However delivery ends, no connection stays open that would hear nothing.
-struct EndAll<'a>(&'a Inbox);
+/// Clear the running flag and close the connections together if delivery fails.
+struct EndAll<'a>(Option<&'a Inbox>);
 impl Drop for EndAll<'_> {
     fn drop(&mut self) {
-        for connection in self.0.open().all.values_mut() {
-            connection.out = None;
+        if let Some(inbox) = self.0 {
+            let mut open = inbox.open();
+            open.delivering = false;
+            for connection in open.all.values_mut() {
+                connection.out = None;
+            }
         }
     }
 }
 
 async fn deliver(ws: Workspace) {
+    let mut end = EndAll(Some(&ws.inbox));
     let mut queued = ws.inbox.queued.lock().await;
-    let _end = EndAll(&ws.inbox);
     let mut batch = Vec::new();
     while queued.recv_many(&mut batch, usize::MAX).await > 0 {
-        let concerned = concerned(&ws.inbox.open(), &batch);
+        let concerned = {
+            let mut open = ws.inbox.open();
+            if open.all.is_empty() {
+                open.delivering = false;
+                end.0 = None;
+                return;
+            }
+            concerned(&open, &batch)
+        };
         if !concerned.is_empty()
             && let Err(()) = look(&ws, &concerned, &mut batch).await
         {
@@ -74,6 +88,7 @@ fn concerned(open: &Open, batch: &[Work]) -> HashMap<u64, (String, String)> {
     let mut ids = HashSet::new();
     for work in batch {
         match work {
+            Work::Idle => {}
             Work::Changed { topic, .. } => {
                 topics.insert(topic);
             }
@@ -127,6 +142,7 @@ async fn look(
     };
     for work in batch.drain(..) {
         match work {
+            Work::Idle => {}
             Work::Changed { topic, thread } => seen.changed(&ws.inbox, topic, thread).await,
             Work::Asked(id, command) => {
                 let Some((actor, hash)) = concerned.get(&id) else {

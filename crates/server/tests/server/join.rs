@@ -1007,6 +1007,16 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         assert_eq!(auth(private, &shared_key).await.0, 401);
         assert_eq!(auth(shared, "local-human-key").await.0, 401);
         assert_eq!(logout(private, "local-human-key").await.0, 403);
+        // A device and an agent claiming the same key identifies neither.
+        let set_key = async |key: &str| {
+            db.read().await.execute(
+                "UPDATE users SET key_hash=encode(sha256(convert_to($1,'UTF8')),'hex') WHERE id=$2",
+                &[&key, &agent_id],
+            ).await.unwrap();
+        };
+        set_key(&shared_key).await;
+        assert_eq!(auth(shared, &shared_key).await.0, 401);
+        set_key(&agent_key).await;
         let mut agent_ws = sockets::ws_connect(shared, &agent_key, &["tasks"]).await;
         for addr in [shared, private] {
             for (key, user) in [(&*agent_key, &*agent_id), ("deployment", "")] {

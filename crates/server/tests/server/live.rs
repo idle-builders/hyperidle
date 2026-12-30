@@ -93,7 +93,9 @@ async fn change_during_check(url: &str, schema: &str) {
         .await
         .unwrap()
         .get(0);
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+    let db = Arc::new(tokio::sync::RwLock::new(db));
+    let released = Arc::downgrade(&db);
+    let inbox = hyperidle_server::Inbox::new(db);
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -133,5 +135,14 @@ async fn change_during_check(url: &str, schema: &str) {
         serde_json::json!({"type":"subscribed","topic":"thread:t"})
     );
     sockets::told(&mut ws, "thread:t").await;
+    drop(ws);
+    drop(inbox);
     server.abort();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while released.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("delivery kept the database alive");
 }

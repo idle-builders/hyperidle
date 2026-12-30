@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::{net::TcpStream, task::JoinHandle, time::Instant};
+use tokio::{net::TcpStream, time::Instant};
 use tokio_postgres::Client;
 
 #[derive(Clone)]
@@ -21,7 +21,6 @@ pub struct Inbox {
     work: mpsc::UnboundedSender<Work>,
     /// Held by the one task that delivers.
     queued: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Work>>>,
-    delivering: Arc<Mutex<Option<JoinHandle<()>>>>,
     /// The connection that writes.
     pub(super) db: Arc<tokio::sync::RwLock<Client>>,
     /// What answers that change nothing are read on.
@@ -33,6 +32,7 @@ pub struct Inbox {
 
 #[derive(Default)]
 struct Open {
+    delivering: bool,
     last: u64,
     all: HashMap<u64, Connection>,
 }
@@ -72,7 +72,6 @@ impl Inbox {
             open: Default::default(),
             work,
             queued: Arc::new(tokio::sync::Mutex::new(queued)),
-            delivering: Default::default(),
             readers: [db.clone(), db.clone()],
             db,
             ready: Arc::default(),
@@ -215,6 +214,9 @@ impl Drop for Entry {
         let Some(Connection { actor, .. }) = self.inbox.open().all.remove(&self.id) else {
             return;
         };
+        if self.inbox.open().all.is_empty() {
+            let _ = self.inbox.work.send(Work::Idle);
+        }
         if actor.is_empty() {
             return;
         }
@@ -244,6 +246,21 @@ const LONGEST_TOPIC: usize = 512;
 const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
 const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 90_000 });
 
+/// Whether a browser page that opens this is our own. Our clients name no origin.
+fn own_origin(head: &hyperidle_http::Head) -> bool {
+    let mut origins = head.headers.all("origin");
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    let host = head.headers.get("host").unwrap_or_default();
+    origins.next().is_none()
+        && [&b"http://"[..], b"https://"].iter().any(|scheme| {
+            origin
+                .strip_prefix(*scheme)
+                .is_some_and(|rest| rest.eq_ignore_ascii_case(host))
+        })
+}
+
 /// Takes over the connection of a request whose sender has been judged.
 pub(super) fn upgrade(
     ws: &Workspace,
@@ -252,6 +269,9 @@ pub(super) fn upgrade(
     sender: Option<Place<Option<std::net::IpAddr>>>,
 ) -> Response {
     let head = &request.head;
+    if !own_origin(head) {
+        return crate::answered(Err(crate::forbidden()));
+    }
     let Some(answer) = websocket::answer(head) else {
         return crate::json_response(400, &json!({"error":"WebSocket upgrade required"}));
     };
@@ -262,21 +282,22 @@ pub(super) fn upgrade(
     let ws = ws.clone();
     Response::switch(answer, move |stream, early| async move {
         let socket = WebSocket::new(stream, early, true).bounded(LARGEST_MESSAGE);
-        delivery::start(&ws);
-        serve(socket, ws.inbox, id, hash, runner).await;
+        serve(socket, ws, id, hash, runner).await;
         drop(sender);
     })
 }
 
 async fn serve(
     mut socket: WebSocket<TcpStream>,
-    inbox: Inbox,
+    ws: Workspace,
     actor: String,
     hash: String,
     runner: bool,
 ) {
     let deployment = actor.is_empty();
+    let inbox = &ws.inbox;
     let (entry, mut queued) = inbox.connected(actor, hash, runner);
+    delivery::start(&ws);
     let id = entry.id;
     // Entered first and checked second: a key that ends from here on ends this connection.
     inbox.ask(id, Command::Hello);

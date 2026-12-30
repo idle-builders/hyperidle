@@ -16,7 +16,7 @@ Authenticated requests carry an `X-API-Key` header. The identity provider’s to
 - **Joining** with `POST /api/join` checks the signed ID token for this client and identifies the person by issuer and subject. Each sign-in gets an independent key for the same person. `POST /api/auth/sign-out` revokes only the key on that request. The server checks it again on socket upgrade, subscriptions and event delivery.
 - Any other key is refused.
 
-There is no fallback to "the first human". The WebSocket at `/api/ws` is opened with the same header as every request.
+There is no fallback to "the first human". The WebSocket at `/api/ws` is opened with the same header as every request. If the request includes an Origin, its host and port must match the request’s Host header.
 
 ## Thread access
 
@@ -36,7 +36,7 @@ A task's own thread is `team`-hosted. Posting to a host-scoped thread joins the 
 
 ## WS subscribe authorization
 
-All WebSocket subscribes go through `topic` (`crates/server/src/visibility.rs`):
+The server checks each subscription against the rules in `crates/server/src/visibility.rs`.
 
 | Topic | Admitted iff |
 |---|---|

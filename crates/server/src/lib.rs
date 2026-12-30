@@ -203,14 +203,16 @@ impl Workspace {
     ) -> Result<HashMap<String, (String, Credential)>, tokio_postgres::Error> {
         let rows = if let Some(issuer) = &self.issuer {
             db.query(
-                "SELECT u.key_hash, u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
+                "SELECT key_hash,min(id),bool_or(device) FROM (
+                 SELECT u.key_hash, u.id, false AS device FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash
                  JOIN users owner ON owner.id=d.user_id AND owner.kind='human'
                   AND (owner.oidc_issuer,owner.oidc_subject)=(d.issuer,d.subject)
                  WHERE u.kind='ai' AND u.role<>'system' AND u.key_hash=ANY($1) AND d.issuer=$2
                  UNION ALL
                  SELECT d.key_hash, d.user_id, true FROM device_sessions d JOIN users u ON u.id=d.user_id
                  WHERE d.key_hash=ANY($1) AND u.kind='human' AND d.issuer=$2
-                 AND (u.oidc_issuer,u.oidc_subject)=(d.issuer,d.subject)",
+                 AND (u.oidc_issuer,u.oidc_subject)=(d.issuer,d.subject)
+                 ) holders GROUP BY key_hash HAVING count(*)=1",
                 &[&hashes, issuer],
             ).await?
         } else {

@@ -274,7 +274,17 @@ fn what_was_missed_is_read_again_only_once_every_subscription_is_answered() {
     answer(&mut peer, &["tasks"]);
     assert_eq!(heard(&mut peer), sub("subscribe", "thread:a"));
     assert!(tick(&mut socket, now).is_empty());
+    socket.apply(
+        Order::Topics(topics(&["tasks", "thread:b"])),
+        &mut |_, _| {},
+    );
+    assert!(tick(&mut socket, now).is_empty());
+    assert_eq!(heard(&mut peer), sub("subscribe", "thread:b"));
+    assert_eq!(heard(&mut peer), sub("unsubscribe", "thread:a"));
     peer.send(Message::Text(sub("forbidden", "thread:a")))
+        .unwrap();
+    assert!(tick(&mut socket, now).is_empty());
+    peer.send(Message::Text(sub("subscribed", "thread:b")))
         .unwrap();
     assert_eq!(told(&mut socket, now), [Event::Again]);
 
@@ -289,7 +299,7 @@ fn what_was_missed_is_read_again_only_once_every_subscription_is_answered() {
     drop(silent.read());
     now += WAIT + Duration::from_secs(15);
     assert!(tick(&mut socket, now).is_empty());
-    answer(&mut server.peer(), &["tasks", "thread:a"]);
+    answer(&mut server.peer(), &["tasks", "thread:b"]);
     assert_eq!(told(&mut socket, now), [Event::Again]);
 }
 
@@ -411,6 +421,9 @@ fn half_open_connection_drops_after_ping_without_pong() {
     let mut peer = server.peer();
     assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
 
+    peer.send(Message::Text(sub("subscribed", "tasks")))
+        .unwrap();
+    assert!(tick(&mut socket, now).is_empty());
     // Silence shorter than PING keeps the socket open.
     now += Duration::from_secs(29);
     assert!(tick(&mut socket, now).is_empty());
@@ -672,4 +685,21 @@ fn the_wait_begins_when_connecting_has_failed() {
     let mut times = [failed - WAIT, failed].into_iter();
     socket.tick(|| times.next().unwrap(), &mut |_, _| {});
     assert_eq!(socket.retry, Some(failed + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_silent_first_subscription_is_retried() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks"]);
+    let now = Instant::now();
+    assert!(tick(&mut socket, now).is_empty());
+    let mut peer = server.peer();
+    assert_eq!(heard(&mut peer), sub("subscribe", "tasks"));
+    assert_eq!(tick(&mut socket, now + WAIT), [Event::Dropped]);
+    let next = now + WAIT + Duration::from_secs(1);
+    assert!(tick(&mut socket, next).is_empty());
+    let mut retry = server.peer();
+    assert_eq!(heard(&mut retry), sub("subscribe", "tasks"));
+    assert_eq!(tick(&mut socket, next + WAIT), [Event::Dropped]);
+    assert_eq!(socket.retry, Some(next + WAIT + Duration::from_secs(2)));
 }

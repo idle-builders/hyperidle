@@ -152,8 +152,8 @@ struct Socket {
     was_open: bool,
     /// Subscriptions sent on this connection and not yet answered.
     owed: usize,
-    /// Set while `Again` waits for those answers, to when one last came.
-    again: Option<Instant>,
+    waiting_since: Option<Instant>,
+    again: bool,
     heard: Instant,
     pinged: Option<Instant>,
 }
@@ -176,7 +176,8 @@ impl Default for Socket {
             retry: None,
             was_open: false,
             owed: 0,
-            again: None,
+            waiting_since: None,
+            again: false,
             heard: Instant::now(),
             pinged: None,
         }
@@ -294,14 +295,17 @@ impl Socket {
                 return self.later(now);
             }
             self.retry = None;
-            self.failures = 0;
+            self.waiting_since = None;
             self.subscribed.clear();
             self.owed = 0;
             self.heard = now;
-            self.again = std::mem::replace(&mut self.was_open, true).then_some(now);
+            self.again = std::mem::replace(&mut self.was_open, true);
         }
         if !self.sync_topics() {
             return self.drop_socket(clock(), emit);
+        }
+        if self.owed > 0 {
+            self.waiting_since.get_or_insert(now);
         }
         let Some(ws) = &mut self.ws else { return };
         let read = self
@@ -315,7 +319,7 @@ impl Socket {
                 if let Message::Text(text) = msg {
                     if answers(&text) {
                         self.owed = self.owed.saturating_sub(1);
-                        self.again = self.again.map(|_| now);
+                        self.waiting_since = (self.owed > 0).then_some(now);
                     } else if let Some(event) = event(&text) {
                         emit(self.epoch, event);
                     }
@@ -337,16 +341,19 @@ impl Socket {
             }
         }
         // Only once every subscription is answered: nothing that changes from here on is missed.
-        if let Some(at) = self.again
-            && self.ws.is_some()
-        {
-            if self.owed == 0 {
-                self.again = None;
+        if self.ws.is_none() {
+            return;
+        }
+        if self.owed == 0 {
+            self.failures = 0;
+            if std::mem::take(&mut self.again) {
                 emit(self.epoch, Event::Again);
-            } else if now.saturating_duration_since(at) >= WAIT {
-                // A server that does not answer is a dead connection.
-                self.drop_socket(now, emit);
             }
+        } else if self
+            .waiting_since
+            .is_some_and(|at| now.saturating_duration_since(at) >= WAIT)
+        {
+            self.drop_socket(now, emit);
         }
     }
 }

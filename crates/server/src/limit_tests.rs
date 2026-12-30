@@ -267,3 +267,11 @@ async fn a_sender_waits_behind_their_own_key_lookups_only() {
     drop(held);
     assert_eq!(waiting.await, 401);
 }
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_proxy_supplied_key_does_not_admit_a_foreign_page() {
+    let addr = start(|app| app.trust_proxy = true).await;
+    let (head, _) = open(addr, "Origin: https://elsewhere.example\r\n").await;
+    assert!(head.starts_with("HTTP/1.1 403"), "{head}");
+}
