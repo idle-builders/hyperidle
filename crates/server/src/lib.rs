@@ -27,9 +27,7 @@ mod live;
 mod mentions;
 mod plugin_edit;
 mod plugin_files;
-pub use plugin_files::PluginStorage;
 mod plugin_input;
-mod plugin_manifest;
 mod plugin_parts;
 mod plugins;
 pub use plugins::BundledPlugins;
@@ -109,7 +107,6 @@ struct Workspace {
     version: String,
     log: LogSink,
     bundles: Option<BundledPlugins>,
-    storage: Option<PluginStorage>,
 }
 
 impl fmt::Debug for Workspace {
@@ -343,7 +340,6 @@ fn router_with_log(
         version,
         log,
         bundles: None,
-        storage: None,
     };
     Ok(App {
         ws,
@@ -438,12 +434,6 @@ impl App {
     /// Where the plugins that ship with the server are.
     pub fn bundled(mut self, plugins: BundledPlugins) -> Self {
         self.ws.bundles = Some(plugins);
-        self
-    }
-
-    /// Where installed plugins keep their files.
-    pub fn storage(mut self, storage: PluginStorage) -> Self {
-        self.ws.storage = Some(storage);
         self
     }
 

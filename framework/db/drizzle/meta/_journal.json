@@ -960,6 +960,20 @@
 			"when": 1798550400000,
 			"tag": "0137_insertion_order",
 			"breakpoints": true
+		},
+		{
+			"idx": 138,
+			"version": "7",
+			"when": 1798636800000,
+			"tag": "0138_plugin_manifest",
+			"breakpoints": true
+		},
+		{
+			"idx": 139,
+			"version": "7",
+			"when": 1798722000000,
+			"tag": "0139_drop_plugin_folders",
+			"breakpoints": true
 		}
 	]
 }

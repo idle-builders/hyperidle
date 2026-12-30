@@ -109,6 +109,15 @@ pub fn mcp(root: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// The names of `mcp`, as an install stores them.
+pub fn mcp_names(root: &Path) -> String {
+    let names: Vec<_> = mcp(root)
+        .into_iter()
+        .map(|mut server| server["name"].take())
+        .collect();
+    Value::from(names).to_string()
+}
+
 fn valid_name(name: &str) -> bool {
     let alphanumeric = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
     let separator = |byte: &u8| matches!(byte, b'-' | b'.');
@@ -125,7 +134,8 @@ fn valid_name(name: &str) -> bool {
 fn read_contained(root: &Path, file: &Path) -> Option<String> {
     let real_root = root.canonicalize().ok()?;
     let real_file = file.canonicalize().ok()?;
-    if !real_file.starts_with(real_root) {
+    // A named pipe would wait for a writer during workspace migration.
+    if !real_file.starts_with(real_root) || !real_file.is_file() {
         return None;
     }
     Some(String::from_utf8_lossy(&fs::read(real_file).ok()?).into_owned())

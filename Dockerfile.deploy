@@ -3,7 +3,7 @@
 # The HyperIdle server image: the shared server and its migrations.
 #
 # Restricted Pod Security Standard compliant: runs as non-root (UID 1000),
-# tolerates a read-only root filesystem — all writes go to /tmp and /data.
+# tolerates a read-only root filesystem — all writes go to /tmp.
 
 FROM rust:1.100.1-slim-trixie AS build
 RUN apt-get update && apt-get install -y --no-install-recommends libssl-dev libicu-dev pkg-config
@@ -15,15 +15,13 @@ RUN cargo build --release --locked -p hyperidle-server
 FROM debian:trixie-slim
 # OpenSSL, the public certificate authorities and ICU, which orders names.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libicu76 \
-    && rm -rf /var/lib/apt/lists/* \
-    && install -d -o 1000 -g 1000 /data
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/hyperidle-server /usr/local/bin/
 COPY framework/db/drizzle /app/framework/db/drizzle
 COPY plugins /app/plugins
 WORKDIR /app
 
 ENV HYPERIDLE_BUNDLED_PLUGINS_DIR=/app/plugins \
-    HYPERIDLE_INSTALLED_PLUGINS_DIR=/data/installed-plugins \
     PORT=3001 \
     HOME=/tmp \
     TMPDIR=/tmp

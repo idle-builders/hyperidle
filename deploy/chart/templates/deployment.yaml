@@ -116,8 +116,6 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
-            - name: data
-              mountPath: /data
           readinessProbe:
             httpGet:
               path: {{ .Values.probes.readiness.path }}
@@ -158,7 +156,4 @@ spec:
         # Writable scratch for HOME and temporary files under the read-only
         # root filesystem.
         - name: tmp
-          emptyDir: {}
-        # Files of installed plugins (HYPERIDLE_INSTALLED_PLUGINS_DIR).
-        - name: data
           emptyDir: {}

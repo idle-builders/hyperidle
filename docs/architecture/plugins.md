@@ -19,7 +19,7 @@ Contributed row ids hash the manifest name and the scope, so every install's row
 | **Agent** | a `users` row, plus its identity | `agents[]` in the manifest, with an optional `identity` file |
 | **Workflow** | a one-step workflow (a routine), plus its prompt document | `workflows[]`, whose `prompt` becomes a document |
 | **Skill** | a `documents` row with `slot = 'skill'` | a `skills/<name>/SKILL.md` file in the plugin |
-| **MCP server** | nothing stored — listed on the plugin's page; agents' sessions do not get it | `mcp.json` |
+| **MCP server** | only the name, for the plugin's page. Agents' sessions do not get the server | `mcp.json` |
 
 Agents, workflow prompts and skills all end up as ordinary rows in the services that own them — `users` and `documents`. A plugin does not get a private world; it adds to yours, and what it adds is editable like anything else.
 
@@ -43,19 +43,15 @@ Nothing a plugin added is deleted when it is removed: its agents go `inactive`, 
 
 Editing what a plugin added makes it the team's: the registry stamps `detached_at` and `detached_by`, the contributions view says who and when, and a reinstall leaves that version alone. That is a document's body, an agent's name, discipline or what it does (the fields a manifest declares, `edit_user`), and a workflow's steps or pause (`edit_workflow`'s change). An agent's harness is not tracked: a plugin never ships one.
 
-**Restore** hands it back: the plugin's version is re-read from the install folder and the stamp cleared — a document's body, an agent's declared fields, a workflow's original routine (paused while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skill directories — the id derivation stays the single source of truth rather than the mapping being stored twice.
+**Restore** hands it back: what the install kept of the plugin is written back and the stamp cleared — a document's body, an agent's declared fields, a workflow's original routine (paused while the plugin is off). A skill document's id is a one-way hash of the plugin id and the skill directory, so restore inverts it by enumerating the plugin's skills — the id derivation stays the single source of truth rather than the mapping being stored twice.
 
 ## Where a plugin came from
 
 Each install keeps its source as given — `source_kind` (`folder`, `git`, `zip`, `bundled`) and `source_address` (the path, the URL, or the bundled plugin's name) — the manifest's `description`, and `installed_by`. `search_plugins` returns all three, plus `source.found` — whether a folder or zip is still at that path on the server (always true for `git` and `bundled`); the plugin's page then says "no longer there". For a bundled plugin not installed yet, it returns what it would add (`adds`), read from its manifest.
 
-## Where plugin files live
+## What an install keeps
 
-Installing copies the plugin to `<installId>` inside the installed plugins folder (`HYPERIDLE_INSTALLED_PLUGINS_DIR`, set by the app or the server image) — one folder per install, so one team's reinstall never removes the folder another team's restore reads — and records the path in `plugins.install_path`. Restore reads the plugin's files from there, and the plugin's page lists its MCP servers from the `mcp.json` there.
-
-> Not the repository's own `plugins/` folder. That is the plugin **source**, and install removes the destination before copying.
-
-Nothing about a server is stored at install: the folder is the only copy, and a moved data directory never leaves a stale absolute path behind in the database.
+No files. Installing reads the plugin and stores two things with the install: what it declares, the texts of its agents, workflows and skills included (`plugins.manifest`), and the names of its MCP servers (`plugins.mcp_servers`). Restore and the plugin's page read these, so a later change to the source shows only after a reinstall. A plugin whose two come to more than 32 MiB is refused.
 
 ## Bundled plugins
 

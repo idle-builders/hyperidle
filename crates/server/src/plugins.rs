@@ -1,6 +1,5 @@
 use crate::input::{Field, Rule::*, parse_fields};
-use crate::plugin_manifest;
-use hyperidle_domain::sort;
+use hyperidle_domain::{plugin_manifest, sort};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 use tokio_postgres::{Error, GenericClient};
@@ -47,7 +46,8 @@ pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value
  LEFT JOIN documents d ON c.kind='document' AND d.id=c.entity_id AND {}
  )
  SELECT p.id,p.name,p.version,p.description,p.state,p.scope_team_id,p.source_kind,p.source_address,
- p.installed_by,p.installed_at,p.updated_at,p.disabled_at,p.install_path,
+ p.installed_by,p.installed_at,p.updated_at,p.disabled_at,
+ CASE WHEN row_number() OVER (PARTITION BY p.id ORDER BY c.seq)=1 THEN p.mcp_servers END,
  c.kind,c.entity_id,c.detached_at,c.detached_by,c.name,c.workflow,c.event,c.schedule,c.who,c.title,c.slot,c.parent_kind,c.parent_id
  FROM plugins p LEFT JOIN parts c ON c.plugin_id=p.id
  WHERE p.state<>'removed' ORDER BY p.installed_at,p.id,c.seq"#,
@@ -62,7 +62,7 @@ pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value
             rows.push(json!({"id":id,"name":get(1)?,"version":get(2)?,"description":opt(3)?,"state":get(4)?,
  "scope":{"kind":"team","teamId":get(5)?},"source":{"kind":get(6)?,"address":get(7)?},
  "installedBy":opt(8)?,"installedAt":get(9)?,"updatedAt":get(10)?,"disabledAt":opt(11)?,
- "path":opt(12)?,"contributions":[]}));
+ "mcp":opt(12)?,"contributions":[]}));
         }
         let Some(kind) = opt(13)? else { continue };
         let key = get(14)?;
@@ -97,7 +97,7 @@ pub fn decorate(p: &mut Value) {
         !matches!(source["kind"].as_str(), Some("folder" | "zip"))
             || Path::new(source["address"].as_str().unwrap()).exists()
     );
-    let path = p.as_object_mut().unwrap().remove("path").unwrap();
+    let mcp = p.as_object_mut().unwrap().remove("mcp").unwrap();
     let name = p["name"].clone();
     let parts = p["contributions"].as_array_mut().unwrap();
     let workflows: HashMap<_, _> = parts
@@ -114,10 +114,13 @@ pub fn decorate(p: &mut Value) {
         }
     }
 
-    if let Some(path) = path.as_str().filter(|p| !p.is_empty()) {
-        let servers=plugin_manifest::mcp(Path::new(path)).into_iter().map(|m|{
-            let key=format!("{}/{}",name.as_str().unwrap(),m["name"].as_str().unwrap());
-            json!({"kind":"mcp_server","entityId":key,"key":key,"label":m["name"],"manifestKey":m["name"],"slot":null,"agentId":null,"detachedBy":null,"detachedAt":null})
+    if let Some(names) = mcp
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Vec<std::string::String>>(s).ok())
+    {
+        let servers=names.into_iter().map(|server|{
+            let key=format!("{}/{server}",name.as_str().unwrap());
+            json!({"kind":"mcp_server","entityId":key,"key":key,"label":server,"manifestKey":server,"slot":null,"agentId":null,"detachedBy":null,"detachedAt":null})
         });
         parts.splice(0..0, servers);
     }
