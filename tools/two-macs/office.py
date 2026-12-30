@@ -235,7 +235,8 @@ try:
     say(f"join at https://{host}:{https}   control 127.0.0.1:{serve(Control)}")
     for line in sys.stdin:
         print(do(line.strip()), end="", flush=True)
-    signal.pause()
+    while True:
+        time.sleep(3600)  # `signal.pause` ends when a child does.
 finally:
     for child in [*children, *(c[0] for c in copies)]:
         child.terminate()
