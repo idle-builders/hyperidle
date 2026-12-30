@@ -6,7 +6,6 @@ use rune::Waker;
 use serde_json::Value;
 use std::{
     io::{Read, Write},
-    os::unix::net::UnixStream,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -172,7 +171,7 @@ fn call(
     if payload.len() > MAX_REQUEST_LINE {
         return None;
     }
-    let mut socket = UnixStream::connect(to.profile.join("host.sock")).ok()?;
+    let mut socket = hyperidle_profile::host_socket(&to.profile).ok()?;
     socket.set_read_timeout(Some(wait)).ok()?;
     socket
         .set_write_timeout(Some(Duration::from_secs(2)))

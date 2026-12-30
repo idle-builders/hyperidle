@@ -61,11 +61,15 @@ fn list(root: &Path) -> Vec<Workspace> {
     discover(root)
         .into_iter()
         .map(|(name, path)| {
-            let running = hyperidle_menu::locked(&path.join("host.lock"));
+            let running = hyperidle_menu::locked(&path.join(hyperidle_profile::HOST_LOCK));
             let joined = crate::local::marker(&path)
                 .zip(hyperidle_profile::joined_identity(&path).ok().flatten());
             Workspace {
-                signed_out: joined.is_some() && path.join("signed-out").symlink_metadata().is_ok(),
+                signed_out: joined.is_some()
+                    && path
+                        .join(hyperidle_profile::SIGNED_OUT)
+                        .symlink_metadata()
+                        .is_ok(),
                 unstarted: crate::workspaces::unstarted(&path),
                 joined,
                 name,

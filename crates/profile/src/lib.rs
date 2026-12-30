@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::{Component, Path, PathBuf},
 };
 
@@ -75,21 +78,25 @@ pub fn save(path: &Path, identity: &Identity, key: &str) -> io::Result<Option<St
 pub fn load(path: &Path) -> io::Result<Option<Joined>> {
     read(path, &Keychain)
 }
-const LOCAL_MARKERS: [&str; 5] = [
-    "key",
-    "postgres",
-    "hyperidle-pg",
-    "runner-pg",
-    "runner/runner-pg",
-];
+/// What the host writes into a profile's folder.
+pub const CONNECTION: &str = "connection.json";
+pub const KEY: &str = "key";
+pub const HOST_SOCKET: &str = "host.sock";
+pub const HOST_LOCK: &str = "host.lock";
+pub const WORKSPACE_ID: &str = "workspace-id";
+pub const JOINED: &str = "joined.json";
+pub const SIGNED_OUT: &str = "signed-out";
+/// The databases of the app before this one, which a profile must not hold.
+pub const OLD_DATABASES: [&str; 3] = ["hyperidle-pg", "runner-pg", "runner/runner-pg"];
 fn invalid() -> io::Error {
     io::Error::other("Invalid joined profile")
 }
-fn euid() -> u32 {
+pub fn euid() -> u32 {
     // SAFETY: geteuid has no preconditions and never fails.
     unsafe { libc::geteuid() }
 }
-fn normalize_path(path: &Path) -> io::Result<PathBuf> {
+/// The one form a profile's folder is named in.
+pub fn normalize_path(path: &Path) -> io::Result<PathBuf> {
     let normalized = path.components().collect::<PathBuf>();
     if !normalized.is_absolute()
         || normalized.parent().is_none()
@@ -101,13 +108,14 @@ fn normalize_path(path: &Path) -> io::Result<PathBuf> {
     }
     Ok(normalized)
 }
-fn valid_field(s: &str) -> bool {
+pub fn valid_field(s: &str) -> bool {
     !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
 }
-fn valid_key(key: &str) -> bool {
+pub fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
 }
-fn exists_lstat(path: &Path) -> io::Result<bool> {
+/// Whether anything is there, a link that leads nowhere included.
+pub fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e)
@@ -120,6 +128,39 @@ fn exists_lstat(path: &Path) -> io::Result<bool> {
         }
         Err(e) => Err(e),
     }
+}
+/// A plain file of this person's, by no second name and closed to everyone else.
+pub fn is_private(meta: &fs::Metadata) -> bool {
+    meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0 && meta.uid() == euid()
+}
+/// The text of a private file of at most `max` bytes. A link is not followed.
+pub fn read_private(path: &Path, max: u64) -> io::Result<String> {
+    let bad = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !is_private(&file.metadata()?) {
+        return Err(bad("Expected a private profile file"));
+    }
+    let mut text = String::new();
+    file.take(max + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > max {
+        return Err(bad("Invalid profile file"));
+    }
+    Ok(text)
+}
+/// The host of this profile, over a socket of this person's.
+pub fn host_socket(profile: &Path) -> io::Result<UnixStream> {
+    let path = profile.join(HOST_SOCKET);
+    let meta = fs::symlink_metadata(&path)?;
+    if !meta.file_type().is_socket() || meta.uid() != euid() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid host socket",
+        ));
+    }
+    UnixStream::connect(path)
 }
 /// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
 /// starting right now still has a copy of it, and the lock with it.
@@ -138,8 +179,7 @@ fn private(path: &Path, create: bool) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.mode() & 0o077 != 0 || meta.uid() != euid() {
+    if !is_private(&file.metadata()?) {
         return Err(invalid());
     }
     Ok(file)
@@ -151,7 +191,7 @@ fn field<'a>(data: &'a Value, key: &str) -> io::Result<&'a str> {
         .ok_or_else(invalid)
 }
 fn marker(path: &Path) -> io::Result<Option<Value>> {
-    let file = match private(&path.join("joined.json"), false) {
+    let file = match private(&path.join(JOINED), false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         result => result?,
     };
@@ -162,7 +202,7 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     }
     let metadata: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
     let mut id = String::new();
-    private(&path.join("workspace-id"), false)?
+    private(&path.join(WORKSPACE_ID), false)?
         .take(64)
         .read_to_string(&mut id)?;
     if !uuid::is_uuid(&id)
@@ -174,8 +214,8 @@ fn marker(path: &Path) -> io::Result<Option<Value>> {
     for k in ["address", "team", "person"] {
         field(&metadata, k)?;
     }
-    for rel in LOCAL_MARKERS {
-        if exists_lstat(&path.join(rel))? {
+    for rel in [KEY, "postgres"].into_iter().chain(OLD_DATABASES) {
+        if exists(&path.join(rel))? {
             return Err(invalid());
         }
     }
@@ -232,7 +272,7 @@ fn bind(
             if !meta.is_dir() || meta.uid() != euid() {
                 return Err(invalid());
             }
-            if !exists_lstat(&path.join("host.lock"))?
+            if !exists(&path.join(HOST_LOCK))?
                 && marker(path)?.is_none()
                 && fs::read_dir(path)?.next().is_some()
             {
@@ -251,7 +291,7 @@ fn bind(
         }
         Err(e) => return Err(e),
     }
-    let lock = Lock(private(&path.join("host.lock"), true)?);
+    let lock = Lock(private(&path.join(HOST_LOCK), true)?);
     lock.0
         .try_lock()
         .map_err(|_| io::Error::other("Stop this profile before signing in again"))?;
@@ -260,7 +300,7 @@ fn bind(
         Some(record) => field(record, "id")?.to_owned(),
         None => {
             for entry in fs::read_dir(path)? {
-                if entry?.file_name() != "host.lock" {
+                if entry?.file_name() != HOST_LOCK {
                     return Err(io::Error::other("Choose a new profile for this workspace"));
                 }
             }
@@ -293,16 +333,16 @@ fn bind(
             Err(e) => return Err(e),
         }
     }
-    match fs::symlink_metadata(path.join("signed-out")) {
+    match fs::symlink_metadata(path.join(SIGNED_OUT)) {
         Ok(meta) if !meta.is_file() => return Err(invalid()),
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     if prior.is_none() {
-        write_new(path, "joined.json", data.to_string().as_bytes())?;
-        if let Err(e) = write_new(path, "workspace-id", id.as_bytes()) {
-            let _ = fs::remove_file(path.join("joined.json"));
+        write_new(path, JOINED, data.to_string().as_bytes())?;
+        if let Err(e) = write_new(path, WORKSPACE_ID, id.as_bytes()) {
+            let _ = fs::remove_file(path.join(JOINED));
             return Err(e);
         }
     }
@@ -311,7 +351,7 @@ fn bind(
         &id,
         json!({"profile":data,"key":key}).to_string().as_bytes(),
     )?;
-    match fs::remove_file(path.join("signed-out")) {
+    match fs::remove_file(path.join(SIGNED_OUT)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(previous),
     }
@@ -345,7 +385,7 @@ fn revoke(
     {
         return Err(invalid());
     }
-    let lock = Lock(private(&path.join("host.lock"), true)?);
+    let lock = Lock(private(&path.join(HOST_LOCK), true)?);
     lock.0
         .try_lock()
         .map_err(|_| io::Error::other("Workspace busy"))?;
@@ -355,7 +395,7 @@ fn revoke(
     if field(&data, "id")? != id || &identity(&data)? != who {
         return Err(invalid());
     }
-    if exists_lstat(&path.join("signed-out"))? {
+    if exists(&path.join(SIGNED_OUT))? {
         return Err(io::ErrorKind::NotFound.into());
     }
     match vault.get(id) {
@@ -373,13 +413,13 @@ fn revoke(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    write_new(path, "signed-out", b"")
+    write_new(path, SIGNED_OUT, b"")
 }
 fn read(path: &Path, vault: &impl Vault) -> io::Result<Option<Joined>> {
     let Some(data) = open_marker(path)? else {
         return Ok(None);
     };
-    if exists_lstat(&path.join("signed-out"))? {
+    if exists(&path.join(SIGNED_OUT))? {
         return Err(io::ErrorKind::NotFound.into());
     }
     let id = field(&data, "id")?.to_owned();

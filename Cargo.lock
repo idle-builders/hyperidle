@@ -297,6 +297,7 @@ version = "0.1.0-rc.1"
 dependencies = [
  "hyperidle-domain",
  "hyperidle-http",
+ "hyperidle-profile",
  "libc",
  "serde_json",
 ]
@@ -377,6 +378,7 @@ name = "hyperidle-menu"
 version = "0.1.0-rc.1"
 dependencies = [
  "hyperidle-domain",
+ "hyperidle-profile",
  "libc",
  "objc2",
  "objc2-app-kit",
