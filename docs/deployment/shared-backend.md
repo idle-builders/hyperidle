@@ -46,7 +46,7 @@ The pod runs as UID 1000 with a read-only root filesystem and writes only to the
 
 By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving.
 
-The chart runs two copies of the server (`replicaCount`; one works too). An update replaces them one after the other, starting the new one first. A stopping copy serves for 5 more seconds, then closes its live connections and finishes the requests under way. The people and runners on it have 10 seconds to reach another copy, and until then stay online and in their calls.
+The chart runs two copies of the server (`replicaCount`; one works too). During a rolling update, Kubernetes waits for a new copy to be ready before stopping an old one. The old copy serves for 5 more seconds, then has up to 20 seconds to close live connections and finish requests. People and runners stay online for 10 seconds to reconnect. Reconnecting in that time keeps people in their calls.
 
 ### Updates that need the servers stopped
 

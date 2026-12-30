@@ -244,6 +244,12 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
         )
         .await;
     upload.read_exact(&mut [0; 25]).await.unwrap();
+    let mut finishing = server
+        .connect(
+            "POST /f HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\nx",
+        )
+        .await;
+    finishing.read_exact(&mut [0; 25]).await.unwrap();
     let mut busy = server
         .connect(&(post("/slow", "x") + &last("/never")))
         .await;
@@ -251,6 +257,11 @@ async fn a_stop_ends_what_waits_and_finishes_what_is_being_answered() {
     server.stop.send(()).unwrap();
     assert_eq!(rest(&mut idle).await, "");
     assert_eq!(rest(&mut half).await, "");
+    finishing.write_all(b"y").await.unwrap();
+    assert_eq!(
+        answers(&rest(&mut finishing).await),
+        [(200, "/f 2".to_owned())]
+    );
     assert_eq!(
         answers(&rest(&mut busy).await),
         [(200, "/slow 1".to_owned())]

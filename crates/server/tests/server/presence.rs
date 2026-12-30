@@ -71,6 +71,30 @@ fn signal(process: &Process, name: &str) {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
+fn a_locked_presence_row_does_not_keep_live_connections_open() {
+    support::migrated(async |url, name| {
+        let database = format!("{url} dbname={name}");
+        let db = connect(&database).await;
+        db.batch_execute(SEED).await.unwrap();
+        let (mut server, addr) = copy(&database, "a", None);
+        let mut ada = window(addr, "ada").await;
+        db.batch_execute("BEGIN; SELECT * FROM presence FOR UPDATE")
+            .await
+            .unwrap();
+        signal(&server, "-TERM");
+        let end = tokio::time::timeout(Duration::from_secs(4), ada.receive()).await;
+        assert!(matches!(
+            end.expect("still open"),
+            Err(_) | Ok(Message::Close(_))
+        ));
+        db.batch_execute("COMMIT").await.unwrap();
+        assert!(server.wait_exit().await.0.success());
+        assert_eq!(count(&db, "presence WHERE user_id='ada'").await, 1);
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
 fn somebody_at_one_copy_is_online_at_another_until_their_rows_run_out() {
     support::migrated(async |url, name| {
         let database = format!("{url} dbname={name}");

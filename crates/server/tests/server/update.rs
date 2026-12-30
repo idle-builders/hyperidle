@@ -105,7 +105,10 @@ async fn client(addr: SocketAddr, path: &'static str, key: &'static str, call: V
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    is_ready.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), is_ready)
+        .await
+        .expect("client never subscribed")
+        .unwrap();
     Client { say, heard, seen }
 }
 
@@ -150,7 +153,7 @@ fn replacing_both_copies_under_use_is_not_noticed() {
         does(addr, "bob", "adjust_thread", join).await;
         let ada = client(addr, "/api/ws", "ada", call.clone()).await;
         let mut bob = client(addr, "/api/ws", "bob", call.clone()).await;
-        let _runner = client(addr, "/api/ws?runner=1", "laptop", Value::Null).await;
+        let runner = client(addr, "/api/ws?runner=1", "laptop", Value::Null).await;
         // Cal is at the first copy and does not come back.
         let mut cal = sockets::connect(a.1, "/api/ws", "cal").await.unwrap();
         sockets::next_ws(&mut cal).await;
@@ -162,7 +165,9 @@ fn replacing_both_copies_under_use_is_not_noticed() {
             loop {
                 let input = json!({"ids":["ada","bob","bot","cal"]});
                 let people = does(addr, "bob", "search_users", input).await;
-                for row in people.as_array().unwrap() {
+                let rows = people.as_array().unwrap();
+                assert_eq!(rows.len(), 4, "{people}");
+                for row in rows {
                     if !row["runnerConnected"].as_bool().unwrap() {
                         let id = row["id"].as_str().unwrap().to_owned();
                         gone.lock().unwrap().entry(id).or_insert_with(Instant::now);
@@ -191,8 +196,18 @@ fn replacing_both_copies_under_use_is_not_noticed() {
             serving.lock().unwrap().push(new.1);
             let told = stop(&serving, old).await;
             left.get_or_insert(told);
-            // Longer than a client takes to come back.
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            // Even a runner still covered by its old online row must have come back.
+            let before = texts(addr, "ada").await.len();
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while [&ada, &bob, &runner]
+                    .iter()
+                    .any(|c| c.seen.lock().unwrap().len() <= before)
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("a client missed the next message");
             new_ones.push(new);
         }
         drop(cal);
@@ -201,6 +216,8 @@ fn replacing_both_copies_under_use_is_not_noticed() {
             assert!(left.elapsed() < Duration::from_secs(20), "cal stays online");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let departed = offline.lock().unwrap()["cal"];
+        assert!(departed >= left && departed.duration_since(left) < Duration::from_secs(20));
         done.store(true, Ordering::Relaxed);
         let sent = sending.await.unwrap();
 

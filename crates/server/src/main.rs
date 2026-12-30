@@ -243,12 +243,18 @@ async fn serve(
     let _ = stop_clock.send(());
     let _ = stop_events.send(());
     let _ = stop_cleanup.send(());
+    inbox.stop_presence();
     let _ = stop_presence.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
-        // The online rows get their last seconds before any connection closes.
+        // A locked row must not keep connections open. Let the write finish alongside HTTP then.
         let served = async {
-            presence.await;
+            let late = tokio::time::timeout(Duration::from_secs(1), &mut presence)
+                .await
+                .is_err();
             let _ = shutdown.send(());
+            if late {
+                presence.await;
+            }
             http.await
         };
         let (http, ..) = tokio::join!(served, clock, events, cleanup);

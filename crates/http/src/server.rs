@@ -23,8 +23,8 @@ const HEAD_TIME: Duration = Duration::from_secs(30);
 /// How long the other side may neither send nor take a byte before the connection is dropped. Tests wait for real: a paused clock runs ahead of a socket.
 pub(crate) const IO_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
-/// Extra time an in-flight response write gets once the server has been asked to stop.
-const STOP_WRITE_TIME: Duration = Duration::from_secs(1);
+/// Extra time an in-flight body read or response write gets once the server has been asked to stop.
+const STOP_IO_TIME: Duration = Duration::from_secs(1);
 
 /// The least room for one read.
 const READ: usize = 4096;
@@ -232,6 +232,11 @@ impl Request {
             }
         }
         let started = tokio::time::Instant::now();
+        let stopped = async {
+            let _ = self.stop.changed().await;
+            tokio::time::sleep(STOP_IO_TIME).await;
+        };
+        tokio::pin!(stopped);
         let mut body = Vec::new();
         loop {
             let (mut used, mut failed) = (0, None);
@@ -276,7 +281,7 @@ impl Request {
             // A body comes in larger pieces than a head.
             self.buf.reserve(8 * READ);
             tokio::select! {
-                _ = self.stop.changed() => return Err(BodyError::Broken),
+                _ = &mut stopped => return Err(BodyError::Broken),
                 got = tokio::time::timeout(wait, read(&mut self.stream, &mut self.buf)) => {
                     if !matches!(got, Ok(Ok(1..))) {
                         return Err(BodyError::Broken);
@@ -404,7 +409,7 @@ async fn write<S: AsyncWrite + Unpin>(
     let mut stop = stop.clone();
     let stopped = async {
         let _ = stop.changed().await;
-        tokio::time::sleep(STOP_WRITE_TIME).await;
+        tokio::time::sleep(STOP_IO_TIME).await;
     };
     tokio::select! {
         biased;
