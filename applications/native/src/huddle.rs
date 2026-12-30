@@ -1,6 +1,6 @@
 //! The huddle this app is in. There is at most one, and it belongs to the app, not to a screen: it
-//! goes on until the person leaves, the connection drops, the microphone does not open, the server
-//! no longer counts them in, or they start or join another. huddle-call.ts.
+//! goes on until the person leaves, the microphone does not open, the server no longer counts them
+//! in or cannot be asked for long after a dropped connection, or they start or join another.
 
 mod speech;
 #[cfg(test)]
@@ -16,11 +16,18 @@ use hyperidle_audio::Call as Page;
 use serde_json::Value;
 use serde_json::{Value as Json, json};
 use speech::{Heard, Speech};
-use std::{path::PathBuf, sync::mpsc::TryRecvError};
+use std::{
+    path::PathBuf,
+    sync::mpsc::TryRecvError,
+    time::{Duration, Instant},
+};
 
 const DROPPED: &str = "The connection dropped, so you left the huddle. Join again.";
 const MIC_OFF: &str = "The microphone is off for HyperIdle. Turn it on in System Settings → \
                        Privacy & Security → Microphone, then join again.";
+/// How long after a dropped connection the call waits to be told that it is still in.
+const LOST_AFTER: Duration = Duration::from_secs(75);
+const ASK_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2000 });
 
 /// The web page that holds the microphone and talks to the others.
 pub(crate) trait Sound {
@@ -29,6 +36,8 @@ pub(crate) trait Sound {
     fn receive(&self, from: &str, data: &Json);
     fn offer(&self, to: &str);
     fn remove(&self, id: &str);
+    /// Who else is in, each with whether we are the side that makes the offers.
+    fn roster(&self, others: &[(&str, bool)]);
     fn mute(&self, muted: bool);
     fn transcribe(&self, enabled: bool);
 }
@@ -48,6 +57,9 @@ impl Sound for Page {
     }
     fn remove(&self, id: &str) {
         Page::remove(self, id);
+    }
+    fn roster(&self, others: &[(&str, bool)]) {
+        Page::roster(self, others);
     }
     fn mute(&self, muted: bool) {
         Page::mute(self, muted);
@@ -99,6 +111,30 @@ struct Call {
     roster: Option<Pending<Answer>>,
     /// The conversation changed while its roster was being read.
     changed: bool,
+    /// The live connection dropped and the server has not yet said that we are still in.
+    lost: Option<Lost>,
+}
+
+struct Lost {
+    until: Instant,
+    /// The connection is back, so the server can be asked.
+    back: bool,
+    ask: Instant,
+}
+
+impl Call {
+    /// The page repairs links that do not work: it has to know whom to expect.
+    fn tell_roster(&self) {
+        let me = &self.session.user;
+        // Of two people, the one whose id sorts first makes the offers.
+        let others: Vec<(&str, bool)> = self
+            .members
+            .iter()
+            .filter(|m| *m != me)
+            .map(|m| (m.as_str(), me < m))
+            .collect();
+        self.sound.roster(&others);
+    }
 }
 
 type Answer = Result<Value, Option<String>>;
@@ -162,6 +198,7 @@ impl Sound for Silent {
     fn receive(&self, _: &str, _: &Json) {}
     fn offer(&self, _: &str) {}
     fn remove(&self, _: &str) {}
+    fn roster(&self, _: &[(&str, bool)]) {}
     fn mute(&self, _: bool) {}
     fn transcribe(&self, _: bool) {}
 }
@@ -287,7 +324,11 @@ impl State {
             members,
             roster: None,
             changed: false,
+            lost: None,
         });
+        if let Some(call) = &self.huddle.call {
+            call.tell_roster();
+        }
     }
 
     pub(crate) fn leave_huddle(&mut self) {
@@ -391,10 +432,66 @@ impl State {
         call.roster = navigation::dispatch(commands, &call.session, request);
     }
 
-    /// The call does not outlive its connection; the server takes a person who stays away out.
+    /// Sound goes from person to person, so the call outlives a dropped connection.
     pub(crate) fn huddle_dropped(&mut self) {
-        if self.huddle.call.take().is_some() {
+        let Some(call) = &mut self.huddle.call else {
+            return;
+        };
+        let now = Instant::now();
+        let until = call.lost.as_ref().map_or(now + LOST_AFTER, |l| l.until);
+        call.lost = Some(Lost {
+            until,
+            back: false,
+            ask: now,
+        });
+        self.wake_in(until.saturating_duration_since(now));
+    }
+
+    /// The connection is back.
+    pub(crate) fn huddle_again(&mut self) {
+        if let Some(call) = &mut self.huddle.call
+            && let Some(lost) = &mut call.lost
+        {
+            lost.back = true;
+            // The workspace may be reached at another address now, and an answer on its way
+            // may be from before the drop.
+            if let Ok(session) = &self.status {
+                call.session = session.clone();
+            }
+            call.roster = None;
+        }
+        self.read_roster();
+    }
+
+    /// Ends a call that could not be confirmed, and asks again until then.
+    fn poll_lost(&mut self) -> bool {
+        let Some(call) = &mut self.huddle.call else {
+            return false;
+        };
+        let Some(lost) = &mut call.lost else {
+            return false;
+        };
+        let now = Instant::now();
+        if now >= lost.until {
+            self.huddle.call = None;
             self.call_problem(DROPPED.into());
+            return true;
+        }
+        if lost.back && call.roster.is_none() && now >= lost.ask {
+            lost.ask = now + ASK_AGAIN;
+            self.read_roster();
+            self.wake_in(ASK_AGAIN);
+        }
+        false
+    }
+
+    /// Polls once `after` has passed, though nothing else happens.
+    fn wake_in(&self, after: Duration) {
+        if let Some(wake) = self.wake.clone() {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                wake();
+            });
         }
     }
 
@@ -441,7 +538,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_sound() | self.poll_said() | self.poll_roster()
+        changed | self.poll_sound() | self.poll_said() | self.poll_roster() | self.poll_lost()
     }
 
     fn poll_sound(&mut self) -> bool {
@@ -566,15 +663,23 @@ impl State {
             if !members.contains(&call.session.user) {
                 // Ended or taken out elsewhere: the microphone must not stay on.
                 let thread = call.thread.clone();
+                let lost = call.lost.is_some();
                 self.huddle.call = None;
                 self.refresh_after_send(&thread);
+                if lost {
+                    self.call_problem(DROPPED.into());
+                }
                 return true;
+            }
+            if call.lost.as_ref().is_some_and(|l| l.back) {
+                call.lost = None;
             }
             call.already_joined.retain(|m| members.contains(m));
             for gone in call.members.iter().filter(|m| !members.contains(m)) {
                 call.sound.remove(gone);
             }
             call.members = members;
+            call.tell_roster();
         }
         if again {
             self.read_roster();

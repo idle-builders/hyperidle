@@ -452,6 +452,11 @@ mod mac {
             self.send(json!({"op": "remove", "peer": id}))
         }
 
+        /// Who else is in the call, each with whether this side makes the offers to them.
+        pub fn roster(&self, others: &[(&str, bool)]) {
+            self.send(json!({"op": "roster", "others": others}))
+        }
+
         pub fn transcribe(&self, enabled: bool) {
             self.send(json!({"op":"speech","enabled":enabled}))
         }

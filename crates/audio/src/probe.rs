@@ -759,6 +759,333 @@ fn verify_refused() {
     println!("refused microphone verified");
 }
 
+const PEOPLE: [(&str, u32); 3] = [("ada", 440), ("ben", 880), ("cid", 1320)];
+/// Repair times short enough to try many cases; `None` keeps the page's own.
+const QUICK: Option<(u32, u32)> = Some((200, 2000));
+
+/// Call pages that hear of each other as the app and the server would tell them.
+struct Mesh {
+    calls: Vec<Call>,
+    /// Every setup message said so far: from, to and what.
+    said: Vec<(usize, usize, Value)>,
+    /// Whether a message is lost on its way.
+    lose: Box<dyn FnMut(usize, usize, &Value) -> bool>,
+    /// When each page last heard each tone, and the longest it went without since `steady`.
+    heard: [[Option<Instant>; 3]; 3],
+    gap: Duration,
+    silent: [usize; 3],
+    /// What each page's meters said, tone or not.
+    reports: [usize; 3],
+}
+
+impl Mesh {
+    fn page(hz: u32, times: Option<(u32, u32)>) -> String {
+        let mut test = include_str!("tone.inc").replace("FREQ", &hz.to_string());
+        test += "window.cut=id=>peers.get(id)?.pc.close();";
+        if let Some((every, after)) = times {
+            test += &format!("media.repair={{every:{every},after:{after}}};");
+        }
+        include_str!("call.html").replace("/*TEST*/", &test)
+    }
+
+    /// `count` people who join one after the other, each offering to those already in.
+    fn new(
+        count: usize,
+        times: Option<(u32, u32)>,
+        lose: impl FnMut(usize, usize, &Value) -> bool + 'static,
+    ) -> Self {
+        let calls: Vec<Call> = PEOPLE[..count]
+            .iter()
+            .map(|(_, hz)| Call::create(&Self::page(*hz, times)).unwrap())
+            .collect();
+        let mesh = Self::around(calls, lose);
+        for (i, call) in mesh.calls.iter().enumerate() {
+            mesh.tell(i);
+            for (earlier, _) in &PEOPLE[..i] {
+                call.offer(earlier);
+            }
+        }
+        mesh
+    }
+
+    fn around(calls: Vec<Call>, lose: impl FnMut(usize, usize, &Value) -> bool + 'static) -> Self {
+        Self {
+            calls,
+            said: vec![],
+            lose: Box::new(lose),
+            heard: Default::default(),
+            gap: Duration::ZERO,
+            silent: [0; 3],
+            reports: [0; 3],
+        }
+    }
+
+    fn tell(&self, i: usize) {
+        let me = PEOPLE[i].0;
+        let others: Vec<(&str, bool)> = PEOPLE[..self.calls.len()]
+            .iter()
+            .filter(|(id, _)| *id != me)
+            .map(|(id, _)| (*id, me < *id))
+            .collect();
+        self.calls[i].roster(&others);
+    }
+
+    fn step(&mut self) {
+        pump(0.02);
+        for i in 0..self.calls.len() {
+            for event in self.calls[i].drain() {
+                match event["type"].as_str().unwrap() {
+                    "signal" => {
+                        let to = PEOPLE.iter().position(|p| p.0 == event["to"]).unwrap();
+                        let data = event["data"].clone();
+                        self.said.push((i, to, data.clone()));
+                        if !(self.lose)(i, to, &data) {
+                            self.calls[to].receive(PEOPLE[i].0, &data);
+                        }
+                    }
+                    "tone" => {
+                        let hz = event["hz"].as_f64().unwrap();
+                        self.reports[i] += 1;
+                        if hz < 18. {
+                            self.silent[i] += 1;
+                        }
+                        let tone = PEOPLE.iter().position(|p| (hz - p.1 as f64).abs() < 18.);
+                        if let Some(tone) = tone {
+                            let now = Instant::now();
+                            if let Some(before) = self.heard[i][tone].replace(now) {
+                                self.gap = self.gap.max(now - before);
+                            }
+                        }
+                    }
+                    "ready" => {}
+                    other => panic!("unexpected event {other}"),
+                }
+            }
+        }
+    }
+
+    fn run_for(&mut self, time: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            self.step();
+        }
+    }
+
+    /// Waits until everyone hears everyone afresh, and says how long that took.
+    fn sound(&mut self, what: &str, limit: Duration) -> Duration {
+        self.heard = Default::default();
+        let start = Instant::now();
+        let count = self.calls.len();
+        while !(0..count).all(|i| (0..count).all(|j| i == j || self.heard[i][j].is_some())) {
+            assert!(
+                start.elapsed() < limit,
+                "no sound: {what}: {:?} {:?}",
+                self.heard,
+                self.said
+                    .iter()
+                    .map(|s| (s.0, s.2["type"].clone()))
+                    .collect::<Vec<_>>()
+            );
+            self.step();
+        }
+        start.elapsed()
+    }
+
+    /// Which messages of `kind` each sent from `from` on, as `from` indexes.
+    fn sent(&self, from: usize, kind: &str) -> Vec<usize> {
+        self.said[from..]
+            .iter()
+            .filter(|s| s.2["type"] == kind)
+            .map(|s| s.0)
+            .collect()
+    }
+
+    fn cut(&self, on: usize, other: usize) {
+        run(&self.calls[on], &format!("cut('{}')", PEOPLE[other].0));
+    }
+}
+
+/// Sound goes on while no setup message gets through, and working links are left alone.
+fn verify_healthy_links_are_left_alone() {
+    let cut = std::rc::Rc::new(std::cell::Cell::new(false));
+    let lost = cut.clone();
+    let mut mesh = Mesh::new(2, None, move |_, _, _| lost.get());
+    mesh.sound("setup", Duration::from_secs(20));
+    mesh.run_for(Duration::from_secs(1));
+    let before = mesh.said.len();
+    cut.set(true);
+    mesh.gap = Duration::ZERO;
+    mesh.silent = [0; 3];
+    mesh.run_for(Duration::from_secs(20));
+    cut.set(false);
+    mesh.run_for(Duration::from_secs(3));
+    assert!(mesh.gap < Duration::from_millis(1500), "gap {:?}", mesh.gap);
+    assert_eq!(mesh.silent, [0; 3]);
+    assert!(mesh.sent(before, "offer").is_empty() && mesh.sent(before, "repair").is_empty());
+    println!(
+        "healthy links left alone over 20s, longest gap {:?}",
+        mesh.gap
+    );
+}
+
+/// Each setup message lost once, with the page's own repair times.
+fn verify_each_lost_message_is_made_good() {
+    let lose_nth = |kind: &'static str, nth: usize| {
+        let mut seen = 0;
+        move |_: usize, _: usize, data: &Value| {
+            let hit = data["type"] == kind && seen == nth;
+            seen += usize::from(data["type"] == kind);
+            hit
+        }
+    };
+    let mut clean = Mesh::new(2, None, |_, _, _| false);
+    clean.sound("setup", Duration::from_secs(20));
+    clean.run_for(Duration::from_secs(1));
+    let candidates = clean.sent(0, "candidate").len();
+    drop(clean);
+    let cases = [("offer", 0), ("answer", 0)]
+        .into_iter()
+        .chain((0..candidates).map(|n| ("candidate", n)));
+    for (kind, nth) in cases {
+        let mut mesh = Mesh::new(2, None, lose_nth(kind, nth));
+        let took = mesh.sound(kind, Duration::from_secs(25));
+        println!("lost {kind} {nth}: sound both ways after {took:?}");
+    }
+}
+
+fn verify_broken_links_are_repaired() {
+    let again = Duration::from_secs(12);
+    // Closed on the side that offers, on the side that asks, and on both at once.
+    for sides in [&[0][..], &[1], &[0, 1]] {
+        let mut mesh = Mesh::new(2, QUICK, |_, _, _| false);
+        mesh.sound("setup", Duration::from_secs(20));
+        let before = mesh.said.len();
+        for &side in sides {
+            mesh.cut(side, 1 - side);
+        }
+        mesh.run_for(Duration::from_millis(300));
+        let took = mesh.sound("repair", again);
+        mesh.run_for(Duration::from_secs(5));
+        assert_eq!(mesh.sent(before, "offer"), [0], "closed on {sides:?}");
+        println!("closed on {sides:?}: sound again after {took:?}");
+    }
+
+    // The offer that the one asked for gets lost as well.
+    let lose = std::rc::Rc::new(std::cell::Cell::new(false));
+    let armed = lose.clone();
+    let mut mesh = Mesh::new(2, QUICK, move |_, _, data| {
+        data["type"] == "repair" && armed.replace(false)
+    });
+    mesh.sound("setup", Duration::from_secs(20));
+    lose.set(true);
+    mesh.cut(1, 0);
+    mesh.run_for(Duration::from_millis(300));
+    println!(
+        "lost repair: sound again after {:?}",
+        mesh.sound("lost repair", again)
+    );
+
+    // Three people: one's first offer is lost and another link closes.
+    let mut first = true;
+    let mut mesh = Mesh::new(3, QUICK, move |from, to, data| {
+        from == 2 && to == 1 && data["type"] == "offer" && std::mem::take(&mut first)
+    });
+    let took = mesh.sound("three", again);
+    mesh.cut(2, 0);
+    mesh.run_for(Duration::from_millis(300));
+    println!(
+        "three people: {took:?}, then {:?}",
+        mesh.sound("three again", again)
+    );
+}
+
+/// An answer to an attempt that was given up, arriving while a newer one waits for its own.
+fn verify_a_late_answer_changes_nothing() {
+    let hold = std::rc::Rc::new(std::cell::Cell::new(false));
+    let held = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (armed, keep) = (hold.clone(), held.clone());
+    let mut mesh = Mesh::new(2, QUICK, move |_, _, data| {
+        let hit = data["type"] == "answer" && armed.replace(false);
+        if hit {
+            *keep.borrow_mut() = Some(data.clone());
+        }
+        hit
+    });
+    mesh.sound("setup", Duration::from_secs(20));
+    mesh.cut(0, 1);
+    mesh.sound("first repair", Duration::from_secs(12));
+    let old = mesh
+        .said
+        .iter()
+        .rfind(|s| s.2["type"] == "answer")
+        .unwrap()
+        .2
+        .clone();
+    let before = mesh.said.len();
+    hold.set(true);
+    mesh.cut(0, 1);
+    let start = Instant::now();
+    while held.borrow().is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "never offered again"
+        );
+        mesh.step();
+    }
+    mesh.calls[0].receive("ben", &old);
+    mesh.calls[0].receive("ben", &held.borrow_mut().take().unwrap());
+    mesh.sound("after the late answer", Duration::from_secs(12));
+    mesh.run_for(Duration::from_secs(5));
+    assert_eq!(mesh.sent(before, "offer"), [0]);
+    println!("late answer verified");
+}
+
+fn verify_mute_stays_through_a_repair() {
+    let mut mesh = Mesh::new(2, QUICK, |_, _, _| false);
+    mesh.sound("setup", Duration::from_secs(20));
+    mesh.calls[0].mute(true);
+    mesh.cut(0, 1);
+    mesh.run_for(Duration::from_secs(5));
+    mesh.heard = Default::default();
+    mesh.reports = [0; 3];
+    mesh.run_for(Duration::from_secs(2));
+    assert!(mesh.heard[0][1].is_some(), "the muted one still hears");
+    assert!(mesh.heard[1][0].is_none(), "heard though muted");
+    // The meter of the new link is there and hears no tone.
+    // macOS may slow a page's timers to once a second.
+    assert!(mesh.reports[1] > 0, "nothing measured: {:?}", mesh.reports);
+    mesh.calls[0].mute(false);
+    mesh.sound("unmuted", Duration::from_secs(5));
+    println!("mute through a repair verified");
+}
+
+/// Offers repeated to someone whose microphone is not open yet are answered once.
+fn verify_offers_wait_for_the_microphone() {
+    let calls = vec![
+        Call::create(&Mesh::page(440, QUICK)).unwrap(),
+        Call::create(
+            &asking_page()
+                .replace("frequency.value=440", "frequency.value=880")
+                .replace(
+                    "media.capture=()=>new",
+                    "media.repair={every:200,after:2000};media.capture=()=>new",
+                ),
+        )
+        .unwrap(),
+    ];
+    until("asking", &[&calls[1]], |_, e| e["type"] == "asking");
+    let mut mesh = Mesh::around(calls, |_, _, _| false);
+    mesh.tell(0);
+    mesh.tell(1);
+    mesh.calls[0].offer("ben");
+    mesh.run_for(Duration::from_secs(7));
+    assert!(mesh.sent(0, "offer").len() >= 3 && mesh.said.iter().all(|s| s.0 == 0));
+    run(&mesh.calls[1], "grant()");
+    mesh.sound("after the microphone opened", Duration::from_secs(10));
+    assert_eq!(mesh.sent(0, "answer"), [1]);
+    println!("offers while asking verified");
+}
+
 /// The window every call here sits in, as in the app's. Small, and it takes no focus.
 fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
@@ -895,6 +1222,12 @@ pub fn verify() {
     verify_refused();
     verify_peer_remove_stops_audio();
     verify_on_event();
+    verify_healthy_links_are_left_alone();
+    verify_each_lost_message_is_made_good();
+    verify_broken_links_are_repaired();
+    verify_a_late_answer_changes_nothing();
+    verify_mute_stays_through_a_repair();
+    verify_offers_wait_for_the_microphone();
     verify_in_the_apps_window(&window);
     window.close();
 }

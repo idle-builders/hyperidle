@@ -155,7 +155,7 @@ impl State {
         }
         self.asked_reread();
         #[cfg(target_os = "macos")]
-        self.read_roster();
+        self.huddle_again();
         for (part, _) in self.parts() {
             self.reread_part(part);
         }
