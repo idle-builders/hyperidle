@@ -1,7 +1,8 @@
 //! The one task that delivers. It takes all that is queued, looks at the database once and hands
 //! each connection its frames. It never waits for a connection.
 use super::*;
-use tokio_postgres::{Error, Transaction};
+use crate::visibility;
+use tokio_postgres::{Error, Row, Transaction};
 
 pub(super) enum Work {
     Changed {
@@ -120,6 +121,7 @@ async fn look(
         tx,
         concerned,
         holders,
+        shared: HashMap::new(),
         topics: HashMap::new(),
         threads: HashMap::new(),
     };
@@ -148,6 +150,8 @@ struct Seen<'a> {
     concerned: &'a HashMap<u64, (String, String)>,
     /// Whose each key is.
     holders: HashMap<String, (String, Credential)>,
+    /// The conversations whose row is the same for everybody, `None` for the others.
+    shared: HashMap<String, Option<Row>>,
     /// By person and topic, and by person and conversation.
     topics: HashMap<(String, String), bool>,
     threads: HashMap<(String, String), bool>,
@@ -158,12 +162,27 @@ impl Seen<'_> {
         actor.is_empty() || self.holders.get(hash).is_some_and(|(id, _)| id == actor)
     }
 
+    async fn shared(&mut self, thread: &str) -> Result<Option<&Row>, Error> {
+        if !self.shared.contains_key(thread) {
+            let row = visibility::of_everyone(self.tx.client(), thread)
+                .await
+                .inspect_err(|error| crate::log_cause(error))?;
+            self.shared.insert(thread.to_owned(), row);
+        }
+        Ok(self.shared[thread].as_ref())
+    }
+
     async fn may_follow(&mut self, actor: &str, topic: &str) -> Result<bool, Error> {
+        if let Some(thread) = topic.strip_prefix("thread:")
+            && let Some(row) = self.shared(thread).await?
+        {
+            return visibility::readable(row, actor, true);
+        }
         let key = (actor.to_owned(), topic.to_owned());
         if let Some(&known) = self.topics.get(&key) {
             return Ok(known);
         }
-        let may = crate::visibility::topic(self.tx.client(), actor, topic)
+        let may = visibility::topic(self.tx.client(), actor, topic)
             .await
             .inspect_err(|error| crate::log_cause(error))?;
         self.topics.insert(key, may);
@@ -173,6 +192,9 @@ impl Seen<'_> {
     /// Whether a change in this conversation concerns `actor`: a private discussion of a
     /// document does not.
     async fn sees(&mut self, actor: &str, thread: &str) -> Result<bool, Error> {
+        if self.shared(thread).await?.is_some() {
+            return Ok(true);
+        }
         let key = (actor.to_owned(), thread.to_owned());
         if let Some(&known) = self.threads.get(&key) {
             return Ok(known);

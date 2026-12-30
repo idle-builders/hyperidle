@@ -46,6 +46,19 @@ async fn visible_threads(
     Ok(visible)
 }
 
+/// The conversation as [`COLUMNS`] has it, unless a document hosts it: then its row judges
+/// everybody.
+pub(crate) async fn of_everyone(
+    db: &tokio_postgres::Client,
+    thread: &str,
+) -> Result<Option<Row>, Error> {
+    let sql = format!(
+        "SELECT {COLUMNS} FROM threads t {DOCUMENT}
+         WHERE t.id=$2 AND t.host_kind<>'document' AND t.deleted_at IS NULL"
+    );
+    db.query_opt(&sql, &[&"", &thread]).await
+}
+
 /// Whether `actor` may read the conversation of a row holding [`COLUMNS`].
 pub(crate) fn readable(row: &Row, actor: &str, subscribing: bool) -> Result<bool, Error> {
     if actor.is_empty() {
