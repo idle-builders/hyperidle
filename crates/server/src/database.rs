@@ -3,7 +3,7 @@ use hyperidle_domain::temp::TempDir;
 use hyperidle_http::form_decode;
 use hyperidle_pg::{Client, Config, SslMode};
 use std::{env, ffi::OsString, fs, time::Duration};
-use tokio::task::JoinHandle;
+use tokio::{sync::mpsc::UnboundedReceiver, task::JoinHandle};
 
 /// What is read here and not left to libpq. A client certificate was never used.
 const TLS_PARAMETERS: [&str; 4] = ["sslmode", "sslrootcert", "sslcert", "sslkey"];
@@ -125,6 +125,22 @@ pub async fn connect(
 ) -> Result<(Client, JoinHandle<Result<(), hyperidle_pg::Error>>), &'static str> {
     let (db, driver) = config.connect().await.map_err(unavailable)?;
     let driver = tokio::spawn(driver);
+    set_schema(&db, schema).await?;
+    Ok((db, driver))
+}
+
+/// The same, hearing the notifications of what it listens to.
+pub async fn connect_listening(
+    config: &Config,
+    schema: Option<&str>,
+) -> Result<(Client, UnboundedReceiver<String>), &'static str> {
+    let (db, driver, heard) = config.connect_listening().await.map_err(unavailable)?;
+    tokio::spawn(driver);
+    set_schema(&db, schema).await?;
+    Ok((db, heard))
+}
+
+async fn set_schema(db: &Client, schema: Option<&str>) -> Result<(), &'static str> {
     if let Some(name) = schema {
         db.query_one(crate::SET_SCHEMA, &[&name])
             .await
@@ -138,7 +154,7 @@ pub async fn connect(
             return Err("Missing workspace schema");
         }
     }
-    Ok((db, driver))
+    Ok(())
 }
 
 /// The same, but the database itself refuses every write on it.

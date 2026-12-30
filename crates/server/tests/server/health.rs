@@ -1,3 +1,4 @@
+use crate::heard;
 use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -86,15 +87,18 @@ async fn native_health_over_tcp() {
 
     // Deployment key must be present and non-whitespace.
     for invalid in ["", "   ", "\t\n"] {
-        let err =
-            hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), invalid, "1.2.3")
-                .unwrap_err();
+        let err = hyperidle_server::router(
+            heard::inbox(db.clone(), &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await,
+            invalid,
+            "1.2.3",
+        )
+        .unwrap_err();
         assert_eq!(err, "missing deployment key");
     }
 
     let (addr, server) = spawn_server(
         hyperidle_server::router(
-            hyperidle_server::Inbox::new(db.clone()),
+            heard::inbox(db.clone(), &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await,
             "deployment-secret-key",
             "1.2.3",
         )
@@ -396,7 +400,7 @@ async fn health_defaults_empty_version_to_zero() {
     let (db, driver) = connect_temp_users().await;
     let (addr, server) = spawn_server(
         hyperidle_server::router(
-            hyperidle_server::Inbox::new(db),
+            heard::inbox(db, &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await,
             "deployment-secret-key",
             "  ",
         )
@@ -432,7 +436,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
  create temp table threads(id text,host_kind text,host_id text,participants text,deleted_at text);
  insert into threads values ('owned','document','doc','[]',null),('hidden','document','other','["ada"]',null),('bot-thr','document','bot-doc','[]',null),('dangling','document','missing','[]',null),('team','team','t','[]',null),('bad-team','team','t','not-json',null),('private','user','ben','["ada"]',null),('removed','user','ben','["ada"]','2025');"#).await.unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await;
     let app = hyperidle_server::router(inbox.clone(), "deploy", "1.0").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -502,11 +506,11 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         cmd!(socket, "subscribe", topic, "forbidden");
     }
     for topic in "thread:owned document:doc sessions:running task:work".split_whitespace() {
-        inbox.changed(topic.to_owned());
+        heard::announce(&*db.read().await, topic).await;
         assert_eq!(receive!(socket), json!({"type":"update","topic":topic}));
     }
-    inbox.changed("document:other".to_owned());
-    inbox.changed("users".to_owned());
+    heard::announce(&*db.read().await, "document:other").await;
+    heard::announce(&*db.read().await, "users").await;
     assert_eq!(receive!(ben_sock)["topic"], "document:other");
     assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
     db.read().await.batch_execute("update documents set scope_id='ben' where id='doc'; update threads set participants='[]' where id='private'; update users set owner_user_id=null where id='bot'").await.unwrap();
@@ -516,9 +520,11 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .batch_execute("update users set owner_user_id='ada' where id='bot'")
         .await
         .unwrap();
-    "thread:owned document:doc document:bot-doc thread:private thread:hidden tasks"
+    for topic in "thread:owned document:doc document:bot-doc thread:private thread:hidden tasks"
         .split_whitespace()
-        .for_each(|t| inbox.changed(t.to_owned()));
+    {
+        heard::announce(&*db.read().await, topic).await;
+    }
     for topic in ["thread:owned", "document:doc", "thread:private"] {
         assert_eq!(receive!(socket), json!({"type":"update","topic":topic}));
     }
@@ -528,21 +534,21 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .batch_execute("update documents set scope_id='ada' where id='doc'")
         .await
         .unwrap();
-    inbox.changed("document:doc".to_owned());
+    heard::announce(&*db.read().await, "document:doc").await;
     cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     for _ in 0..16 {
         send_msg!(socket, "subscribe", "document:art");
-        inbox.changed("tasks".to_owned());
+        heard::announce(&*db.read().await, "tasks").await;
         send_msg!(socket, "subscribe", "tasks");
         assert_eq!(receive!(socket)["type"], "subscribed");
         assert_eq!(receive!(socket)["topic"], "tasks");
-        inbox.changed("users".to_owned());
+        heard::announce(&*db.read().await, "users").await;
         assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
         cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     }
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    inbox.changed("user:ada".to_owned());
+    heard::announce(&*db.read().await, "user:ada").await;
     assert_eq!(
         receive!(socket),
         json!({"type":"update","topic":"user:ada"})
@@ -551,7 +557,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
     assert_eq!(receive!(socket)["type"], "unsubscribed");
     send_msg!(socket, "subscribe", "user:ada");
     assert_eq!(receive!(socket)["type"], "subscribed");
-    inbox.changed("user:ben".to_owned());
+    heard::announce(&*db.read().await, "user:ben").await;
     assert_eq!(
         receive!(ben_sock),
         json!({"type":"update","topic":"user:ben"})
@@ -577,7 +583,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .execute("update users set key_hash=null where id='ada'", &[])
         .await
         .unwrap();
-    inbox.changed("user:ada".to_owned());
+    heard::announce(&*db.read().await, "user:ada").await;
     expect_closed!(socket);
     cmd!(ben_sock, "unsubscribe", "user:ben", "unsubscribed");
     db.read()
@@ -587,7 +593,7 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         .unwrap();
     cmd!(ben_sock, "subscribe", "document:other", "forbidden");
     cmd!(ben_sock, "subscribe", "users", "subscribed");
-    inbox.changed("users".to_owned());
+    heard::announce(&*db.read().await, "users").await;
     assert_eq!(receive!(ben_sock), json!({"type":"update","topic":"users"}));
     ben_sock.close().await.unwrap();
     driver.abort();

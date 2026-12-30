@@ -1,5 +1,6 @@
 //! The live connection a huddle hangs on: who a signal goes to and in whose name, and when a
 //! person who is gone is taken out. The old server's ws.test.ts.
+use crate::heard;
 use crate::support;
 use hyperidle_http::websocket::Message;
 #[allow(dead_code)]
@@ -71,7 +72,7 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = Arc::new(tokio::sync::RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

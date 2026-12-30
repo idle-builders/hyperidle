@@ -1,6 +1,8 @@
 //! The server's integration tests as one program, so that a change to the server links it once.
 //! `plugin_sources` is a program of its own: it counts the temporary folders its process leaves.
 
+#[path = "../support/heard.rs"]
+mod heard;
 #[path = "../support/sockets.rs"]
 mod sockets;
 #[path = "../support/mod.rs"]
@@ -11,6 +13,7 @@ mod terminate;
 mod adjust_thread;
 mod cleanup;
 mod conversations;
+mod copies;
 mod delivery;
 mod directory;
 mod document_edit;

@@ -16,7 +16,7 @@ use tokio::{
 };
 
 mod database;
-use database::{connect, connect_reader, database, unavailable};
+use database::{connect, connect_listening, connect_reader, database, unavailable};
 
 /// The release the Mac app is built from; it joins servers of the same major number.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -191,6 +191,14 @@ async fn serve(
     let (first, reading) = connect_reader(&config, schema).await?;
     let (second, also_reading) = connect_reader(&config, schema).await?;
     let inbox = Inbox::new(Arc::new(RwLock::new(db))).reading_on([first, second]);
+    // Before anything is served, so that no change is missed.
+    let (listening, heard) = connect_listening(&config, schema).await?;
+    let hearing = inbox
+        .listening(listening, heard)
+        .await
+        .map_err(unavailable)?;
+    // Heard until the end, so also while the server drains.
+    let mut hearing = tokio::spawn(hearing);
     let mut app = match sign_in {
         Some((issuer, client)) => {
             hyperidle_server::shared_router(inbox.clone(), &key, &version, &issuer, &client)?
@@ -239,6 +247,7 @@ async fn serve(
         _ = writing => return Err("Workspace disconnected"),
         _ = reading => return Err("Workspace disconnected"),
         _ = also_reading => return Err("Workspace disconnected"),
+        _ = &mut hearing => return Err("Workspace disconnected"),
         _ = &mut clock => return Err("Workflow clock stopped"),
         _ = &mut events => return Err("Workflow delivery stopped"),
         _ = &mut cleanup => return Err("Clean-up stopped"),

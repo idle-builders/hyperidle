@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use hyperidle_domain::base64::encode_url;
@@ -191,7 +192,7 @@ fn join() {
                 .unwrap();
             tokio::spawn(c);
             let db = Arc::new(tokio::sync::RwLock::new(db));
-            let inbox = hyperidle_server::Inbox::new(db.clone());
+            let inbox = heard::inbox(db.clone(), url).await;
             let router = if shared {
                 hyperidle_server::shared_router(inbox, "deployment", "1", issuer_cfg, "desktop")
                     .unwrap()
@@ -210,7 +211,7 @@ fn join() {
             .await
             .unwrap();
         tokio::spawn(cfg_conn);
-        let cfg_inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(cfg_db)));
+        let cfg_inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(cfg_db)), url).await;
         for (bad_issuer, bad_client) in [
             ("http://example.com", "desktop"),
             ("https://example.com?x=1", "desktop"),
@@ -690,7 +691,7 @@ fn discovery_rejects_redirect() {
             .await
             .unwrap();
         tokio::spawn(c);
-        let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+        let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
         let addr =
             app(
                 hyperidle_server::shared_router(inbox, "deployment", "1", &issuer, "desktop")
@@ -721,7 +722,7 @@ fn first_human_with_preexisting_global_team_is_founder() {
         .await
         .unwrap();
         let db = Arc::new(tokio::sync::RwLock::new(db));
-        let inbox = hyperidle_server::Inbox::new(db.clone());
+        let inbox = heard::inbox(db.clone(), url).await;
         let addr =
             app(
                 hyperidle_server::shared_router(inbox, "deployment", "1", &idp.issuer, "desktop")
@@ -758,7 +759,7 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
                 .unwrap();
             tokio::spawn(c);
             let db = Arc::new(tokio::sync::RwLock::new(db));
-            let inbox = hyperidle_server::Inbox::new(db.clone());
+            let inbox = heard::inbox(db.clone(), url).await;
             let router =
                 hyperidle_server::shared_router(inbox, "deployment", "1", issuer, "desktop")
                     .unwrap();
@@ -930,7 +931,7 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
                 .unwrap();
             tokio::spawn(c);
             let db = Arc::new(tokio::sync::RwLock::new(db));
-            let inbox = hyperidle_server::Inbox::new(db.clone());
+            let inbox = heard::inbox(db.clone(), url).await;
             let router = if shared {
                 hyperidle_server::shared_router(inbox, "deployment", "1", issuer, "desktop")
                     .unwrap()
@@ -1055,7 +1056,7 @@ fn provider_logout() {
             .await
             .unwrap();
         tokio::spawn(driver);
-        let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db)));
+        let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
         let addr =
             app(
                 hyperidle_server::shared_router(inbox, "deployment", "1", &idp.issuer, "desktop")

@@ -98,11 +98,12 @@ pub(super) async fn create(
             return Err(err);
         }
     };
-    tx.commit().await.map_err(crate::internal)?;
-    drop(db);
-    person.publish(&ws.inbox);
+    let mut said = changes::Said::default();
+    person.said(&mut said);
     for event in thread.events {
-        event.publish(&ws.inbox)
+        said.event(event)
     }
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
+    drop(db);
     Ok(json!({"threadId":thread.view["thread"]["id"]}))
 }

@@ -13,18 +13,18 @@ pub struct Saved {
 }
 
 impl Saved {
-    /// Tells the open sockets, once the transaction has committed. Keys that
-    /// stopped working lose their sockets first.
-    pub fn publish(self, inbox: &crate::Inbox) {
-        for old in self.revoked {
-            inbox.revoke(&old);
+    /// What the edit tells, to go out with its commit. Keys that stopped working lose their
+    /// sockets first.
+    pub fn said(self, said: &mut crate::changes::Said) {
+        if !self.revoked.is_empty() {
+            said.keys();
         }
         // Documents saved in later steps push before the user event (and still push if a subsequent step failed).
         for event in self.events {
-            event.publish(inbox);
+            said.event(event);
         }
         for topic in self.topics {
-            inbox.changed(topic);
+            said.changed(topic);
         }
     }
 }
@@ -400,7 +400,7 @@ pub async fn write(
     let creating = v.get("id").is_none();
     let id = if let Some(id) = v["id"].as_str() {
         if tx
-            .query_opt("SELECT id FROM users WHERE id=$1 FOR UPDATE", &[&id])
+            .query_opt("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", &[&id])
             .await?
             .is_none()
         {

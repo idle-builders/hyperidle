@@ -1,5 +1,6 @@
 //! What a person listening hears of a write: nothing unless it was saved, and only once the
 //! saved rows can be read.
+use crate::heard;
 use crate::sockets::{expect_no_ws, next_ws, ws_connect};
 use crate::support;
 use serde_json::{Value, json};
@@ -46,7 +47,8 @@ async fn exercise(url: &str, schema: &str) {
         )
         .await
         .unwrap();
-    let inbox = hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(connect().await)))
+    let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(connect().await)), url)
+        .await
         .reading_on([connect().await, connect().await]);
     let app = hyperidle_server::router(inbox, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,7 +1,6 @@
 use crate::{
     Inbox,
-    changes::Effects,
-    changes::{Error, alone},
+    changes::{Effects, Error, Said, alone},
     workflow_edit::{self, Trigger},
 };
 use hyperidle_pg::Transaction;
@@ -23,21 +22,23 @@ const REACH: &str = "CASE
 
 // Record only steps listening at write time. A newly created workflow must
 // never pick up an earlier change after a restart.
-pub async fn enqueue(tx: &Transaction<'_>, change: &str) -> Result<(), hyperidle_pg::Error> {
-    tx.execute(
-        &format!(
-            "INSERT INTO pending_workflow_events(change_id,step_id)
+/// Says whether anything now waits for delivery.
+pub async fn enqueue(tx: &Transaction<'_>, change: &str) -> Result<bool, hyperidle_pg::Error> {
+    let queued = tx
+        .execute(
+            &format!(
+                "INSERT INTO pending_workflow_events(change_id,step_id)
  SELECT c.id,s.id FROM changes c JOIN workflow_steps s ON s.event=c.object||'.'||c.kind
  JOIN workflows w ON w.id=s.workflow_id
  {HOSTS}
  WHERE c.id=$1 AND {REACH} AND NOT w.paused AND s.created_at<c.at
  AND NOT (c.object IN ('task','thread') AND c.kind='created' AND c.actor='system:propagation')
  ORDER BY w.id,s.position,s.id"
-        ),
-        &[&change],
-    )
-    .await?;
-    Ok(())
+            ),
+            &[&change],
+        )
+        .await?;
+    Ok(queued > 0)
 }
 
 async fn deliver(tx: &Transaction<'_>, sequence: i64) -> Result<Option<Effects>, Error> {
@@ -142,14 +143,15 @@ impl Inbox {
                     None
                 }
             };
-            tx.commit().await?;
+            let mut said = Said::default();
+            if let Some(effects) = effects {
+                said.effects(effects);
+                count += 1;
+            }
+            self.commit(tx, said).await?;
             drop(db);
             if i == 63 {
                 self.ready.notify_one();
-            }
-            if let Some(effects) = effects {
-                effects.publish(self);
-                count += 1;
             }
         }
         if failed {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::changes::Said;
 use crate::login_token::Token;
 use hyperidle_http::{Address, Client, ClientRequest, Config, Headers, form_decode};
 use std::time::{Duration, Instant};
@@ -288,42 +289,38 @@ pub(super) async fn provider_logout(
         .await
         .map_err(crate::internal)?;
     let hashes = rows.into_iter().map(|r| r.get(0)).collect();
-    finish_logout(tx, ws, hashes).await?;
+    finish_logout(tx, ws, hashes, Said::default()).await?;
     Ok(())
 }
 
 async fn finish_logout(
     tx: hyperidle_pg::Transaction<'_>,
     ws: &Workspace,
-    mut hashes: Vec<String>,
+    hashes: Vec<String>,
+    mut said: Said,
 ) -> Result<(), Failure> {
     let agents = tx
         .query(
             "UPDATE users SET key_hash=NULL,runner_device_hash=NULL
-        WHERE kind='ai' AND runner_device_hash=ANY($1) RETURNING old.key_hash,id",
+        WHERE kind='ai' AND runner_device_hash=ANY($1) RETURNING id",
             &[&hashes],
         )
         .await
         .map_err(crate::internal)?;
-    let ids: Vec<String> = agents.iter().map(|r| r.get(1)).collect();
+    let ids: Vec<String> = agents.iter().map(|r| r.get(0)).collect();
     let topics = crate::sessions::stop_agents(&tx, &ids, &now())
         .await
         .map_err(crate::internal)?;
-    hashes.extend(
-        agents
-            .into_iter()
-            .filter_map(|r| r.get::<_, Option<String>>(0)),
-    );
-    tx.commit().await.map_err(crate::internal)?;
     if !ids.is_empty() {
-        ws.inbox.changed("users".into());
+        said.changed("users".into());
     }
     for topic in topics {
-        ws.inbox.changed(topic);
+        said.changed(topic);
     }
-    for hash in hashes {
-        ws.inbox.revoke(&hash);
+    if !hashes.is_empty() {
+        said.keys();
     }
+    ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
     Ok(())
 }
 
@@ -440,7 +437,7 @@ pub(super) async fn sign_out(
     {
         return Err(unauthorized());
     }
-    finish_logout(tx, ws, vec![hash]).await?;
+    finish_logout(tx, ws, vec![hash], Said::default()).await?;
     Ok(json!({"ok":true}))
 }
 
@@ -490,15 +487,16 @@ pub(super) async fn join(
         )
         .await
         .map_err(crate::internal)?;
+    let mut said = Said::default();
+    if let Some(saved) = created {
+        saved.said(&mut said);
+    }
     if stale.is_empty() {
-        tx.commit().await.map_err(crate::internal)?;
+        ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
     } else {
-        finish_logout(tx, ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
+        finish_logout(tx, ws, stale.into_iter().map(|r| r.get(0)).collect(), said).await?;
     }
     drop(db);
-    if let Some(saved) = created {
-        saved.publish(&ws.inbox);
-    }
     Ok(json!({"key":key}))
 }
 

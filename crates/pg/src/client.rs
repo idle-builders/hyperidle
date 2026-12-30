@@ -24,8 +24,11 @@ pub(crate) fn at_most_one(rows: Vec<Row>) -> Result<Option<Row>, Error> {
 pub struct Queries(pub(crate) Handle);
 
 impl Queries {
-    pub(crate) fn send(&self, sql: &str, params: Option<&[&(dyn ToSql + Sync)]>) -> Answer {
-        let (answer, answered) = oneshot::channel();
+    pub(crate) fn send(
+        &self,
+        sql: &str,
+        params: Option<&[&(dyn ToSql + Sync)]>,
+    ) -> Result<Answer, Error> {
         // Bind counts are 16-bit. libpq uses signed int lengths for its output buffer.
         let encode = || -> Result<_, Error> {
             let too_large = || Error::new(Kind::TooLarge, None);
@@ -50,21 +53,18 @@ impl Queries {
             }
             Ok((sql, Some(encoded)))
         };
-        match encode() {
-            Ok((sql, params)) => self.0.send(Request {
-                sql,
-                params,
-                answer,
-            }),
-            Err(error) => {
-                let _ = answer.send(Err(error));
-            }
-        }
-        answered
+        let (sql, params) = encode()?;
+        let (answer, answered) = oneshot::channel();
+        self.0.send(Request {
+            sql,
+            params,
+            answer,
+        });
+        Ok(answered)
     }
 
     async fn ask(&self, sql: &str, params: Option<&[&(dyn ToSql + Sync)]>) -> Result<Reply, Error> {
-        let answered = self.send(sql, params);
+        let answered = self.send(sql, params)?;
         answered.await.map_err(|_| Error::closed())?
     }
 
@@ -197,6 +197,19 @@ impl Transaction<'_> {
     pub async fn commit(mut self) -> Result<(), Error> {
         self.open = false;
         self.client.ask("COMMIT", Some(&[])).await?.committed()
+    }
+
+    /// The last statement and the commit, sent together. A statement that fails aborts the
+    /// transaction, so nothing is committed.
+    pub async fn commit_after(
+        self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<(), Error> {
+        let last = self.client.send(sql, Some(params))?;
+        let committed = self.commit().await;
+        last.await.map_err(|_| Error::closed())??;
+        committed
     }
 
     pub async fn rollback(mut self) -> Result<(), Error> {

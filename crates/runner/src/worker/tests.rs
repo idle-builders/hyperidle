@@ -82,7 +82,7 @@ impl Harness {
             let (db, driver) = hyperidle_pg::connect(&remote_clone).await.unwrap();
             tokio::spawn(driver);
             let app = hyperidle_server::router(
-                hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+                heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote_clone).await,
                 "deployment",
                 "1",
             )
@@ -156,6 +156,8 @@ impl Harness {
     }
 }
 
+#[path = "../../../server/tests/support/heard.rs"]
+mod heard;
 mod lost_lock;
 mod notices;
 mod steer;
@@ -3256,7 +3258,7 @@ fn all_runner_paths_honor_same_base_path() {
         let (db, driver) = hyperidle_pg::connect(&remote_clone).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
-            hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
+            heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), &remote_clone).await,
             "deployment",
             "1",
         )

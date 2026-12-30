@@ -2,6 +2,7 @@
 mod delivery;
 mod huddles;
 use super::*;
+use crate::changes::{CHANNEL, KEYS, Said};
 use delivery::{Command, Out, Work};
 use hyperidle_http::{
     Place, Request, form_decode,
@@ -38,6 +39,8 @@ struct Open {
     all: HashMap<u64, Connection>,
     /// The connections of each topic that has any.
     followers: HashMap<Arc<str>, HashSet<u64>>,
+    /// Announcements heard and not yet taken for delivery.
+    waiting: usize,
 }
 
 struct Connection {
@@ -168,31 +171,60 @@ impl Inbox {
         self.open.lock().unwrap()
     }
 
-    pub(super) fn revoke(&self, hash: &str) {
-        for connection in self.open().all.values_mut() {
-            if connection.hash == hash {
-                connection.out = None;
-            }
+    /// Hears what every copy of the server commits, this one too, on a connection of its own.
+    /// It listens once this returns. The future ends when that connection breaks or falls silent,
+    /// or the schema is no longer the one it listens to.
+    pub async fn listening(
+        &self,
+        db: Client,
+        mut heard: mpsc::UnboundedReceiver<String>,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, hyperidle_pg::Error> {
+        let channel: String = db.query_one(CHANNEL, &[]).await?.try_get(0)?;
+        db.execute(&format!("LISTEN {channel}"), &[]).await?;
+        // Not the whole inbox: what only listens keeps no other connection open.
+        let (open, work) = (self.open.clone(), self.work.clone());
+        Ok(async move {
+            // A dead line says nothing, so it is asked for something.
+            let silent = async {
+                loop {
+                    tokio::time::sleep(BEAT).await;
+                    let answer = tokio::time::timeout(BEAT, db.query_one(CHANNEL, &[])).await;
+                    if !matches!(answer, Ok(Ok(row)) if row.try_get::<_, &str>(0).is_ok_and(|now| now == channel))
+                    {
+                        break;
+                    }
+                }
+            };
+            let lost = async {
+                while let Some(payload) = heard.recv().await {
+                    hear(&open, &work, &payload);
+                }
+            };
+            tokio::select! { () = silent => {} () = lost => {} }
+        })
+    }
+
+    /// Commits, telling every copy of the server, and wakes event delivery here if there is some.
+    pub(super) async fn commit(
+        &self,
+        tx: hyperidle_pg::Transaction<'_>,
+        said: Said,
+    ) -> Result<(), hyperidle_pg::Error> {
+        let events = said.events;
+        said.commit(tx).await?;
+        if events {
+            self.ready.notify_one();
         }
+        Ok(())
     }
 
-    /// `thread` is the conversation the change is in: who may not see it does not hear of it
-    /// under a topic that everybody follows.
-    pub(super) fn publish(&self, topic: String, thread: Option<String>) {
-        self.ready.notify_one();
-        // Without a connection there is nobody to tell.
-        if !self.open().all.is_empty() {
-            let _ = self.work.send(Work::Changed { topic, thread });
+    /// Who is connected changed, here: the other copies hear it too.
+    async fn presence_changed(&self) {
+        let mut said = Said::default();
+        said.changed("users".into());
+        if let Err(error) = said.send(&*self.db.read().await).await {
+            crate::log_cause(&error);
         }
-    }
-
-    /// Publish a content-free invalidation after the owning transaction commits.
-    pub fn changed(&self, topic: String) {
-        self.publish(topic, None);
-    }
-
-    pub(super) fn inserted(&self, recipient: String) {
-        self.changed(format!("user:{recipient}"));
     }
 
     pub(super) fn add_presence(&self, rows: &mut [Value]) {
@@ -215,7 +247,7 @@ impl Inbox {
         }
     }
 
-    fn connected(
+    async fn connected(
         &self,
         actor: String,
         hash: String,
@@ -242,11 +274,13 @@ impl Inbox {
             let changed = !actor.is_empty() && (!had_direct || (runner && !had_runner));
             (id, changed)
         };
-        if presence_changed {
-            self.changed("users".into());
-        }
         let inbox = self.clone();
-        (Entry { inbox, id }, queued, queued_bytes)
+        // Made first: a caller that gives up while this is announced still leaves.
+        let entry = Entry { inbox, id };
+        if presence_changed {
+            self.presence_changed().await;
+        }
+        (entry, queued, queued_bytes)
     }
 
     fn ask(&self, id: u64, command: Command) {
@@ -256,6 +290,36 @@ impl Inbox {
     fn has(&self, actor: &str) -> bool {
         self.open().has_actor(actor)
     }
+}
+
+/// One announcement, for the task that delivers.
+fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
+    let mut open = open.lock().unwrap();
+    // Without a connection there is nobody to tell.
+    if open.all.is_empty() || open.waiting > MOST_WAITING {
+        return;
+    }
+    let heard = if payload == KEYS {
+        Work::KeysEnded
+    } else if let Ok((topic, thread, _)) =
+        serde_json::from_str::<(String, Option<String>, usize)>(payload)
+        // Anyone with a role in the same database can send here. A NUL would fail the
+        // question asked for everybody.
+        && !topic.contains('\0')
+        && !thread.as_ref().is_some_and(|id| id.contains('\0'))
+    {
+        Work::Changed { topic, thread }
+    } else {
+        return;
+    };
+    open.waiting += 1;
+    if open.waiting > MOST_WAITING {
+        // Delivery is stuck. The clients connect again and read what they missed.
+        for connection in open.all.values_mut() {
+            connection.out = None;
+        }
+    }
+    let _ = work.send(heard);
 }
 
 /// A connection's place among the open ones, given up when it is dropped.
@@ -283,8 +347,10 @@ impl Drop for Entry {
         if actor.is_empty() {
             return;
         }
+        // A drop cannot wait: a task announces it.
         if presence_changed {
-            self.inbox.changed("users".into());
+            let inbox = self.inbox.clone();
+            tokio::spawn(async move { inbox.presence_changed().await });
         }
         if !still_here {
             let inbox = self.inbox.clone();
@@ -310,7 +376,12 @@ const MAX_QUEUED_BYTES: usize = 2 << 20;
 /// None holds a NUL, which PostgreSQL refuses.
 const TOPIC_CAPACITY: usize = 4096;
 const MOST_TOPICS: usize = if cfg!(test) { 2 } else { TOPIC_CAPACITY };
-const LONGEST_TOPIC: usize = 512;
+pub(super) const LONGEST_TOPIC: usize = 512;
+/// More announcements than this do not wait for delivery.
+const MOST_WAITING: usize = if cfg!(test) { 500 } else { 50_000 };
+/// How often the listening connection is asked, and how long it has to answer: a dead one is
+/// found within twice this.
+const BEAT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 30_000 });
 /// A ping this often, and the end of a connection that has said nothing for this long.
 const PING: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 30_000 });
 const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 600 } else { 90_000 });
@@ -366,7 +437,7 @@ async fn serve(
 ) {
     let deployment = actor.is_empty();
     let inbox = &ws.inbox;
-    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner);
+    let (entry, mut queued, queued_bytes) = inbox.connected(actor.clone(), hash, runner).await;
     delivery::start(&ws);
     let id = entry.id;
     // Entered first and checked second: a key that ends from here on ends this connection.
@@ -501,13 +572,13 @@ mod tests {
             .await
             .unwrap();
         let app = router(inbox.clone(), "deployment", "1").unwrap();
-        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false);
-        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false);
+        let (ada, mut rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        let (other, mut failed, _) = inbox.connected("ada".into(), "key".into(), false).await;
         inbox.open().follow(ada.id, "tasks".into());
-        inbox.changed("tasks".into());
+        hear(&inbox.open, &inbox.work, r#"["tasks",null,0]"#);
         inbox.ask(ada.id, Command::Subscribe("tasks".into()));
         for _ in 0..70 {
-            inbox.changed("tasks".into());
+            hear(&inbox.open, &inbox.work, r#"["tasks",null,0]"#);
         }
         // Start only after filling the batch, so scheduling cannot split it.
         delivery::start(&app.ws);
@@ -529,33 +600,134 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn live_presence_changes_only_for_first_and_last_window_or_runner() {
         let inbox = inbox().await;
-        let _observer = inbox.connected(String::new(), String::new(), false);
+        let config: hyperidle_pg::Config =
+            std::env::var("HYPERIDLE_TEST_PG").unwrap().parse().unwrap();
+        let (listening, driver, heard) = config.connect_listening().await.unwrap();
+        tokio::spawn(driver);
+        // A schema of its own, so that no other test is heard.
+        let schema = "CREATE SCHEMA IF NOT EXISTS presence; SET search_path=presence";
+        inbox.db.read().await.batch_execute(schema).await.unwrap();
+        listening.batch_execute(schema).await.unwrap();
+        tokio::spawn(inbox.listening(listening, heard).await.unwrap());
+        let _observer = inbox.connected(String::new(), String::new(), false).await;
         let connect = |runner| inbox.connected("ada".into(), String::new(), runner);
         let mut work = inbox.queued.lock().await;
-        let mut changed =
-            || matches!(work.try_recv(), Ok(Work::Changed {topic, ..}) if topic == "users");
-        let window = connect(false);
-        assert!(changed());
-        let other = connect(false);
-        assert!(!changed());
-        let runner = connect(true);
-        assert!(changed());
-        let second = connect(true);
+        // Announced by a task, and heard back from the database.
+        let mut changed = async || {
+            let next = tokio::time::timeout(Duration::from_millis(300), work.recv()).await;
+            matches!(next, Ok(Some(Work::Changed {topic, ..})) if topic == "users")
+        };
+        let window = connect(false).await;
+        assert!(changed().await);
+        let other = connect(false).await;
+        assert!(!changed().await);
+        let runner = connect(true).await;
+        assert!(changed().await);
+        let second = connect(true).await;
         drop(window);
         drop(runner);
-        assert!(!changed());
+        assert!(!changed().await);
         drop(second);
-        assert!(changed());
+        assert!(changed().await);
         drop(other);
-        assert!(changed());
-        assert!(!changed());
+        assert!(changed().await);
+        assert!(!changed().await);
+    }
+
+    /// A line that stops carrying says nothing of it: the question asked of it finds out.
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_listening_connection_that_falls_silent_ends() {
+        let inbox = inbox().await;
+        let mut config: hyperidle_pg::Config =
+            std::env::var("HYPERIDLE_TEST_PG").unwrap().parse().unwrap();
+        let [hyperidle_pg::Host::Tcp(host)] = &config.get_hosts()[..] else {
+            panic!("one TCP host");
+        };
+        let server = (host.clone(), config.get_ports()[0]);
+        let line = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relayed = line.local_addr().unwrap().port();
+        let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cut = dead.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (near, _) = line.accept().await.unwrap();
+            let far = TcpStream::connect(server).await.unwrap();
+            let (mut near_read, mut near_write) = near.into_split();
+            let (mut far_read, mut far_write) = far.into_split();
+            let dead = &cut;
+            let carry = async |from: &mut tokio::net::tcp::OwnedReadHalf,
+                               to: &mut tokio::net::tcp::OwnedWriteHalf| {
+                let mut bytes = [0; 4096];
+                while let Ok(n @ 1..) = from.read(&mut bytes).await {
+                    if !dead.load(Ordering::Acquire) && to.write_all(&bytes[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            };
+            tokio::join!(
+                carry(&mut near_read, &mut far_write),
+                carry(&mut far_read, &mut near_write)
+            );
+        });
+        config.host_path("127.0.0.1").port(relayed);
+        let (listening, driver, heard) = config.connect_listening().await.unwrap();
+        tokio::spawn(driver);
+        let mut hearing = tokio::spawn(inbox.listening(listening, heard).await.unwrap());
+        let while_it_carries = tokio::time::timeout(BEAT * 4, &mut hearing).await;
+        assert!(while_it_carries.is_err());
+        dead.store(true, Ordering::Release);
+        tokio::time::timeout(BEAT * 4, hearing)
+            .await
+            .expect("still listening")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_schema_made_anew_ends_listening() {
+        let inbox = inbox().await;
+        let config: hyperidle_pg::Config =
+            std::env::var("HYPERIDLE_TEST_PG").unwrap().parse().unwrap();
+        let (listening, driver, heard) = config.connect_listening().await.unwrap();
+        tokio::spawn(driver);
+        listening
+            .batch_execute("CREATE SCHEMA renewed; SET search_path=renewed")
+            .await
+            .unwrap();
+        let hearing = tokio::spawn(inbox.listening(listening, heard).await.unwrap());
+        let db = inbox.db.read().await;
+        db.batch_execute("DROP SCHEMA renewed; CREATE SCHEMA renewed")
+            .await
+            .unwrap();
+        tokio::time::timeout(BEAT * 4, hearing)
+            .await
+            .expect("still listening")
+            .unwrap();
+        db.batch_execute("DROP SCHEMA renewed").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_flood_that_delivery_cannot_take_ends_the_connections() {
+        let inbox = inbox().await;
+        let (ada, _rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        for _ in 0..MOST_WAITING {
+            hear(&inbox.open, &inbox.work, KEYS);
+        }
+        assert!(inbox.open().all[&ada.id].out.is_some());
+        for _ in 0..MOST_WAITING {
+            hear(&inbox.open, &inbox.work, KEYS);
+        }
+        assert!(inbox.open().all[&ada.id].out.is_none());
+        assert_eq!(inbox.queued.lock().await.len(), MOST_WAITING + 1);
     }
 
     #[tokio::test]
     #[ignore = "requires disposable PostgreSQL"]
     async fn live_queue_accepts_a_topic_burst_but_limits_large_signals() {
         let inbox = inbox().await;
-        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false);
+        let (entry, rx, _) = inbox.connected(String::new(), String::new(), false).await;
         // Delivery can fill a batch before the writer gets its first turn.
         for i in 0..200 {
             inbox.open().send(

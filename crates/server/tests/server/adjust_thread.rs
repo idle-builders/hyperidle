@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use serde_json::{Value, json};
@@ -70,8 +71,8 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app = hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deployment", "1")
-        .unwrap();
+    let app =
+        hyperidle_server::router(heard::inbox(db.clone(), url).await, "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));
@@ -659,8 +660,7 @@ async fn exercise(url: &str, schema: &str) {
 
     // Second HTTP server on an independent DB connection so both leaves genuinely race in PostgreSQL.
     let db2 = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));
-    let app2 =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
+    let app2 = hyperidle_server::router(heard::inbox(db2, url).await, "deployment", "1").unwrap();
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
     let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
@@ -865,8 +865,7 @@ async fn exercise(url: &str, schema: &str) {
     let room = room.as_str().unwrap();
     let member_db = std::sync::Arc::new(tokio::sync::RwLock::new(connect(url, schema).await));
     let member_app =
-        hyperidle_server::router(hyperidle_server::Inbox::new(member_db), "deployment", "1")
-            .unwrap();
+        hyperidle_server::router(heard::inbox(member_db, url).await, "deployment", "1").unwrap();
     let member_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let member_addr = member_listener.local_addr().unwrap();
     let member_server = tokio::spawn(hyperidle_server::serve(member_listener, member_app));

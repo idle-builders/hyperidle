@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::sockets;
 use crate::support;
 use hyperidle_http::websocket::Message;
@@ -52,7 +53,7 @@ async fn exercise(url: &str, schema: &str) {
       SELECT id,id,'human','member','active','2025',encode(sha256(convert_to(id,'UTF8')),'hex') FROM unnest(array['ada','ben','cal']) id;
       INSERT INTO threads(id,participants,created_at,host_kind,host_id,initiator_id,last_active_at,title) VALUES('t','["ada","ben"]','2025','user','ada','ada','2025','Call');"#).await.unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

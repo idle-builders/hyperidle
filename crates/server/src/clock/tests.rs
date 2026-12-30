@@ -8,7 +8,7 @@ async fn tick(
     now: SystemTime,
     fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), hyperidle_pg::Error>,
 ) -> Result<usize, hyperidle_pg::Error> {
-    super::tick(db, now, fire, |()| {}).await
+    super::tick(db, now, fire, |()| Default::default()).await
 }
 
 async fn connect() -> Client {

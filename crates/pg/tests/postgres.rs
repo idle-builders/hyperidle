@@ -832,3 +832,63 @@ async fn a_notification_flood_is_drained() {
     drop(db);
     soon(driver).await.unwrap().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn notifications_arrive_while_nothing_is_asked_and_end_with_the_connection() {
+    let config: Config = server().parse().unwrap();
+    let (listening, connection, mut heard) = config.connect_listening().await.unwrap();
+    tokio::spawn(connection);
+    let other = open(&server()).await;
+    let channel = format!("heard_{}", pid(&listening).await);
+    listening
+        .execute(&format!("LISTEN {channel}"), &[])
+        .await
+        .unwrap();
+    // Far more than one read of the socket takes in.
+    other
+        .execute(
+            &format!("SELECT pg_notify('{channel}', n || repeat('x', 4000)) FROM generate_series(1, 200) n"),
+            &[],
+        )
+        .await
+        .unwrap();
+    for n in 1..=200 {
+        let said = soon(heard.recv()).await.unwrap();
+        assert_eq!(said, format!("{n}{}", "x".repeat(4000)));
+    }
+    // One whose answer and notification come together: nothing wakes the connection again.
+    listening
+        .execute(&format!("SELECT pg_notify('{channel}', 'own')"), &[])
+        .await
+        .unwrap();
+    assert_eq!(soon(heard.recv()).await.as_deref(), Some("own"));
+    let backend = pid(&listening).await;
+    other
+        .execute("SELECT pg_terminate_backend($1)", &[&backend])
+        .await
+        .unwrap();
+    assert_eq!(soon(heard.recv()).await, None);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_rejected_last_statement_never_commits_the_write() {
+    let mut db = open(&server()).await;
+    db.batch_execute("CREATE TEMP TABLE writes(n int)")
+        .await
+        .unwrap();
+    for sql in ["SELECT 1\0", "SELECT 1/0"] {
+        let tx = db.transaction().await.unwrap();
+        tx.execute("INSERT INTO writes VALUES (1)", &[])
+            .await
+            .unwrap();
+        assert!(tx.commit_after(sql, &[]).await.is_err());
+        assert!(
+            db.query("SELECT * FROM writes", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

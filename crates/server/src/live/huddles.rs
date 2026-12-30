@@ -1,4 +1,5 @@
 use super::*;
+use crate::changes::Said;
 use hyperidle_pg::Error;
 
 fn live(payload: &str) -> Option<Value> {
@@ -36,6 +37,7 @@ impl Inbox {
         let mut db = self.db.write().await;
         let tx = db.transaction().await?;
         let at = json!(now());
+        let mut said = Said::default();
         for row in tx.query(&format!("{OPEN} FOR UPDATE"), &[]).await? {
             let Some(mut h) = live(row.try_get(2)?) else {
                 continue;
@@ -51,8 +53,9 @@ impl Inbox {
                 &[&h.to_string(), &row.try_get::<_, &str>(0)?],
             )
             .await?;
+            said.changed(format!("thread:{}", row.try_get::<_, &str>(1)?));
         }
-        tx.commit().await
+        said.commit(tx).await
     }
 
     pub(super) async fn leave_huddles(&self, actor: &str) -> Result<(), Error> {
@@ -75,10 +78,11 @@ impl Inbox {
             let tx = db.transaction().await?;
             match crate::adjust::write(&tx, actor, &input, &now()).await {
                 Ok(saved) => {
-                    tx.commit().await?;
+                    let mut said = Said::default();
                     for event in saved.events {
-                        event.publish(self)
+                        said.event(event)
                     }
+                    self.commit(tx, said).await?;
                 }
                 Err(_) => tx.rollback().await?,
             }

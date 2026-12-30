@@ -82,7 +82,7 @@ user.created  user.changed
 
 What has to happen after a write — workflows and follows that fire on it — is queued in `pending_workflow_events` in the same transaction and retried until it is done, so a restart does not lose it (`crates/server/src/events.rs`).
 
-WebSocket pushes to the window are sent from memory after commit. The socket serves topics `conversations`, `tasks`, `documents`, `users`, `sessions:running`, `thread:<id>`, `task:<id>`, `document:<id>` and `user:<id>`. A push is `{"type":"update","topic":…}` and nothing more; the window asks again. Who may subscribe to each: [security.md](./security.md) §WS subscribe authorization.
+A change is announced with PostgreSQL's `pg_notify` inside the transaction that makes it, on a channel named after the schema. Every copy of the server listens on a connection of its own and pushes what it hears to its WebSockets; a copy that loses that connection ends. The socket serves topics `conversations`, `tasks`, `documents`, `users`, `sessions:running`, `thread:<id>`, `task:<id>`, `document:<id>` and `user:<id>`. A push is `{"type":"update","topic":…}` and nothing more; the window asks again. Who may subscribe to each: [security.md](./security.md) §WS subscribe authorization.
 
 ## Workflows and follows
 

@@ -1,3 +1,4 @@
+use crate::heard;
 use hyperidle_http::websocket::Message;
 use serde_json::{Value, json};
 use tokio::{
@@ -48,8 +49,12 @@ async fn apply_once() {
  create temp table agent_sessions(id text primary key,agent_id text,task_id text,thread_id text,state text,outcome text,attempt int default 1,failure_reason text,handover_notes text,queued_at text,started_at text,ended_at text,received_report_ids text[] not null default '{}');
  set search_path = pg_temp, pg_catalog;").await.unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let app =
-        hyperidle_server::router(hyperidle_server::Inbox::new(db.clone()), "deploy", "1").unwrap();
+    let app = hyperidle_server::router(
+        heard::inbox(db.clone(), &std::env::var("HYPERIDLE_TEST_PG").unwrap()).await,
+        "deploy",
+        "1",
+    )
+    .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(hyperidle_server::serve(listener, app));

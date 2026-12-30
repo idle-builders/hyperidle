@@ -1,3 +1,4 @@
+use crate::heard;
 use crate::support;
 use crate::terminate;
 use hyperidle_http::websocket::Message;
@@ -37,7 +38,7 @@ async fn exercise(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -169,7 +170,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
     .await
     .unwrap();
     let db = std::sync::Arc::new(tokio::sync::RwLock::new(db));
-    let inbox = hyperidle_server::Inbox::new(db.clone());
+    let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -503,9 +504,11 @@ async fn exercise_regressions(url: &str, schema: &str) {
         )
         .await
         .unwrap();
-    let inbox2 = hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(
-        connect().await,
-    )));
+    let inbox2 = heard::inbox(
+        std::sync::Arc::new(tokio::sync::RwLock::new(connect().await)),
+        url,
+    )
+    .await;
     let at = std::time::SystemTime::now();
     let (r1, r2) = tokio::join!(inbox.tick_workflows(at), inbox2.tick_workflows(at));
     assert!(r1.is_err() || r2.is_err());
@@ -691,7 +694,7 @@ async fn exercise_regressions(url: &str, schema: &str) {
         .unwrap()
         .get(0);
     let kill_inbox =
-        hyperidle_server::Inbox::new(std::sync::Arc::new(tokio::sync::RwLock::new(kill_db)));
+        heard::inbox(std::sync::Arc::new(tokio::sync::RwLock::new(kill_db)), url).await;
     let kill_app = hyperidle_server::router(kill_inbox, "deployment", "1").unwrap();
     let kill_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let kill_addr = kill_listener.local_addr().unwrap();
