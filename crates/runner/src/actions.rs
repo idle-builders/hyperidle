@@ -191,9 +191,9 @@ impl Actions {
             self.local
                 .execute(
                     "INSERT INTO review_sessions(id,review_message_id,session_id,created_at) \
-                     VALUES(gen_random_uuid()::text,$1,$2,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) \
+                     VALUES(gen_random_uuid()::text,$1,$2,$3) \
                      ON CONFLICT(review_message_id) DO NOTHING",
-                    &[&id, &session],
+                    &[&id, &session, &crate::ownership::now()],
                 )
                 .await
                 .map_err(|_| unavailable())?;

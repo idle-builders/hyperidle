@@ -127,7 +127,40 @@ impl Workspace {
         &self,
         hash: &str,
     ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
-        let db = self.inbox.db.read().await;
+        self.holder_on(&*self.inbox.db.read().await, hash).await
+    }
+
+    // A key can change while both readers are busy. Check it in the snapshot it opens.
+    async fn snapshot<'a>(
+        &self,
+        db: &'a mut tokio_postgres::Client,
+        actor: &str,
+        hash: &str,
+    ) -> Result<tokio_postgres::Transaction<'a>, Failure> {
+        let tx = db
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(internal)?;
+        if !actor.is_empty()
+            && self
+                .holder_on(tx.client(), hash)
+                .await
+                .map_err(internal)?
+                .is_none_or(|(id, _)| id != actor)
+        {
+            return Err(unauthorized());
+        }
+        Ok(tx)
+    }
+
+    async fn holder_on(
+        &self,
+        db: &tokio_postgres::Client,
+        hash: &str,
+    ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
         let row = if let Some(issuer) = &self.issuer {
             db.query_opt(
                 "SELECT u.id, false FROM users u JOIN device_sessions d ON d.key_hash=u.runner_device_hash

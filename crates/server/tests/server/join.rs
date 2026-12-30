@@ -590,6 +590,7 @@ fn join() {
                 .0,
             200
         );
+        drop(db_read);
         // Team deployment key remains nobody in shared mode.
         let team_open = support::action(a, "open_user", Some("deployment"), json!({})).await;
         assert_eq!(
@@ -597,7 +598,6 @@ fn join() {
             (200, Value::Null)
         );
 
-        drop(db_read);
         let person = async |server, token: String| {
             let (status, response) = post(server, &token, json!({})).await;
             assert_eq!(status, 200);

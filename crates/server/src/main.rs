@@ -16,7 +16,7 @@ use tokio::{
 };
 
 mod database;
-use database::{database, unavailable};
+use database::{connect, connect_reader, database, unavailable};
 
 /// The release the Mac app is built from; it joins servers of the same major number.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -161,21 +161,8 @@ async fn serve(
     }
 
     let (config, tls) = database()?;
-    let (db, driver) = config.connect(tls).await.map_err(unavailable)?;
-    let driver = tokio::spawn(driver);
-    if let Some(name) = schema {
-        db.query_one(SET_SCHEMA, &[&name])
-            .await
-            .map_err(|_| "Cannot set schema")?;
-        let current: Option<String> = db
-            .query_one("SELECT current_schema()::text", &[])
-            .await
-            .map_err(|_| "Cannot read schema")?
-            .get(0);
-        if current.as_ref() != Some(&name) {
-            return Err("Missing workspace schema");
-        }
-    }
+    let schema = schema.as_deref();
+    let (db, writing) = connect(&config, &tls, schema).await?;
     db.batch_execute(
         "SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0;
          SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0;
@@ -198,7 +185,9 @@ async fn serve(
     .await
     .map_err(|_| "Cannot initialize workspace")?;
 
-    let inbox = Inbox::new(Arc::new(RwLock::new(db)));
+    let (first, reading) = connect_reader(&config, &tls, schema).await?;
+    let (second, also_reading) = connect_reader(&config, &tls, schema).await?;
+    let inbox = Inbox::new(Arc::new(RwLock::new(db))).reading_on([first, second]);
     let (mut app, shared) = match sign_in {
         Some((issuer, client)) => (
             hyperidle_server::shared_router(inbox.clone(), &key, &version, &issuer, &client)?,
@@ -256,7 +245,9 @@ async fn serve(
         _ = term.recv() => {},
         _ = &mut closed, if supervised => {},
         _ = interrupt.recv() => {},
-        _ = driver => return Err("Workspace disconnected"),
+        _ = writing => return Err("Workspace disconnected"),
+        _ = reading => return Err("Workspace disconnected"),
+        _ = also_reading => return Err("Workspace disconnected"),
         _ = &mut clock => return Err("Workflow clock stopped"),
         _ = &mut events => return Err("Workflow delivery stopped"),
         _ = &mut cleanup => return Err("Clean-up stopped"),

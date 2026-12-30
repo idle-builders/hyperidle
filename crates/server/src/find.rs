@@ -17,7 +17,7 @@ const LIMIT: usize = 5;
 
 pub(super) async fn get(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     Query(params): Query<Vec<(String, String)>>,
 ) -> Result<Json<Value>, Failure> {
     let q = params
@@ -33,17 +33,12 @@ pub(super) async fn get(
             ),
         ));
     }
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    search(&tx, &actor, q)
         .await
-        .map_err(crate::internal)?;
-    let result = search(&tx, &actor, q).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    result.map(Json).map_err(crate::internal)
+        .map(Json)
+        .map_err(crate::internal)
 }
 
 fn snippet(text: &str, html: bool, fallback: &str, q: &str) -> Option<String> {

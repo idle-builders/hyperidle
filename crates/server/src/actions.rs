@@ -63,7 +63,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 
 pub(super) async fn list_requests(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
@@ -72,17 +72,13 @@ pub(super) async fn list_requests(
     }
     let input = action_body(headers, body)?;
     request_input(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::requests::list(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let result = crate::requests::list(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+    )
+    .await;
     let data = result.map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":data})))
 }
@@ -187,14 +183,20 @@ fn parse_search(input: Value) -> Result<Search, Failure> {
 
 pub(super) async fn search_workflows(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, parse_search)?;
-    let rows = crate::workflows::search(&*ws.inbox.db.read().await, &actor, search)
-        .await
-        .map_err(crate::internal)?;
+    let rows = crate::workflows::search(
+        ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?
+            .client(),
+        &actor,
+        search,
+    )
+    .await
+    .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
 }
 
@@ -215,7 +217,7 @@ fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &m
 }
 pub(super) async fn read_message(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
@@ -225,17 +227,13 @@ pub(super) async fn read_message(
     }
     let input = action_body(headers, body)?;
     read_input::parse(&input)?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .read_only(true)
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let result = crate::reads::read(&tx, &actor, &input).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let result = crate::reads::read(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+    )
+    .await;
     let fail = |code: &str, message: &str| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -356,12 +354,14 @@ None
 
 pub(super) async fn search_sessions(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let search = action_input(headers, body, &actor, session_input)?;
-    let rows = crate::sessions::search(&*ws.inbox.db.read().await, &actor, search)
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let rows = crate::sessions::search(tx.client(), &actor, search)
         .await
         .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":rows})))
@@ -612,14 +612,15 @@ fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
 
 pub(super) async fn open_user(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     // First start uses the unbound deployment key to discover that no profile exists.
     let (target, unread) = profile_input(action_body(headers, body)?)?;
     let Some(data) = crate::profile::open(
-        &*ws.inbox.db.read().await,
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
         &actor,
         target.as_deref(),
         unread,
@@ -719,14 +720,18 @@ fn directory_input(input: Value) -> Result<Value, Failure> {
 
 pub(super) async fn search_users(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, directory_input)?;
-    let mut rows = crate::directory::rows(&*ws.inbox.db.read().await, &input)
-        .await
-        .map_err(crate::internal)?;
+    let mut rows = crate::directory::rows(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &input,
+    )
+    .await
+    .map_err(crate::internal)?;
     rows.sort_by(|a, b| {
         sort::names(
             a["name"].as_str().unwrap_or_default(),
@@ -852,16 +857,17 @@ fn task_input(input: Value) -> Result<Value, Failure> {
 }
 pub(super) async fn search_tasks(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let input = action_input(headers, body, &actor, task_input)?;
-    let db = ws.inbox.db.read().await;
-    let mut tasks = crate::task_rows::rows(&db, &input)
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let mut tasks = crate::task_rows::rows(tx.client(), &input)
         .await
         .map_err(crate::internal)?;
-    crate::task_search::annotate(&db, &actor, &mut tasks)
+    crate::task_search::annotate(tx.client(), &actor, &mut tasks)
         .await
         .map_err(crate::internal)?;
     Ok(Json(json!({"ok":true,"data":tasks})))
@@ -991,14 +997,20 @@ async fn save_user(
 
 pub(super) async fn open_task(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
-    let Some(data) = crate::task_view::open(&*ws.inbox.db.read().await, &actor, &id)
-        .await
-        .map_err(crate::internal)?
+    let Some(data) = crate::task_view::open(
+        ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?
+            .client(),
+        &actor,
+        &id,
+    )
+    .await
+    .map_err(crate::internal)?
     else {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1012,7 +1024,7 @@ pub(super) async fn open_task(
 
 pub(super) async fn search_documents(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
@@ -1046,9 +1058,15 @@ pub(super) async fn search_documents(
             }
         }
     } else {
-        crate::document_rows::search(&*ws.inbox.db.read().await, &actor, &input, titles_only)
-            .await
-            .map_err(crate::internal)?
+        crate::document_rows::search(
+            &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+                .await?,
+            &actor,
+            &input,
+            titles_only,
+        )
+        .await
+        .map_err(crate::internal)?
     };
     Ok(Json(json!({"ok":true,"data":data})))
 }
@@ -1206,25 +1224,26 @@ pub(super) async fn edit_document(
 
 pub(super) async fn open_thread(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
-    conversations(ws, actor, headers, body, true).await
+    conversations(ws, actor, hash, headers, body, true).await
 }
 
 pub(super) async fn search_threads(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, Failure> {
-    conversations(ws, actor, headers, body, false).await
+    conversations(ws, actor, hash, headers, body, false).await
 }
 
 async fn conversations(
     ws: Workspace,
     actor: String,
+    hash: String,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
     open: bool,
@@ -1235,17 +1254,14 @@ async fn conversations(
         crate::conversations::parse
     };
     let input = action_input(headers, body, &actor, |v| parse(v).map_err(validation))?;
-    let mut db = ws.inbox.db.write().await;
-    let tx = db
-        .build_transaction()
-        .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await
-        .map_err(crate::internal)?;
-    let data = crate::conversations::search(&tx, &actor, &input, open).await;
-    tx.rollback().await.map_err(crate::internal)?;
-    drop(db);
+    let data = crate::conversations::search(
+        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            .await?,
+        &actor,
+        &input,
+        open,
+    )
+    .await;
     let Some(data) = data.map_err(crate::internal)? else {
         return Err(refused(vec![json!({
             "code": "not_found",
@@ -1330,7 +1346,7 @@ pub(super) async fn edit_workflow(
 
 pub(super) async fn search_plugins(
     State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
+    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
     bundles: Option<Extension<BundledPlugins>>,
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
@@ -1338,11 +1354,12 @@ pub(super) async fn search_plugins(
     let input = action_input(headers, body, &actor, |v| {
         plugins::parse(v).map_err(validation)
     })?;
-    let db = ws.inbox.db.read().await;
-    let rows = plugins::installed(&*db, &actor)
+    let mut db = ws.inbox.reader().await;
+    let tx = ws.snapshot(&mut db, &actor, &hash).await?;
+    let rows = plugins::installed(&tx, &actor)
         .await
         .map_err(crate::internal)?;
-    let teams = db
+    let teams = tx
         .query("SELECT team_id FROM user_teams WHERE user_id=$1", &[&actor])
         .await
         .map_err(crate::internal)?
@@ -1350,6 +1367,7 @@ pub(super) async fn search_plugins(
         .map(|row| row.try_get::<_, String>(0))
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::internal)?;
+    drop(tx);
     drop(db);
     let data = tokio::task::spawn_blocking(move || {
         plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
