@@ -112,20 +112,26 @@ async fn exercise(url: &str, schema: &str) {
     assert_eq!(status, 200, "{body}");
     assert_eq!(next_ws(&mut ada).await, heard);
 
+    // Signals go only to the windows that state the call; the answer says the server has read it.
+    ben.send(in_call.clone()).await.unwrap();
+    ben.send(Message::Text(
+        json!({"type":"unsubscribe","topic":"x"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(next_ws(&mut ben).await["type"], "unsubscribed");
+
     // Dropping one of two browser sockets keeps ben in the huddle.
     drop(other);
 
     // Bidirectional two-person relay: spoofed `from` overridden, omitted `data` becomes null,
-    // isolated from non-participant `cal`; `ben`'s runner socket gets it like any of his sockets.
+    // isolated from non-participant `cal` and from `ben`'s runner socket.
     ada.send(signal("ben", json!({"offer":1}))).await.unwrap();
     assert_eq!(
         next_ws(&mut ben).await,
         json!({"type":"signal","huddleId":id,"from":"ada","data":{"offer":1}})
     );
-    assert_eq!(
-        next_ws(&mut ben_runner).await,
-        json!({"type":"signal","huddleId":id,"from":"ada","data":{"offer":1}})
-    );
+    expect_no_ws(&mut ben_runner).await;
     expect_no_ws(&mut cal).await;
 
     ben.send(Message::Text(
@@ -264,14 +270,15 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap();
         serde_json::from_str(row.get(0)).unwrap()
     };
-    // A lost line takes nobody out; a goodbye from the window that says the call does at once,
+    // A lost line takes nobody out; the window that stated the call and states none does at once,
     // whatever else of theirs stays open.
     drop(ben_runner);
     expect_no_ws(&mut ada).await;
     assert!(payload().await["people"][1]["leftAt"].is_null());
 
+    let none = Message::Text(json!({"type":"huddle","huddleId":null}).to_string());
     ben.send(in_call.clone()).await.unwrap();
-    ben.close().await.unwrap();
+    ben.send(none.clone()).await.unwrap();
     assert_eq!(next_ws(&mut ada).await, heard);
     assert!(!payload().await["people"][1]["leftAt"].is_null());
     assert!(payload().await["endedAt"].is_null());
@@ -331,7 +338,7 @@ async fn exercise(url: &str, schema: &str) {
     expect_closed(&mut ada).await;
     assert_eq!(next_ws(&mut ben2).await, heard);
 
-    ben2.close().await.unwrap();
+    ben2.send(none).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         while payload().await["endedAt"].is_null() {
             tokio::time::sleep(Duration::from_millis(20)).await;

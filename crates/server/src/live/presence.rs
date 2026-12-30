@@ -88,6 +88,11 @@ impl Inbox {
             db.execute(&telling_users(EXPIRED), &[]).await?;
             let (huddles, people): (Vec<String>, Vec<String>) = calls.into_iter().unzip();
             db.execute(SEEN, &[&huddles, &people]).await?;
+            db.execute(
+                "DELETE FROM signals WHERE at < clock_timestamp() - interval '1 minute'",
+                &[],
+            )
+            .await?;
         }
         let silent = self
             .db

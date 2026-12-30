@@ -48,7 +48,7 @@ pub enum Order {
     Topics(BTreeSet<String>),
     /// The huddle this window is in, told to the server.
     Huddle(Option<String>),
-    /// Closes the socket as the app quits; the sender is dropped once that is done.
+    /// Leaves the call and closes the socket as the app quits; the sender is dropped once that is done.
     Goodbye(Sender<()>),
     /// A frame to send while connected.
     Send(String),
@@ -90,8 +90,8 @@ impl Live {
         }
     }
 
-    /// States which huddle this window is in, after [`Self::show`]: a change of person closes
-    /// the old socket while the server still knows its call.
+    /// States which huddle this window is in, after [`Self::show`]: a change of person leaves
+    /// the old call on the old socket.
     pub fn huddle(&mut self, huddle: Option<String>) {
         if self.huddle != huddle {
             self.huddle = huddle.clone();
@@ -241,7 +241,11 @@ impl Socket {
         match order {
             Order::Who(epoch, who) => {
                 // A restarted workspace is the same person's: what was missed is read again.
-                self.was_open &= same_who(&self.who, &who);
+                let same = same_who(&self.who, &who);
+                self.was_open &= same;
+                if !same {
+                    self.unsay();
+                }
                 self.close();
                 self.epoch = epoch;
                 self.who = who;
@@ -250,6 +254,7 @@ impl Socket {
             Order::Huddle(huddle) => self.huddle = huddle,
             Order::Goodbye(_done) => {
                 self.huddle = None;
+                self.unsay();
                 self.close();
             }
             Order::Send(frame) => {
@@ -322,6 +327,14 @@ impl Socket {
         let frame = serde_json::json!({"type":"huddle","huddleId":self.huddle});
         self.said.clone_from(&self.huddle);
         self.send(Message::Text(frame.to_string()))
+    }
+
+    /// Leaves the call told on this connection, at once: closing alone keeps the place.
+    fn unsay(&mut self) {
+        if self.said.take().is_some() {
+            let frame = serde_json::json!({"type":"huddle","huddleId":null});
+            self.send(Message::Text(frame.to_string()));
+        }
     }
 
     /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting

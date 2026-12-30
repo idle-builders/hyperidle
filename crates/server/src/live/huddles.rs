@@ -29,7 +29,39 @@ pub(super) async fn allowed(db: &Client, id: &str, from: &str, to: &str) -> Resu
         && crate::visibility::topic(db, to, &topic).await?)
 }
 
+// What one person's signals take in the table: as much as waits for one connection.
+const SIGNAL_BYTES: i64 = MAX_QUEUED_BYTES as i64;
+const SIGNAL_ROWS: i64 = TOPIC_CAPACITY as i64;
+
 impl Inbox {
+    /// Keeps a signal and tells every copy, without the content. The sender's oldest rows go
+    /// past the bounds.
+    pub(super) async fn keep_signal(
+        &self,
+        from: &str,
+        to: &str,
+        huddle: &str,
+        frame: &str,
+    ) -> Result<(), Error> {
+        let sql = "WITH old AS (DELETE FROM signals WHERE id IN (
+                SELECT id FROM (
+                    SELECT id, sum(octet_length(frame)) OVER newest AS bytes,
+                        row_number() OVER newest AS nth
+                    FROM signals WHERE sender=$1 WINDOW newest AS (ORDER BY id DESC)) kept
+                WHERE bytes > $5 OR nth >= $6)),
+            new AS (INSERT INTO signals(sender,recipient,huddle_id,frame)
+                VALUES($1,$2,$3,$4) RETURNING id)
+            SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
+                json_build_array(id,$2::text,$3::text)::text) FROM new";
+        let db = self.db.read().await;
+        db.execute(
+            sql,
+            &[&from, &to, &huddle, &frame, &SIGNAL_BYTES, &SIGNAL_ROWS],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Takes a person out of a call, with what the button announces, unless they gave a sign in
     /// the last `silent` seconds.
     pub(super) async fn take_out(

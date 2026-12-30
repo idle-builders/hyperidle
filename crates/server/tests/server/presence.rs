@@ -246,8 +246,8 @@ fn a_call_outlives_a_copy_and_takes_out_only_who_stays_away() {
         // Saying a call gets nobody into it.
         let mut ada = window(a, "ada").await;
         say(&mut ada, Some(&id)).await;
-        // A goodbye leaves at once, and the last one ends the call.
-        bob.close().await.unwrap();
+        // Stating no call leaves at once, and the last one ends the call.
+        say(&mut bob, None).await;
         until(3, "ended", async || inside(&db, &id).await.1).await;
         assert_eq!(count(&db, "huddle_presence").await, 0);
     });
