@@ -3,8 +3,8 @@
 use crate::Failure;
 use hyperidle_domain::sha::Sha256;
 use hyperidle_http::Headers;
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 
 /// The key and what was asked under it. Without a key there is neither.
 pub struct Receipt(Option<(String, Vec<u8>)>);

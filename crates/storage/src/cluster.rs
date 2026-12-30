@@ -2,7 +2,7 @@
 mod recovery;
 use crate::backup::Backups;
 use hyperidle_domain::temp::TempDir;
-use postgres::{Client, Config, NoTls, error::SqlState};
+use hyperidle_pg::blocking::{Client, Config, error::SqlState};
 use std::{
     error::Error,
     fs::{self, DirBuilder, File},
@@ -102,7 +102,7 @@ fn init_data(bin: &Path, profile: &Path, data: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_startup_retryable(err: &postgres::Error) -> bool {
+fn is_startup_retryable(err: &hyperidle_pg::blocking::Error) -> bool {
     err.as_db_error()
         .is_none_or(|db| db.code() == &SqlState::CANNOT_CONNECT_NOW)
 }
@@ -225,8 +225,8 @@ impl Cluster {
         Ok(cluster)
     }
 
-    fn connect(&self, name: &str) -> std::result::Result<Client, postgres::Error> {
-        self.config.clone().dbname(name).connect(NoTls)
+    fn connect(&self, name: &str) -> std::result::Result<Client, hyperidle_pg::blocking::Error> {
+        self.config.clone().dbname(name).connect()
     }
 
     pub fn socket_dir(&self) -> &Path {

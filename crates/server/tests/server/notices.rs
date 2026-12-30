@@ -1,12 +1,12 @@
 use crate::sockets;
 use crate::support;
+use hyperidle_pg::Client;
 use serde_json::{Value, json};
 use sockets::*;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
-use tokio_postgres::Client;
 
 struct Harness {
     db: Arc<RwLock<Client>>,
@@ -22,10 +22,10 @@ impl Drop for Harness {
 
 async fn boot(url: &str, schema: &str, seed: &str) -> Harness {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

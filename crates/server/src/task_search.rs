@@ -1,7 +1,7 @@
 use hyperidle_domain::needs::{Need, TaskMessage, compute_task_need};
+use hyperidle_pg::{Client, Error};
 use serde_json::Value;
 use std::collections::HashMap;
-use tokio_postgres::{Client, Error};
 
 pub async fn annotate(db: &Client, actor: &str, tasks: &mut [Value]) -> Result<(), Error> {
     let threads = tasks

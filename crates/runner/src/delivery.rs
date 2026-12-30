@@ -1,8 +1,8 @@
 use crate::CancellationToken;
 use crate::Server;
 use hyperidle_http::{Blocking, ClientRequest};
+use hyperidle_pg::blocking::{Client, Error};
 use hyperidle_storage::reports::*;
-use postgres::{Client, Error};
 use serde_json::Value;
 use std::{collections::HashSet, time::Duration};
 

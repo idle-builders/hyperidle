@@ -6,6 +6,7 @@ pub struct SqlState([u8; 5]);
 impl SqlState {
     pub const INVALID_DATETIME_FORMAT: Self = Self(*b"22007");
     pub const DATETIME_FIELD_OVERFLOW: Self = Self(*b"22008");
+    pub const READ_ONLY_SQL_TRANSACTION: Self = Self(*b"25006");
     pub const CANNOT_CONNECT_NOW: Self = Self(*b"57P03");
 
     pub(crate) fn new(code: &str) -> Self {

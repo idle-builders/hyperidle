@@ -10,8 +10,8 @@ mod ffi;
 pub mod types;
 
 pub use client::{Client, IsolationLevel};
-pub use client::{GenericClient, Queries, Statement, ToStatement, Transaction, TransactionBuilder};
-pub use config::{Config, Host, NoTls, SslMode, connect};
+pub use client::{GenericClient, Queries, Transaction, TransactionBuilder};
+pub use config::{Config, Host, SslMode, connect, encrypts, forget_environment, load};
 pub use connection::Connection;
 pub use error::{DbError, Error, SqlState};
 pub use types::Row;

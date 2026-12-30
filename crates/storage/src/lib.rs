@@ -3,7 +3,7 @@ pub mod backup;
 pub mod keys;
 pub mod reports;
 use hyperidle_domain::sha::{Sha256, hex};
-use postgres::{Client, IsolationLevel};
+use hyperidle_pg::blocking::{Client, IsolationLevel};
 use serde_json::Value;
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
@@ -254,7 +254,7 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
 }
 
 /// PostgreSQL's code and message, or why it was not reached. Never DETAIL, which can hold rows.
-pub fn reason(error: &postgres::Error) -> String {
+pub fn reason(error: &hyperidle_pg::blocking::Error) -> String {
     match (error.as_db_error(), error.source()) {
         (Some(db), _) => format!("{error}: {} {}", db.code().code(), db.message()),
         (None, Some(cause)) => format!("{error}: {cause}"),

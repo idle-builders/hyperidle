@@ -269,7 +269,7 @@ pub(super) async fn provider_logout(
     tx.batch_execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
         .await
         .map_err(crate::internal)?;
-    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] =
+    let params: &[&(dyn hyperidle_pg::types::ToSql + Sync)] =
         &[&claim(&claims, "iss").ok_or_else(bad)?, &sub, &sid, &issued];
     tx.execute(
         "INSERT INTO provider_logouts(issuer,subject,sid,issued) VALUES ($1,$2,$3,$4)
@@ -293,7 +293,7 @@ pub(super) async fn provider_logout(
 }
 
 async fn finish_logout(
-    tx: tokio_postgres::Transaction<'_>,
+    tx: hyperidle_pg::Transaction<'_>,
     ws: &Workspace,
     mut hashes: Vec<String>,
 ) -> Result<(), Failure> {
@@ -328,7 +328,7 @@ async fn finish_logout(
 }
 
 async fn join_tx(
-    tx: &tokio_postgres::Transaction<'_>,
+    tx: &hyperidle_pg::Transaction<'_>,
     issuer: &str,
     session: (&str, Option<&str>, i64),
     name: &str,

@@ -1,9 +1,9 @@
 use crate::input::{Field, Rule, parse_fields};
 use crate::visibility::{COLUMNS, DOCUMENT};
 use hyperidle_domain::app_page;
+use hyperidle_pg::{Error, Row, Transaction};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tokio_postgres::{Error, Row, Transaction};
 
 pub const HOST: Rule = Rule::Object(
     &[

@@ -41,12 +41,9 @@ async fn search(addr: SocketAddr, key: &str, input: Value) -> (u16, Value) {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn public_people() {
-    let (db, conn) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, conn) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(conn);
     db.batch_execute("set search_path=pg_temp;create temp table users(id text,key_hash text,kind text,name text,role text,status text,avatar_url text,created_at text,agent_category text,owner_user_id text,health text,discipline text,what text,run boolean,program text);
  create temp table user_teams(team_id text,user_id text,is_default_runner bool);
@@ -137,9 +134,7 @@ async fn public_people() {
 #[ignore = "requires disposable PostgreSQL"]
 async fn directory_filters_edges_teams_and_defects() {
     let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let (db, conn) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
-        .await
-        .unwrap();
+    let (db, conn) = hyperidle_pg::connect(&pg).await.unwrap();
     tokio::spawn(conn);
     db.batch_execute(
         "set search_path=pg_temp;

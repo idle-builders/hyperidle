@@ -71,7 +71,7 @@ fn local_and_joined_cluster_lifecycle() {
     db.batch_execute("BEGIN; INSERT INTO marker VALUES (99);")
         .unwrap();
     cluster.stop().unwrap();
-    assert!(db.simple_query("SELECT 1").is_err());
+    assert!(db.batch_execute("SELECT 1").is_err());
     drop(db);
     assert!(!socket.exists());
     assert!(!profile.join("postgres/postmaster.pid").exists());

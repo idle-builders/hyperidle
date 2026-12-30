@@ -1,6 +1,6 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use std::{
     io::{BufRead, BufReader},
     os::fd::AsRawFd,
@@ -13,6 +13,11 @@ use std::{
 fn runner() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_hyperidle-runner"));
     c.env_clear()
+        // What would stop libpq, were it not taken out.
+        .env("PGSERVICE", "nowhere")
+        .env("PGTZ", "Nowhere/City")
+        // Where its client library is.
+        .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))
         .env("HYPERIDLE_API_KEY", "never-print-this")
         .env("HYPERIDLE_SPACES_DIR", "unused")
         .env(
@@ -24,6 +29,7 @@ fn runner() -> Command {
 }
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "needs libpq"]
 fn a_starting_runner_asks_the_login_shell_once_and_tells_it_no_secrets() {
     use std::os::unix::fs::PermissionsExt;
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -54,6 +60,7 @@ fn a_starting_runner_asks_the_login_shell_once_and_tells_it_no_secrets() {
     }
 }
 #[test]
+#[ignore = "needs libpq"]
 fn invalid_config() {
     let out = runner()
         .env("HYPERIDLE_SERVER_URL", "https://workspace.example/team")
@@ -123,14 +130,14 @@ fn invalid_config() {
 fn parent_and_signal_shutdown() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr=rt.block_on(async{
-let (db,driver)=tokio_postgres::connect(&remote,NoTls).await.unwrap();
+let (db,driver)=hyperidle_pg::connect(&remote).await.unwrap();
 tokio::spawn(driver);
 db.batch_execute("INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES('me','Me','member','human','active','2025',encode(sha256('never-print-this'),'hex'))").await.unwrap();
 let app=hyperidle_server::router(hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),"deployment","1").unwrap();
@@ -189,14 +196,14 @@ let addr=listener.local_addr().unwrap();tokio::spawn(async move{hyperidle_server
 fn live_presence_wake_and_clean_stop() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "proc_live_ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "proc_live_local", Store::Runner, "runner-db");
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         db.batch_execute(
             r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash,owner_user_id,run) VALUES
@@ -224,7 +231,7 @@ fn live_presence_wake_and_clean_stop() {
         tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
-    let mut local_db = Client::connect(&local, NoTls).unwrap();
+    let mut local_db = Client::connect(&local).unwrap();
     hyperidle_storage::keys::persist_agent_runner_key(
         &mut local_db,
         "bot",
@@ -232,7 +239,7 @@ fn live_presence_wake_and_clean_stop() {
         "2026-01-01T00:00:00.000Z",
     )
     .unwrap();
-    let mut ws_db = Client::connect(&remote, NoTls).unwrap();
+    let mut ws_db = Client::connect(&remote).unwrap();
 
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let (parent, child) = UnixStream::pair().unwrap();
@@ -426,7 +433,7 @@ fn live_presence_wake_and_clean_stop() {
         serde_json::json!({"type":"error","reqId":"oversized"})
     );
     assert_eq!(request("state", "first"), (true, false));
-    Client::connect(&remote, NoTls)
+    Client::connect(&remote)
         .unwrap()
         .execute(
             "UPDATE users SET key_hash=encode(sha256('another-device'),'hex') WHERE id='bot'",
@@ -454,7 +461,7 @@ fn live_presence_wake_and_clean_stop() {
     assert!(link.is_symlink());
     assert_eq!(request("take", "move"), (true, false));
     let key_hash = || -> String {
-        Client::connect(&remote, NoTls)
+        Client::connect(&remote)
             .unwrap()
             .query_one("SELECT key_hash FROM users WHERE id='bot'", &[])
             .unwrap()
@@ -498,14 +505,14 @@ fn live_presence_wake_and_clean_stop() {
 fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "lost_ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "lost_local", Store::Runner, "runner-db");
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         db.batch_execute(
             r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES
@@ -528,7 +535,7 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
         tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     hyperidle_storage::keys::persist_agent_runner_key(
         &mut db,
         "bot",
@@ -631,11 +638,11 @@ fn an_outdated_runner_ends_before_any_work() {
     use std::os::unix::fs::PermissionsExt;
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, "outdated", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     hyperidle_storage::keys::persist_agent_runner_key(
         &mut db,
         "bot",
@@ -766,7 +773,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
     use std::os::unix::fs::PermissionsExt;
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "vcheck_ws", Store::LocalWorkspace, "db");
@@ -776,7 +783,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
     let release = Arc::new(tokio::sync::Mutex::new(Some(release_health_rx)));
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         db.batch_execute(
             r#"INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES
@@ -816,7 +823,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
         addr
     });
 
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     hyperidle_storage::keys::persist_agent_runner_key(
         &mut db,
         "bot",

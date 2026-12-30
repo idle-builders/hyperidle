@@ -1,8 +1,8 @@
 use crate::{Server, Tools};
 use hyperidle_http::{Client as HttpClient, ClientRequest};
+use hyperidle_pg::Client;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio_postgres::Client;
 
 #[derive(Clone)]
 pub struct Actions {

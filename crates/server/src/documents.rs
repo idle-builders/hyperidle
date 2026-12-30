@@ -1,9 +1,9 @@
 use crate::document_rows::{PROJECTION, VISIBLE, rows};
 use hyperidle_domain::dates::{parse_rfc3339, unix_nanos};
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::SystemTime;
-use tokio_postgres::{Error, GenericClient};
 
 // A single walk for the batch. A hidden parent cuts the path in both views.
 async fn paths(
@@ -182,9 +182,7 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn session_returns_docs_when_actor_row_is_absent() {
         let connection_string = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, connection) = tokio_postgres::connect(&connection_string, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&connection_string).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, kind text NOT NULL, discipline text, owner_user_id text);
@@ -223,9 +221,7 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn a_session_gets_what_its_team_its_craft_and_itself_reach() {
         let connection_string = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, connection) = tokio_postgres::connect(&connection_string, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (db, connection) = hyperidle_pg::connect(&connection_string).await.unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, kind text NOT NULL, discipline text, owner_user_id text);

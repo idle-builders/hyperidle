@@ -1,6 +1,6 @@
 use super::*;
 use crate::cluster::{Cluster, Mode};
-use postgres::Client;
+use hyperidle_pg::blocking::Client;
 use std::{
     cell::{Cell, RefCell},
     os::unix::fs::PermissionsExt,
@@ -700,12 +700,7 @@ fn heavy_writes_twenty_backups_and_restore_then_backup_again() {
     let committed = Arc::new(AtomicI32::new(0));
     let (stop_w, comm_w) = (stop.clone(), committed.clone());
     let mut wdb = cluster.workspace().unwrap();
-    let mut admin = cluster
-        .config
-        .clone()
-        .dbname("postgres")
-        .connect(NoTls)
-        .unwrap();
+    let mut admin = cluster.config.clone().dbname("postgres").connect().unwrap();
     let writer = std::thread::spawn(move || {
         let mut step = 0i32;
         while !stop_w.load(Ordering::Relaxed) {

@@ -6,12 +6,9 @@ use tokio::{
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn task_needs_follow_visibility() {
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(driver);
     db.batch_execute(r#"set search_path=pg_temp;
 create temp table users(id text,key_hash text,owner_user_id text,run boolean default false,status text default 'active');
@@ -114,9 +111,7 @@ update tasks set created_at='2025',updated_at='2026',description_format='markdow
 #[ignore = "requires disposable PostgreSQL"]
 async fn task_search_filters_parsing_visibility_and_contract() {
     let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let (db, driver) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
-        .await
-        .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&pg).await.unwrap();
     let driver = tokio::spawn(driver);
     let q = "select count(*) from information_schema.columns where table_schema='public' and table_name='tasks'";
     let schema_cols: i64 = db.query_one(q, &[]).await.unwrap().get(0);
@@ -316,9 +311,7 @@ insert into tasks(id,team_id,title,state,thread_id,created_at,updated_at,positio
 #[ignore = "requires disposable PostgreSQL"]
 async fn open_task_hierarchy_attachments_visibility_tokens_cycles_and_contract() {
     let pg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-    let (db, driver) = tokio_postgres::connect(&pg, tokio_postgres::NoTls)
-        .await
-        .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&pg).await.unwrap();
     let driver = tokio::spawn(driver);
     db.batch_execute(
         r#"set search_path=pg_temp;

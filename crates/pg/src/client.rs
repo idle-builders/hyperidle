@@ -7,28 +7,6 @@ use crate::{
 use std::{ffi::CString, ops::Deref};
 use tokio::sync::oneshot;
 
-/// A statement to run again. The server is not asked to keep it.
-pub struct Statement(String);
-
-pub trait ToStatement {
-    fn sql(&self) -> &str;
-}
-impl ToStatement for str {
-    fn sql(&self) -> &str {
-        self
-    }
-}
-impl ToStatement for String {
-    fn sql(&self) -> &str {
-        self
-    }
-}
-impl ToStatement for Statement {
-    fn sql(&self) -> &str {
-        &self.0
-    }
-}
-
 pub(crate) fn one(rows: Vec<Row>) -> Result<Row, Error> {
     <[Row; 1]>::try_from(rows)
         .map(|[row]| row)
@@ -90,44 +68,32 @@ impl Queries {
         answered.await.map_err(|_| Error::closed())?
     }
 
-    pub async fn query<T: ToStatement + ?Sized>(
+    pub async fn query(
         &self,
-        statement: &T,
+        sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, Error> {
-        Ok(self.ask(statement.sql(), Some(params)).await?.rows())
+        Ok(self.ask(sql, Some(params)).await?.rows())
     }
 
-    pub async fn query_one<T: ToStatement + ?Sized>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, Error> {
-        one(self.query(statement, params).await?)
+    pub async fn query_one(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error> {
+        one(self.query(sql, params).await?)
     }
 
-    pub async fn query_opt<T: ToStatement + ?Sized>(
+    pub async fn query_opt(
         &self,
-        statement: &T,
+        sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error> {
-        at_most_one(self.query(statement, params).await?)
+        at_most_one(self.query(sql, params).await?)
     }
 
-    pub async fn execute<T: ToStatement + ?Sized>(
-        &self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, Error> {
-        Ok(self.ask(statement.sql(), Some(params)).await?.affected())
+    pub async fn execute(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error> {
+        Ok(self.ask(sql, Some(params)).await?.affected())
     }
 
     pub async fn batch_execute(&self, sql: &str) -> Result<(), Error> {
         self.ask(sql, None).await.map(drop)
-    }
-
-    pub async fn prepare(&self, sql: &str) -> Result<Statement, Error> {
-        Ok(Statement(sql.into()))
     }
 
     pub fn is_closed(&self) -> bool {

@@ -16,10 +16,10 @@ fn a_write_is_heard_of_only_once_it_is_saved() {
 async fn exercise(url: &str, schema: &str) {
     let connect = async || {
         let (db, conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(conn);

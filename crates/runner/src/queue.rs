@@ -1,14 +1,14 @@
 //! Durable run requests. No lease is held across an HTTP or program call.
 use crate::ownership::canonical;
-use postgres::{Client, GenericClient};
+use hyperidle_pg::blocking::{Client, GenericClient};
 use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum Error {
     Invalid,
-    Database(postgres::Error),
+    Database(hyperidle_pg::blocking::Error),
 }
-impl From<postgres::Error> for Error {
-    fn from(e: postgres::Error) -> Self {
+impl From<hyperidle_pg::blocking::Error> for Error {
+    fn from(e: hyperidle_pg::blocking::Error) -> Self {
         Self::Database(e)
     }
 }

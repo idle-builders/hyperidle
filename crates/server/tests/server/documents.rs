@@ -8,10 +8,10 @@ fn document_reads() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     let driver = tokio::spawn(async move {
@@ -328,18 +328,18 @@ INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at) VAL
 
     // Concurrent row update from another DB connection must not abort forSession with 500.
     let (mut db2, conn2) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn2);
     let (db3, conn3) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn3);

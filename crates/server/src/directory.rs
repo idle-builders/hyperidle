@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
-use tokio_postgres::{Error, GenericClient};
 
 /// Builds the public directory rows before ordering, limiting, or adding live runner state.
 pub async fn rows(db: &impl GenericClient, input: &Value) -> Result<Vec<Value>, Error> {

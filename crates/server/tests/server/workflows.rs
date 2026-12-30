@@ -50,12 +50,9 @@ fn ids(out: &Value) -> Vec<&str> {
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn workflow_search() {
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     let driver = tokio::spawn(driver);
     db.batch_execute(
         "create temp table users(id text,key_hash text);

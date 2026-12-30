@@ -11,8 +11,8 @@ pub enum PGresult {}
 #[repr(C)]
 pub struct ConninfoOption {
     pub keyword: *const c_char,
-    pub envvar: *const c_char,
-    pub compiled: *const c_char,
+    envvar: *const c_char,
+    compiled: *const c_char,
     pub val: *const c_char,
     label: *const c_char,
     dispchar: *const c_char,
@@ -89,13 +89,13 @@ libpq! {
     PQcmdTuples(*mut PGresult) -> *const c_char;
     PQclear(*mut PGresult);
     PQconninfoParse(*const c_char, *mut *mut c_char) -> *mut ConninfoOption;
-    PQconndefaults() -> *mut ConninfoOption;
+    PQsslAttribute(*mut PGconn, *const c_char) -> *const c_char;
     PQconninfoFree(*mut ConninfoOption);
     PQfreemem(*mut c_void);
 }
 
-/// The library of the PostgreSQL we run: beside `HYPERIDLE_PG_BIN` in tests, inside the app on
-/// the Mac, the system's own on Linux.
+/// The library of the PostgreSQL we run: on the Mac the app's own, which no variable replaces,
+/// else the one beside `HYPERIDLE_PG_BIN`; on Linux the system's.
 fn open() -> Result<Libpq, String> {
     let name = if cfg!(target_os = "macos") {
         "libpq.5.dylib"
@@ -104,13 +104,18 @@ fn open() -> Result<Libpq, String> {
     };
     let mut places = Vec::new();
     if cfg!(target_os = "macos") {
-        if let Some(bin) = std::env::var_os("HYPERIDLE_PG_BIN") {
-            places.push(std::path::Path::new(&bin).join("../lib").join(name));
-        }
-        if let Ok(program) = std::env::current_exe()
-            && let Some(folder) = program.parent()
-        {
-            places.push(folder.join("../Resources/postgres/lib").join(name));
+        let bundled = std::env::current_exe().ok().and_then(|program| {
+            let contents = program.parent()?.parent()?;
+            let resources = contents.join("Resources");
+            (contents.ends_with("Contents") && resources.is_dir())
+                .then(|| resources.join("postgres/lib").join(name))
+        });
+        match bundled {
+            Some(bundled) => places.push(bundled),
+            None => places.extend(
+                std::env::var_os("HYPERIDLE_PG_BIN")
+                    .map(|bin| std::path::Path::new(&bin).join("../lib").join(name)),
+            ),
         }
     } else {
         places.push(name.into());

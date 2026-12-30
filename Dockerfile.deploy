@@ -13,8 +13,9 @@ COPY . .
 RUN cargo build --release --locked -p hyperidle-server
 
 FROM debian:trixie-slim
-# OpenSSL, the public certificate authorities and ICU, which orders names.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libicu76 \
+# OpenSSL, the public certificate authorities, ICU, which orders names, and PostgreSQL's client
+# library.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libicu76 libpq5 \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -o 1000 -g 1000 /data
 COPY --from=build /src/target/release/hyperidle-server /usr/local/bin/

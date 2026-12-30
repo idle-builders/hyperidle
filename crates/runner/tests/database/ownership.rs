@@ -1,8 +1,8 @@
 use crate::support;
 use hyperidle_http::{Client as Http, ClientRequest};
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::ownership::{Error, Owner};
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use std::sync::{Arc, Mutex};
 
 fn insert_request(
@@ -83,7 +83,7 @@ fn request_state(db: &mut Client, id: &str) -> RequestState {
 fn competing_devices() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "remote", Store::LocalWorkspace, "db");
@@ -91,7 +91,7 @@ fn competing_devices() {
     let two = temp.prepare(&url, "two", Store::Runner, "runner-db");
     let teammate_db = temp.prepare(&url, "teammate", Store::Runner, "runner-db");
     let outsider_db = temp.prepare(&url, "outsider", Store::Runner, "runner-db");
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(
         "INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
             ('me','Me','human','founder','active','2025',encode(sha256('person'),'hex')),
@@ -115,7 +115,7 @@ fn competing_devices() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let serve = || {
         runtime.block_on(async {
-            let (db, io) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+            let (db, io) = hyperidle_pg::connect(&remote).await.unwrap();
             tokio::spawn(io);
             let app = hyperidle_server::router(
                 hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -131,9 +131,8 @@ fn competing_devices() {
     };
     let addr = serve();
     let other_addr = serve();
-    let open_as = |url: &str, addr, key: &str| {
-        Owner::new(Client::connect(url, NoTls).unwrap(), addr, key).unwrap()
-    };
+    let open_as =
+        |url: &str, addr, key: &str| Owner::new(Client::connect(url).unwrap(), addr, key).unwrap();
     let open = |url: &str, addr| open_as(url, addr, "person");
     let mut left = open(&one, addr);
     let mut right = open(&two, other_addr);
@@ -176,7 +175,7 @@ fn competing_devices() {
         assert!(loser.cancellation("b").is_none());
     }
     winner.discover().unwrap();
-    let mut inspect = Client::connect(store, NoTls).unwrap();
+    let mut inspect = Client::connect(store).unwrap();
     let held = load_held_agent_runner_keys(&mut inspect).unwrap();
     assert_eq!(
         held.iter().map(|a| a.agent_id.as_str()).collect::<Vec<_>>(),
@@ -305,7 +304,7 @@ fn competing_devices() {
 fn discover_filters_and_validation_guards() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "disc_ws", Store::LocalWorkspace, "db");
@@ -313,12 +312,12 @@ fn discover_filters_and_validation_guards() {
     let ai_runner_url = temp.prepare(&url, "disc_ai", Store::Runner, "runner-db");
     let bad_runner_url = temp.prepare(&url, "disc_bad", Store::Runner, "runner-db");
     let fresh_runner_url = temp.prepare(&url, "disc_fresh", Store::Runner, "runner-db");
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     let claimed_paths = Arc::new(Mutex::new(Vec::<String>::new()));
     let recorded = claimed_paths.clone();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let addr = runtime.block_on(async move {
-        let (db, io) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, io) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(io);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -361,7 +360,7 @@ fn discover_filters_and_validation_guards() {
 
     // A new workspace has no person yet: there is nobody to run for, which is no refusal.
     let mut fresh = Owner::new(
-        Client::connect(&fresh_runner_url, NoTls).unwrap(),
+        Client::connect(&fresh_runner_url).unwrap(),
         addr,
         "deployment",
     )
@@ -389,17 +388,12 @@ fn discover_filters_and_validation_guards() {
 
     // Control characters in person key are refused before connecting.
     assert!(matches!(
-        Owner::new(
-            Client::connect(&runner_url, NoTls).unwrap(),
-            addr,
-            "person\r\n"
-        ),
+        Owner::new(Client::connect(&runner_url).unwrap(), addr, "person\r\n"),
         Err(Error::Refused)
     ));
 
     // discover() only posts /api/runner/claim for eligible agents (assigned or default-runner active/idle).
-    let mut owner =
-        Owner::new(Client::connect(&runner_url, NoTls).unwrap(), addr, "person").unwrap();
+    let mut owner = Owner::new(Client::connect(&runner_url).unwrap(), addr, "person").unwrap();
     owner.discover().unwrap();
     let mut sent = claimed_paths.lock().unwrap().clone();
     sent.sort();
@@ -407,8 +401,7 @@ fn discover_filters_and_validation_guards() {
 
     // After a restart the kept keys are used again: nothing is claimed a second time.
     drop(owner);
-    let mut owner =
-        Owner::new(Client::connect(&runner_url, NoTls).unwrap(), addr, "person").unwrap();
+    let mut owner = Owner::new(Client::connect(&runner_url).unwrap(), addr, "person").unwrap();
     owner.discover().unwrap();
     owner.check().unwrap();
     assert!(owner.cancellation("a").is_some() && owner.cancellation("b").is_some());
@@ -418,16 +411,12 @@ fn discover_filters_and_validation_guards() {
     assert!(matches!(owner.take(""), Err(Error::Refused)));
 
     // Non-human key is refused by discover().
-    let mut ai_owner = Owner::new(
-        Client::connect(&ai_runner_url, NoTls).unwrap(),
-        addr,
-        "agent-key",
-    )
-    .unwrap();
+    let mut ai_owner =
+        Owner::new(Client::connect(&ai_runner_url).unwrap(), addr, "agent-key").unwrap();
     assert!(matches!(ai_owner.discover(), Err(Error::Refused)));
 
     // An empty stored agent_id paired with the deployment key must be refused by check/new.
-    let mut bad_db = Client::connect(&bad_runner_url, NoTls).unwrap();
+    let mut bad_db = Client::connect(&bad_runner_url).unwrap();
     persist_agent_runner_key(&mut bad_db, "", "deployment", "2026-01-01T00:00:00.000Z").unwrap();
     assert!(matches!(
         Owner::new(bad_db, addr, "person"),

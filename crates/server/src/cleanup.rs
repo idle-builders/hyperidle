@@ -8,7 +8,7 @@ const KEPT: Duration = DAY.saturating_mul(30);
 impl Inbox {
     /// Removes what is over 30 days old and done with: read inbox rows and
     /// finished dispatch attempts.
-    pub async fn clean_up(&self, now: SystemTime) -> Result<(), tokio_postgres::Error> {
+    pub async fn clean_up(&self, now: SystemTime) -> Result<(), hyperidle_pg::Error> {
         let before = timestamp(now - KEPT);
         let db = self.db.read().await;
         db.execute(

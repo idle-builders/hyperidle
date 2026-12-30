@@ -1,8 +1,8 @@
 //! The same, for callers without a runtime. As the `postgres` crate, it must not be used on a
 //! runtime's own threads.
-pub use crate::{Error, IsolationLevel, NoTls, Row, config::SslMode, error, types};
+use crate::Row;
+pub use crate::{Error, IsolationLevel, error};
 use crate::{
-    ToStatement,
     client::{at_most_one, begin, one},
     connection::Answer,
     types::{Reply, ToSql},
@@ -20,7 +20,7 @@ impl Config {
         Self::default()
     }
 
-    pub fn connect(&self, _: NoTls) -> Result<Client, Error> {
+    pub fn connect(&self) -> Result<Client, Error> {
         let (client, connection, ready) = crate::connection::start(self.0.settings()?)?;
         connection.detach();
         ready.blocking_recv().map_err(|_| Error::closed())??;
@@ -39,8 +39,7 @@ macro_rules! builder {
         }
     };
 }
-builder!(host(&str) host_path(&std::path::Path) port(u16) user(&str) password(&str) dbname(&str));
-builder!(options(&str) connect_timeout(std::time::Duration) ssl_mode(SslMode));
+builder!(dbname(&str) host_path(&std::path::Path) port(u16) user(&str) connect_timeout(std::time::Duration) options(&str));
 
 impl From<crate::Config> for Config {
     fn from(config: crate::Config) -> Self {
@@ -73,36 +72,24 @@ impl Queries {
         wait(self.0.send(sql, params))
     }
 
-    pub fn query<T: ToStatement + ?Sized>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Vec<Row>, Error> {
-        Ok(self.ask(statement.sql(), Some(params))?.rows())
+    pub fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {
+        Ok(self.ask(sql, Some(params))?.rows())
     }
 
-    pub fn query_one<T: ToStatement + ?Sized>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<Row, Error> {
-        one(self.query(statement, params)?)
+    pub fn query_one(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Row, Error> {
+        one(self.query(sql, params)?)
     }
 
-    pub fn query_opt<T: ToStatement + ?Sized>(
+    pub fn query_opt(
         &mut self,
-        statement: &T,
+        sql: &str,
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error> {
-        at_most_one(self.query(statement, params)?)
+        at_most_one(self.query(sql, params)?)
     }
 
-    pub fn execute<T: ToStatement + ?Sized>(
-        &mut self,
-        statement: &T,
-        params: &[&(dyn ToSql + Sync)],
-    ) -> Result<u64, Error> {
-        Ok(self.ask(statement.sql(), Some(params))?.affected())
+    pub fn execute(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<u64, Error> {
+        Ok(self.ask(sql, Some(params))?.affected())
     }
 
     pub fn batch_execute(&mut self, sql: &str) -> Result<(), Error> {
@@ -117,8 +104,8 @@ impl Queries {
 pub struct Client(Queries);
 
 impl Client {
-    pub fn connect(text: &str, tls: NoTls) -> Result<Client, Error> {
-        text.parse::<Config>()?.connect(tls)
+    pub fn connect(text: &str) -> Result<Client, Error> {
+        text.parse::<Config>()?.connect()
     }
 
     pub fn transaction(&mut self) -> Result<Transaction<'_>, Error> {

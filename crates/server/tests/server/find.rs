@@ -8,10 +8,10 @@ fn search_categories() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -141,10 +141,10 @@ fn search_pagination_privacy_ordering_html_and_excerpts() {
 
 async fn exercise_edge_cases(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

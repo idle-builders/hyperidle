@@ -13,10 +13,10 @@ fn old_rows_are_cleaned_up() {
 
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

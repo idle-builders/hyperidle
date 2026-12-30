@@ -51,7 +51,7 @@ fn started(name: &str) -> (Harness, Worker, Instant) {
 
 /// Stops a session through the server, which leaves the agent a row and wakes its socket.
 fn stop(addr: SocketAddr, remote: &str, agent: &str, session: &str) {
-    Client::connect(remote, NoTls)
+    Client::connect(remote)
         .unwrap()
         .execute(
             "INSERT INTO agent_sessions(id,agent_id,state,started_at) VALUES($1,$2,'running','2025')",

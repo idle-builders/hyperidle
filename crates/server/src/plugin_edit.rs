@@ -3,10 +3,10 @@ use crate::{
     plugin_files::Fetched,
     plugin_parts as parts, plugins,
 };
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::SystemTime;
-use tokio_postgres::Transaction;
 
 struct Edit<'a, 'b> {
     tx: &'a Transaction<'b>,

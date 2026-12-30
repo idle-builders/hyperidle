@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
-use tokio_postgres::{Error, Transaction};
 
 const TEAM_BY_NAME: &str = "SELECT id FROM teams WHERE name = $1 ORDER BY created_at, id LIMIT 1";
 
@@ -360,11 +360,10 @@ pub async fn apply(
 mod tests {
     use super::{apply, validate};
     use serde_json::{Value, json};
-    use tokio_postgres::NoTls;
 
-    async fn setup() -> tokio_postgres::Client {
+    async fn setup() -> hyperidle_pg::Client {
         let cfg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, conn) = tokio_postgres::connect(&cfg, NoTls).await.unwrap();
+        let (db, conn) = hyperidle_pg::connect(&cfg).await.unwrap();
         tokio::spawn(conn);
         db.batch_execute(
             "CREATE TEMP TABLE teams (
@@ -409,7 +408,7 @@ mod tests {
             .map(str::to_owned)
     }
 
-    async fn runner_of(db: &impl tokio_postgres::GenericClient, team: &str) -> Option<String> {
+    async fn runner_of(db: &impl hyperidle_pg::GenericClient, team: &str) -> Option<String> {
         db.query_opt(
             "SELECT user_id FROM user_teams WHERE team_id = $1 AND is_default_runner",
             &[&team],
@@ -419,7 +418,7 @@ mod tests {
         .map(|r| r.get(0))
     }
 
-    async fn key_of(db: &impl tokio_postgres::GenericClient, user: &str) -> Option<String> {
+    async fn key_of(db: &impl hyperidle_pg::GenericClient, user: &str) -> Option<String> {
         db.query_one("SELECT key_hash FROM users WHERE id = $1", &[&user])
             .await
             .unwrap()

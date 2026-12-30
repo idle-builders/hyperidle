@@ -1,8 +1,8 @@
 //! A workspace, a server and a runner for this Mac's real Claude Code and Codex.
 use super::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::worker::Worker;
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -23,19 +23,19 @@ impl Live {
         assert!(std::env::var_os("CI").is_none());
         let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
         let mut temp = support::Databases {
-            admin: Client::connect(&url, NoTls).unwrap(),
+            admin: Client::connect(&url).unwrap(),
             names: vec![],
         };
         let remote = temp.prepare(&url, &format!("{name}_ws"), Store::LocalWorkspace, "db");
         let local = temp.prepare(&url, &format!("{name}_local"), Store::Runner, "runner-db");
-        let mut db = Client::connect(&local, NoTls).unwrap();
+        let mut db = Client::connect(&local).unwrap();
         persist_agent_runner_key(&mut db, "bot", "secret", "2026-01-01T00:00:00.000Z").unwrap();
         db.execute(
             "INSERT INTO agent_run_config(agent_user_id,harness_type) VALUES('bot',$1)",
             &[&program],
         )
         .unwrap();
-        let mut ws = Client::connect(&remote, NoTls).unwrap();
+        let mut ws = Client::connect(&remote).unwrap();
         ws.batch_execute(
             r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES
  ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex')),
@@ -49,7 +49,7 @@ impl Live {
         .unwrap();
         let rt = tokio::runtime::Runtime::new().unwrap();
         let addr = rt.block_on(async {
-            let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+            let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
             tokio::spawn(driver);
             let app = hyperidle_server::router(
                 hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),

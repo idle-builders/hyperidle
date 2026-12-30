@@ -1,5 +1,5 @@
 //! Against a real server, named by `HYPERIDLE_TEST_PG`. Each test makes its own temporary tables.
-use hyperidle_pg::{Client, Config, IsolationLevel, NoTls, SqlState, blocking, connect};
+use hyperidle_pg::{Client, Config, IsolationLevel, SqlState, blocking, connect};
 use std::{
     future::Future,
     io::{Read, Write},
@@ -18,7 +18,7 @@ fn server() -> String {
 }
 
 async fn open(address: &str) -> Client {
-    let (client, connection) = connect(address, NoTls).await.unwrap();
+    let (client, connection) = connect(address).await.unwrap();
     tokio::spawn(connection);
     client
 }
@@ -296,7 +296,7 @@ async fn a_caller_that_gives_up_at_any_step_leaves_nothing_behind() {
     }
     // Giving up a connection attempt closes it.
     for polls in 0..4 {
-        give_up_after(polls, connect(&server(), NoTls)).await;
+        give_up_after(polls, connect(&server())).await;
     }
     // Dropping the client ends the connection, after what was queued.
     drop(db);
@@ -404,7 +404,7 @@ impl Network {
 #[ignore = "needs PostgreSQL"]
 async fn a_cut_in_a_query_is_an_error_and_the_connection_says_it_is_closed() {
     let network = Network::new();
-    let (db, connection) = connect(&network.address, NoTls).await.unwrap();
+    let (db, connection) = connect(&network.address).await.unwrap();
     let db = Arc::new(db);
     let waiting: Vec<_> = (0..5)
         .map(|i| {
@@ -484,7 +484,7 @@ async fn a_silent_network_hangs_no_caller_that_gives_up_and_no_drop() {
     let config: Config = format!("{} connect_timeout=1", network.address)
         .parse()
         .unwrap();
-    let error = soon(config.connect(NoTls)).await.err().unwrap();
+    let error = soon(config.connect()).await.err().unwrap();
     assert_eq!(error.to_string(), "timeout waiting for server");
     assert!(started.elapsed() < Duration::from_secs(5));
 }
@@ -493,7 +493,7 @@ async fn a_silent_network_hangs_no_caller_that_gives_up_and_no_drop() {
 #[ignore = "needs PostgreSQL"]
 async fn a_session_the_server_ends_says_why() {
     let watcher = open(&server()).await;
-    let (db, connection) = connect(&server(), NoTls).await.unwrap();
+    let (db, connection) = connect(&server()).await.unwrap();
     let backend = pid(&db).await;
     let db = Arc::new(db);
     let running = tokio::spawn({
@@ -511,7 +511,7 @@ async fn a_session_the_server_ends_says_why() {
     assert!(soon(connection).await.is_err());
 
     // Aborting the task that holds the connection closes it, as with the old driver.
-    let (db, connection) = connect(&server(), NoTls).await.unwrap();
+    let (db, connection) = connect(&server()).await.unwrap();
     let driver = tokio::spawn(connection);
     let backend = pid(&db).await;
     driver.abort();
@@ -542,7 +542,7 @@ async fn a_session_the_server_ends_says_why() {
 #[tokio::test]
 #[ignore = "needs PostgreSQL"]
 async fn a_refused_connection_carries_the_server_s_code() {
-    let error = connect(&format!("{} dbname=no_such_database", server()), NoTls)
+    let error = connect(&format!("{} dbname=no_such_database", server()))
         .await
         .err()
         .unwrap();
@@ -554,20 +554,14 @@ async fn a_refused_connection_carries_the_server_s_code() {
             .message()
             .contains("no_such_database")
     );
-    let error = connect("host=127.0.0.1 port=1 user=x", NoTls)
-        .await
-        .err()
-        .unwrap();
+    let error = connect("host=127.0.0.1 port=1 user=x").await.err().unwrap();
     assert!(error.code().is_none());
     assert_eq!(error.to_string(), "error connecting to server");
-    assert!(
-        connect("user=x", NoTls).await.is_err(),
-        "a host is required"
-    );
+    assert!(connect("user=x").await.is_err(), "a host is required");
     assert!("host=x nonsense=1".parse::<Config>().is_err());
     assert!("host=x port=notaport".parse::<Config>().is_err());
     // A socket that nothing serves: the cause stays the system's own.
-    let error = connect("host=/nowhere user=x", NoTls).await.err().unwrap();
+    let error = connect("host=/nowhere user=x").await.err().unwrap();
     let cause = std::error::Error::source(&error)
         .and_then(|cause| cause.downcast_ref::<std::io::Error>())
         .unwrap();
@@ -577,38 +571,9 @@ async fn a_refused_connection_carries_the_server_s_code() {
 /// Run again with the variables libpq reads set to nonsense.
 #[test]
 #[ignore = "needs PostgreSQL"]
-fn the_environment_does_not_change_where_or_how_we_connect() {
-    if std::env::var_os("PGPORT").is_some() {
-        let mut db = blocking::Client::connect(&server(), NoTls).unwrap();
-        db.query_one("SELECT 1", &[]).unwrap();
-        return;
-    }
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "the_environment_does_not_change_where_or_how_we_connect",
-            "--ignored",
-        ])
-        .envs([
-            ("PGPORT", "1"),
-            ("PGHOSTADDR", "192.0.2.1"),
-            ("PGSSLMODE", "verify-full"),
-            ("PGOPTIONS", "-c nonsense.x"),
-            ("PGREQUIREAUTH", "password"),
-            ("PGCHANNELBINDING", "require"),
-            ("PGTARGETSESSIONATTRS", "standby"),
-            ("PGCLIENTENCODING", "LATIN1"),
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[test]
-#[ignore = "needs PostgreSQL"]
 fn callers_without_a_runtime() {
     let config: blocking::Config = server().parse().unwrap();
-    let mut db = config.connect(NoTls).unwrap();
+    let mut db = config.connect().unwrap();
     db.batch_execute("CREATE TEMP TABLE b(n int4)").unwrap();
     {
         let mut tx = db.transaction().unwrap();
@@ -648,7 +613,7 @@ async fn too_many_parameters_do_not_disconnect_other_callers() {
 #[ignore = "needs PostgreSQL"]
 async fn abort_after_client_drop_still_interrupts_a_silent_socket() {
     let network = Network::new();
-    let (db, connection) = connect(&network.address, NoTls).await.unwrap();
+    let (db, connection) = connect(&network.address).await.unwrap();
     let backend = pid(&db).await;
     let watcher = open(&server()).await;
     network.set(SILENT);

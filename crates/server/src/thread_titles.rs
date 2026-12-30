@@ -1,6 +1,6 @@
+use hyperidle_pg::{Error, GenericClient};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tokio_postgres::{Error, GenericClient};
 
 struct Identity {
     name: String,
@@ -159,9 +159,7 @@ mod tests {
     #[ignore = "requires disposable PostgreSQL"]
     async fn resolves_title_ladder() {
         let config = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (mut db, connection) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (mut db, connection) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(connection);
         let tx = db.transaction().await.unwrap();
         tx.batch_execute(

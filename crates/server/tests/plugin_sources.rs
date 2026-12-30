@@ -87,12 +87,12 @@ fn scratch_entries() -> BTreeSet<String> {
 async fn setup_db(
     url: &str,
     schema: &str,
-) -> std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>> {
+) -> std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>> {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -115,7 +115,7 @@ async fn setup_db(
 }
 
 async fn start_server(
-    db: std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    db: std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
     storage: Option<hyperidle_server::PluginStorage>,
     bundles: Option<PathBuf>,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {

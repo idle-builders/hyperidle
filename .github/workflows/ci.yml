@@ -63,10 +63,13 @@ jobs:
       - name: Check private database startup and recovery
         run: |
           export HI_POSTGRES_BIN="$RUNNER_TEMP/PostgreSQL runtime/bin"
+          export HYPERIDLE_PG_BIN="$HI_POSTGRES_BIN"
+          cargo +1.100.1 test --locked -p hyperidle-runner --test database -- --ignored process::invalid_config process::a_starting
+          cargo +1.100.1 test --locked -p hyperidle-server --test server runtime::invalid -- --include-ignored
           cargo +1.100.1 test --locked -p hyperidle-server --test server join::shared_https::shared_https_restart -- --ignored
           cargo +1.100.1 test --locked -p hyperidle-storage --lib backup:: -- --ignored
           cargo +1.100.1 test --locked -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
-          export HYPERIDLE_PG_BIN="$HI_POSTGRES_BIN" HYPERIDLE_BIN_DIR="$PWD/target/release" HYPERIDLE_RESOURCES="$PWD"
+          export HYPERIDLE_BIN_DIR="$PWD/target/release" HYPERIDLE_RESOURCES="$PWD"
           cargo +1.100.1 test --locked -p hyperidle-host -- --ignored --test-threads=2
           cargo +1.100.1 test --locked -p hyperidle --test control -- --ignored --test-threads=2
 
@@ -89,7 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libicu-dev pkg-config
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libicu-dev libpq5 pkg-config
       - name: Check PostgreSQL stores and HTTP
         run: tools/db-tests.sh
         env:

@@ -1,5 +1,5 @@
+use hyperidle_pg::{Error, Transaction};
 use serde_json::Value;
-use tokio_postgres::{Error, Transaction};
 
 /// Tells people about a change. `woke` is whoever the change already told itself:
 /// they get no follow of the event on top.
@@ -75,7 +75,7 @@ pub async fn stage(
     SELECT gen_random_uuid()::text,user_id,'follow','change:'||$7,$1,$7,id,$2 FROM selected
     ON CONFLICT(user_id,key) DO NOTHING RETURNING user_id");
     let change_id = change["id"].as_str().unwrap();
-    let mut args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![
+    let mut args: Vec<&(dyn hyperidle_pg::types::ToSql + Sync)> = vec![
         &id, &at, &actor, &event, &reasons, &people, &change_id, &woke,
     ];
     if object == "thread" {

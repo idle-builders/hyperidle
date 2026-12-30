@@ -1,6 +1,6 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::{queue, spaces};
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
@@ -25,11 +25,11 @@ fn lease(agent: &str, task: Option<&str>, payload: Value) -> queue::Lease {
 fn prepare_db(name: &str) -> (support::Databases, Client) {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let local = temp.prepare(&url, name, hyperidle_storage::Store::Runner, "runner-db");
-    let db = Client::connect(&local, NoTls).unwrap();
+    let db = Client::connect(&local).unwrap();
     (temp, db)
 }
 

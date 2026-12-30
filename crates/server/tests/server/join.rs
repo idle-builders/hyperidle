@@ -183,10 +183,10 @@ fn join() {
         let issuer = &idp.issuer;
         let connect = async |issuer_cfg: &str, shared: bool| {
             let (db, c) = url
-                .parse::<tokio_postgres::Config>()
+                .parse::<hyperidle_pg::Config>()
                 .unwrap()
                 .dbname(schema)
-                .connect(tokio_postgres::NoTls)
+                .connect()
                 .await
                 .unwrap();
             tokio::spawn(c);
@@ -203,10 +203,10 @@ fn join() {
 
         // Invalid sign-in configs rejected upfront (including whitespace/control chars and non-loopback HTTP).
         let (cfg_db, cfg_conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(cfg_conn);
@@ -683,10 +683,10 @@ fn discovery_rejects_redirect() {
             _ => (404, json!({})),
         });
         let (db, c) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(c);
@@ -707,10 +707,10 @@ fn first_human_with_preexisting_global_team_is_founder() {
     support::migrated(async |url, schema| {
         let idp = Idp::start().await;
         let (db, c) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(c);
@@ -750,10 +750,10 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         let issuer = &idp.issuer;
         let connect = async || {
             let (db, c) = url
-                .parse::<tokio_postgres::Config>()
+                .parse::<hyperidle_pg::Config>()
                 .unwrap()
                 .dbname(schema)
-                .connect(tokio_postgres::NoTls)
+                .connect()
                 .await
                 .unwrap();
             tokio::spawn(c);
@@ -860,10 +860,10 @@ fn concurrent_existing_joins_same_process_close_and_sign_out_race() {
         assert_eq!(st4, 200);
         let key4 = j4["key"].as_str().unwrap().to_owned();
         let (mut lock_db, lock_conn) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(lock_conn);
@@ -922,10 +922,10 @@ fn credentials_stay_distinct_across_local_shared_agent_and_deployment() {
         let issuer = &idp.issuer;
         let connect = async |shared: bool| {
             let (db, c) = url
-                .parse::<tokio_postgres::Config>()
+                .parse::<hyperidle_pg::Config>()
                 .unwrap()
                 .dbname(schema)
-                .connect(tokio_postgres::NoTls)
+                .connect()
                 .await
                 .unwrap();
             tokio::spawn(c);
@@ -1048,10 +1048,10 @@ fn provider_logout() {
     support::migrated(async |url, schema| {
         let idp = Idp::with_suffix("/").await;
         let (db, driver) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(driver);
@@ -1078,10 +1078,10 @@ fn provider_logout() {
         let b = key("b", "ada").await;
         let c = key("c", "bob").await;
         let probe = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(schema)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         tokio::spawn(probe.1);

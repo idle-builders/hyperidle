@@ -841,7 +841,7 @@ struct Reload {
 
 impl Reload {
     fn setup(
-        db: &mut postgres::Client,
+        db: &mut hyperidle_pg::blocking::Client,
         schema: &str,
         seed_schema: &str,
         demo: &Demo,
@@ -930,7 +930,7 @@ impl Reload {
         }
     }
 
-    async fn reset_if_dirty(&self, db: &mut tokio_postgres::Client) {
+    async fn reset_if_dirty(&self, db: &mut hyperidle_pg::Client) {
         let mut queue: Vec<String> = db
             .query("SELECT name FROM _dirty", &[])
             .await
@@ -983,9 +983,9 @@ fn compare_worker(
     let demo = Demo::new();
     let known = known_ids(&demo.world);
     let seed_schema = format!("seed_{schema}");
-    let mut sync_cfg: postgres::Config = url.parse().unwrap();
+    let mut sync_cfg: hyperidle_pg::blocking::Config = url.parse().unwrap();
     sync_cfg.dbname(db_name);
-    let mut sync_db = sync_cfg.connect(postgres::NoTls).unwrap();
+    let mut sync_db = sync_cfg.connect().unwrap();
     let reload = Reload::setup(&mut sync_db, schema, &seed_schema, &demo, empty);
     drop(sync_db);
 
@@ -993,10 +993,10 @@ fn compare_worker(
     let http = Client::default();
     runtime.block_on(async {
         let (db, connection) = url
-            .parse::<tokio_postgres::Config>()
+            .parse::<hyperidle_pg::Config>()
             .unwrap()
             .dbname(db_name)
-            .connect(tokio_postgres::NoTls)
+            .connect()
             .await
             .unwrap();
         let driver = tokio::spawn(connection);
@@ -1086,7 +1086,7 @@ fn the_rust_server_answers_as_the_old_one_did() {
         (0..cases.len()).partition(|&i| cases[i].empty);
     let workers = COMPARE_WORKERS.min(seeded_queue.len());
     let db_name = format!("parity_compare_{}", std::process::id());
-    let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut admin = hyperidle_pg::blocking::Client::connect(&url).unwrap();
     admin
         .batch_execute(&format!("CREATE DATABASE {db_name}"))
         .unwrap();

@@ -40,6 +40,7 @@ impl Server {
 fn command(database: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
     cmd.env_clear()
+        .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))
         .env("PORT", "0")
         .env("DATABASE_URL", database)
         .env("HYPERIDLE_API_KEY", "key");
@@ -168,10 +169,10 @@ async fn exercise(url: &str, schema: &str) {
     socket.receive().await.unwrap();
 
     let (mut locker, locker_conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(locker_conn);
@@ -310,15 +311,28 @@ fn postgres_over_tls() {
 }
 
 async fn tls(url: &str, schema: &str) {
+    // The library in the Mac app cannot encrypt, and the server says so.
+    if !hyperidle_pg::encrypts() {
+        for mode in ["require", "prefer", "allow", "verify-ca", "verify-full"] {
+            let url = format!("postgres://someone:secret_pw@127.0.0.1:1/db?sslmode={mode}");
+            let said = refused(&mut command(&url));
+            assert!(said.contains("cannot be encrypted on a Mac"), "{said}");
+            assert!(
+                !said.contains("secret_pw") && !said.contains("127.0.0.1"),
+                "{said}"
+            );
+        }
+        return;
+    }
     let trusted = identity(certificate!("localhost.pem"));
     let expired = identity(certificate!("expired.pem"));
 
-    let mut direct = url.parse::<tokio_postgres::Config>().unwrap();
+    let mut direct = url.parse::<hyperidle_pg::Config>().unwrap();
     direct.dbname(schema);
-    let (admin, connection) = direct.connect(tokio_postgres::NoTls).await.unwrap();
+    let (admin, connection) = direct.connect().await.unwrap();
     tokio::spawn(connection);
     admin.batch_execute("CREATE SCHEMA studio").await.unwrap();
-    let tokio_postgres::config::Host::Tcp(host) = &direct.get_hosts()[0] else {
+    let hyperidle_pg::config::Host::Tcp(host) = &direct.get_hosts()[0] else {
         panic!("the test database is reached over TCP");
     };
     let plain_port = direct.get_ports()[0];
@@ -344,6 +358,17 @@ async fn tls(url: &str, schema: &str) {
     };
     let ca = file("root ca.pem", certificate!("ca.pem"));
     let other = file("other.pem", certificate!("other-ca.pem"));
+    let garbage = file("garbage.pem", "no certificate");
+    let trusted_ca = dir.path().join("root ca.pem");
+    // What libpq would pick up by itself: an authority to check against, and a certificate.
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".postgresql")).unwrap();
+    std::fs::write(
+        home.join(".postgresql/root.crt"),
+        certificate!("other-ca.pem"),
+    )
+    .unwrap();
+    std::fs::write(home.join(".postgresql/postgresql.crt"), "no certificate").unwrap();
 
     // Blocking processes leave the front free to answer.
     let tried = tokio::task::spawn_blocking(move || {
@@ -367,6 +392,7 @@ async fn tls(url: &str, schema: &str) {
 
         let shared = |database: String| {
             let mut cmd = command(&database);
+            cmd.env("HOME", &home);
             cmd.args(["--shared-schema", "studio", "--loopback"])
                 .env("HYPERIDLE_SIGN_IN_ISSUER", "https://id.example.com")
                 .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop");
@@ -401,6 +427,22 @@ async fn tls(url: &str, schema: &str) {
         ] {
             start(&mut shared(mk_url(host, port, &query)));
         }
+        // `SSL_CERT_FILE` is one of the computer's own authorities, with and without a file
+        // that cannot be read.
+        for query in [
+            "?sslmode=verify-full",
+            "?sslmode=verify-ca",
+            "?sslmode=verify-ca&sslrootcert=/nonexistent",
+        ] {
+            let url = mk_url("localhost", tls_port, query);
+            start(shared(url).env("SSL_CERT_FILE", &trusted_ca));
+        }
+        let said = refused(&mut shared(mk_url(
+            "localhost",
+            tls_port,
+            &format!("?sslmode=verify-full&sslrootcert={garbage}"),
+        )));
+        assert!(said.contains("Invalid sslrootcert certificate"), "{said}");
         for (host, port, query) in [
             // No TLS is used unless asked for, and tls_port takes nothing else.
             ("127.0.0.1", tls_port, String::new()),
@@ -463,6 +505,23 @@ async fn tls(url: &str, schema: &str) {
     tried.await.unwrap();
 }
 
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn no_variable_of_the_computer_changes_how_the_database_is_reached() {
+    support::migrated(async |url, schema| {
+        let mut server = command(&format!("{url} dbname={schema}"));
+        server.arg("--loopback").envs([
+            ("PGHOSTADDR", "192.0.2.1"),
+            ("PGSERVICE", "nowhere"),
+            ("PGOPTIONS", "-c nonsense.x"),
+            ("PGTZ", "Nowhere/City"),
+            ("PGDATESTYLE", "nonsense"),
+            ("PGGEQO", "nonsense"),
+        ]);
+        start(&mut server);
+    });
+}
+
 /// A hosted server's database is migrated in the schema its role works in, as the old runner did.
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
@@ -470,11 +529,11 @@ fn migrates_the_schema_the_role_works_in() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let name = format!("server_own_{}", std::process::id());
     let own = format!("{url} dbname={name}");
-    let mut admin = postgres::Client::connect(&url, postgres::NoTls).unwrap();
+    let mut admin = hyperidle_pg::blocking::Client::connect(&url).unwrap();
     admin
         .batch_execute(&format!("CREATE DATABASE {name}"))
         .unwrap();
-    let mut db = postgres::Client::connect(&own, postgres::NoTls).unwrap();
+    let mut db = hyperidle_pg::blocking::Client::connect(&own).unwrap();
     db.batch_execute(&format!(
         "CREATE SCHEMA studio; ALTER DATABASE {name} SET search_path = studio"
     ))

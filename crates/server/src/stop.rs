@@ -1,4 +1,4 @@
-use tokio_postgres::{Client, Error};
+use hyperidle_pg::{Client, Error};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -63,13 +63,12 @@ pub async fn request(db: &Client, actor: &str, id: &str, now: &str) -> Result<Ou
 #[cfg(test)]
 mod tests {
     use super::{Outcome, request};
-    use tokio_postgres::NoTls;
 
     #[tokio::test]
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn stop_request_contract() {
         let config = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, connection) = tokio_postgres::connect(&config, NoTls).await.unwrap();
+        let (db, connection) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(connection);
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, kind text, owner_user_id text);
@@ -136,11 +135,8 @@ mod tests {
     #[ignore = "requires HYPERIDLE_TEST_PG"]
     async fn stop_races_independent_transactions() {
         let cfg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let ((a, ca), (b, cb)) = tokio::try_join!(
-            tokio_postgres::connect(&cfg, NoTls),
-            tokio_postgres::connect(&cfg, NoTls),
-        )
-        .unwrap();
+        let ((a, ca), (b, cb)) =
+            tokio::try_join!(hyperidle_pg::connect(&cfg), hyperidle_pg::connect(&cfg),).unwrap();
         tokio::spawn(ca);
         tokio::spawn(cb);
         let q = "SELECT 'stop_' || replace(gen_random_uuid()::text, '-', '')";

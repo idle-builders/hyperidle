@@ -9,6 +9,7 @@ hyperidle-notify = { path = "../notify" }
 hyperidle-profile={path="../profile"}
 hyperidle-connect={path="../connect"}
 tokio={version="1",features=["rt","time","macros"]}
+hyperidle-pg = {path="../pg"}
 hyperidle-storage = {path="../storage"}
 hyperidle-domain={path="../domain"}
 serde_json="1"

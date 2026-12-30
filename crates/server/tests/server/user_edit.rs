@@ -36,10 +36,10 @@ async fn drain(ws: &mut Ws) -> Vec<String> {
 
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);
@@ -773,10 +773,10 @@ async fn exercise(url: &str, schema: &str) {
     let _ = drain(&mut other_ws).await;
     // Create a second server whose DB connection is terminated by pg_terminate_backend while blocked on documents lock.
     let (drop_db, drop_conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(drop_conn);
@@ -802,10 +802,10 @@ async fn exercise(url: &str, schema: &str) {
     let _ = drain(&mut drop_ws).await;
     // Hold the document advisory lock (104730) on the main connection so archive blocks inside `later()`, then kill drop_db!
     let (lock_db, lock_conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(lock_conn);

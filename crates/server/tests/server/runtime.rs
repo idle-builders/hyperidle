@@ -80,6 +80,7 @@ impl Process {
 fn command() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
     cmd.env_clear()
+        .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))
         .env("PORT", "0")
         .env("HYPERIDLE_API_KEY", "test-deployment")
         .stdout(Stdio::piped())
@@ -146,18 +147,23 @@ fn invalid_start() {
     non_utf8_db.env("DATABASE_URL", OsStr::from_bytes(b"\xff"));
     assert_rejected(non_utf8_db, "DATABASE_URL");
 
+    let mut non_utf8_version = command();
+    non_utf8_version
+        .env("HYPERIDLE_VERSION", OsStr::from_bytes(b"\xff"))
+        .env("DATABASE_URL", "host=127.0.0.1 password=private");
+    assert_rejected(non_utf8_version, "HYPERIDLE_VERSION");
+}
+
+/// The address is read by libpq, so these need it, though no database.
+#[test]
+#[ignore = "needs libpq"]
+fn invalid_database_address() {
     let mut malformed_db = command();
     malformed_db.env(
         "DATABASE_URL",
         "postgres://user:private@127.0.0.1:notaport/workspace",
     );
     assert_rejected(malformed_db, "DATABASE_URL");
-
-    let mut non_utf8_version = command();
-    non_utf8_version
-        .env("HYPERIDLE_VERSION", OsStr::from_bytes(b"\xff"))
-        .env("DATABASE_URL", "host=127.0.0.1 password=private");
-    assert_rejected(non_utf8_version, "HYPERIDLE_VERSION");
 
     let mut unreachable = command();
     unreachable.env(
@@ -182,9 +188,7 @@ fn rejects_unmigrated_workspace_and_port_conflict() {
         assert_rejected(conflict, "port");
         drop(occupied);
 
-        let (client, conn) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (client, conn) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(conn);
         client
             .batch_execute("DROP TABLE pending_workflow_events")
@@ -201,9 +205,7 @@ fn rejects_unmigrated_workspace_and_port_conflict() {
 fn server_process() {
     support::migrated(async |url, db| {
         let config = format!("{url} dbname={db} application_name=private");
-        let (client, conn) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (client, conn) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(conn);
         let plugins_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
         let storage = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -492,9 +494,7 @@ fn shared_migration_arguments_fail_closed() {
 fn shared_migration_is_explicit_repeatable_and_isolated() {
     support::migrated(async |url, db| {
         let config = format!("{url} dbname={db} application_name=private");
-        let (client, driver) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (client, driver) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(driver);
         client
             .batch_execute(
@@ -554,12 +554,10 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
 }
 
 /// Runs the built server on a migrated workspace with one person in it.
-fn started(exercise: impl AsyncFn(Process, SocketAddr, tokio_postgres::Client, String)) {
+fn started(exercise: impl AsyncFn(Process, SocketAddr, hyperidle_pg::Client, String)) {
     support::migrated(async |url, db| {
         let config = format!("{url} dbname={db}");
-        let (client, conn) = tokio_postgres::connect(&config, tokio_postgres::NoTls)
-            .await
-            .unwrap();
+        let (client, conn) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(conn);
         let mut cmd = command();
         cmd.arg("--loopback").env("DATABASE_URL", &config);
@@ -713,8 +711,8 @@ fn queued_read_cannot_use_a_revoked_key() {
             .batch_execute("SET LOCAL stats_fetch_consistency='none'")
             .await
             .unwrap();
-        let before: std::time::SystemTime = client
-            .query_one("SELECT clock_timestamp()", &[])
+        let before: String = client
+            .query_one("SELECT clock_timestamp()::text", &[])
             .await
             .unwrap()
             .get(0);
@@ -733,7 +731,7 @@ fn queued_read_cannot_use_a_revoked_key() {
                 }
                 if client.query_one(
                     "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-                     AND query_start >= $1 AND state='idle' AND query LIKE 'SELECT key_hash, min(id), false FROM users WHERE key_hash=%')",
+                     AND query_start >= $1::timestamptz AND state='idle' AND query LIKE 'SELECT key_hash, min(id), false FROM users WHERE key_hash=%')",
                     &[&before],
                 ).await.unwrap().get::<_,bool>(0) {
                     break;
@@ -752,7 +750,7 @@ fn queued_read_cannot_use_a_revoked_key() {
     });
 }
 
-async fn wait_for_readers(client: &tokio_postgres::Client, count: i64) {
+async fn wait_for_readers(client: &hyperidle_pg::Client, count: i64) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while client
             .query_one(

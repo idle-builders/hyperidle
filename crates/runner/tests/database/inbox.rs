@@ -1,8 +1,8 @@
 use crate::support;
+use hyperidle_pg::blocking::Client;
 use hyperidle_runner::CancellationToken;
 use hyperidle_runner::{delivery::flush, inbox::pickup, ownership::Error};
 use hyperidle_storage::{Store, keys::*, reports::load_pending_reports};
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::{
     net::SocketAddr,
@@ -29,16 +29,16 @@ where
 {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, &format!("{tag}_ws"), Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, &format!("{tag}_local"), Store::Runner, "runner-db");
-    let db = Client::connect(&local, NoTls).unwrap();
-    let ws = Client::connect(&remote, NoTls).unwrap();
+    let db = Client::connect(&local).unwrap();
+    let ws = Client::connect(&remote).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (pg, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (pg, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(pg))),
@@ -141,15 +141,15 @@ fn seed_request(
 fn task_pickup() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "ws", Store::LocalWorkspace, "db");
     let local = temp.prepare(&url, "local", Store::Runner, "runner-db");
-    let mut db = Client::connect(&local, NoTls).unwrap();
+    let mut db = Client::connect(&local).unwrap();
     let now = "2026-01-01T00:00:00.000Z";
     persist_agent_runner_key(&mut db, "bot", "secret", now).unwrap();
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash) VALUES ('bot','Bot','ai','agent','active','2025',encode(sha256('secret'),'hex'));
  INSERT INTO teams(id,name,created_at) VALUES('t','Test','2025');
  INSERT INTO user_teams(user_id,team_id) VALUES('bot','t');
@@ -159,7 +159,7 @@ fn task_pickup() {
  ALTER TABLE inbox ADD CONSTRAINT no_ack CHECK(read_at IS NULL);"#).unwrap();
     let rt = tokio::runtime::Runtime::new().unwrap();
     let addr = rt.block_on(async {
-        let (db, driver) = tokio_postgres::connect(&remote, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -1027,7 +1027,7 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
             let url = revoke_target.lock().unwrap().clone();
             if !url.is_empty() {
                 std::thread::spawn(move || {
-                    let mut peer = Client::connect(&url, NoTls).unwrap();
+                    let mut peer = Client::connect(&url).unwrap();
                     mark_agent_runner_key_moved_away(&mut peer, "bot", "secret", NOW).unwrap();
                 })
                 .join()
@@ -1089,7 +1089,7 @@ fn stale_key_refused_on_open_thread_and_mid_pass_revocation_blocks_stop_and_enqu
             let url = revoke_target_c.lock().unwrap().clone();
             if !url.is_empty() {
                 std::thread::spawn(move || {
-                    let mut peer = Client::connect(&url, NoTls).unwrap();
+                    let mut peer = Client::connect(&url).unwrap();
                     mark_agent_runner_key_moved_away(&mut peer, "bot", "secret", NOW).unwrap();
                 })
                 .join()

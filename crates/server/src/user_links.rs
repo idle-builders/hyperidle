@@ -1,6 +1,6 @@
 use hyperidle_domain::PERSON_REASONS;
+use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
-use tokio_postgres::{Error, Transaction};
 
 fn items(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
@@ -185,11 +185,10 @@ pub async fn apply(tx: &Transaction<'_>, id: &str, input: &Value, now: &str) -> 
 mod tests {
     use super::{apply, validate};
     use serde_json::{Value, json};
-    use tokio_postgres::NoTls;
 
-    async fn setup() -> tokio_postgres::Client {
+    async fn setup() -> hyperidle_pg::Client {
         let cfg = std::env::var("HYPERIDLE_TEST_PG").unwrap();
-        let (db, conn) = tokio_postgres::connect(&cfg, NoTls).await.unwrap();
+        let (db, conn) = hyperidle_pg::connect(&cfg).await.unwrap();
         tokio::spawn(conn);
         db.batch_execute(
             "CREATE TEMP TABLE users (id text PRIMARY KEY, kind text NOT NULL);

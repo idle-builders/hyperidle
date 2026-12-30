@@ -1,4 +1,4 @@
-//! Where and how to connect. libpq reads the address; nothing is taken from the environment.
+//! Where and how to connect. libpq reads the address.
 use crate::{
     Client, Connection, Error,
     connection::Settings,
@@ -7,15 +7,11 @@ use crate::{
 };
 use std::{
     collections::BTreeMap,
-    ffi::{CStr, CString},
+    ffi::CString,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
 };
-
-/// Callers pass it where the old drivers took their TLS. TLS is chosen in [`Config`].
-#[derive(Debug, Clone, Copy)]
-pub struct NoTls;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SslMode {
@@ -103,9 +99,6 @@ impl Config {
         self.options.get(keyword).map(String::as_str)
     }
 
-    pub fn host(&mut self, host: &str) -> &mut Self {
-        self.set("host", host)
-    }
     pub fn host_path(&mut self, path: impl AsRef<Path>) -> &mut Self {
         self.set("host", path.as_ref().to_string_lossy())
     }
@@ -114,9 +107,6 @@ impl Config {
     }
     pub fn user(&mut self, user: &str) -> &mut Self {
         self.set("user", user)
-    }
-    pub fn password(&mut self, password: impl AsRef<str>) -> &mut Self {
-        self.set("password", password.as_ref())
     }
     pub fn dbname(&mut self, name: &str) -> &mut Self {
         self.set("dbname", name)
@@ -137,6 +127,11 @@ impl Config {
             SslMode::VerifyFull => "verify-full",
         };
         self.set("sslmode", mode)
+    }
+    /// The file of authorities the server's certificate is checked against, or `system` for
+    /// the computer's own, which only `VerifyFull` takes.
+    pub fn ssl_root_cert(&mut self, file: &str) -> &mut Self {
+        self.set("sslrootcert", file)
     }
 
     pub fn get_ssl_mode(&self) -> SslMode {
@@ -186,14 +181,14 @@ impl Config {
             .collect()
     }
 
-    pub async fn connect(&self, _: NoTls) -> Result<(Client, Connection), Error> {
+    pub async fn connect(&self) -> Result<(Client, Connection), Error> {
         let (client, connection, ready) = crate::connection::start(self.settings()?)?;
         ready.await.map_err(|_| Error::closed())??;
         Ok((client, connection))
     }
 
-    /// What libpq is given. A variable such as `PGPORT` must not change where we connect, so
-    /// every option that one could fill, and that the address leaves open, gets libpq's default.
+    /// What libpq is given: the address, and our choice for whatever it leaves open. Without
+    /// one libpq would look for passwords, certificates and lists in the person's home folder.
     pub(crate) fn settings(&self) -> Result<Settings, Error> {
         if self.get("host").is_none() && self.get("hostaddr").is_none() {
             return Err(Error::with(
@@ -201,36 +196,23 @@ impl Config {
                 "both host and hostaddr are missing",
             ));
         }
-        let libpq = libpq().map_err(|e| Error::with(Kind::Config, e))?;
         let mut options = self.options.clone();
-        let defaults = unsafe { (libpq.PQconndefaults)() };
-        if defaults.is_null() {
-            return Err(Error::with(Kind::Config, "out of memory"));
-        }
-        for option in unsafe { entries(defaults) } {
-            // A service cannot be named as none, so `PGSERVICE` alone is libpq's to read.
-            if option.envvar.is_null() || unsafe { ffi::text(option.keyword) } == "service" {
-                continue;
-            }
-            let variable = unsafe { CStr::from_ptr(option.envvar) };
-            if std::env::var_os(variable.to_string_lossy().as_ref()).is_some() {
-                options
-                    .entry(unsafe { ffi::text(option.keyword) })
-                    .or_insert_with(|| unsafe { ffi::text(option.compiled) });
-            }
-        }
-        unsafe { (libpq.PQconninfoFree)(defaults) };
+        // A path that cannot exist.
+        const NONE: &str = "/dev/null/none";
         for (keyword, value) in [
             ("sslmode", "disable"),
+            ("sslrootcert", NONE),
+            ("sslcrl", NONE),
             ("gssencmode", "disable"),
-            // The old drivers never read a password file.
-            ("passfile", "/dev/null/none"),
+            ("passfile", NONE),
             ("client_encoding", "UTF8"),
         ] {
             options
                 .entry(keyword.into())
                 .or_insert_with(|| value.into());
         }
+        // No client certificate, ever.
+        options.insert("sslcertmode".into(), "disable".into());
         let mut conninfo = String::new();
         for (keyword, value) in &options {
             let value = value.replace('\\', "\\\\").replace('\'', "\\'");
@@ -243,6 +225,32 @@ impl Config {
     }
 }
 
-pub async fn connect(text: &str, tls: NoTls) -> Result<(Client, Connection), Error> {
-    text.parse::<Config>()?.connect(tls).await
+pub async fn connect(text: &str) -> Result<(Client, Connection), Error> {
+    text.parse::<Config>()?.connect().await
+}
+
+/// Takes every variable libpq reads out of this process, so that none changes where or how we
+/// connect.
+///
+/// # Safety
+/// Call before the program has a second thread.
+pub unsafe fn forget_environment() {
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"PG") {
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+}
+
+/// Loads libpq now, to say why it cannot be, before an address is read.
+pub fn load() -> Result<(), String> {
+    libpq().map(drop)
+}
+
+/// Whether this libpq was built to encrypt. The one in the Mac app was not.
+pub fn encrypts() -> bool {
+    libpq().is_ok_and(|libpq| {
+        let none = std::ptr::null_mut();
+        !unsafe { (libpq.PQsslAttribute)(none, c"library".as_ptr()) }.is_null()
+    })
 }

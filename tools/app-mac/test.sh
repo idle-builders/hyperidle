@@ -131,6 +131,11 @@ launch(){
     kill -0 "$pid"
 }
 launch open "$profile"
+# The programs talk to their database through the app's own library, and no other.
+for program in hyperidle-{host,server,runner}; do
+    loaded=$(lsof -a -p "$(running $program)" -d txt -Fn | grep 'libpq\.' || :)
+    [[ $loaded == "n$(cd "$moved" && pwd -P)/Contents/Resources/postgres/lib/libpq.5.dylib" ]] || fail "$program loads another database library: $loaded"
+done
 # Bind only the disposable profile. Read the key through stdin, away from process arguments.
 action(){
     printf 'X-API-Key: %s\n' "$(cat "$profile/key")" |

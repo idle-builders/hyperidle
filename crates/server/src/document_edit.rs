@@ -3,8 +3,8 @@ use crate::{
     document_tree as tree,
     user_edit::strip_leading_title_heading,
 };
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
-use tokio_postgres::Transaction;
 
 use crate::changes::{Error, Saved, problem, record_change};
 fn stale() -> Error {

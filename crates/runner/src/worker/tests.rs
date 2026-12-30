@@ -7,8 +7,8 @@ use crate::{
     worker::{Error, TurnRequest, Worker},
 };
 use hyperidle_http::{Client as HttpClient, Config};
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::{Store, keys::*};
-use postgres::{Client, NoTls};
 use serde_json::json;
 use std::{
     io,
@@ -65,7 +65,7 @@ impl Harness {
     fn new(name: &str) -> Self {
         let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
         let mut temp = support::Databases {
-            admin: Client::connect(&url, NoTls).unwrap(),
+            admin: Client::connect(&url).unwrap(),
             names: vec![],
         };
         let remote = temp.prepare(&url, &format!("{name}_ws"), Store::LocalWorkspace, "db");
@@ -79,7 +79,7 @@ impl Harness {
         let applied: Applied = Arc::default();
         let after = applied.clone();
         let addr = rt.block_on(async move {
-            let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
+            let (db, driver) = hyperidle_pg::connect(&remote_clone).await.unwrap();
             tokio::spawn(driver);
             let app = hyperidle_server::router(
                 hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -125,11 +125,11 @@ impl Harness {
     }
 
     fn ws(&self) -> Client {
-        Client::connect(&self.remote, NoTls).unwrap()
+        Client::connect(&self.remote).unwrap()
     }
 
     fn local(&self) -> Client {
-        Client::connect(&self.local, NoTls).unwrap()
+        Client::connect(&self.local).unwrap()
     }
 
     fn seed_basic_workspace(&self) {
@@ -812,7 +812,7 @@ fn a_program_that_fails_after_returning_its_work_is_not_retried() {
             let local = local.clone();
             async move {
                 // What Actions::call does when the agent hands its task in.
-                let (db, io) = tokio_postgres::connect(&local, NoTls).await.unwrap();
+                let (db, io) = hyperidle_pg::connect(&local).await.unwrap();
                 tokio::spawn(io);
                 db.batch_execute("UPDATE sessions SET outcome='completed' WHERE state='active'")
                     .await
@@ -3010,12 +3010,9 @@ fn only_typed_missing_returns_trigger_the_return_retry_policy() {
 #[ignore = "requires disposable PostgreSQL"]
 async fn return_requires_success_and_durable_ask_link() {
     use serde_json::json;
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(driver);
     db.batch_execute("CREATE TEMP TABLE agent_runner_keys(agent_id text,agent_key text,moved_away integer); INSERT INTO agent_runner_keys VALUES('bot','key',0); CREATE TEMP TABLE review_sessions(id text,review_message_id text UNIQUE,session_id text,created_at text, CONSTRAINT reject CHECK(false));").await.unwrap();
     let (addr, server) = crate::tests::stand_in::stand_in(|asked| async move {
@@ -3248,7 +3245,7 @@ fn live_honors_base_path_refuses_redirects_and_enforces_tls() {
 fn all_runner_paths_honor_same_base_path() {
     let url = std::env::var("HYPERIDLE_TEST_PG").unwrap();
     let mut temp = support::Databases {
-        admin: Client::connect(&url, NoTls).unwrap(),
+        admin: Client::connect(&url).unwrap(),
         names: vec![],
     };
     let remote = temp.prepare(&url, "base_ws", Store::LocalWorkspace, "db");
@@ -3256,7 +3253,7 @@ fn all_runner_paths_honor_same_base_path() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let remote_clone = remote.clone();
     let port = rt.block_on(async move {
-        let (db, driver) = tokio_postgres::connect(&remote_clone, NoTls).await.unwrap();
+        let (db, driver) = hyperidle_pg::connect(&remote_clone).await.unwrap();
         tokio::spawn(driver);
         let app = hyperidle_server::router(
             hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
@@ -3279,7 +3276,7 @@ fn all_runner_paths_honor_same_base_path() {
         });
         port
     });
-    let mut ws = Client::connect(&remote, NoTls).unwrap();
+    let mut ws = Client::connect(&remote).unwrap();
     ws.batch_execute(
         r#"INSERT INTO users(id,name,kind,role,status,created_at,key_hash,owner_user_id) VALUES
             ('person','Person','human','founder','active','2025',encode(sha256('person-key'),'hex'),NULL),
@@ -3306,7 +3303,7 @@ fn all_runner_paths_honor_same_base_path() {
     let online =
         || call("actions/search_users", json!({"ids":["bot"]}))[0]["runnerConnected"] == true;
     worker.tick().unwrap();
-    let mut local_db = Client::connect(&local, NoTls).unwrap();
+    let mut local_db = Client::connect(&local).unwrap();
     assert_eq!(
         load_held_agent_runner_keys(&mut local_db)
             .unwrap()
@@ -3318,7 +3315,7 @@ fn all_runner_paths_honor_same_base_path() {
     wait_until(Duration::from_secs(3), online);
 
     // 2. Actions bridge uses /company/api/actions/*.
-    let (async_local, driver) = rt.block_on(tokio_postgres::connect(&local, NoTls)).unwrap();
+    let (async_local, driver) = rt.block_on(hyperidle_pg::connect(&local)).unwrap();
     rt.spawn(driver);
     let actions = crate::actions::Actions::new(
         Arc::new(async_local),
@@ -3840,9 +3837,7 @@ fn server_refuses_unknown_tool_fields() {
     let h = Harness::new("unknown_fields");
     h.seed_basic_workspace();
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let (local, driver) = rt
-        .block_on(tokio_postgres::connect(&h.local, NoTls))
-        .unwrap();
+    let (local, driver) = rt.block_on(hyperidle_pg::connect(&h.local)).unwrap();
     rt.spawn(driver);
     let actions = crate::actions::Actions::new(
         Arc::new(local),

@@ -9,11 +9,10 @@ publish.workspace = true
 hyperidle-domain = { path = "../domain" }
 hyperidle-storage = { path = "../storage" }
 libc = "0.2"
-postgres = "0.19"
+hyperidle-pg = { path = "../pg" }
 serde_json = "1"
 
 [dev-dependencies]
 hyperidle-server = { path = "../server" }
 hyperidle-http = { path = "../http" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
-tokio-postgres = "0.7"

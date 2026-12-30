@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 . tools/app-mac/common.sh
 pg=${1:?Pass an absolute PostgreSQL runtime directory}
-[[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
+[[ $pg = /* && -x $pg/bin/postgres && -x $pg/bin/initdb && -x $pg/bin/pg_ctl && -f $pg/lib/libpq.5.dylib ]] || { echo "Invalid PostgreSQL runtime" >&2; exit 1; }
 cargo build --locked --release -p hyperidle -p hyperidle-host -p hyperidle-server -p hyperidle-runner -p hyperidle-native -p hyperidle-menu
 out=${CARGO_TARGET_DIR:-target}
 app="${APP_OUTPUT_DIR:-$out}/HyperIdle Development.app"

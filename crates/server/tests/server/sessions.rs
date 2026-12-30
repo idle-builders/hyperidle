@@ -6,12 +6,9 @@ use tokio::{
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn sessions_only_visible_before_limit() {
-    let (db, driver) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, driver) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     tokio::spawn(driver);
     db.batch_execute(r#"create temp table users(id text,key_hash text,owner_user_id text);
  insert into users values('me',encode(sha256('person'),'hex'),null),('mine',null,'me');

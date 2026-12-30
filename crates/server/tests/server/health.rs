@@ -54,15 +54,12 @@ fn assert_iso_utc_ms(value: &Value) {
 }
 
 async fn connect_temp_users() -> (
-    std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
-    tokio::task::JoinHandle<Result<(), tokio_postgres::Error>>,
+    std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
+    tokio::task::JoinHandle<Result<(), hyperidle_pg::Error>>,
 ) {
-    let (db, connection) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     let driver = tokio::spawn(connection);
     db.batch_execute(
         "create temp table users(id text, kind text, key_hash text);
@@ -421,12 +418,9 @@ async fn health_defaults_empty_version_to_zero() {
 #[ignore = "requires disposable PostgreSQL"]
 async fn committed_inbox_changes_reach_only_the_current_owner() {
     use serde_json::json;
-    let (db, connection) = tokio_postgres::connect(
-        &std::env::var("HYPERIDLE_TEST_PG").unwrap(),
-        tokio_postgres::NoTls,
-    )
-    .await
-    .unwrap();
+    let (db, connection) = hyperidle_pg::connect(&std::env::var("HYPERIDLE_TEST_PG").unwrap())
+        .await
+        .unwrap();
     let driver = tokio::spawn(connection);
     db.batch_execute("create temp table users(id text, key_hash text);
  insert into users values ('ada',encode(sha256('ada-key'),'hex')),('ben',encode(sha256('ben-key'),'hex'));

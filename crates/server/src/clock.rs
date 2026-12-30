@@ -1,9 +1,9 @@
+use hyperidle_pg::{Client, Error, Transaction};
 use std::time::SystemTime;
-use tokio_postgres::{Client, Error, Transaction};
 
 async fn run_step<T, E: From<Error>>(
     db: &mut Client,
-    row: tokio_postgres::Row,
+    row: hyperidle_pg::Row,
     now: SystemTime,
     stamp: &str,
     fire: &mut impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,

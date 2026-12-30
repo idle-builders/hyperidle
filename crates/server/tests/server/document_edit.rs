@@ -5,7 +5,7 @@ use sockets::*;
 use tokio::net::TcpListener;
 /// The `before` and `after` of the latest recorded change of a document.
 async fn last_change(
-    db: &std::sync::Arc<tokio::sync::RwLock<tokio_postgres::Client>>,
+    db: &std::sync::Arc<tokio::sync::RwLock<hyperidle_pg::Client>>,
     id: &str,
 ) -> (Value, Value) {
     let row = db
@@ -27,10 +27,10 @@ fn document_writes() {
 }
 async fn exercise(url: &str, schema: &str) {
     let (db, conn) = url
-        .parse::<tokio_postgres::Config>()
+        .parse::<hyperidle_pg::Config>()
         .unwrap()
         .dbname(schema)
-        .connect(tokio_postgres::NoTls)
+        .connect()
         .await
         .unwrap();
     tokio::spawn(conn);

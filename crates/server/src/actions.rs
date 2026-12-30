@@ -10,7 +10,7 @@ use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
 use hyperidle_domain::sort;
 use hyperidle_http::{BodyError, Headers};
-use tokio_postgres::Transaction;
+use hyperidle_pg::Transaction;
 
 fn validation(issues: Vec<Value>) -> Failure {
     (
@@ -676,7 +676,7 @@ pub(super) async fn search_documents(
         let mut db = ws.inbox.db.write().await;
         let tx = db
             .build_transaction()
-            .isolation_level(tokio_postgres::IsolationLevel::ReadCommitted)
+            .isolation_level(hyperidle_pg::IsolationLevel::ReadCommitted)
             .start()
             .await
             .map_err(crate::internal)?;

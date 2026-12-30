@@ -1,9 +1,9 @@
+use hyperidle_pg::blocking::{Client, Config};
 use hyperidle_storage::{Store::*, migrate};
-use postgres::{Client, Config, NoTls};
 use std::{path::Path, sync::Barrier, thread};
 
 fn connect_store(config: &Config, tenant_role: Option<&str>) -> Client {
-    let mut client = config.connect(NoTls).unwrap();
+    let mut client = config.connect().unwrap();
     if let Some(role) = tenant_role {
         client.batch_execute(&format!("SET ROLE {role}")).unwrap();
     }
@@ -17,7 +17,7 @@ fn migrate_real_stores() {
         .expect("test service required")
         .parse()
         .unwrap();
-    let mut admin = base.connect(NoTls).unwrap();
+    let mut admin = base.connect().unwrap();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework");
     let workspace_path = root.join("db/drizzle");
     let runner_path = root.join("runner-db/drizzle");
@@ -74,7 +74,7 @@ fn migrate_real_stores() {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut config = base.clone();
             config.dbname(&name);
-            let mut db = config.connect(NoTls).unwrap();
+            let mut db = config.connect().unwrap();
             let can_restrict_role = tenant_role.as_ref().is_some_and(|role| {
                 let allowed: bool = db
                     .query_one(
@@ -133,7 +133,7 @@ fn migrate_real_stores() {
                 db.batch_execute("CREATE SCHEMA IF NOT EXISTS other_schema")
                     .unwrap();
                 wrong_schema_db.options("-c search_path=other_schema");
-                let mut other = wrong_schema_db.connect(NoTls).unwrap();
+                let mut other = wrong_schema_db.connect().unwrap();
                 assert!(
                     migrate(&mut other, mode, path)
                         .unwrap_err()
@@ -190,7 +190,7 @@ fn migrate_real_stores() {
                 persist_agent_runner_key(&mut db, "agent", "held", now).unwrap();
                 persist_pending_report(&mut db, "session", "agent", "{}", now).unwrap();
                 drop(db);
-                db = config.connect(NoTls).unwrap();
+                db = config.connect().unwrap();
                 release_agent_runner_key(&mut db, "agent", "held").unwrap();
                 assert_eq!(load_held_agent_runner_keys(&mut db).unwrap().len(), 1);
                 let reports = load_pending_reports(&mut db).unwrap();
@@ -329,7 +329,7 @@ fn migrate_shared_tenant_with_visible_public() {
         .expect("test service required")
         .parse()
         .unwrap();
-    let mut admin = base.connect(NoTls).unwrap();
+    let mut admin = base.connect().unwrap();
     let workspace_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../framework/db/drizzle");
     let suffix: String = admin
         .query_one("SELECT replace(gen_random_uuid()::text, '-', '')", &[])
@@ -343,7 +343,7 @@ fn migrate_shared_tenant_with_visible_public() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut config = base.clone();
         config.dbname(&name);
-        let mut db = config.connect(NoTls).unwrap();
+        let mut db = config.connect().unwrap();
 
         let local_count = migrate(&mut db, LocalWorkspace, &workspace_path).unwrap();
         assert!(local_count > 0);
@@ -543,7 +543,7 @@ fn provider_identity_schema() {
         .unwrap()
         .parse::<Config>()
         .unwrap()
-        .connect(NoTls)
+        .connect()
         .unwrap();
     let sql = include_str!("../../../framework/db/drizzle/0135_provider_identity.sql");
     db.batch_execute(

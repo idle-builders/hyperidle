@@ -1,6 +1,6 @@
 //! What an agent reads, against the old app's own output (tools/parity/record-prompts.sh).
+use hyperidle_pg::blocking::Client;
 use hyperidle_storage::Store;
-use postgres::{Client, NoTls};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -243,11 +243,11 @@ fn an_inbox_row_leads_to_what_it_led_to_in_the_old_app() {
     let mut wrong = vec![];
     for name in CASES {
         let mut databases = support::Databases {
-            admin: Client::connect(&url, NoTls).unwrap(),
+            admin: Client::connect(&url).unwrap(),
             names: vec![],
         };
         let local = databases.prepare(&url, &name.replace('-', "_"), Store::Runner, "runner-db");
-        let mut db = Client::connect(&local, NoTls).unwrap();
+        let mut db = Client::connect(&local).unwrap();
         let temp = hyperidle_domain::temp::TempDir::new().unwrap();
         let case = recorded(name);
         let agent = case["agent"]["id"].as_str().unwrap();
