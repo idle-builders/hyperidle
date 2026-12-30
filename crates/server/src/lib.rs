@@ -85,9 +85,9 @@ type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 /// Open connections in all; each costs a few kilobytes.
 const CONNECTIONS: usize = 8192;
 /// From one address: an office shares one, and 100 people with several windows stay well below.
-const PER_ADDRESS: usize = 2048;
+const PER_ADDRESS: usize = if cfg!(test) { 4 } else { 2048 };
 /// A connection with no request is closed. Longer than our clients keep one, which is 90 seconds.
-const IDLE: Duration = Duration::from_secs(120);
+const IDLE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 120_000 });
 /// A body after sign-in. The app reads no answer above 8 MiB, so no document comes near.
 const MAX_BODY: usize = 32 << 20;
 
@@ -643,6 +643,8 @@ fn auth_health(user_id: &str) -> Value {
     json!({"status":"ok","timestamp":now(),"userId":user_id})
 }
 
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

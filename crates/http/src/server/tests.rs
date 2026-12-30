@@ -446,3 +446,127 @@ async fn a_slow_client_gets_a_large_answer_whole() {
     got += client.read_to_end(&mut left).await.unwrap();
     assert!(got > SIZE, "{got}");
 }
+
+async fn start_limited(limits: Limits) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serving = serve_limited(listener, limits, std::future::pending(), |request| {
+        Box::pin(echo(request))
+    });
+    (address, tokio::spawn(serving))
+}
+
+/// The status of one request on a new connection, which is kept; none if it was closed.
+async fn ask(address: std::net::SocketAddr) -> (TcpStream, Option<u16>) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = b"GET /a HTTP/1.1\r\nHost: a\r\n\r\n";
+    let _ = stream.write_all(request).await;
+    let mut out = [0; 512];
+    let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut out))
+        .await
+        .expect("neither answered nor closed");
+    let status = match read {
+        Ok(n) if n > 0 => answers(&String::from_utf8_lossy(&out[..n]))
+            .first()
+            .map(|a| a.0),
+        _ => None,
+    };
+    (stream, status)
+}
+
+#[tokio::test]
+async fn connections_are_capped_in_all_and_for_each_address() {
+    for (connections, per_address) in [(2, 9), (9, 2)] {
+        let limits = Limits {
+            connections,
+            per_address,
+            idle: None,
+        };
+        let (address, server) = start_limited(limits).await;
+        let first = ask(address).await;
+        let second = ask(address).await;
+        assert_eq!((first.1, second.1), (Some(200), Some(200)));
+        assert_eq!(ask(address).await.1, None, "{limits:?}");
+
+        // A connection that ends gives its place back.
+        drop(first);
+        let freed = async {
+            while ask(address).await.1.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), freed)
+            .await
+            .expect("no place was freed");
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_connection_that_asks_for_nothing_is_closed() {
+    let limits = Limits {
+        idle: Some(Duration::from_millis(200)),
+        ..Limits::NONE
+    };
+    let (address, server) = start_limited(limits).await;
+    let mut silent = TcpStream::connect(address).await.unwrap();
+    assert_eq!(rest(&mut silent).await, "");
+    let (mut answered, status) = ask(address).await;
+    assert_eq!(status, Some(200));
+    assert_eq!(rest(&mut answered).await, "");
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_switched_connection_belongs_to_what_took_it_until_the_server_stops() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = serve(
+        listener,
+        async move {
+            let _ = stopped.await;
+        },
+        |_| {
+            Box::pin(async {
+                let answer = "HTTP/1.1 101 Switching Protocols\r\n\r\n".to_owned();
+                Response::switch(answer, |mut stream, early| async move {
+                    let _ = stream.write_all(&early).await;
+                    let _ = tokio::io::copy(&mut tokio::io::empty(), &mut stream).await;
+                    let mut byte = [0];
+                    while stream.read_exact(&mut byte).await.is_ok() {
+                        let _ = stream.write_all(&byte).await;
+                    }
+                })
+            })
+        },
+    );
+    let ended = tokio::spawn(serving);
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    // What follows the head in one piece is the new protocol's.
+    stream
+        .write_all(b"GET /a HTTP/1.1\r\nHost: a\r\n\r\nearly")
+        .await
+        .unwrap();
+    let mut said = vec![0; "HTTP/1.1 101 Switching Protocols\r\n\r\nearly".len()];
+    stream.read_exact(&mut said).await.unwrap();
+    assert!(said.ends_with(b"\r\n\r\nearly"), "{said:?}");
+    stream.write_all(b"more").await.unwrap();
+    let mut echoed = [0; 4];
+    stream.read_exact(&mut echoed).await.unwrap();
+    assert_eq!(&echoed, b"more");
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), ended)
+        .await
+        .expect("the stop waited for the switched connection")
+        .unwrap();
+    assert_eq!(rest(&mut stream).await, "");
+}
+
+#[test]
+fn a_head_is_printed_without_what_may_hold_a_key() {
+    let sent = b"GET /ws?ticket=secret HTTP/1.1\r\nHost: a\r\nX-API-Key: secret\r\n\r\n";
+    let (head, _) = crate::request_head(sent).unwrap().unwrap();
+    assert_eq!(format!("{head:?}"), "GET /ws");
+}
