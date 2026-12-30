@@ -13,9 +13,9 @@ use std::{
 };
 use support::{action, raw_path};
 
-struct Server {
-    child: Child,
-    addr: SocketAddr,
+pub(crate) struct Server {
+    pub(crate) child: Child,
+    pub(crate) addr: SocketAddr,
 }
 
 impl Drop for Server {
@@ -27,7 +27,7 @@ impl Drop for Server {
 
 impl Server {
     /// Where to reach it: a server listening everywhere is reached on loopback.
-    fn local(&self) -> SocketAddr {
+    pub(crate) fn local(&self) -> SocketAddr {
         // Listening on every interface, the port can also be held for 127.0.0.1 alone, by another
         // test, and that one gets what is sent there. Nothing here holds one for ::1.
         if self.addr.is_ipv6() && self.addr.ip().is_unspecified() {
@@ -37,7 +37,7 @@ impl Server {
     }
 }
 
-fn command(database: &str) -> Command {
+pub(crate) fn command(database: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_hyperidle-server"));
     cmd.env_clear()
         .envs(std::env::var_os("HYPERIDLE_PG_BIN").map(|bin| ("HYPERIDLE_PG_BIN", bin)))
@@ -47,7 +47,7 @@ fn command(database: &str) -> Command {
     cmd
 }
 
-fn start(cmd: &mut Command) -> Server {
+pub(crate) fn start(cmd: &mut Command) -> Server {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,7 +64,7 @@ fn start(cmd: &mut Command) -> Server {
     Server { child, addr }
 }
 
-fn refused(cmd: &mut Command) -> String {
+pub(crate) fn refused(cmd: &mut Command) -> String {
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -93,7 +93,7 @@ fn refused(cmd: &mut Command) -> String {
     stderr
 }
 
-async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
+pub(crate) async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
     raw_path(addr, "GET", path, &[], "").await
 }
 
@@ -223,7 +223,7 @@ async fn exercise(url: &str, schema: &str) {
     assert!(server.child.wait().unwrap().success());
 }
 
-fn signal(child: &Child, which: &str) {
+pub(crate) fn signal(child: &Child, which: &str) {
     let status = Command::new("/bin/kill")
         .args([which, &child.id().to_string()])
         .status()

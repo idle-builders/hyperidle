@@ -44,7 +44,19 @@ helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE \
 
 The pod runs as UID 1000 with a read-only root filesystem and writes only to the `/tmp` volume. All lasting state is in PostgreSQL.
 
-By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving. Rolling back to an older image fails the same way once a newer one has migrated the database: set `migration.enabled=false` for the rollback if the newer migrations only added tables or columns (if a migration removed or renamed something the older server needs, restore a database backup instead).
+By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving.
+
+### Updates that need the servers stopped
+
+An update whose migrations only add runs beside the old servers. Any other one waits 25 seconds for them, then changes nothing: the new pod stays in `Init` and `kubectl logs NEW_POD -c migrate` (`kubectl get pods` names it) says `servers of this workspace still run; stop them first`. Stop them, then run the upgrade again:
+
+```sh
+kubectl scale deploy/hyperidle --replicas=0 --namespace YOUR_NAMESPACE
+helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE  # with your values
+kubectl scale deploy/hyperidle --replicas=1 --namespace YOUR_NAMESPACE  # your replicaCount
+```
+
+Rolling back to an older image works if the newer migrations only added. Otherwise the old server refuses to start: restore a database backup.
 
 A running deployment keeps its values and cluster credential in its own repository; nothing in this repository deploys anywhere. The platform provides the database role and schema, the two secrets, the sign-in client and the host.
 

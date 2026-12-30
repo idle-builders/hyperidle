@@ -37,8 +37,9 @@ signIn:
   issuer: ""
   clientId: ""
 
-# Table migrations run as an init-container on every deploy (additive only —
-# old pods keep serving during rollout). They are applied in the schema the
+# Table migrations run as an init-container on every deploy. Ones that only add run
+# while the old pods serve; any other needs them scaled to 0 first
+# (docs/deployment/shared-backend.md). They are applied in the schema the
 # DATABASE_URL role works in, without CREATE SCHEMA.
 migration:
   enabled: true

@@ -16,6 +16,9 @@ pub const REVOKED_EXIT: i32 = 77;
 pub const OUTDATED_EXIT: i32 = 78;
 
 const MIGRATION_LOCK_NAMESPACE: i32 = 104_729;
+/// Every server holds this lock shared, per schema, for as long as it runs. A migration that does
+/// more than add takes it alone, so that none runs beside it.
+pub const SERVER_LOCK_NAMESPACE: i32 = 104_730;
 
 /// Why a database was not opened, where starting again with the same data would not help.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,11 +64,14 @@ struct Journal {
 struct Entry {
     when: i64,
     tag: String,
+    /// A server built before it can go on reading and writing without noticing.
+    adds: bool,
 }
 
 struct LoadedMigration {
     when: i64,
     tag: String,
+    adds: bool,
     sql: String,
     hash: String,
 }
@@ -77,6 +83,7 @@ fn read_journal(text: &[u8]) -> Result<Journal, Box<dyn Error>> {
         Some(Entry {
             when: value["when"].as_i64()?,
             tag: string(&value["tag"])?,
+            adds: value["adds"].as_bool().unwrap_or(false),
         })
     };
     let read = || {
@@ -132,11 +139,18 @@ fn load_migrations(store: Store, folder: &Path) -> Result<Vec<LoadedMigration>, 
         migrations.push(LoadedMigration {
             when: entry.when,
             tag: entry.tag,
+            adds: entry.adds,
             sql,
             hash,
         });
     }
     Ok(migrations)
+}
+
+/// The last workspace migration this build knows.
+pub fn last_workspace_migration() -> Option<i64> {
+    let journal = include_bytes!("../../../framework/db/drizzle/meta/_journal.json");
+    Some(read_journal(journal).ok()?.entries.last()?.when)
 }
 
 /// Apply the ordered journal atomically. The caller supplies a dedicated connection
@@ -207,10 +221,11 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
     };
     let history = format!("{history_schema}.__drizzle_migrations");
     tx.batch_execute(&format!(
-        "CREATE TABLE IF NOT EXISTS {history} (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint)"
+        "CREATE TABLE IF NOT EXISTS {history} (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint);
+         ALTER TABLE {history} ADD COLUMN IF NOT EXISTS adds boolean NOT NULL DEFAULT false"
     ))?;
     let applied = tx.query(
-        &format!("SELECT created_at, hash FROM {history} ORDER BY id"),
+        &format!("SELECT created_at, hash, adds FROM {history} ORDER BY id"),
         &[],
     )?;
     for (entry, row) in migrations.iter().zip(applied.iter()) {
@@ -221,9 +236,28 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
         }
     }
     if applied.len() > migrations.len() {
+        // An older image still fits a shared workspace whose newer migrations only add.
+        let newer = &applied[migrations.len()..];
+        if store == Store::SharedWorkspace && newer.iter().all(|row| row.get(2)) {
+            return Ok(0);
+        }
         return Err(Refused::Newer.into());
     }
-    for entry in &migrations[applied.len()..] {
+    let pending = &migrations[applied.len()..];
+    if store != Store::Runner && !applied.is_empty() && pending.iter().any(|m| !m.adds) {
+        // A server that was told to stop has 20 seconds to do so.
+        tx.batch_execute("SET LOCAL lock_timeout='25s'")?;
+        tx.query_one(
+            "SELECT pg_advisory_xact_lock($1, hashtext($2))",
+            &[&SERVER_LOCK_NAMESPACE, &lock_scope],
+        )
+        .map_err(|e| match e.code().map(|code| code.code()) {
+            Some("55P03") => "servers of this workspace still run; stop them first".into(),
+            _ => Box::<dyn Error>::from(e),
+        })?;
+        tx.batch_execute("SET LOCAL lock_timeout TO DEFAULT")?;
+    }
+    for entry in pending {
         // Scope legacy catalog probes and public FKs without altering shipped files or journal hashes.
         let sql = match entry.tag.as_str() {
             "0004_boolean_coerce" | "0019_U2_at_risk_integer" => entry.sql.replace(
@@ -252,8 +286,8 @@ pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize
             read_in_plugins(&mut tx)?;
         }
         tx.execute(
-            &format!("INSERT INTO {history} (hash, created_at) VALUES ($1, $2)"),
-            &[&entry.hash, &entry.when],
+            &format!("INSERT INTO {history} (hash, created_at, adds) VALUES ($1, $2, $3)"),
+            &[&entry.hash, &entry.when, &entry.adds],
         )?;
     }
     tx.commit()?;

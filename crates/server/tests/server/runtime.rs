@@ -173,6 +173,12 @@ fn invalid_database_address() {
     assert_rejected(unreachable, "Workspace unavailable");
 }
 
+/// The database is then as if this server's last migration had not run.
+fn forget_last(schema: &str) -> String {
+    let history = format!("{schema}.__drizzle_migrations");
+    format!("DELETE FROM {history} WHERE id=(SELECT max(id) FROM {history})")
+}
+
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn rejects_unmigrated_workspace_and_port_conflict() {
@@ -190,10 +196,7 @@ fn rejects_unmigrated_workspace_and_port_conflict() {
 
         let (client, conn) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(conn);
-        client
-            .batch_execute("DROP TABLE pending_workflow_events")
-            .await
-            .unwrap();
+        client.batch_execute(&forget_last("drizzle")).await.unwrap();
         let mut unmigrated = command();
         unmigrated.env("DATABASE_URL", &config);
         assert_rejected(unmigrated, "migrations");
@@ -536,10 +539,7 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
         assert!(client.query_one("SELECT EXISTS(SELECT FROM tenant.users WHERE id='system:propagation') AND NOT EXISTS(SELECT FROM public.users WHERE id='system:propagation')",&[]).await.unwrap().get::<_,bool>(0));
         child.child.kill().unwrap();
         child.child.wait().unwrap();
-        client
-            .batch_execute("DROP TABLE tenant.provider_logouts")
-            .await
-            .unwrap();
+        client.batch_execute(&forget_last("tenant")).await.unwrap();
         let mut stale = command();
         stale
             .env("DATABASE_URL", &config)

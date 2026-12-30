@@ -39,6 +39,7 @@ mod startup;
 mod stop;
 mod task_edit;
 mod tasks;
+mod updates;
 mod user_edit;
 mod workflow_edit;
 mod workflows;

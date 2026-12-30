@@ -165,19 +165,7 @@ async fn serve(
     let (config, _authorities) = database()?;
     let schema = schema.as_deref();
     let (db, writing) = connect(&config, schema).await?;
-    db.batch_execute(
-        "SELECT id,key_hash,runner_device_hash,oidc_issuer,oidc_subject FROM users LIMIT 0;
-         SELECT user_id,key_hash,issuer,subject,sid,issued FROM device_sessions LIMIT 0;
-         SELECT issuer,subject,sid,issued FROM provider_logouts LIMIT 0;
-         SELECT step_id FROM pending_workflow_events LIMIT 0;
-         SELECT next_run_at FROM workflow_steps LIMIT 0;
-         SELECT key FROM write_receipts LIMIT 0;
-         SELECT seq FROM plugin_contributions LIMIT 0;
-         SELECT manifest,mcp_servers FROM plugins LIMIT 0;
-         SELECT seq FROM workflows LIMIT 0",
-    )
-    .await
-    .map_err(|_| "Workspace migrations required")?;
+    database::admit(&db).await?;
     db.execute(
         "INSERT INTO users(id,name,kind,role,status,created_at)
          VALUES('system:propagation','HyperIdle','ai','system','active',

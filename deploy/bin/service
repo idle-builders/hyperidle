@@ -68,6 +68,9 @@ cmd_install() {
 	fi
 
 	ensure_built
+	# Stopped first: some migrations refuse to run beside a server.
+	launchctl unload "$PLIST_DEST" 2>/dev/null || true
+	wait_stopped
 	"$SERVER" --migrate-shared "$MIGRATIONS" >/dev/null || die "could not apply the migrations"
 
 	# The plist and log stay private to this user from the moment they are created.
@@ -76,9 +79,6 @@ cmd_install() {
 	chmod 700 "$LOG_DIR"
 	: >> "$LOG_DIR/server.log"
 	chmod 600 "$LOG_DIR/server.log"
-
-	launchctl unload "$PLIST_DEST" 2>/dev/null || true
-	wait_stopped
 
 	rm -f "$PLIST_DEST"
 	cp "$PLIST_TEMPLATE" "$PLIST_DEST"
