@@ -1,6 +1,6 @@
 //! WebSocket (RFC 6455) without extensions or subprotocols: frames as bytes, the opening
 //! handshake of both sides, and a socket over any stream. https://www.rfc-editor.org/rfc/rfc6455
-use crate::{Client, ClientRequest, Error, Head, Stream, request_head};
+use crate::{Client, ClientRequest, Error, Framing, Head, Stream, request_head};
 use hyperidle_domain::{base64, random, sha};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -314,9 +314,10 @@ pub async fn connect(client: &Client, url: &str) -> Result<WebSocket, Error> {
     };
     if !head.http11
         || !is("upgrade", "websocket")
-        || !is("connection", "upgrade")
+        || !head.headers.has("connection", "upgrade")
         || head.headers.get("sec-websocket-accept") != Some(accept_of(key.as_bytes()).as_bytes())
         || head.headers.get("sec-websocket-protocol").is_some()
+        || head.headers.get("sec-websocket-extensions").is_some()
     {
         return Err(Error::Answer);
     }
@@ -329,6 +330,8 @@ pub fn answer(head: &Head) -> Option<String> {
     let key = head.headers.get("sec-websocket-key")?;
     let asks = head.method == "GET"
         && head.http11
+        // A body would be taken for frames.
+        && head.framing() == Ok(Framing::Length(0))
         && head.headers.has("connection", "upgrade")
         && head.headers.has("upgrade", "websocket")
         && head.headers.get("sec-websocket-version") == Some(b"13");
@@ -341,7 +344,8 @@ pub fn answer(head: &Head) -> Option<String> {
     })
 }
 
-/// The server's side of the opening on a connection nothing has been read from.
+/// The server's side of the opening on a connection nothing has been read from. It judges nobody
+/// and has no time limit: for trusted peers.
 pub async fn accept<S>(mut stream: S) -> io::Result<(Head, WebSocket<S>)>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -390,7 +394,9 @@ pub struct WebSocket<S = Stream> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
     /// `early` is what was read from the stream after the opening.
-    pub fn new(stream: S, early: Vec<u8>, server: bool) -> Self {
+    pub fn new(stream: S, mut early: Vec<u8>, server: bool) -> Self {
+        // The room of a long opening is not kept.
+        early.shrink_to(READ);
         Self {
             stream,
             server,
@@ -437,6 +443,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
                 }
             }
             self.input.clear();
+            self.input.shrink_to(READ);
             self.at = 0;
             self.input.reserve(READ);
             if self.stream.read_buf(&mut self.input).await? == 0 {

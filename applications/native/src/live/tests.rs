@@ -165,7 +165,7 @@ fn heard(peer: &mut Peer) -> String {
 
 fn tick(socket: &mut Socket, now: Instant) -> Vec<Event> {
     let mut events = Vec::new();
-    socket.tick(now, &mut |_, e| events.push(e));
+    socket.tick(|| now, &mut |_, e| events.push(e));
     events
 }
 
@@ -654,4 +654,15 @@ fn a_failed_signal_drops_the_socket_once_even_with_more_orders_waiting() {
         });
     }
     assert_eq!(events, [Event::Dropped]);
+}
+
+#[test]
+fn the_wait_begins_when_connecting_has_failed() {
+    let server = server();
+    server.tokens.lock().unwrap().push((503, ""));
+    let mut socket = listening(&server, &["tasks"]);
+    let failed = Instant::now() + WAIT;
+    let mut times = [failed - WAIT, failed].into_iter();
+    socket.tick(|| times.next().unwrap(), &mut |_, _| {});
+    assert_eq!(socket.retry, Some(failed + Duration::from_secs(1)));
 }

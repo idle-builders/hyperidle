@@ -134,7 +134,7 @@ fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
                 Err(mpsc::TryRecvError::Disconnected) => return,
             }
         }
-        socket.tick(Instant::now(), &mut emit);
+        socket.tick(Instant::now, &mut emit);
     }
 }
 
@@ -266,13 +266,15 @@ impl Socket {
         ok
     }
 
-    /// Connects when due, brings the subscriptions up to date and reads one frame.
-    fn tick(&mut self, now: Instant, emit: &mut dyn FnMut(u64, Event)) {
+    /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting
+    /// takes a while: what follows it is counted from its end.
+    fn tick(&mut self, mut clock: impl FnMut() -> Instant, emit: &mut dyn FnMut(u64, Event)) {
         if self.who.is_none() || self.topics.is_empty() {
             self.close();
             self.was_open = false;
             return;
         }
+        let mut now = clock();
         let opened = self.ws.is_none();
         if opened {
             if self.retry.is_some_and(|at| now < at) {
@@ -282,6 +284,7 @@ impl Socket {
                 .who
                 .as_ref()
                 .and_then(|(link, _)| dial(&self.client, &self.runtime, self.tls.as_ref(), link));
+            now = clock();
             if self.ws.is_none() {
                 return self.later(now);
             }
@@ -291,7 +294,7 @@ impl Socket {
             self.heard = now;
         }
         if !self.sync_topics() {
-            return self.drop_socket(now, emit);
+            return self.drop_socket(clock(), emit);
         }
         // Only once subscribed: nothing that changes from here on is missed.
         if opened && std::mem::replace(&mut self.was_open, true) {

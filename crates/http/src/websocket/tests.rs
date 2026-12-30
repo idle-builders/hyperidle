@@ -316,6 +316,9 @@ fn only_a_request_for_a_websocket_is_answered_with_one() {
     for missing in all {
         assert_eq!(ask(&all.concat().replace(missing, "")), None, "{missing}");
     }
+    for body in ["content-length: 9\r\n", "transfer-encoding: chunked\r\n"] {
+        assert_eq!(ask(&(all.concat() + body)), None, "{body}");
+    }
 }
 
 #[tokio::test]
@@ -324,7 +327,17 @@ async fn the_client_takes_only_a_right_answer() {
     let right = "upgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ACCEPT\r\n";
     for (status, fields, good) in [
         ("101 Switching Protocols", right.to_owned(), true),
+        (
+            "101 Switching Protocols",
+            right.replace("Upgrade\r", "keep-alive, Upgrade\r"),
+            true,
+        ),
         ("200 OK", right.to_owned(), false),
+        (
+            "101 Switching Protocols",
+            format!("{right}sec-websocket-extensions: permessage-deflate\r\n"),
+            false,
+        ),
         (
             "101 Switching Protocols",
             right.replace("ACCEPT", "wrong"),
@@ -408,4 +421,14 @@ async fn a_peer_gets_its_close_reply_even_when_the_caller_stops_at_close() {
     let close = Message::Close(Some((1000, String::new())));
     assert_eq!(socket.receive().await.unwrap(), close);
     assert_eq!(read_all(true, &socket.stream.wrote, 1), (vec![close], None));
+}
+
+#[tokio::test]
+async fn the_room_of_a_long_opening_is_not_kept() {
+    let mut opening = Vec::with_capacity(MAX_MESSAGE >> 8);
+    opening.extend_from_slice(&[0x81, 1, b'x']);
+    let (a, _b) = duplex(64);
+    let mut socket = WebSocket::new(a, opening, false);
+    assert!(socket.input.capacity() <= READ);
+    assert_eq!(socket.receive().await.unwrap(), Message::Text("x".into()));
 }
