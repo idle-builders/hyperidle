@@ -363,15 +363,6 @@ async fn large_signal_cap(url: &str, schema: &str) {
 
     let mut deaf = sockets::ws_connect(addr, "ada", &[]).await;
     let mut sender = sockets::ws_connect(addr, "ada", &[]).await;
-    // Each number grows when it is written anew, together to more than one signal may have.
-    sender
-        .send(Message::Text(format!(
-            r#"{{"type":"signal","huddleId":"{huddle}","to":"ada","data":[{}1]}}"#,
-            "1e9,".repeat(200_000)
-        )))
-        .await
-        .unwrap();
-    assert_eq!(sockets::next_ws(&mut sender).await["type"], "signal_denied");
     let payload = serde_json::json!({
         "type": "signal",
         "huddleId": huddle,

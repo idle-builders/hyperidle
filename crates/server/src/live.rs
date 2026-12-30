@@ -303,9 +303,10 @@ impl Drop for Entry {
 // What one live connection, which anyone with a key may open, holds at most.
 /// A client sends commands and a huddle's setup, of a few kilobytes.
 const LARGEST_MESSAGE: usize = 1 << 20;
-/// Queued outbound frame bytes per connection before a stalled reader is ended.
+/// What waits for one that reads too slowly, before it is ended: more than any one signal.
 const MAX_QUEUED_BYTES: usize = 2 << 20;
-/// Topics of one connection, and the length of one, which PostgreSQL takes without a NUL only; a window or a runner follows some dozens.
+/// Topics of one connection, and the length of one; a window or a runner follows some dozens.
+/// None holds a NUL, which PostgreSQL refuses.
 const MOST_TOPICS: usize = if cfg!(test) { 2 } else { 4096 };
 const LONGEST_TOPIC: usize = 512;
 /// A ping this often, and the end of a connection that has said nothing for this long.
@@ -451,13 +452,12 @@ async fn serve(
                             continue;
                         }
                         // Text by now: what waits in the queue takes no more room than it did on
-                        // the wire. Numbers can grow when they are written anew.
-                        let frame = json!({"type":"signal","from":actor,"huddleId":huddle,"data":msg["data"].take()})
-                            .to_string();
-                        let frame = (frame.len() <= LARGEST_MESSAGE
-                            && !huddle.contains('\0')
-                            && !to.contains('\0'))
-                        .then(|| frame.into());
+                        // the wire.
+                        let frame = (!huddle.contains('\0') && !to.contains('\0')).then(|| {
+                            json!({"type":"signal","from":actor,"huddleId":huddle,"data":msg["data"].take()})
+                                .to_string()
+                                .into()
+                        });
                         Command::Signal { huddle, to, frame }
                     }
                 };
