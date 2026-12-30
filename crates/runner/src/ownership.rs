@@ -70,7 +70,13 @@ pub(crate) fn later(by: Duration) -> String {
 }
 /// A moment handed in as text, as the database holds moments: UTC, to the millisecond.
 pub(crate) fn canonical(at: &str) -> Option<String> {
-    parse_rfc3339(at).map(|(at, _)| timestamp(at))
+    let (time, offset) = parse_rfc3339(at)?;
+    // The domain parser accepts year zero and wider offsets than PostgreSQL.
+    if at.starts_with("0000") || offset.abs() >= 16 * 3600 {
+        return None;
+    }
+    // PostgreSQL rounds input to microseconds before to_char cuts off the milliseconds.
+    Some(timestamp(time + Duration::from_nanos(500)))
 }
 fn may_hold(agent: &Value, person_id: &str, person_teams: &HashSet<&str>) -> bool {
     if agent["kind"] != "ai" || agent["role"] == "system" || agent["id"] == "system:propagation" {
@@ -321,6 +327,12 @@ mod tests {
                 "2026-01-01T00:30:00.4999+01:00",
                 Some("2025-12-31T23:30:00.499Z"),
             ),
+            ("0000-01-01T00:00:00Z", None),
+            (
+                "2026-01-01T00:00:00.9999999Z",
+                Some("2026-01-01T00:00:01.000Z"),
+            ),
+            ("2026-01-01T00:00:00+16:00", None),
             ("not-a-time", None),
             ("", None),
         ] {
