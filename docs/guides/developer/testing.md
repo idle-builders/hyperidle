@@ -39,7 +39,7 @@ Both on one tailnet, each with a checkout. On the first, `tools/two-macs/office.
 
 | On both Macs | What it proves |
 | --- | --- |
-| `person.py <address> <other Mac> 240` | Both write into one conversation and one document: nothing lost, double or out of order |
+| `person.py <address> <other Mac> 240` | Both write into one conversation and one document at once: every message and line is there once and in its writer's order |
 | `caller.py <address> <other Mac> 120` | A call through the app's own call page, with tones instead of microphones |
 | `hyperidle join <folder> <address>` of the built app | Sign-in, live updates, agents on both Macs. `client.py` acts as this Mac's person, `holds.py` asks who runs an agent |
 

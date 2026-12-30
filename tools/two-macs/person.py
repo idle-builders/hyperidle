@@ -117,6 +117,9 @@ def write():
         if mark not in now["body"].split("\n"):  # An unanswered save may have been kept.
             done = act("edit_document", id=paper, version=now["version"], body=now["body"] + "\n" + mark)
             if "refused" in done:
+                if [p["code"] for p in done["refused"].get("problems", [])] != ["stale"]:
+                    faults.append(f"line {n} refused: {done}")
+                    return n, late
                 late += 1
                 continue
         n += 1
@@ -152,8 +155,10 @@ for who, name, count, marks in [(me["id"], me["name"], sent, lines), (other["id"
         faults.append(f"messages of {name}: wrote {count}, server holds {len(got)}: {got}")
     if (got := [l for l in body if l.startswith(name + " ")]) != [f"{name} {i}." for i in range(marks)]:
         faults.append(f"lines of {name}: wrote {marks}, document holds {len(got)}")
-if missed := int(theirs[1]) - len(live):
-    faults.append(f"{missed} messages of {partner} never came live")
+if set(live) != {t for w, t in held if w == other["id"] and t.startswith("n ")}:
+    faults.append(f"what came live from {partner} is not what the server holds")
+if not (sent and lines and int(theirs[1]) and int(theirs[2])):
+    faults.append("somebody wrote nothing")
 ms = lambda values: f"median {statistics.median(values) * 1000:.0f} ms, longest {max(values) * 1000:.0f} ms" if values else "none"
 say(f"sent {sent} messages ({ms(waits)}) and {lines} lines ({wrote[0][1]} saves came second)")
 say(f"heard {len(live)} of {theirs[1]} live ({ms(list(live.values()))}, both clocks)")

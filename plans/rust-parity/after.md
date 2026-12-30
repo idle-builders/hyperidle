@@ -59,6 +59,6 @@ Two Macs (macOS 15.7 and 26.5) on one network, unsigned builds, a server of two 
 - **The app** joined in 2 s on each Mac and came back by itself after every cut and a full restart of the server.
 - **Agents** (real Claude Code): one per Mac, each ran on its owner's Mac and answered once, also with a rolling update, a killed copy and 15 s without a line during the run. A team's agent moved to the other Mac with the default runner, kept the conversation, and answered a message sent while that Mac was off 8 s after its start.
 - **One person on both Macs**: only one runs the agent; **Move here** works both ways. A run cut off by the move ends as stopped and is not started again on the new Mac, as in the old app.
-- **A call** with tones, 2 minutes: connected in 1 to 4 s, no gap in the sound during an update, a killed copy and 6 s without a line.
+- **A call** with tones, 2 minutes: connected in 1 to 4 s, no measured gap over 1.5 s during an update, a killed copy and 6 s without a line.
 
 Still open from the list above: the signed app, a real sign-in service, two networks, real microphones, the windows side by side, an hour asleep, a whole day.

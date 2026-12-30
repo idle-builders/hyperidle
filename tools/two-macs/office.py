@@ -15,6 +15,9 @@ copy listens on this computer only. Commands, one per line, on stdin or as
     together  from now on every device signs in as the same person; `apart` ends that
     status    what runs
     quit
+
+`quit`, Ctrl-C and a plain `kill` end everything it started; the folder stays. After `kill -9` or a
+crash of the Mac look for what is left with `pgrep -fl hyperidle-server` and `pgrep -fl postgres`.
 """
 import base64, hashlib, http.server, json, os, secrets, signal, socket, subprocess, sys
 import tempfile, threading, time, urllib.parse, urllib.request
@@ -22,6 +25,9 @@ import tempfile, threading, time, urllib.parse, urllib.request
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
 home = os.path.abspath(sys.argv[1])
 https = int(sys.argv[2]) if len(sys.argv) > 2 else 8443
+taken = subprocess.check_output(["tailscale", "serve", "status", "--json"]).decode()
+if any(port == 443 or not 0 < port < 65536 or f':{port}"' in taken for port in (https, https + 1)):
+    sys.exit(f"Tailscale serves something on port {https} or {https + 1}, or they are not for this: name another")
 pg = os.path.join(root, "target/PostgreSQL runtime/bin")
 server = os.path.join(root, "target/release/hyperidle-server")
 os.makedirs(home, mode=0o700, exist_ok=True)
@@ -116,11 +122,6 @@ def serve(handler):
 # The database.
 data = os.path.join(home, "database")
 sockets = tempfile.mkdtemp(prefix="office", dir="/tmp")
-if not os.path.exists(data):
-    subprocess.run([pg + "/initdb", "-D", data, "-U", "hyperidle", "-A", "trust", "-E", "UTF8", "--locale=C"],
-                   check=True, capture_output=True)
-subprocess.run([pg + "/pg_ctl", "-D", data, "-w", "-l", home + "/database.log", "-o",
-                f"-c listen_addresses='' -k {sockets}", "start"], check=True, capture_output=True)
 settings = os.environ | {
     "HYPERIDLE_PG_BIN": pg,
     "DATABASE_URL": f"host={sockets} user=hyperidle dbname=postgres", "HYPERIDLE_TRUST_PROXY": "true",
@@ -135,6 +136,7 @@ def start():
     number, port = number + 1, free_port()
     log = open(f"{home}/server-{number}.log", "ab")
     child = subprocess.Popen([server, "--loopback"], env=settings | {"PORT": str(port)}, stdout=log, stderr=log)
+    children.append(child)
     for _ in range(100):
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1)
@@ -143,6 +145,8 @@ def start():
             if child.poll() is not None:
                 raise RuntimeError(f"copy {number} ended, see its log")
             time.sleep(0.1)
+    else:
+        raise RuntimeError(f"copy {number} never answered")
     say(f"copy {number} serves")
     return child, port, number
 
@@ -228,6 +232,11 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 try:
+    if not os.path.exists(data):
+        subprocess.run([pg + "/initdb", "-D", data, "-U", "hyperidle", "-A", "trust", "-E", "UTF8", "--locale=C"],
+                       check=True, capture_output=True)
+    subprocess.run([pg + "/pg_ctl", "-D", data, "-w", "-l", home + "/database.log", "-o",
+                    f"-c listen_addresses='' -k {sockets}", "start"], check=True, capture_output=True)
     subprocess.run([server, "--migrate-shared", root + "/framework/db/drizzle"], env=settings, check=True,
                    stdout=subprocess.DEVNULL)
     listener = socket.create_server(("127.0.0.1", 0), backlog=128)
@@ -236,7 +245,7 @@ try:
         children.append(subprocess.Popen(["tailscale", "serve", f"--https={port}", f"http://127.0.0.1:{to}"],
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
         # Two at once and Tailscale refuses the second.
-        while f":{port}" not in subprocess.check_output(["tailscale", "serve", "status", "--json"]).decode():
+        while f"http://127.0.0.1:{to}\"" not in subprocess.check_output(["tailscale", "serve", "status", "--json"]).decode():
             if children[-1].poll() is not None:
                 raise RuntimeError(f"tailscale does not serve {port}")
             time.sleep(0.2)
@@ -247,10 +256,14 @@ try:
     while True:
         time.sleep(3600)  # `signal.pause` ends when a child does.
 finally:
-    for child in [*children, *(c[0] for c in copies)]:
+    for child in children:
         child.terminate()
-    for child in [*children, *(c[0] for c in copies)]:
-        child.wait(30)
+    for child in children:
+        try:
+            child.wait(30)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
     subprocess.run([pg + "/pg_ctl", "-D", data, "-w", "-m", "fast", "stop"], capture_output=True)
     os.rmdir(sockets)
     say("ended")
