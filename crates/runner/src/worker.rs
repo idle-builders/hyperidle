@@ -5,7 +5,7 @@ use crate::{
     Agent, Bridge, Input, Run, Steer, Turn,
     actions::Actions,
     delivery, inbox, notices,
-    ownership::{self, Owner},
+    ownership::{self, Owner, later},
     pauses::Pauses,
     pool::{Pool, Refusal},
     queue::{self, Lease},
@@ -268,9 +268,6 @@ impl Drop for Worker {
     }
 }
 
-fn timestamp(db: &mut Client, delay: i64) -> Result<String> {
-    Ok(db.query_one("SELECT to_char((clock_timestamp()+$1::bigint * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",&[&delay])?.try_get(0)?)
-}
 impl Worker {
     pub fn open(url: &str, addr: impl Into<Server>, person: &str, root: &Path) -> Result<Self> {
         Self::open_inner(url, addr.into(), person, root, Executor::Live)
@@ -317,8 +314,7 @@ impl Worker {
         let runtime = Runtime::new()?;
         let (local, driver) = runtime.block_on(tokio_postgres::connect(url, NoTls))?;
         runtime.spawn(driver);
-        let at = timestamp(&mut db, 0)?;
-        sessions::recover(&mut db, &at)?;
+        sessions::recover(&mut db, &ownership::now())?;
         let pool = match executor {
             Executor::Live => Pool::discover(),
             #[cfg(test)]
@@ -359,12 +355,11 @@ impl Worker {
         self.runtime.as_ref().expect("worker runtime active")
     }
     fn cancel_claimed(&mut self, lease: &Lease) -> Result<()> {
-        let at = timestamp(&mut self.db, 0)?;
         self.db.execute(
             "UPDATE agent_session_requests
              SET status='cancelled',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,updated_at=$3
              WHERE id=$1 AND status='claimed' AND claim_token=$2",
-            &[&lease.id, &lease.token, &at],
+            &[&lease.id, &lease.token, &ownership::now()],
         )?;
         Ok(())
     }
@@ -372,9 +367,8 @@ impl Worker {
     fn drain(&mut self, now: Instant) -> Result<()> {
         let (mut agents, mut requests) = (vec![], vec![]);
         loop {
-            let at = timestamp(&mut self.db, 0)?;
             let Some(lease) =
-                queue::claim(&mut self.db, "runner", &at, LEASE_MS, &agents, &requests)?
+                queue::claim(&mut self.db, "runner", None, LEASE_MS, &agents, &requests)?
             else {
                 return Ok(());
             };
@@ -457,8 +451,7 @@ impl Worker {
         ) {
             Ok(slot) => slot,
             Err(Refusal::Full) => {
-                let at = timestamp(&mut self.db, 0)?;
-                sessions::wait(&mut self.db, &lease, &at)?;
+                sessions::wait(&mut self.db, &lease, &ownership::now())?;
                 agents.push(lease.agent);
                 return Ok(false);
             }
@@ -482,7 +475,7 @@ impl Worker {
             self.cancel_claimed(&lease)?;
             return Ok(false);
         }
-        let at = timestamp(&mut self.db, 0)?;
+        let at = ownership::now();
         let Some(session) = sessions::admit(
             &mut self.db,
             &lease,
@@ -500,7 +493,6 @@ impl Worker {
             Ok(prepared) => prepared,
             Err(e) => {
                 let reason = e.to_string();
-                let done = timestamp(&mut self.db, 0)?;
                 if !sessions::settle(
                     &mut self.db,
                     &lease.id,
@@ -511,7 +503,7 @@ impl Worker {
                         tokens: None,
                     },
                     None,
-                    &done,
+                    &ownership::now(),
                 )? {
                     return Err(Error::Database);
                 }
@@ -675,8 +667,7 @@ impl Worker {
         Ok(true)
     }
     fn refuse(&mut self, lease: &Lease, name: &str, reason: &str) -> Result<bool> {
-        let at = timestamp(&mut self.db, 0)?;
-        sessions::refuse(&mut self.db, lease, name, reason, &at)?;
+        sessions::refuse(&mut self.db, lease, name, reason, &ownership::now())?;
         if name == "NoEligibleHarnessError" && self.unsigned.insert(lease.agent.clone()) {
             self.paused("No agent program is signed in. Install Claude Code and sign in to it.");
         }
@@ -891,13 +882,7 @@ impl Worker {
                 .rt()
                 .block_on(a.turn)
                 .unwrap_or_else(|_| Err(io::Error::other("Program task stopped")));
-            let at = match timestamp(&mut self.db, 0) {
-                Ok(at) => at,
-                Err(err) => {
-                    first_err.get_or_insert(err);
-                    continue;
-                }
-            };
+            let at = ownership::now();
             let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
             let (message, after, reason);
             let (mut gave_up, mut never_began) = (None, None);
@@ -1014,13 +999,7 @@ impl Worker {
                                 }
                             }
                             Ok((backoff_ms, remember)) => {
-                                after = match timestamp(&mut self.db, backoff_ms as i64) {
-                                    Ok(after) => after,
-                                    Err(err) => {
-                                        first_err.get_or_insert(err);
-                                        continue;
-                                    }
-                                };
+                                after = later(Duration::from_millis(backoff_ms));
                                 ResultOfTurn::Retry {
                                     after: &after,
                                     error: &message,
@@ -1080,7 +1059,7 @@ impl Worker {
         delivery::flush(
             &mut self.db,
             self.addr.clone(),
-            ownership::now,
+            |_| Ok(ownership::now()),
             &CancellationToken::new(),
         )
         .map_err(|err| {
@@ -1271,7 +1250,6 @@ impl Worker {
         let mut pickup_err: Option<Error> = None;
         let keys = self.sync_live()?;
         for key in &keys {
-            let at = timestamp(&mut self.db, 0)?;
             self.inbox.live = self
                 .active
                 .iter()
@@ -1282,7 +1260,7 @@ impl Worker {
                 &mut self.db,
                 self.addr.clone(),
                 &key.agent_id,
-                &at,
+                &ownership::now(),
                 &mut self.inbox,
             );
             for (key, row) in std::mem::take(&mut self.inbox.gave_up) {
@@ -1324,7 +1302,7 @@ impl Worker {
         }
     }
     fn retire(&mut self) -> Result<()> {
-        let at = timestamp(&mut self.db, 0)?;
+        let at = ownership::now();
         let mut tx = self.db.transaction()?;
         tx.execute(
             "UPDATE agent_runner_keys SET moved_away=1,updated_at=$1 WHERE moved_away=0",
@@ -1358,23 +1336,17 @@ impl Worker {
         if let Err(err) = self.collect(false, now) {
             first_err.get_or_insert(err);
         }
-        match timestamp(&mut self.db, 0) {
-            Ok(at) => {
-                for a in &self.active {
-                    if !a.cancel.is_cancelled()
-                        && let Err(err) = self.db.execute(
-                            "UPDATE agent_session_requests
-                             SET termination_reason='shutdown',termination_requested_at=$2,updated_at=$2
-                             WHERE id=$1 AND status='running' AND termination_reason IS NULL",
-                            &[&a.lease.id, &at],
-                        )
-                    {
-                        first_err.get_or_insert(err.into());
-                    }
-                }
-            }
-            Err(err) => {
-                first_err.get_or_insert(err);
+        let at = ownership::now();
+        for a in &self.active {
+            if !a.cancel.is_cancelled()
+                && let Err(err) = self.db.execute(
+                    "UPDATE agent_session_requests
+                     SET termination_reason='shutdown',termination_requested_at=$2,updated_at=$2
+                     WHERE id=$1 AND status='running' AND termination_reason IS NULL",
+                    &[&a.lease.id, &at],
+                )
+            {
+                first_err.get_or_insert(err.into());
             }
         }
         self.quitting.cancel();

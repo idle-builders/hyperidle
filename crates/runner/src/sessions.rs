@@ -1,33 +1,18 @@
 //! Local session state and outbound receipts commit together.
-use crate::queue::{self, End, Error, Lease};
+use crate::{
+    ownership::canonical,
+    queue::{self, End, Error, Lease},
+};
 use hyperidle_storage::reports::persist_pending_report;
-use postgres::{Client, Transaction, error::SqlState};
+use postgres::{Client, Transaction};
 use serde_json::{Value, json};
 
 const SESSION_LOCK_NAMESPACE: i32 = 106_516;
 const FOLDER_LOCK_NAMESPACE: i32 = 106_518;
 const RUNNER_STOPPED_REASON: &str = "The runner stopped unexpectedly.";
 
-fn normalize_timestamp(tx: &mut Transaction<'_>, ts: &str) -> Result<String, Error> {
-    if ts.is_empty() {
-        return Err(Error::Invalid);
-    }
-    let row = tx
-        .query_one(
-            "SELECT to_char($1::text::timestamptz AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')",
-            &[&ts],
-        )
-        .map_err(|e| {
-            if matches!(
-                e.code(),
-                Some(&SqlState::INVALID_DATETIME_FORMAT | &SqlState::DATETIME_FIELD_OVERFLOW)
-            ) {
-                Error::Invalid
-            } else {
-                Error::Database(e)
-            }
-        })?;
-    Ok(row.try_get(0)?)
+fn normalize(at: &str) -> Result<String, Error> {
+    canonical(at).ok_or(Error::Invalid)
 }
 
 pub(crate) fn lock_server_session(
@@ -153,7 +138,7 @@ fn report_waiting(tx: &mut Transaction<'_>, request: &str, at: &str) -> Result<(
 /// Every program that could take the run is busy: it goes back to wait.
 pub fn wait(db: &mut Client, lease: &Lease, at: &str) -> Result<(), Error> {
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
+    let at = normalize(at)?;
     queue::release(&mut tx, lease)?;
     report_waiting(&mut tx, &lease.id, &at)?;
     tx.commit()?;
@@ -169,7 +154,7 @@ pub fn refuse(
     at: &str,
 ) -> Result<(), Error> {
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
+    let at = normalize(at)?;
     let failed = tx.execute(
         "UPDATE agent_session_requests
          SET status='failed',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL,
@@ -210,16 +195,11 @@ pub fn admit(
     folder: &str,
     at: &str,
 ) -> Result<Option<String>, Error> {
-    if lease.id.is_empty()
-        || lease.token.is_empty()
-        || tier.is_empty()
-        || folder.is_empty()
-        || at.is_empty()
-    {
+    if lease.id.is_empty() || lease.token.is_empty() || tier.is_empty() || folder.is_empty() {
         return Err(Error::Invalid);
     }
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
+    let at = normalize(at)?;
     let Some(meta) = tx.query_opt(
         "SELECT nullif(server_session_id, '') FROM agent_session_requests WHERE id = $1",
         &[&lease.id],
@@ -344,11 +324,11 @@ pub enum Stop {
 }
 
 pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Result<Stop, Error> {
-    if agent.is_empty() || server_session.is_empty() || at.is_empty() {
+    if agent.is_empty() || server_session.is_empty() {
         return Err(Error::Invalid);
     }
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
+    let at = normalize(at)?;
     lock_server_session(&mut tx, server_session)?;
 
     let result = stop_locked(&mut tx, agent, server_session, &at)?;
@@ -429,7 +409,7 @@ pub fn settle(
     notes: Option<&str>,
     at: &str,
 ) -> Result<bool, Error> {
-    if request.is_empty() || session.is_empty() || at.is_empty() {
+    if request.is_empty() || session.is_empty() {
         return Err(Error::Invalid);
     }
     match result {
@@ -443,9 +423,9 @@ pub fn settle(
     }
 
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
+    let at = normalize(at)?;
     let normalized_after = match result {
-        ResultOfTurn::Retry { after, .. } => Some(normalize_timestamp(&mut tx, after)?),
+        ResultOfTurn::Retry { after, .. } => Some(normalize(after)?),
         _ => None,
     };
     let Some(lookup) = tx.query_opt(
@@ -722,11 +702,8 @@ fn close_interrupted(
 
 /// Call only on startup under exclusive profile ownership, before admitting work.
 pub fn recover(db: &mut Client, at: &str) -> Result<usize, Error> {
-    if at.is_empty() {
-        return Err(Error::Invalid);
-    }
+    let at = normalize(at)?;
     let mut tx = db.transaction()?;
-    let at = normalize_timestamp(&mut tx, at)?;
     let mut recovered = 0usize;
 
     let running = tx.query(
