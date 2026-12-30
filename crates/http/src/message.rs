@@ -54,13 +54,20 @@ impl Headers {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct Head {
     pub method: String,
     pub target: String,
     /// HTTP/1.1, not 1.0.
     pub http11: bool,
     pub headers: Headers,
+}
+
+/// Method and path only: a query or a field may hold a key or a ticket.
+impl std::fmt::Debug for Head {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.method, self.path())
+    }
 }
 
 impl Head {
@@ -449,6 +456,7 @@ fn line(input: &[u8], max: usize, scanned: &mut usize) -> Result<Option<usize>, 
 fn reason(status: u16) -> &'static str {
     match status {
         100 => "Continue",
+        101 => "Switching Protocols",
         200 => "OK",
         202 => "Accepted",
         400 => "Bad Request",
@@ -456,10 +464,14 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         414 => "URI Too Long",
+        422 => "Unprocessable Entity",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "",
     }
 }

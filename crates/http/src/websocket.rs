@@ -1,6 +1,6 @@
 //! WebSocket (RFC 6455) without extensions or subprotocols: frames as bytes, the opening
 //! handshake of both sides, and a socket over any stream. https://www.rfc-editor.org/rfc/rfc6455
-use crate::{Client, ClientRequest, Error, Framing, Head, Stream, request_head};
+use crate::{Client, ClientRequest, Error, Framing, Head, Stream, request_head, server::IO_TIME};
 use hyperidle_domain::{base64, random, sha};
 use std::io;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -54,6 +54,9 @@ impl std::error::Error for Bad {}
 pub struct Reader {
     /// The other side masks what it sends: it is a client.
     masked: bool,
+    /// The longest frame and message that are read.
+    frame_most: usize,
+    message_most: usize,
     head: [u8; 14],
     got: usize,
     frame: Option<Frame>,
@@ -80,6 +83,8 @@ impl Reader {
     pub fn new(server: bool) -> Self {
         Self {
             masked: server,
+            frame_most: MAX_FRAME,
+            message_most: MAX_MESSAGE,
             head: [0; 14],
             got: 0,
             frame: None,
@@ -156,7 +161,8 @@ impl Reader {
         if (short == 126 && size < 126) || (short == 127 && size <= 0xffff) {
             return Err(Bad::Protocol);
         }
-        if size > MAX_FRAME as u64 || (op < CLOSE && size > (MAX_MESSAGE - self.data.len()) as u64)
+        if size > self.frame_most as u64
+            || (op < CLOSE && size > (self.message_most - self.data.len()) as u64)
         {
             return Err(Bad::TooLarge);
         }
@@ -390,6 +396,8 @@ pub struct WebSocket<S = Stream> {
     closed: bool,
     /// Theirs, told once it is answered.
     goodbye: Option<Message>,
+    /// How long the other side may take no byte.
+    write_time: Option<std::time::Duration>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
@@ -409,7 +417,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             closing: false,
             closed: false,
             goodbye: None,
+            write_time: None,
         }
+    }
+
+    /// For a peer that may be anyone: no message longer than `largest` is read, and a write
+    /// that the other side does not take in time fails.
+    pub fn bounded(mut self, largest: usize) -> Self {
+        self.reader.frame_most = largest.min(MAX_FRAME);
+        self.reader.message_most = largest;
+        self.write_time = Some(IO_TIME);
+        self
     }
 
     /// The next message. A ping is answered before the one after it is read; a close is
@@ -502,7 +520,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
                 };
                 self.queue(&Message::Pong(pong))?;
             }
-            match self.stream.write(&self.out[self.sent..]).await? {
+            let writing = self.stream.write(&self.out[self.sent..]);
+            let taken = match self.write_time {
+                Some(time) => tokio::time::timeout(time, writing).await?,
+                None => writing.await,
+            };
+            match taken? {
                 0 => return Err(io::ErrorKind::WriteZero.into()),
                 taken => self.sent += taken,
             }
