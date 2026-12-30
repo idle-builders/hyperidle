@@ -282,6 +282,11 @@ impl Config {
             ("gssencmode", "disable"),
             ("passfile", NONE),
             ("client_encoding", "UTF8"),
+            // A server that is gone without a word is noticed within a minute.
+            ("keepalives_idle", "30"),
+            ("keepalives_interval", "10"),
+            ("keepalives_count", "3"),
+            ("tcp_user_timeout", "60000"),
         ] {
             options
                 .entry(keyword.into())

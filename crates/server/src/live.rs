@@ -39,6 +39,8 @@ struct Open {
     all: HashMap<u64, Connection>,
     /// The connections of each topic that has any.
     followers: HashMap<Arc<str>, HashSet<u64>>,
+    /// Announcements heard and not yet taken for delivery.
+    waiting: usize,
 }
 
 struct Connection {
@@ -170,7 +172,8 @@ impl Inbox {
     }
 
     /// Hears what every copy of the server commits, this one too, on a connection of its own.
-    /// It listens once this returns. The future ends when that connection breaks or falls silent.
+    /// It listens once this returns. The future ends when that connection breaks or falls silent,
+    /// or the schema is no longer the one it listens to.
     pub async fn listening(
         &self,
         db: Client,
@@ -185,8 +188,9 @@ impl Inbox {
             let silent = async {
                 loop {
                     tokio::time::sleep(BEAT).await;
-                    let answer = tokio::time::timeout(BEAT, db.query("SELECT 1", &[])).await;
-                    if !matches!(answer, Ok(Ok(_))) {
+                    let answer = tokio::time::timeout(BEAT, db.query_one(CHANNEL, &[])).await;
+                    if !matches!(answer, Ok(Ok(row)) if row.try_get::<_, &str>(0).is_ok_and(|now| now == channel))
+                    {
                         break;
                     }
                 }
@@ -290,17 +294,31 @@ impl Inbox {
 
 /// One announcement, for the task that delivers.
 fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
+    let mut open = open.lock().unwrap();
     // Without a connection there is nobody to tell.
-    if open.lock().unwrap().all.is_empty() {
+    if open.all.is_empty() || open.waiting > MOST_WAITING {
         return;
     }
     let heard = if payload == KEYS {
         Work::KeysEnded
-    } else if let Ok((topic, thread, _)) = serde_json::from_str::<(_, _, usize)>(payload) {
+    } else if let Ok((topic, thread, _)) =
+        serde_json::from_str::<(String, Option<String>, usize)>(payload)
+        // Anyone with a role in the same database can send here. A NUL would fail the
+        // question asked for everybody.
+        && !topic.contains('\0')
+        && !thread.as_ref().is_some_and(|id| id.contains('\0'))
+    {
         Work::Changed { topic, thread }
     } else {
         return;
     };
+    open.waiting += 1;
+    if open.waiting > MOST_WAITING {
+        // Delivery is stuck. The clients connect again and read what they missed.
+        for connection in open.all.values_mut() {
+            connection.out = None;
+        }
+    }
     let _ = work.send(heard);
 }
 
@@ -359,6 +377,8 @@ const MAX_QUEUED_BYTES: usize = 2 << 20;
 const TOPIC_CAPACITY: usize = 4096;
 const MOST_TOPICS: usize = if cfg!(test) { 2 } else { TOPIC_CAPACITY };
 pub(super) const LONGEST_TOPIC: usize = 512;
+/// More announcements than this do not wait for delivery.
+const MOST_WAITING: usize = if cfg!(test) { 500 } else { 50_000 };
 /// How often the listening connection is asked, and how long it has to answer: a dead one is
 /// found within twice this.
 const BEAT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 30_000 });
@@ -661,6 +681,46 @@ mod tests {
             .await
             .expect("still listening")
             .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_schema_made_anew_ends_listening() {
+        let inbox = inbox().await;
+        let config: hyperidle_pg::Config =
+            std::env::var("HYPERIDLE_TEST_PG").unwrap().parse().unwrap();
+        let (listening, driver, heard) = config.connect_listening().await.unwrap();
+        tokio::spawn(driver);
+        listening
+            .batch_execute("CREATE SCHEMA renewed; SET search_path=renewed")
+            .await
+            .unwrap();
+        let hearing = tokio::spawn(inbox.listening(listening, heard).await.unwrap());
+        let db = inbox.db.read().await;
+        db.batch_execute("DROP SCHEMA renewed; CREATE SCHEMA renewed")
+            .await
+            .unwrap();
+        tokio::time::timeout(BEAT * 4, hearing)
+            .await
+            .expect("still listening")
+            .unwrap();
+        db.batch_execute("DROP SCHEMA renewed").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires disposable PostgreSQL"]
+    async fn a_flood_that_delivery_cannot_take_ends_the_connections() {
+        let inbox = inbox().await;
+        let (ada, _rx, _) = inbox.connected("ada".into(), "key".into(), false).await;
+        for _ in 0..MOST_WAITING {
+            hear(&inbox.open, &inbox.work, KEYS);
+        }
+        assert!(inbox.open().all[&ada.id].out.is_some());
+        for _ in 0..MOST_WAITING {
+            hear(&inbox.open, &inbox.work, KEYS);
+        }
+        assert!(inbox.open().all[&ada.id].out.is_none());
+        assert_eq!(inbox.queued.lock().await.len(), MOST_WAITING + 1);
     }
 
     #[tokio::test]

@@ -544,11 +544,11 @@ async fn save_user(
     if let Some(data) = receipt.seen(&tx, &actor).await? {
         return Ok(json!({"ok":true,"data":data}));
     }
+    // Take the same table lock order as join/logout before locking any users row.
+    tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
+        .await
+        .map_err(crate::internal)?;
     let device = if ws.issuer.is_some() && input["id"].is_string() && input["key"] == "new" {
-        // Take the same table lock order as logout, then hold the session until commit.
-        tx.batch_execute("LOCK TABLE users IN ROW EXCLUSIVE MODE")
-            .await
-            .map_err(crate::internal)?;
         let row = tx
             .query_opt(
                 "SELECT key_hash FROM device_sessions WHERE key_hash=$1 OR key_hash=(
@@ -576,7 +576,7 @@ async fn save_user(
             AND (a.owner_user_id=$2 OR (a.owner_user_id IS NULL AND EXISTS (
                 SELECT 1 FROM user_teams m JOIN user_teams r USING(team_id)
                 WHERE m.user_id=a.id AND r.user_id=$2 AND r.is_default_runner)))
-            FOR UPDATE OF a",
+            FOR NO KEY UPDATE OF a",
                 &[&id, &actor],
             )
             .await

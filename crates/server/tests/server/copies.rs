@@ -264,3 +264,112 @@ fn a_burst_of_changes_arrives_merged_and_ends_nobody() {
         sockets::told(&mut bob, "thread:th").await;
     });
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn malformed_and_spoofed_notifications_do_not_disconnect_clients() {
+    support::migrated(async |url, name| {
+        let database = format!("{url} dbname={name}");
+        let db = connect(&database).await;
+        db.batch_execute(SEED).await.unwrap();
+        let (_a, a) = copy(&database, "a", None);
+        let (_b, b) = copy(&database, "b", None);
+        let mut bob = sockets::ws_connect(b, "bob", &["conversations", "tasks", "thread:th"]).await;
+        let mut ada = sockets::ws_connect(b, "ada", &["conversations"]).await;
+        drain(&mut bob).await;
+        drain(&mut ada).await;
+
+        let channel: String = db
+            .query_one(
+                "SELECT 'hyperidle_' || quote_ident(current_schema())::regnamespace::oid",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        // Spoofed JSON payloads with \u0000 in thread or topic, oversized topics, and rubbish
+        // must be ignored rather than aborting the delivery transaction and kicking clients.
+        for payload in [
+            r#"["conversations","bad\u0000thread",0]"#,
+            r#"["task:1","bad\u0000thread",0]"#,
+            r#"["thread:bad\u0000topic",null,0]"#,
+            &format!(r#"["{}",null,0]"#, "x".repeat(7000)),
+            "not-json",
+        ] {
+            db.execute("SELECT pg_notify($1, $2)", &[&channel, &payload])
+                .await
+                .unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        act(
+            a,
+            "send_message",
+            json!({"threadId":"th","text":"Still live"}),
+        )
+        .await;
+        assert!(drain(&mut bob).await.contains(&"thread:th".into()));
+        assert!(drain(&mut ada).await.contains(&"conversations".into()));
+    });
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn user_edit_does_not_deadlock_with_concurrent_changes_or_sign_in() {
+    support::migrated(async |url, name| {
+        let database = format!("{url} dbname={name}");
+        let db = connect(&database).await;
+        db.batch_execute(SEED).await.unwrap();
+        db.batch_execute(
+            "UPDATE user_teams SET is_default_runner=true WHERE user_id='ada' AND team_id='t';
+             UPDATE users SET owner_user_id=NULL, key_hash=encode(sha256('bk'),'hex') WHERE id='bot'",
+        )
+        .await
+        .unwrap();
+        let (_a, a) = copy(&database, "a", None);
+
+        // Hold FOR NO KEY UPDATE on team 't' (as a concurrent edit_user does), while edit_user
+        // updates 'ada' (which locks user 'ada' then team 't'). Then insert referencing user 'ada'
+        // (as INSERT INTO changes or device_sessions does, taking FOR KEY SHARE on user 'ada').
+        // If edit_user took FOR UPDATE instead of FOR NO KEY UPDATE on users, this deadlocks.
+        let holder = connect(&database).await;
+        holder
+            .batch_execute("BEGIN; SELECT id FROM teams WHERE id='t' FOR NO KEY UPDATE")
+            .await
+            .unwrap();
+        let edit = tokio::spawn(support::action(
+            a,
+            "edit_user",
+            Some("ada"),
+            json!({"id":"ada","name":"Ada 2","teams":["Team"]}),
+        ));
+        // Wait until edit_user blocks on teams FOR NO KEY UPDATE.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !db
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                     AND application_name='a' AND wait_event_type='Lock')",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("edit_user never blocked on team lock");
+        // Now holder takes FOR KEY SHARE on user 'ada' (as INSERT INTO changes or device_sessions does).
+        let fk_result = holder
+            .execute(
+                "INSERT INTO device_sessions(user_id,key_hash,issuer,subject,issued)
+                 VALUES('ada',encode(sha256('newdev'),'hex'),'http://127.0.0.1:9','ada',2)",
+                &[],
+            )
+            .await;
+        holder.batch_execute("COMMIT").await.unwrap();
+        fk_result.expect("deadlock between edit_user and FK on users");
+        let (status, body) = edit.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+    });
+}

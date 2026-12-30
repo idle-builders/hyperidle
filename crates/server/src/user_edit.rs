@@ -400,7 +400,7 @@ pub async fn write(
     let creating = v.get("id").is_none();
     let id = if let Some(id) = v["id"].as_str() {
         if tx
-            .query_opt("SELECT id FROM users WHERE id=$1 FOR UPDATE", &[&id])
+            .query_opt("SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", &[&id])
             .await?
             .is_none()
         {

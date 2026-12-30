@@ -73,6 +73,7 @@ async fn deliver(ws: Workspace) {
     while queued.recv_many(&mut batch, usize::MAX).await > 0 {
         let concerned = {
             let mut open = ws.inbox.open();
+            open.waiting = 0;
             if open.all.is_empty() {
                 open.delivering = false;
                 end.0 = None;
