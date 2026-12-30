@@ -708,10 +708,6 @@ fn queued_read_cannot_use_a_revoked_key() {
             .unwrap();
         let held = [0, 1].map(|_| tokio::spawn(answered(addr, "search_plugins", json!({}))));
         wait_for_readers(&client, 2).await;
-        client
-            .batch_execute("SET LOCAL stats_fetch_consistency='none'")
-            .await
-            .unwrap();
         let before: String = client
             .query_one("SELECT clock_timestamp()::text", &[])
             .await
@@ -730,6 +726,8 @@ fn queued_read_cannot_use_a_revoked_key() {
                         json!({"id":thread}),
                     )));
                 }
+                // A transaction keeps seeing what its first look at the activity found.
+                client.batch_execute("SELECT pg_stat_clear_snapshot()").await.unwrap();
                 if client.query_one(
                     "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
                      AND query_start >= $1::timestamptz AND state='idle' AND query LIKE 'SELECT key_hash, min(id), false FROM users WHERE key_hash=%')",

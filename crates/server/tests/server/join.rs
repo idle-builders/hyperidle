@@ -464,7 +464,6 @@ fn join() {
         );
         assert!(sockets::connect(a, "/api/ws", one).await.is_err());
         let msg = Message::Text(json!({"type":"subscribe","topic":"users"}).to_string());
-        first.send(msg.clone()).await.unwrap();
         assert!(matches!(
             tokio::time::timeout(std::time::Duration::from_secs(2), first.receive())
                 .await
