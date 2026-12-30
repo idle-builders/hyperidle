@@ -350,6 +350,7 @@ for arg; do
 done
 cp "$file" mcp.seen
 ls -ld "$(dirname "$file")" > mcp.mode
+ls -l "$file" > mcp.file.mode
 IFS= read -r line
 printf '\n'
 printf '   \n'
@@ -396,6 +397,8 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
     );
     let mode = std::fs::read_to_string(dir.path().join("mcp.mode")).unwrap();
     assert!(mode.starts_with("drwx------"), "{mode}");
+    let file_mode = std::fs::read_to_string(dir.path().join("mcp.file.mode")).unwrap();
+    assert!(file_mode.starts_with("-rw-------"), "{file_mode}");
 
     let env_text = std::fs::read_to_string(&env_log).unwrap();
     if std::env::var_os("LOGNAME").is_some() {
@@ -850,6 +853,32 @@ fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
     assert_eq!(
         std::fs::read_link(owner_dir.join("auth.json")).unwrap(),
         target2.join("auth.json")
+    );
+
+    // Pre-existing symlink or wide-permission .codex-owner must be replaced/tightened, never followed.
+    let outside = hyperidle_domain::temp::TempDir::new().unwrap();
+    let sym_dir = dir.path().join(".codex-sym");
+    std::os::unix::fs::symlink(outside.path(), &sym_dir).unwrap();
+    link_owner_auth(&sym_dir, &target2).unwrap();
+    assert!(!outside.path().join("auth.json").exists());
+    assert!(
+        !std::fs::symlink_metadata(&sym_dir)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::metadata(&sym_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    let wide_dir = dir.path().join(".codex-wide");
+    std::fs::create_dir(&wide_dir).unwrap();
+    std::fs::set_permissions(&wide_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    create_private_dir(&wide_dir).unwrap();
+    assert_eq!(
+        std::fs::metadata(&wide_dir).unwrap().permissions().mode() & 0o777,
+        0o700
     );
 
     // TOML escaping covers quotes, backslashes, and control characters.

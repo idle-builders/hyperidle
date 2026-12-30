@@ -326,18 +326,19 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     let curl = "printf '%s\\n' \"$@\" >args\nexec /usr/bin/curl \"$@\"";
     write_script(space.path(), "curl", curl);
     std::fs::write(space.path().join(".curlrc"), "verbose\n").unwrap();
-    let hook = async || {
-        let run = Command::new(".claude/return-check.sh")
-            .env("CURL_HOME", space.path())
+    let hook = async |trace: bool| {
+        let mut cmd = Command::new(".claude/return-check.sh");
+        cmd.env("CURL_HOME", space.path())
             .current_dir(space.path())
-            .env("PATH", format!("{}:/usr/bin:/bin", space.path().display()))
-            .output()
-            .await
-            .unwrap();
+            .env("PATH", format!("{}:/usr/bin:/bin", space.path().display()));
+        if trace {
+            cmd.env("SHELLOPTS", "xtrace:verbose");
+        }
+        let run = cmd.output().await.unwrap();
         (run.status.code(), String::from_utf8(run.stderr).unwrap())
     };
-    for _ in 0..2 {
-        let (code, said) = hook().await;
+    for trace in [false, true] {
+        let (code, said) = hook(trace).await;
         assert_eq!(code, Some(2));
         assert!(!said.contains(&token));
         assert!(said.contains("mcp__hyperidle__send_message"), "{said}");
@@ -348,7 +349,7 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
     assert_eq!((status, body.as_str()), (200, ""));
     // A failed request is not a reminder. The runner still checks the gate at turn end.
     write_script(space.path(), "curl", "cat >&2; exit 7");
-    let (code, said) = hook().await;
+    let (code, said) = hook(false).await;
     assert_eq!(code, Some(0));
     assert!(said.is_empty());
     // Evil Host, evil Origin, and duplicate Authorization headers are rejected on return-status.

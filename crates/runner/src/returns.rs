@@ -170,15 +170,11 @@ pub(crate) const ROUTE: &str = "/return-status";
 /// Claude Code asks this hook before it stops; the hook asks the runner. `printf` is part of the
 /// shell, so the key is on no command line.
 pub(crate) fn install_hook(space: &Path, url: &str, bearer: &str) -> io::Result<()> {
-    use std::{
-        fs::Permissions,
-        io::Write,
-        os::unix::fs::{OpenOptionsExt, PermissionsExt},
-    };
     let dir = space.join(".claude");
-    std::fs::create_dir_all(&dir)?;
+    crate::create_private_dir(&dir)?;
     let script = [
         "#!/bin/sh",
+        "set +xv",
         "# HyperIdle return-enforcement hook (Claude Code) — auto-generated, do not edit.",
         &format!("response=$(printf 'Authorization: {bearer}' |"),
         &format!("  curl -q --noproxy '*' -fs -X POST '{url}{ROUTE}' -H @- \\"),
@@ -189,24 +185,8 @@ pub(crate) fn install_hook(space: &Path, url: &str, bearer: &str) -> io::Result<
         "fi",
     ]
     .join("\n");
-    let write_private = |path: &Path, bytes: &[u8], mode: u32| -> io::Result<()> {
-        if let Err(err) = std::fs::remove_file(path)
-            && err.kind() != io::ErrorKind::NotFound
-        {
-            return Err(err);
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(path)?;
-        file.write_all(bytes)?;
-        file.set_permissions(Permissions::from_mode(mode))
-    };
     write_private(&dir.join("return-check.sh"), script.as_bytes(), 0o700)?;
     let settings = serde_json::to_string_pretty(&json!({
-        "enableAllProjectMcpServers": true,
-        "enabledMcpjsonServers": ["hyperidle"],
         "hooks": {
             "Stop": [{
                 "hooks": [{
@@ -218,6 +198,27 @@ pub(crate) fn install_hook(space: &Path, url: &str, bearer: &str) -> io::Result<
         }
     }))?;
     write_private(&dir.join("settings.json"), settings.as_bytes(), 0o600)
+}
+
+/// Writes a new file with exactly these rights. What lay there is replaced, a link never followed.
+pub(crate) fn write_private(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+    use std::{
+        fs::Permissions,
+        io::Write,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != io::ErrorKind::NotFound
+    {
+        return Err(err);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.set_permissions(Permissions::from_mode(mode))
 }
 
 #[derive(Debug)]
@@ -497,14 +498,20 @@ mod tests {
         assert_eq!(
             settings,
             json!({
-                "enableAllProjectMcpServers": true,
-                "enabledMcpjsonServers": ["hyperidle"],
                 "hooks": {"Stop": [{"hooks": [{
                     "type": "command",
                     "command": ".claude/return-check.sh",
                     "bridgeUrl": "http://127.0.0.1:1/api/mcp",
                 }]}]},
             })
+        );
+        assert_eq!(
+            std::fs::metadata(space.path().join(".claude"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
         );
         let script = space.path().join(".claude/return-check.sh");
         assert_eq!(
@@ -519,7 +526,7 @@ mod tests {
                 & 0o777,
             0o600
         );
-        // Pre-existing symlinks must be replaced, never followed.
+        // Pre-existing symlinks must be replaced, never followed, the folder's own too.
         let outside = space.path().join("outside");
         std::fs::write(&outside, "keep").unwrap();
         let link = space.path().join(".claude/return-check.sh");
@@ -532,6 +539,43 @@ mod tests {
                 .unwrap()
                 .file_type()
                 .is_symlink()
+        );
+
+        let sym_space = hyperidle_domain::temp::TempDir::new().unwrap();
+        let out_dir = hyperidle_domain::temp::TempDir::new().unwrap();
+        std::os::unix::fs::symlink(out_dir.path(), sym_space.path().join(".claude")).unwrap();
+        install_hook(sym_space.path(), "http://127.0.0.1:1/api/mcp", "Bearer ghi").unwrap();
+        assert!(!out_dir.path().join("return-check.sh").exists());
+        assert!(!out_dir.path().join("settings.json").exists());
+        assert!(
+            !std::fs::symlink_metadata(sym_space.path().join(".claude"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::metadata(sym_space.path().join(".claude"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        // A folder open to others is closed to them.
+        std::fs::set_permissions(
+            sym_space.path().join(".claude"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        install_hook(sym_space.path(), "http://127.0.0.1:1/api/mcp", "Bearer jkl").unwrap();
+        assert_eq!(
+            std::fs::metadata(sym_space.path().join(".claude"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
         );
     }
 }

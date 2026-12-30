@@ -26,6 +26,13 @@ static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 pub use mcp::Tools;
 
 const MCP_PATH: &str = "/api/mcp";
+/// Another program on this Mac may not use up the runner's open files. No idle limit: it could end
+/// a line just as the agent calls a tool on it.
+const BRIDGE_LIMITS: hyperidle_http::Limits = hyperidle_http::Limits {
+    connections: 64,
+    per_address: 64,
+    idle: None,
+};
 
 pub struct Bridge {
     url: String,
@@ -52,8 +59,9 @@ impl Bridge {
             bearer: format!("Bearer {token}"),
             stop: cancel.child_token(),
         });
-        let server = tokio::spawn(hyperidle_http::serve(
+        let server = tokio::spawn(hyperidle_http::serve_limited(
             listener,
+            BRIDGE_LIMITS,
             cancel.clone().cancelled_owned(),
             move |request| {
                 let routes = routes.clone();
@@ -618,12 +626,24 @@ fn owner_codex_home() -> PathBuf {
     )
 }
 
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+/// A folder only we can enter. A link in its place is replaced, never followed.
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| !meta.is_dir()) {
+        std::fs::remove_file(dir)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)?
+        .set_permissions(std::fs::Permissions::from_mode(0o700))
 }
 
 fn link_owner_auth(codex_owner_dir: &Path, owner_home: &Path) -> io::Result<()> {
@@ -682,7 +702,7 @@ impl Run<'_> {
             Program::Claude => {
                 let config = json!({"mcpServers":{"hyperidle":{"type":"http","url":self.bridge.url,"headers":{"Authorization":self.bridge.bearer()}}}});
                 let file = private.join("mcp.json");
-                std::fs::write(&file, config.to_string())?;
+                returns::write_private(&file, config.to_string().as_bytes(), 0o600)?;
                 cmd.args([
                     "-p",
                     "--input-format",

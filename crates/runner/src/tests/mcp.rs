@@ -272,18 +272,69 @@ async fn a_call_outlives_a_client_that_hangs_up_and_does_not_hold_up_a_stop() {
 #[tokio::test]
 async fn dropping_the_bridge_closes_a_partial_post() {
     let server = Server::start(Slow::default()).await;
-    let mut stream = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
-    let head = format!(
+    // Unauthenticated Expect: 100-continue gets 401 and never 100 Continue.
+    let mut unauth = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+    let no_key = format!(
         "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n",
         server.path, server.addr
+    );
+    unauth.write_all(no_key.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(2), unauth.read_to_string(&mut reply))
+        .await
+        .expect("unauthenticated Expect stayed open")
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
+    assert!(!reply.contains("100 Continue"), "{reply}");
+
+    let mut stream = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+    let head = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nAuthorization: {}\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n",
+        server.path,
+        server.addr,
+        server.bridge.bearer()
     );
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut buf = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
     stream.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"HTTP/1.1 100 Continue\r\n\r\n");
     drop(server.bridge);
     let mut answer = Vec::new();
     tokio::time::timeout(Duration::from_secs(1), stream.read_to_end(&mut answer))
         .await
         .expect("partial body stayed open")
         .unwrap();
+}
+
+#[tokio::test]
+async fn idle_connections_cannot_use_up_the_runner() {
+    let server = Server::start(Slow::default()).await;
+    let mut held = Vec::new();
+    for _ in 0..64 {
+        held.push(tokio::net::TcpStream::connect(&server.addr).await.unwrap());
+    }
+    let mut extra = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+    let mut buf = [0u8; 16];
+    let n = tokio::time::timeout(Duration::from_secs(1), extra.read(&mut buf))
+        .await
+        .expect("extra connection over cap stayed open")
+        .unwrap();
+    assert_eq!(n, 0, "extra connection must be closed unanswered");
+    // A place that comes free is given again.
+    drop(held.pop());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut next = tokio::net::TcpStream::connect(&server.addr).await.unwrap();
+            next.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+                .await
+                .ok();
+            let mut answer = Vec::new();
+            next.read_to_end(&mut answer).await.ok();
+            if answer.starts_with(b"HTTP/1.1") {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("no place came free");
 }
