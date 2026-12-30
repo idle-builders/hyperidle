@@ -682,6 +682,9 @@ fn modes(window: &NSWindow, host: &NSView) {
             n: u32,
             dy: i32,
         ) -> *mut CGEvent;
+        fn CGEventSetLocation(event: *mut CGEvent, at: NSPoint);
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> NSRect;
         fn CFRelease(object: *const CGEvent);
     }
 
@@ -730,6 +733,9 @@ fn modes(window: &NSWindow, host: &NSView) {
     };
     let scroll = |dy: i32| unsafe {
         let raw = CGEventCreateScrollWheelEvent(core::ptr::null(), 0, 1, dy);
+        // It is made where the real mouse is, and WebKit scrolls what lies there.
+        let high = CGDisplayBounds(CGMainDisplayID()).size.height;
+        CGEventSetLocation(raw, NSPoint::new(30., high - 600.));
         let ev: Retained<NSEvent> = msg_send![NSEvent::class(), eventWithCGEvent: raw];
         if let Some(u) = host.hitTest(NSPoint::new(30., 30.)) {
             let _: () = msg_send![&*u, scrollWheel: &*ev];
