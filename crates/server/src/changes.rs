@@ -32,9 +32,43 @@ pub async fn alone<T, E>(
     .await?;
     Ok(done)
 }
+impl From<Error> for crate::Failure {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Problems(problems) => crate::refused(problems),
+            Error::Unavailable => crate::server_error(),
+        }
+    }
+}
 pub struct Saved {
     pub view: Value,
     pub events: Vec<crate::changes::Event>,
+}
+impl Saved {
+    pub fn answer(self) -> (Value, Effects) {
+        let effects = Effects {
+            events: self.events,
+            nudges: vec![],
+        };
+        (self.view, effects)
+    }
+}
+/// What there is to tell once a change is committed.
+#[derive(Default)]
+pub struct Effects {
+    pub events: Vec<Event>,
+    /// Who got something in their inbox, and which row.
+    pub nudges: Vec<(String, String)>,
+}
+impl Effects {
+    pub fn publish(self, inbox: &crate::Inbox) {
+        for event in self.events {
+            event.publish(inbox)
+        }
+        for (agent, id) in self.nudges {
+            inbox.inserted(agent, id)
+        }
+    }
 }
 pub async fn record_change(
     object: &str,

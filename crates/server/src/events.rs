@@ -1,7 +1,8 @@
 use crate::{
     Inbox,
+    changes::Effects,
     changes::{Error, alone},
-    workflow_edit::{self, Effects, Trigger},
+    workflow_edit::{self, Trigger},
 };
 use serde_json::{Value, json};
 use tokio_postgres::Transaction;
