@@ -154,13 +154,14 @@ time.sleep(max(0, start + seconds - time.monotonic()))
 end = time.monotonic()
 good = [start] + [at for at, ok in heard if ok and start <= at <= end - 3] + [end - 3]
 over.set()
-silent = [(round(a - start, 1), round(b - a, 1)) for a, b in zip(good, good[1:]) if b - a > 0.6]
+# A page in a window nobody sees may measure only once a second.
+silent = [(round(a - start, 1), round(b - a, 1)) for a, b in zip(good, good[1:]) if b - a > 1.5]
 time.sleep(0 if first else 4)  # One leaves first; what both measured ends before that.
 post("actions/adjust_thread", {"id": room, "message": {"id": huddle, "huddle": "leave"}})
 page.stdin.close()
 page.wait(10)
 say(f"heard the other's tone in {sum(ok for _, ok in heard)} of {len(heard)} looks; page said {dict(kinds)}")
-say(f"silent for more than 0.6 s, as (at, how long): {silent}")
+say(f"silent for more than 1.5 s, as (at, how long): {silent}")
 for fault in faults:
     say("FAULT", fault)
 bad = faults or (good[-1] - good[-2] > 1)
