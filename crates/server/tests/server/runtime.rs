@@ -173,6 +173,12 @@ fn invalid_database_address() {
     assert_rejected(unreachable, "Workspace unavailable");
 }
 
+/// The database is then as if this server's last migration had not run.
+fn forget_last(schema: &str) -> String {
+    let history = format!("{schema}.__drizzle_migrations");
+    format!("DELETE FROM {history} WHERE id=(SELECT max(id) FROM {history})")
+}
+
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn rejects_unmigrated_workspace_and_port_conflict() {
@@ -190,10 +196,7 @@ fn rejects_unmigrated_workspace_and_port_conflict() {
 
         let (client, conn) = hyperidle_pg::connect(&config).await.unwrap();
         tokio::spawn(conn);
-        client
-            .batch_execute("DROP TABLE pending_workflow_events")
-            .await
-            .unwrap();
+        client.batch_execute(&forget_last("drizzle")).await.unwrap();
         let mut unmigrated = command();
         unmigrated.env("DATABASE_URL", &config);
         assert_rejected(unmigrated, "migrations");
@@ -537,7 +540,7 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
         child.child.kill().unwrap();
         child.child.wait().unwrap();
         client
-            .batch_execute("DROP TABLE tenant.provider_logouts")
+            .batch_execute("DROP TABLE tenant.__drizzle_migrations")
             .await
             .unwrap();
         let mut stale = command();
@@ -546,7 +549,7 @@ fn shared_migration_is_explicit_repeatable_and_isolated() {
             .args(["--shared-schema", "tenant"])
             .env("HYPERIDLE_SIGN_IN_ISSUER", "https://issuer.example")
             .env("HYPERIDLE_SIGN_IN_CLIENT_ID", "desktop");
-        assert_rejected(stale, "migrations required");
+        assert!(crate::startup::refused(&mut stale).contains("migrations required"));
     });
 }
 

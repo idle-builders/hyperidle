@@ -157,6 +157,42 @@ async fn set_schema(db: &Client, schema: Option<&str>) -> Result<(), &'static st
     Ok(())
 }
 
+/// Takes the server's lock for as long as this connection lasts, waiting out a migration that
+/// holds it, and refuses a database this server does not fit.
+pub async fn admit(db: &Client) -> Result<(), &'static str> {
+    db.query_one(
+        "SELECT pg_advisory_lock_shared($1,hashtext(current_schema()))",
+        &[&hyperidle_storage::SERVER_LOCK_NAMESPACE],
+    )
+    .await
+    .map_err(unavailable)?;
+    let required = "Workspace migrations required";
+    // A shared workspace keeps its history in its own schema, a local one in `drizzle`.
+    let history: Option<String> = db
+        .query_one(
+            "SELECT COALESCE(to_regclass(quote_ident(current_schema())||'.__drizzle_migrations'),
+                             CASE WHEN current_schema()='public' THEN to_regclass('drizzle.__drizzle_migrations') END)::text",
+            &[],
+        )
+        .await
+        .map_err(|_| required)?
+        .get(0);
+    let own = hyperidle_storage::last_workspace_migration().ok_or(required)?;
+    // Read through JSON: a history from before the column has no migration that only adds.
+    let sql = format!(
+        "SELECT COALESCE(bool_or(created_at=$1),false),
+                COALESCE(bool_or(created_at>$1 AND to_jsonb(h)->>'adds' IS DISTINCT FROM 'true'),false)
+         FROM {} h",
+        history.ok_or(required)?
+    );
+    let row = db.query_one(&sql, &[&own]).await.map_err(|_| required)?;
+    match (row.get(0), row.get(1)) {
+        (false, _) => Err(required),
+        (true, true) => Err("Workspace database is newer than this server"),
+        (true, false) => Ok(()),
+    }
+}
+
 /// The same, but the database itself refuses every write on it.
 pub async fn connect_reader(
     config: &Config,

@@ -46,7 +46,9 @@ curl -H "X-API-Key: YOUR_HYPERIDLE_API_KEY" http://127.0.0.1:3001/api/health/aut
 
 The database, installed plugins included, is kept in the `postgres_data` volume. `docker compose down` keeps it; `down -v` deletes it.
 
-To update, get the new code, build the image again and run `docker compose up -d`.
+Before the first upgrade from a version without migration locks, run `docker compose stop server` and stop any other server on this database. Those versions cannot block a migration.
+
+To update, get the new code, build the image again and run `docker compose up -d`. Should `docker compose logs migrate` say `servers of this workspace still run; stop them first`, this update needs them stopped: run `docker compose stop server`, stop any other server on this database, then run `docker compose up -d` again.
 
 To use a database elsewhere, set `DATABASE_URL` in `.env`. Compose still starts its own PostgreSQL container and requires `POSTGRES_PASSWORD`.
 
@@ -62,7 +64,7 @@ export HYPERIDLE_SIGN_IN_CLIENT_ID=your-client-id
 deploy/bin/service install
 ```
 
-`install` builds the server if the binary is missing, applies the migrations and starts it. The settings above, and `PORT` if set, are written to `~/Library/LaunchAgents/com.hyperidle.server.plist`, which only you can read. Run `install` again to change them. The server runs from the checkout and logs to `logs/server.log`, so keep the checkout where it is. It listens on every network interface.
+`install` builds the server if the binary is missing, applies the migrations and starts it. If a migration fails during reinstall, the service stays stopped. Fix the failure and run `deploy/bin/service install` again. The settings above, and `PORT` if set, are written to `~/Library/LaunchAgents/com.hyperidle.server.plist`, which only you can read. Run `install` again to change them. The server runs from the checkout and logs to `logs/server.log`, so keep the checkout where it is. It listens on every network interface.
 
 | Command | What it does |
 |---|---|
@@ -74,7 +76,7 @@ deploy/bin/service install
 
 ## A server you run yourself
 
-Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` if you move `plugins` out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
+Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` if you move `plugins` out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. If applying them says `servers of this workspace still run; stop them first`, stop every server of that workspace and apply them again. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
 
 ## Signing in
 
@@ -146,7 +148,8 @@ Then [join from a Mac](shared-backend.md#join-from-a-mac). With Docker Compose, 
 | `Missing DATABASE_URL` | No database. | Set `DATABASE_URL`. |
 | `Workspace unavailable` | The database cannot be reached. The log line before it says why. | Check the address, password and [TLS options](shared-backend.md#database-connection). |
 | `Workspace migrations required` | The database has no tables yet, or older ones. | Apply the migrations. |
-| `Workspace migration failed` | The log line before it says why. For example: the role cannot create tables in its schema, no schema is on `search_path`, or the database was migrated by a newer version. | Fix the role or schema; run the newest image. |
+| `Workspace database is newer than this server` | A newer version changed the database. | Run that version, or restore a database backup. |
+| `Workspace migration failed` | The log line before it says why. For example: the role cannot create tables in its schema, no schema is on `search_path`, the database was migrated by a newer version, or servers of the workspace still run. | Fix the role or schema; run the newest image; [stop the servers](shared-backend.md#updates-that-need-the-servers-stopped). |
 | `Cannot bind API port` | The port is taken. | Change `PORT`. |
 
 If `GET /api/join` answers `The sign-in service did not answer.`, check that `HYPERIDLE_SIGN_IN_ISSUER` matches the provider's `issuer` exactly and that the server can reach it. A `401` there means the sign-in variables are not both set.
