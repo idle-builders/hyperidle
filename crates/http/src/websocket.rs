@@ -435,7 +435,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             Message::Close(said) => {
                 self.closed = true;
                 if !self.closing {
-                    self.pong = None;
                     self.queue(&Message::Close(said.clone()))?;
                 }
             }
@@ -453,7 +452,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             Some(key)
         };
         write(&mut self.out, message, key);
-        self.closing |= matches!(message, Message::Close(_));
+        if matches!(message, Message::Close(_)) {
+            self.closing = true;
+            self.pong = None;
+        }
         Ok(())
     }
 

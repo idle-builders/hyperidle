@@ -245,6 +245,18 @@ async fn many_pings_wait_for_one_answer() {
 }
 
 #[tokio::test]
+async fn nothing_follows_a_goodbye() {
+    let (a, mut b) = duplex(64);
+    let mut socket = WebSocket::new(a, vec![0x89, 1, 7], false);
+    assert_eq!(socket.receive().await.unwrap(), Message::Ping(vec![7]));
+    socket.close().await.unwrap();
+    drop(socket);
+    let mut sent = Vec::new();
+    b.read_to_end(&mut sent).await.unwrap();
+    assert_eq!(read_all(true, &sent, 1), (vec![Message::Close(None)], None));
+}
+
+#[tokio::test]
 async fn both_sides_open_talk_and_say_goodbye() {
     let (a, b) = duplex(64);
     let server = async {
