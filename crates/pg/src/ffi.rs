@@ -75,6 +75,7 @@ libpq! {
     PQflush(*mut PGconn) -> c_int;
     PQconsumeInput(*mut PGconn) -> c_int;
     PQisBusy(*mut PGconn) -> c_int;
+    PQnotifies(*mut PGconn) -> *mut c_void;
     PQgetResult(*mut PGconn) -> *mut PGresult;
     PQresultStatus(*const PGresult) -> c_int;
     PQresultErrorField(*const PGresult, c_int) -> *const c_char;
@@ -95,6 +96,16 @@ libpq! {
     PQfreemem(*mut c_void);
 }
 
+/// Inside a Mac `.app` bundle, its own library — resolving symlinks so a link to the binary
+/// cannot fall back to `HYPERIDLE_PG_BIN`.
+fn bundled_path(program: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let real = std::fs::canonicalize(program).unwrap_or_else(|_| program.to_path_buf());
+    let contents = real.parent()?.parent()?;
+    contents
+        .ends_with("Contents")
+        .then(|| contents.join("Resources/postgres/lib").join(name))
+}
+
 /// The library of the PostgreSQL we run: on the Mac the app's own, which no variable replaces,
 /// else the one beside `HYPERIDLE_PG_BIN`; on Linux the system's.
 fn open() -> Result<Libpq, String> {
@@ -105,13 +116,9 @@ fn open() -> Result<Libpq, String> {
     };
     let mut places = Vec::new();
     if cfg!(target_os = "macos") {
-        let bundled = std::env::current_exe().ok().and_then(|program| {
-            let contents = program.parent()?.parent()?;
-            let resources = contents.join("Resources");
-            contents
-                .ends_with("Contents")
-                .then(|| resources.join("postgres/lib").join(name))
-        });
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|program| bundled_path(&program, name));
         match bundled {
             Some(bundled) => places.push(bundled),
             None => places.extend(
@@ -147,5 +154,32 @@ pub unsafe fn text(pointer: *const c_char) -> String {
         unsafe { CStr::from_ptr(pointer) }
             .to_string_lossy()
             .into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bundled_path;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn symlink_to_bundled_binary_still_uses_bundled_library() {
+        let root = std::env::temp_dir().join(format!("hi-pg-ffi-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let macos = root.join("Test.app/Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        let binary = macos.join("hyperidle-server");
+        fs::write(&binary, b"").unwrap();
+        let link = root.join("link-server");
+        symlink(&binary, &link).unwrap();
+
+        let found = bundled_path(&link, "libpq.5.dylib");
+        let expected = fs::canonicalize(&macos)
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Resources/postgres/lib/libpq.5.dylib");
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(found, Some(expected));
     }
 }

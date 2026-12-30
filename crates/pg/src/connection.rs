@@ -230,6 +230,17 @@ impl Conn {
     fn bad(&self) -> bool {
         unsafe { (self.libpq.PQstatus)(self.raw) == ffi::CONNECTION_BAD }
     }
+
+    /// Discards asynchronous `NOTIFY` messages so libpq does not queue them without bound.
+    fn drain_notifies(&self) {
+        loop {
+            let notify = unsafe { (self.libpq.PQnotifies)(self.raw) };
+            if notify.is_null() {
+                break;
+            }
+            unsafe { (self.libpq.PQfreemem)(notify) };
+        }
+    }
 }
 
 /// libpq would print the server's notices into our log.
@@ -294,7 +305,8 @@ fn open(libpq: &'static Libpq, conninfo: &CString, queue: &mut Queue) -> Result<
         if queue.dropped {
             return Err(Error::closed());
         }
-        if queue.wait(unsafe { (libpq.PQsocket)(raw) }, events) == 0 {
+        let socket = unsafe { (libpq.PQsocket)(raw) };
+        if socket >= 0 && queue.wait(socket, events) == 0 {
             continue;
         }
         match unsafe { (libpq.PQconnectPoll)(raw) } {
@@ -480,6 +492,11 @@ impl State {
             return Err(self.conn.lost());
         }
         self.receive()?;
+        self.conn.drain_notifies();
+        // `receive` can parse a framing error already in libpq's buffer and drop the socket.
+        if self.conn.bad() {
+            return Err(self.conn.lost());
+        }
         // A batch and what was held back behind it can be sent once the way is clear.
         if self.batch.is_none() && self.sent.is_empty() && !queue.waiting.is_empty() {
             return Ok(true);

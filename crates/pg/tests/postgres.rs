@@ -671,3 +671,164 @@ async fn large_replies_and_parameters_make_progress_together() {
     assert_eq!(second.unwrap().get::<_, i32>(0) as usize, bytes.len());
     assert_eq!(third.unwrap().get::<_, i32>(0), 3);
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn non_standard_hostaddr_is_refused_and_nul_errors_keep_secrets_private() {
+    for bad in [
+        "host=127.0.0.1 hostaddr=0x08080808 user=x",
+        "host=127.0.0.1 hostaddr=134744072 user=x",
+        "host=127.0.0.1 hostaddr=127.1 user=x",
+        "host=127.0.0.1 hostaddr=garbage user=x",
+    ] {
+        assert!(bad.parse::<Config>().is_err(), "{bad}");
+    }
+    assert!(
+        "host=127.0.0.1 hostaddr=127.0.0.1,::1 user=x"
+            .parse::<Config>()
+            .is_ok()
+    );
+
+    let err = "postgres://alice:SECRET_PW@127.0.0.1:5432/db\0x"
+        .parse::<Config>()
+        .err()
+        .unwrap();
+    let dbg = format!("{err:?}");
+    assert!(
+        !dbg.contains("SECRET_PW") && !dbg.contains("83, 69, 67, 82"),
+        "{dbg}"
+    );
+
+    let mut cfg = Config::new();
+    cfg.host_path("/tmp/ok")
+        .user("alice")
+        .dbname("db\0bad")
+        .options("SECRET_OPT");
+    let err = cfg.connect().await.err().unwrap();
+    let dbg = format!("{err:?}");
+    assert!(
+        !dbg.contains("SECRET_OPT") && !dbg.contains("83, 69, 67, 82"),
+        "{dbg}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_protocol_error_after_an_error_response_does_not_hang() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        s.read_exact(&mut len_buf).unwrap();
+        let n = u32::from_be_bytes(len_buf) as usize;
+        s.read_exact(&mut vec![0u8; n - 4]).unwrap();
+        // AuthOk + ReadyForQuery('I')
+        s.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        s.flush().unwrap();
+        // Drain client Parse/Bind/Execute/Sync
+        loop {
+            let mut h = [0u8; 5];
+            s.read_exact(&mut h).unwrap();
+            let n = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+            s.read_exact(&mut vec![0u8; n - 4]).unwrap();
+            if h[0] == b'S' {
+                break;
+            }
+        }
+        // Valid ErrorResponse followed in the same packet by an invalid message tag (0x00).
+        let err_body = b"SERROR\0C42000\0Mboom\0\0";
+        let mut out = vec![b'E'];
+        out.extend(((err_body.len() + 4) as u32).to_be_bytes());
+        out.extend(err_body);
+        out.extend([0u8, 0, 0, 0, 4]);
+        s.write_all(&out).unwrap();
+        s.flush().unwrap();
+        let _ = s.shutdown(Shutdown::Both);
+    });
+    let (db, conn) = soon(connect(&format!(
+        "host=127.0.0.1 port={port} user=x dbname=x"
+    )))
+    .await
+    .unwrap();
+    let driver = tokio::spawn(conn);
+    assert!(soon(db.query("SELECT 1", &[])).await.is_err());
+    assert!(db.is_closed());
+    assert!(soon(driver).await.unwrap().is_err());
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_notification_flood_is_drained() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut len_buf = [0u8; 4];
+        s.read_exact(&mut len_buf).unwrap();
+        let n = u32::from_be_bytes(len_buf) as usize;
+        s.read_exact(&mut vec![0u8; n - 4]).unwrap();
+        s.write_all(&[b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'Z', 0, 0, 0, 5, b'I'])
+            .unwrap();
+        // Send 20,000 x 1 KiB NotificationResponse ('A') messages (~20 MiB).
+        let mut body = 1_i32.to_be_bytes().to_vec();
+        body.extend(b"c\0");
+        body.extend(vec![b'a'; 1024]);
+        body.push(0);
+        let mut note = vec![b'A'];
+        note.extend(((body.len() + 4) as u32).to_be_bytes());
+        note.extend(body);
+        for _ in 0..20_000 {
+            if s.write_all(&note).is_err() {
+                return;
+            }
+        }
+        s.flush().unwrap();
+        loop {
+            let mut h = [0u8; 5];
+            if s.read_exact(&mut h).is_err() {
+                return;
+            }
+            let n = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+            if s.read_exact(&mut vec![0u8; n - 4]).is_err() {
+                return;
+            }
+            if h[0] == b'S' {
+                break;
+            }
+        }
+        let mut reply = vec![b'1', 0, 0, 0, 4, b'2', 0, 0, 0, 4];
+        reply.extend([b'C', 0, 0, 0, 7, b'O', b'K', 0]);
+        reply.extend([b'Z', 0, 0, 0, 5, b'I']);
+        let _ = s.write_all(&reply);
+        let _ = s.flush();
+        let _ = std::io::copy(&mut s, &mut std::io::sink());
+    });
+    let rss = || {
+        let mut info: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut info) };
+        info.ru_maxrss as usize
+    };
+    let (db, conn) = soon(connect(&format!(
+        "host=127.0.0.1 port={port} user=x dbname=x"
+    )))
+    .await
+    .unwrap();
+    let driver = tokio::spawn(conn);
+    let before = rss();
+    soon(db.execute("SELECT 1", &[])).await.unwrap();
+    let after = rss();
+    // On macOS ru_maxrss is bytes; on Linux it is KiB — both stay well under 10 MiB delta.
+    let limit = if cfg!(target_os = "macos") {
+        10 * 1024 * 1024
+    } else {
+        10 * 1024
+    };
+    assert!(
+        after.saturating_sub(before) < limit,
+        "notifications were not drained: rss {before} -> {after}"
+    );
+    drop(db);
+    soon(driver).await.unwrap().unwrap();
+}

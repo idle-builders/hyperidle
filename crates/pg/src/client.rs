@@ -32,7 +32,7 @@ impl Queries {
             let mut remaining = (i32::MAX as usize - 64)
                 .checked_sub(sql.len())
                 .ok_or_else(too_large)?;
-            let sql = CString::new(sql).map_err(|e| Error::with(Kind::Config, e))?;
+            let sql = CString::new(sql).map_err(|_| Error::new(Kind::Config, None))?;
             let Some(params) = params else {
                 return Ok((sql, None));
             };

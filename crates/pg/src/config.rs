@@ -47,7 +47,7 @@ impl FromStr for Config {
 
     fn from_str(text: &str) -> Result<Self, Error> {
         let libpq = libpq().map_err(|e| Error::with(Kind::Config, e))?;
-        let text = CString::new(text).map_err(|e| Error::with(Kind::Config, e))?;
+        let text = CString::new(text).map_err(|_| Error::new(Kind::Config, None))?;
         let mut message = std::ptr::null_mut();
         let parsed = unsafe { (libpq.PQconninfoParse)(text.as_ptr(), &mut message) };
         if parsed.is_null() {
@@ -97,6 +97,18 @@ impl FromStr for Config {
         for port in config.get("port").into_iter().flat_map(|p| p.split(',')) {
             if !port.is_empty() {
                 port.parse::<u16>().map_err(invalid)?;
+            }
+        }
+        // Reject non-standard forms like `0x08080808` that `getaddrinfo` accepts but `IpAddr` drops.
+        for address in config
+            .get("hostaddr")
+            .into_iter()
+            .flat_map(|a| a.split(','))
+        {
+            if !address.is_empty() {
+                address
+                    .parse::<std::net::IpAddr>()
+                    .map_err(|_| Error::new(Kind::Config, None))?;
             }
         }
         if let Some(seconds) = config.options.remove("connect_timeout") {
@@ -263,7 +275,7 @@ impl Config {
             let value = value.replace('\\', "\\\\").replace('\'', "\\'");
             conninfo.push_str(&format!("{keyword}='{value}' "));
         }
-        CString::new(conninfo).map_err(|e| Error::with(Kind::Config, e))
+        CString::new(conninfo).map_err(|_| Error::new(Kind::Config, None))
     }
 }
 

@@ -155,7 +155,11 @@ macro_rules! from_sql {
     };
 }
 
-from_sql!(bool, BOOL, |raw| raw != [0]);
+from_sql!(bool, BOOL, |raw| match raw {
+    [0] => false,
+    [1] => true,
+    _ => return Err("invalid bool".into()),
+});
 from_sql!(i32, INT4, |raw| i32::from_be_bytes(raw.try_into()?));
 from_sql!(i64, INT8, |raw| i64::from_be_bytes(raw.try_into()?));
 from_sql!(f64, FLOAT8, |raw| f64::from_be_bytes(raw.try_into()?));
@@ -168,40 +172,59 @@ from_sql!(String, TEXT | VARCHAR | BPCHAR | NAME | UNKNOWN, |raw| {
 from_sql!(&'a [u8], BYTEA, |raw| raw);
 from_sql!(Vec<u8>, BYTEA, |raw| raw.to_vec());
 from_sql!(Vec<String>, TEXT_ARRAY | VARCHAR_ARRAY, |raw| elements(
-    raw
+    raw,
+    String::accepts
 )?
-.map(|item| Ok(std::str::from_utf8(item?)?.to_owned()))
+.into_iter()
+.map(|item| Ok(std::str::from_utf8(item)?.to_owned()))
 .collect::<Result<_, Failed>>()?);
-from_sql!(Vec<i32>, INT4_ARRAY, |raw| elements(raw)?
-    .map(|item| Ok(i32::from_be_bytes(item?.try_into()?)))
+from_sql!(Vec<i32>, INT4_ARRAY, |raw| elements(raw, i32::accepts)?
+    .into_iter()
+    .map(|item| Ok(i32::from_be_bytes(item.try_into()?)))
     .collect::<Result<_, Failed>>()?);
 
 /// The elements of a one-dimensional array without nulls.
-fn elements(mut raw: &[u8]) -> Result<impl Iterator<Item = Result<&[u8], Failed>>, Failed> {
+fn elements<'a>(mut raw: &'a [u8], accept: fn(&Type) -> bool) -> Result<Vec<&'a [u8]>, Failed> {
     fn number(raw: &mut &[u8]) -> Result<i32, Failed> {
         let (first, rest) = raw.split_first_chunk::<4>().ok_or("short array")?;
         *raw = rest;
         Ok(i32::from_be_bytes(*first))
     }
     let dimensions = number(&mut raw)?;
-    number(&mut raw)?;
-    number(&mut raw)?;
-    if dimensions > 1 {
-        return Err("array has more than one dimension".into());
+    let flags = number(&mut raw)?;
+    let element = Type(number(&mut raw)? as u32);
+    if !(0..=1).contains(&dimensions) {
+        return Err("invalid array dimensions".into());
+    }
+    if flags != 0 && flags != 1 {
+        return Err("invalid array flags".into());
+    }
+    if !accept(&element) {
+        return Err("unexpected array element type".into());
     }
     let count = if dimensions == 1 {
-        let count = number(&mut raw)?;
+        let count = usize::try_from(number(&mut raw)?).map_err(|_| "invalid array length")?;
         number(&mut raw)?;
         count
     } else {
         0
     };
-    Ok((0..count).map(move |_| {
-        let length = usize::try_from(number(&mut raw)?).map_err(|_| "a column was null")?;
+    let mut items = Vec::with_capacity(count.min(raw.len() / 4));
+    for _ in 0..count {
+        let len = number(&mut raw)?;
+        let length = if len == -1 {
+            return Err("a column was null".into());
+        } else {
+            usize::try_from(len).map_err(|_| "invalid array element length")?
+        };
         let (item, rest) = raw.split_at_checked(length).ok_or("short array")?;
         raw = rest;
-        Ok(item)
-    }))
+        items.push(item);
+    }
+    if !raw.is_empty() {
+        return Err("trailing bytes in array".into());
+    }
+    Ok(items)
 }
 
 /// One `PGresult`.
@@ -308,7 +331,7 @@ impl RowIndex for &str {
 
 impl Row {
     pub fn len(&self) -> usize {
-        unsafe { (self.reply.libpq.PQnfields)(self.reply.raw) as usize }
+        usize::try_from(unsafe { (self.reply.libpq.PQnfields)(self.reply.raw) }).unwrap_or(0)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -337,12 +360,16 @@ impl Row {
         if unsafe { (libpq.PQgetisnull)(raw, row, at) } == 1 {
             return T::from_sql_null(&ty).map_err(failed);
         }
-        // SAFETY: the value lives as long as the result, which this row holds.
-        let value = unsafe {
-            std::slice::from_raw_parts(
-                (libpq.PQgetvalue)(raw, row, at).cast::<u8>(),
-                (libpq.PQgetlength)(raw, row, at) as usize,
-            )
+        let len = usize::try_from(unsafe { (libpq.PQgetlength)(raw, row, at) })
+            .map_err(|_| failed("negative field length".into()))?;
+        let ptr = unsafe { (libpq.PQgetvalue)(raw, row, at) };
+        let value = if len == 0 {
+            &[]
+        } else if ptr.is_null() {
+            return Err(failed("null field value".into()));
+        } else {
+            // SAFETY: non-null value of `len` bytes lives as long as the result, which this row holds.
+            unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) }
         };
         T::from_sql(&ty, value).map_err(failed)
     }
@@ -356,6 +383,55 @@ impl Row {
                     .map(ToString::to_string)
                     .unwrap_or_default()
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack(words: &[i32], tail: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &w in words {
+            out.extend(w.to_be_bytes());
+        }
+        out.extend(tail);
+        out
+    }
+
+    #[test]
+    fn rejects_malformed_binary_bool_and_arrays() {
+        assert!(!bool::from_sql(&Type::BOOL, &[0]).unwrap());
+        assert!(bool::from_sql(&Type::BOOL, &[1]).unwrap());
+        for bad in [&[][..], &[0, 0], &[0, 1], &[2]] {
+            assert!(bool::from_sql(&Type::BOOL, bad).is_err(), "{bad:?}");
+        }
+        // Valid empty and 1-element text arrays.
+        assert_eq!(
+            Vec::<String>::from_sql(&Type::TEXT_ARRAY, &pack(&[0, 0, 25], &[])).unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            Vec::<String>::from_sql(&Type::TEXT_ARRAY, &pack(&[1, 0, 25, 1, 1, 2], b"hi")).unwrap(),
+            vec!["hi"]
+        );
+        // Negative dimensions, negative count, wrong element OID, bad flags, huge count, trailing bytes.
+        for bad in [
+            pack(&[-1, 0, 25], &[]),
+            pack(&[2, 0, 25, 1, 1, 1, 1], &[]),
+            pack(&[1, 0, 25, -5, 1], &[]),
+            pack(&[1, 0, 25, i32::MAX, 1], &[]),
+            pack(&[1, 0, 23, 1, 1, 2], b"hi"),
+            pack(&[0, 2, 25], &[]),
+            pack(&[0, 0, 25], b"extra"),
+            pack(&[1, 0, 25, 1, 1, 1], b"aextra"),
+            pack(&[1, 0, 25, 1, 1, -2], &[]),
+        ] {
+            assert!(
+                Vec::<String>::from_sql(&Type::TEXT_ARRAY, &bad).is_err(),
+                "{bad:?}"
+            );
         }
     }
 }
