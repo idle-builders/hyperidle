@@ -760,7 +760,7 @@ impl State<'_> {
         pos += 1;
         let mut from = pos;
         let label_end = loop {
-            if pos >= max || label.len() + pos - from > LABEL * 2 {
+            if pos >= max || label.len() + pos - from > LABEL * 4 {
                 return false;
             }
             let mut c = self.at(pos);

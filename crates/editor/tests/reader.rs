@@ -4,6 +4,7 @@ use hyperidle_editor::Editor;
 
 #[rustfmt::skip]
 const OLD: &[(&str, &str)] = &[
+    ("[x](漢[x](\n\n[x]: /here", "[x](/here)("),
     ("This will ~~~not~~~ strike, this ~~one~~ does.", "This will \\~~~not~~\\~ strike, this ~~one~~ does."),
     ("a ~~\"b\" \\~~~} c", "a ~~\"b\" \\~~~} c"),
     ("foo&#10;&#10;bar", "foo bar"),
@@ -52,4 +53,19 @@ fn hostile_text_is_read_in_one_pass() {
         }
     };
     thread.spawn(read).unwrap().join().unwrap();
+}
+
+#[test]
+fn reference_limit_counts_characters() {
+    let label = "👩".repeat(999);
+    let markdown = format!("[x][{label}]\n\n[{label}]: /url");
+    assert_eq!(Editor::load(&markdown).save(), "[x](/url)");
+}
+
+#[test]
+fn a_short_text_cannot_repeat_a_long_address_without_end() {
+    let words = format!("{}\n\n[x]: /{}", "[x] ".repeat(10_000), "a".repeat(20_000));
+    let saved = Editor::load(&words).save();
+    assert!(saved.starts_with("[x](/aaa"));
+    assert!(saved.len() < 5 << 20, "{}", saved.len());
 }

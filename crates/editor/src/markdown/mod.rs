@@ -7,10 +7,14 @@ mod inline;
 mod link;
 mod punct;
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 /// Containers and links nested deeper than this are not read.
 const MAX_NESTING: usize = 100;
+
+/// How much text the uses of link definitions may come to. Each use repeats the whole address, so
+/// that a short message could otherwise fill the memory; past this, they stay words.
+const MAX_REPEATED: usize = 4 << 20;
 
 /// An address and a title.
 type References = HashMap<String, (String, String)>;
@@ -89,6 +93,8 @@ pub enum Inline {
 pub struct Document {
     pub tokens: Vec<Token>,
     references: References,
+    /// What is left of `MAX_REPEATED`.
+    left: Cell<usize>,
 }
 
 pub fn parse(markdown: &str) -> Document {
@@ -97,14 +103,18 @@ pub fn parse(markdown: &str) -> Document {
         .replace('\r', "\n")
         .replace('\0', "\u{fffd}");
     let (tokens, references) = block::parse(&source);
-    Document { tokens, references }
+    Document {
+        tokens,
+        references,
+        left: Cell::new(MAX_REPEATED),
+    }
 }
 
 impl Document {
     /// The pieces of one block's text. `smart` turns straight quotes, `--` and `...` into the
     /// typographer's characters.
     pub fn inline(&self, content: &str, smart: bool) -> Vec<Inline> {
-        inline::parse(content, &self.references, smart)
+        inline::parse(content, &self.references, &self.left, smart)
     }
 }
 

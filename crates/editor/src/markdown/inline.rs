@@ -1,7 +1,7 @@
 //! The inline rules of markdown-it: one pass over a block's text, then the pairing of `*`, `_`
 //! and `~~`.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use super::{Inline, MAX_NESTING, References, Style, link, punct};
 
@@ -21,6 +21,7 @@ struct Delimiter {
 struct State<'a> {
     src: &'a str,
     references: &'a References,
+    left: &'a Cell<usize>,
     smart: bool,
     pos: usize,
     max: usize,
@@ -76,10 +77,16 @@ fn is_punctuation(c: char) -> bool {
     punct::RANGES.get(at).is_some_and(|r| r.0 <= code)
 }
 
-pub(super) fn parse(src: &str, references: &References, smart: bool) -> Vec<Inline> {
+pub(super) fn parse(
+    src: &str,
+    references: &References,
+    left: &Cell<usize>,
+    smart: bool,
+) -> Vec<Inline> {
     let mut s = State {
         src,
         references,
+        left,
         smart,
         pos: 0,
         max: src.len(),
@@ -466,6 +473,8 @@ impl State<'_> {
             name = &self.src[words.0..words.1];
         }
         let (href, title) = self.references.get(&link::label(name))?;
+        let left = self.left.get().checked_sub(href.len() + title.len())?;
+        self.left.set(left);
         Some((href.clone(), title.clone(), pos))
     }
 
@@ -485,7 +494,12 @@ impl State<'_> {
                 inline = Some((href, title, close + 1));
             }
             // Where a failed `(…)` stopped, a definition's label is looked for.
-            pos = close + 1;
+            // markdown-it steps past one UTF-16 unit. A surrogate pair cannot
+            // expose a following '[' in that single step.
+            pos = match self.src[close..].chars().next() {
+                Some(c) if c.len_utf16() == 1 => close + c.len_utf8(),
+                _ => max,
+            };
         }
         let Some((href, title, pos)) = inline.or_else(|| self.defined(pos, (words, end))) else {
             return false;
