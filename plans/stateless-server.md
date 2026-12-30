@@ -2,7 +2,7 @@
 
 The owner, 2026-12-30: the company server runs in Kubernetes and needs rolling updates, so live updates, huddles and installed plugins must survive one. Every rolling update runs two copies side by side; "always one copy" is rejected.
 
-**Status:** challenged by Codex on 2026-12-30, its points taken in. Built after the switch to `libpq`, once the owner has agreed to the size and to pauses for some migrations.
+**Status:** challenged by Codex on 2026-12-30, its points taken in. The owner agreed on 2026-12-30 to the size, huddles included, and to a pause for updates that remove or rename something in the database. Being built (T-p8efg9).
 
 ## What one copy keeps today
 
@@ -35,9 +35,9 @@ PostgreSQL is the only thing the copies share. No Redis, no message broker, no s
 5. **Stopping.** Not ready first, then live connections closed, running requests finished within the 20 seconds of today, rows of point 2 removed.
 6. **Chart.** Two copies by default; a new one is ready before an old one stops; no `/data`. PostgreSQL needs four connections per copy. A pooler in between must keep sessions.
 
-## The database's shape during an update (waits for the owner)
+## The database's shape during an update
 
-The old copy works on beside the new one after the new one's migration. Proposed, and Codex agrees: an update that changes nothing or only adds rolls; one that removes or renames stops all old copies first and has a pause. Each server holds a shared lock in the database for as long as it runs. A migration not marked as only adding needs that lock alone, so it refuses to run while an old server is up. Unmarked is the default. The very first update to this design is such a pause.
+The old copy works on beside the new one after the new one's migration. An update that changes nothing or only adds rolls; one that removes or renames stops all old copies first and has a pause. Each server holds a shared lock in the database for as long as it runs. A migration not marked as only adding needs that lock alone, so it refuses to run while an old server is up. Unmarked is the default. The very first update to this design is such a pause.
 
 ## Packages
 
