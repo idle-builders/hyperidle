@@ -76,6 +76,12 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - containerPort: {{ .Values.service.port }}
+          # Requests still arrive for a moment after a pod is told to stop. These 5 seconds and the
+          # server's 20 to finish stay within the default 30 of grace.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           env:
             {{- if .Values.database.caSecret }}
             # See the migrate init-container.

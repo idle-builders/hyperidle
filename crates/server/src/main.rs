@@ -240,13 +240,18 @@ async fn serve(
         _ = &mut presence => return Err("Presence stopped"),
         _ = &mut http => return Err("API listener stopped"),
     }
-    let _ = shutdown.send(());
     let _ = stop_clock.send(());
     let _ = stop_events.send(());
     let _ = stop_cleanup.send(());
     let _ = stop_presence.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (http, ..) = tokio::join!(http, clock, events, cleanup, presence);
+        // The online rows get their last seconds before any connection closes.
+        let served = async {
+            presence.await;
+            let _ = shutdown.send(());
+            http.await
+        };
+        let (http, ..) = tokio::join!(served, clock, events, cleanup);
         http.map_err(|_| "Worker stopped unexpectedly")
     })
     .await

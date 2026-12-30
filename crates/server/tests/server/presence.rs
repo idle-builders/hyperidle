@@ -71,7 +71,7 @@ fn signal(process: &Process, name: &str) {
 
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
-fn somebody_at_one_copy_is_online_at_another_until_their_rows_run_out_or_it_stops() {
+fn somebody_at_one_copy_is_online_at_another_until_their_rows_run_out() {
     support::migrated(async |url, name| {
         let database = format!("{url} dbname={name}");
         let db = connect(&database).await;
@@ -97,13 +97,18 @@ fn somebody_at_one_copy_is_online_at_another_until_their_rows_run_out_or_it_stop
         ada.close().await.unwrap();
         until(5, "gone", async || online(b).await == (false, false)).await;
 
-        // Stopping politely takes its rows with it.
+        // A stopping copy gives its rows ten more seconds, to connect elsewhere in.
         let _ada = runner(a, "ada").await;
         assert_eq!(online(b).await, (true, true));
         signal(&polite, "-TERM");
         assert!(polite.wait_exit().await.0.success());
+        assert_eq!(online(b).await, (true, true));
+        let soon = "presence WHERE until<=clock_timestamp()+interval '10 seconds'";
+        assert_eq!(count(&db, soon).await, 1);
+        db.batch_execute("UPDATE presence SET until=clock_timestamp()")
+            .await
+            .unwrap();
         assert_eq!(online(b).await, (false, false));
-        assert_eq!(count(&db, "presence WHERE user_id='ada'").await, 0);
 
         // A killed copy cannot: its rows run out.
         let _ada = window(c, "ada").await;

@@ -113,7 +113,8 @@ impl Inbox {
         all
     }
 
-    /// Beats until stopped, then removes this copy's rows.
+    /// Beats until stopped, then gives this copy's rows ten more seconds: who connects to another
+    /// copy in that time is never offline, and whoever does not runs out.
     pub async fn run_presence_until(&self, stop: tokio::sync::oneshot::Receiver<()>) {
         crate::clock::cadence(EVERY, stop, async || {
             if self.beat().await.is_err() {
@@ -124,9 +125,10 @@ impl Inbox {
         .await;
         let mut stopped = self.writing.lock().await;
         *stopped = true;
-        let all = telling_users("DELETE FROM presence WHERE copy=$1 RETURNING true");
+        let last =
+            "UPDATE presence SET until=clock_timestamp()+interval '10 seconds' WHERE copy=$1";
         let copy: &str = &self.copy;
-        if let Err(error) = self.db.read().await.execute(&all, &[&copy]).await {
+        if let Err(error) = self.db.read().await.execute(last, &[&copy]).await {
             crate::log_cause(&error);
         }
     }

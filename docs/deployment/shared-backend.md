@@ -46,6 +46,8 @@ The pod runs as UID 1000 with a read-only root filesystem and writes only to the
 
 By default, each new pod runs the migrations first, in the schema the database role works in, without creating a schema. If a migration fails, the new pod stays in `Init` and the old one keeps serving.
 
+The chart runs two copies of the server (`replicaCount`; one works too). An update replaces them one after the other, starting the new one first. A stopping copy serves for 5 more seconds, then closes its live connections and finishes the requests under way. The people and runners on it have 10 seconds to reach another copy, and until then stay online and in their calls.
+
 ### Updates that need the servers stopped
 
 For the first upgrade from a version without migration locks, stop all old servers before upgrading. They hold no lock, so the migration cannot detect them.
@@ -55,7 +57,7 @@ After that, an update whose migrations only add runs beside the old servers. Any
 ```sh
 kubectl scale deploy/hyperidle --replicas=0 --namespace YOUR_NAMESPACE
 helm upgrade --install hyperidle deploy/chart --namespace YOUR_NAMESPACE  # with your values
-kubectl scale deploy/hyperidle --replicas=1 --namespace YOUR_NAMESPACE  # your replicaCount
+kubectl scale deploy/hyperidle --replicas=2 --namespace YOUR_NAMESPACE  # your replicaCount
 ```
 
 Rolling back to an older image works if the newer migrations only added. Otherwise the old server refuses to start: restore a database backup.
@@ -79,7 +81,7 @@ A server on a Mac cannot encrypt this connection: the Mac app's copy of the libr
 
 `sslrootcert` names a PEM file with the authorities to trust. Without it, or if the file cannot be read, the host's own authorities are used.
 
-The server listens on this connection for changes. A pooler in between must keep one database session per connection: PgBouncer in `session` mode works, `transaction` mode does not.
+Each copy of the server holds four connections, and listens on one of them for changes. A pooler in between must keep one database session per connection: PgBouncer in `session` mode works, `transaction` mode does not.
 
 ## Plugins
 
