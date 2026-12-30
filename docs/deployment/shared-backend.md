@@ -65,6 +65,8 @@ A server on a Mac cannot encrypt this connection: the Mac app's copy of the libr
 
 `sslrootcert` names a PEM file with the authorities to trust. Without it, or if the file cannot be read, the host's own authorities are used.
 
+The server listens on this connection for changes. A pooler in between must keep one database session per connection: PgBouncer in `session` mode works, `transaction` mode does not.
+
 ## Plugins
 
 Plugins that ship with the server are read from the checkout's `plugins` folder, or from `HYPERIDLE_BUNDLED_PLUGINS_DIR`.
