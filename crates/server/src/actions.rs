@@ -1001,9 +1001,9 @@ pub(super) async fn open_task(
 ) -> Result<Json<Value>, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
     let Some(data) = crate::task_view::open(
-        (&snapshot(&mut *ws.inbox.reader().await)
+        snapshot(&mut *ws.inbox.reader().await)
             .await
-            .map_err(crate::internal)?)
+            .map_err(crate::internal)?
             .client(),
         &actor,
         &id,
