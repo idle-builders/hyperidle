@@ -343,6 +343,14 @@ async fn claude_fresh_resumed_blank_lines_and_env_isolation() {
             r#"
 printf '%s\n' "$@" > '{}'
 env > '{}'
+file=
+for arg; do
+  [ "${{last:-}}" = --mcp-config ] && file=$arg
+  last=$arg
+done
+cp "$file" mcp.seen
+ls -ld "$(dirname "$file")" > mcp.mode
+ls -l "$file" > mcp.file.mode
 IFS= read -r line
 printf '\n'
 printf '   \n'
@@ -374,9 +382,23 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
 
     let args = std::fs::read_to_string(&args_log).unwrap();
     assert!(args.contains("--strict-mcp-config"));
-    assert!(args.contains(&bridge.url));
-    assert!(args.contains(&bridge.token));
     assert!(!args.contains("--resume"));
+    // The key is in a private file that goes with the run, and on no command line.
+    assert!(!args.contains(&bridge.token));
+    let mut lines = args.lines().skip_while(|l| *l != "--mcp-config").skip(1);
+    let file = lines.next().unwrap();
+    assert!(lines.next().unwrap().starts_with("--"));
+    assert!(!Path::new(file).exists() && !Path::new(file).parent().unwrap().exists());
+    let config = std::fs::read_to_string(dir.path().join("mcp.seen")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&config).unwrap(),
+        json!({"mcpServers": {"hyperidle": {"type": "http", "url": bridge.url,
+            "headers": {"Authorization": bridge.bearer()}}}})
+    );
+    let mode = std::fs::read_to_string(dir.path().join("mcp.mode")).unwrap();
+    assert!(mode.starts_with("drwx------"), "{mode}");
+    let file_mode = std::fs::read_to_string(dir.path().join("mcp.file.mode")).unwrap();
+    assert!(file_mode.starts_with("-rw-------"), "{file_mode}");
 
     let env_text = std::fs::read_to_string(&env_log).unwrap();
     if std::env::var_os("LOGNAME").is_some() {
@@ -392,6 +414,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
         .unwrap();
     assert_eq!(resumed.id, "sess-42");
     let args2 = std::fs::read_to_string(&args_log).unwrap();
+    assert!(!args2.contains(&bridge.token));
     let lines: Vec<&str> = args2.lines().collect();
     let resume_pos = lines.iter().position(|&l| l == "--resume").unwrap();
     assert_eq!(lines.get(resume_pos + 1), Some(&"sess-42"));
@@ -543,6 +566,8 @@ done
     // The tools are named on the command line, the token by its variable.
     assert!(args.contains(&format!("mcp_servers.hyperidle.url=\"{}\"", bridge.url)));
     assert!(args.contains("mcp_servers.hyperidle.bearer_token_env_var=\"HYPERIDLE_MCP_TOKEN\""));
+    assert!(args.contains("shell_environment_policy.exclude=[\"HYPERIDLE_MCP_TOKEN\"]"));
+    assert!(!args.contains(&bridge.token));
 
     let rpc = std::fs::read_to_string(&rpc_log).unwrap();
     assert!(
@@ -718,18 +743,24 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
     let addr = addr.to_string();
     let path = format!("/{path}");
 
-    assert_eq!(path, format!("/api/mcp/{}", b1.token));
+    // The address opens nothing, and does not tell which one is right.
+    assert_eq!(path, "/api/mcp");
+    let other = b2.bearer();
     for method in ["GET", "POST", "DELETE"] {
-        let (status, _, _) = http_request(
-            &addr,
-            method,
-            "/api/mcp/wrong-token",
-            &[("Content-Type", "application/json")],
-            "{}",
-        )
-        .await
-        .unwrap();
-        assert_eq!(status, 404, "{method}");
+        for path in [&path, "/api/mcp/return-status", "/api/other"] {
+            for sent in [vec![], vec![("Authorization", other.as_str())]] {
+                let (status, _, _) = http_request(&addr, method, path, &sent, "{}")
+                    .await
+                    .unwrap();
+                assert_eq!(status, 401, "{method} {path}");
+            }
+        }
+    }
+    let bearer = b1.bearer();
+    let key = [("Authorization", bearer.as_str())];
+    for path in ["/api/mcp/", "/api/mcpx", "/api/mcp/return-status", "/"] {
+        let (status, _, _) = http_request(&addr, "POST", path, &key, "{}").await.unwrap();
+        assert_eq!(status, 404, "{path}");
     }
 
     // Two turns in a row, fresh and resumed, call a tool on b1.
@@ -737,7 +768,7 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
         let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": "bump", "arguments": {}}})
         .to_string();
-        let (status, _, body) = http_request(&addr, "POST", &path, &[], &call)
+        let (status, _, body) = http_request(&addr, "POST", &path, &key, &call)
             .await
             .unwrap();
         assert_eq!(status, 200);
@@ -751,40 +782,29 @@ async fn bridge_isolates_tokens_supports_resumed_clients_and_stops_cleanly() {
     b1.stop().await;
     let after_stop = tokio::time::timeout(
         Duration::from_millis(250),
-        http_request(
-            &addr,
-            "POST",
-            &path,
-            &[("Content-Type", "application/json")],
-            "{}",
-        ),
+        http_request(&addr, "POST", &path, &key, "{}"),
     )
     .await;
     match after_stop {
         Err(_) | Ok(Err(_)) => {}
         Ok(Ok((status, _, _))) => assert_eq!(
             status, 404,
-            "stopped bridge must not serve its token path anymore"
+            "stopped bridge must not serve requests anymore"
         ),
     }
     assert_eq!(calls1.load(Ordering::SeqCst), 2);
 
-    // Drop b2 without calling stop -> bridge shuts down and stops serving its token path.
+    // Drop b2 without calling stop -> bridge shuts down and stops serving requests.
     let rest2 = b2.url.strip_prefix("http://").unwrap().to_string();
     let (addr2, path2) = rest2.split_once('/').unwrap();
     let path2 = format!("/{path2}");
+    let key2 = [("Authorization", other.as_str())];
     drop(b2);
     let mut stopped = false;
     for _ in 0..50 {
         match tokio::time::timeout(
             Duration::from_millis(100),
-            http_request(
-                addr2,
-                "POST",
-                &path2,
-                &[("Content-Type", "application/json")],
-                "{}",
-            ),
+            http_request(addr2, "POST", &path2, &key2, "{}"),
         )
         .await
         {
@@ -834,6 +854,38 @@ fn owner_codex_home_and_atomic_auth_symlink_edge_cases() {
         std::fs::read_link(owner_dir.join("auth.json")).unwrap(),
         target2.join("auth.json")
     );
+
+    // Pre-existing symlink or wide-permission .codex-owner must be replaced/tightened, never followed.
+    let outside = hyperidle_domain::temp::TempDir::new().unwrap();
+    let sym_dir = dir.path().join(".codex-sym");
+    std::os::unix::fs::symlink(outside.path(), &sym_dir).unwrap();
+    link_owner_auth(&sym_dir, &target2).unwrap();
+    assert!(!outside.path().join("auth.json").is_symlink());
+    assert!(
+        !std::fs::symlink_metadata(&sym_dir)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::metadata(&sym_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    let wide_dir = dir.path().join(".codex-wide");
+    std::fs::create_dir(&wide_dir).unwrap();
+    std::fs::set_permissions(&wide_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    create_private_dir(&wide_dir).unwrap();
+    assert_eq!(
+        std::fs::metadata(&wide_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+
+    // Someone's file in that place is not ours to delete.
+    let file = dir.path().join(".codex-file");
+    std::fs::write(&file, "keep").unwrap();
+    assert!(create_private_dir(&file).is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
 
     // TOML escaping covers quotes, backslashes, and control characters.
     assert_eq!(

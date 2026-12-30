@@ -75,3 +75,65 @@ async fn claude() {
 async fn codex() {
     exercise(Program::Codex).await
 }
+
+/// Looks at every start command on the computer while the program waits for its answer.
+#[derive(Clone)]
+struct Look(Arc<std::sync::Mutex<String>>);
+impl Tools for Look {
+    fn list(&self) -> Vec<Value> {
+        vec![json!({
+            "name": "workspace_check",
+            "description": "Read the next workspace check number",
+            "inputSchema": {"type": "object", "properties": {}},
+        })]
+    }
+    async fn call(&self, _: String, _: Value) -> Result<String, String> {
+        let ps = std::process::Command::new("ps")
+            .args(["-axww", "-o", "command"])
+            .output()
+            .unwrap();
+        *self.0.lock().unwrap() = String::from_utf8_lossy(&ps.stdout).into_owned();
+        Ok("DONE".into())
+    }
+}
+
+/// Nothing secret is printed, also when this fails.
+async fn the_key_is_not_seen(program: Program) {
+    assert!(std::env::var_os("CI").is_none());
+    let dir = hyperidle_domain::temp::TempDir::new().unwrap();
+    let look = Look(Arc::default());
+    let bridge = Bridge::start(look.clone()).await.unwrap();
+    let run = Run {
+        program,
+        space: dir.path(),
+        bridge: &bridge,
+        agent: &Default::default(),
+    };
+    let ask = "Call the hyperidle workspace_check MCP tool exactly once. Then run this shell command exactly: env > env.txt. Then answer DONE.";
+    let turn = run.turn(ask, None, CancellationToken::new());
+    let turn = tokio::time::timeout(Duration::from_secs(100), turn).await;
+    turn.unwrap().unwrap();
+    let bearer = bridge.bearer();
+    let key = bearer.strip_prefix("Bearer ").unwrap();
+    let commands = look.0.lock().unwrap().clone();
+    let known = match program {
+        Program::Claude => "--strict-mcp-config",
+        Program::Codex => bridge.url(),
+    };
+    assert!(commands.contains(known), "the program was not found");
+    assert!(!commands.contains(key), "the key is in a start command");
+    let env = std::fs::read_to_string(dir.path().join("env.txt")).unwrap();
+    assert!(env.contains("PATH="));
+    assert!(!env.contains(key), "the agent's commands get the key");
+    bridge.stop().await;
+}
+#[tokio::test]
+#[ignore = "requires local signed-in Claude Code"]
+async fn claude_shows_its_key_to_nobody() {
+    the_key_is_not_seen(Program::Claude).await
+}
+#[tokio::test]
+#[ignore = "requires local signed-in Codex"]
+async fn codex_shows_its_key_to_nobody() {
+    the_key_is_not_seen(Program::Codex).await
+}

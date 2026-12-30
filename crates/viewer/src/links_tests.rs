@@ -853,7 +853,7 @@ fn pictures(servers: &Servers) {
 
 pub(super) fn verify(mtm: MainThreadMarker) {
     let (window, host) = make_window(mtm, 880., 620.);
-    window.orderFront(None);
+    super::show(&window);
     let servers = Servers::new();
     let mut wrong = Vec::new();
     let mut number = 0;

@@ -627,8 +627,9 @@ async fn programs_are_found_on_the_login_shells_path() {
         bridge: &bridge,
         agent: &agent,
     };
+    let private = hyperidle_domain::temp::TempDir::new().unwrap();
     let output = run
-        .command_with_binary(Path::new("claude"), run.space, None, "s1")
+        .command_with_binary(Path::new("claude"), run.space, None, "s1", private.path())
         .unwrap()
         .output()
         .await

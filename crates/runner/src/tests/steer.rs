@@ -318,32 +318,40 @@ async fn the_return_route_wants_the_exact_bearer_and_answers_with_the_reminder_o
         format!("bearer {token}"),
     ];
     for wrong in &bad_bearers {
-        assert_eq!(post(wrong).await.0, 401, "{wrong:?}");
+        assert_eq!(post(wrong).await.0, 401);
     }
-    // Unknown token is rejected across methods and even when return-status bearer matches URL.
-    for method in ["GET", "POST", "DELETE"] {
-        let (status, _, _) = http_request(addr, method, "/api/mcp/unknown-token", &[], "")
-            .await
-            .unwrap();
-        assert_eq!(status, 404, "{method}");
+    // Twice: as the hook itself asks, whose curl is told no key on its command line.
+    let space = hyperidle_domain::temp::TempDir::new().unwrap();
+    returns::install_hook(space.path(), &bridge.url, &bearer).unwrap();
+    let curl = "printf '%s\\n' \"$@\" >args\nexec /usr/bin/curl \"$@\"";
+    write_script(space.path(), "curl", curl);
+    std::fs::write(space.path().join(".curlrc"), "verbose\n").unwrap();
+    let hook = async |trace: bool| {
+        let mut cmd = Command::new(".claude/return-check.sh");
+        cmd.env("CURL_HOME", space.path())
+            .current_dir(space.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", space.path().display()));
+        if trace {
+            cmd.env("SHELLOPTS", "xtrace:verbose");
+        }
+        let run = cmd.output().await.unwrap();
+        (run.status.code(), String::from_utf8(run.stderr).unwrap())
+    };
+    for trace in [false, true] {
+        let (code, said) = hook(trace).await;
+        assert_eq!(code, Some(2));
+        assert!(!said.contains(&token));
+        assert!(said.contains("mcp__hyperidle__send_message"), "{said}");
     }
-    let (status, _, _) = http_request(
-        addr,
-        "POST",
-        "/api/mcp/unknown-token/return-status",
-        &[("Authorization", "Bearer unknown-token")],
-        "{}",
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, 404);
-    for _ in 0..2 {
-        let (status, _, body) = post(&bearer).await;
-        assert_eq!(status, 200);
-        assert!(body.contains("mcp__hyperidle__send_message"), "{body}");
-    }
+    let args = std::fs::read_to_string(space.path().join("args")).unwrap();
+    assert!(args.contains(&bridge.url) && !args.contains(&token));
     let (status, _, body) = post(&bearer).await;
     assert_eq!((status, body.as_str()), (200, ""));
+    // A failed request is not a reminder. The runner still checks the gate at turn end.
+    write_script(space.path(), "curl", "cat >&2; exit 7");
+    let (code, said) = hook(false).await;
+    assert_eq!(code, Some(0));
+    assert!(said.is_empty());
     // Evil Host, evil Origin, and duplicate Authorization headers are rejected on return-status.
     for raw in [
         format!(

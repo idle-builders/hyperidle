@@ -25,6 +25,15 @@ static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub use mcp::Tools;
 
+const MCP_PATH: &str = "/api/mcp";
+/// Another program on this Mac may not use up the runner's open files. No idle limit: it could end
+/// a line just as the agent calls a tool on it.
+const BRIDGE_LIMITS: hyperidle_http::Limits = hyperidle_http::Limits {
+    connections: 64,
+    per_address: 64,
+    idle: None,
+};
+
 pub struct Bridge {
     url: String,
     token: String,
@@ -42,18 +51,17 @@ impl Bridge {
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
         let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let path = format!("/api/mcp/{token}");
-        let url = format!("http://{}{path}", listener.local_addr()?);
+        let url = format!("http://{}{MCP_PATH}", listener.local_addr()?);
         let cancel = CancellationToken::new();
         let routes = Arc::new(Routes {
             tools,
-            returns: gate.map(|gate| (format!("{path}/return-status"), gate)),
+            returns: gate,
             bearer: format!("Bearer {token}"),
-            path,
             stop: cancel.child_token(),
         });
-        let server = tokio::spawn(hyperidle_http::serve(
+        let server = tokio::spawn(hyperidle_http::serve_limited(
             listener,
+            BRIDGE_LIMITS,
             cancel.clone().cancelled_owned(),
             move |request| {
                 let routes = routes.clone();
@@ -67,9 +75,14 @@ impl Bridge {
             server,
         })
     }
-    /// Where the program reaches the tools.
+    /// Where the program reaches the tools. Not a secret: it is on the program's command line,
+    /// which every user of the computer can read.
     pub fn url(&self) -> &str {
         &self.url
+    }
+    /// What each request has to carry. Never on a command line.
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
     }
     pub async fn stop(mut self) {
         self.cancel.cancel();
@@ -91,51 +104,47 @@ impl Drop for Bridge {
 
 /// What a bridge's server answers: the tools, and the route of the Stop hook if it has one.
 struct Routes<T> {
-    path: String,
     tools: T,
-    /// The route's path and the run's gate.
-    returns: Option<(String, returns::Gate)>,
+    returns: Option<returns::Gate>,
     bearer: String,
     stop: CancellationToken,
 }
 
 impl<T: Tools> Routes<T> {
     async fn answer(&self, request: &mut Request) -> Response {
-        // Keeps a web page out, also one whose domain resolves here, before revealing any route.
+        // Keeps a web page out, also one whose domain resolves here.
         if !self.from_this_computer(request) {
             return Response::new(403);
         }
-        let path = request.head.path().as_bytes();
-        if hyperidle_domain::same_bytes(path, self.path.as_bytes()) {
-            if request.head.method != "POST" {
-                return Response::new(405).with("allow", "POST");
-            }
-            // Stop even while the program is still sending its body.
-            return tokio::select! {
-                biased;
-                _ = self.stop.cancelled() => Response::new(500),
-                response = self.post(request) => response,
-            };
+        if !self.has_key(request) {
+            return Response::text(401, "Unauthorized");
         }
-        let Some((_, gate)) = self
-            .returns
-            .as_ref()
-            .filter(|(route, _)| hyperidle_domain::same_bytes(route.as_bytes(), path))
-        else {
-            return Response::new(404);
+        let route = request.head.path().strip_prefix(MCP_PATH);
+        let gate = match (route, &self.returns) {
+            (Some(""), _) => None,
+            (Some(returns::ROUTE), Some(gate)) => Some(gate),
+            _ => return Response::new(404),
         };
         if request.head.method != "POST" {
             return Response::new(405).with("allow", "POST");
         }
+        if let Some(gate) = gate {
+            return Response::text(200, gate.push(returns::TOOL_PREFIX).unwrap_or_default());
+        }
+        // Stop even while the program is still sending its body.
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Response::new(500),
+            response = self.post(request) => response,
+        }
+    }
+
+    fn has_key(&self, request: &Request) -> bool {
         let mut auths = request.head.headers.all("authorization");
-        let valid = match (auths.next(), auths.next()) {
+        match (auths.next(), auths.next()) {
             (Some(sent), None) => hyperidle_domain::same_bytes(sent, self.bearer.as_bytes()),
             _ => false,
-        };
-        if !valid {
-            return Response::text(401, "Unauthorized");
         }
-        Response::text(200, gate.push(returns::TOOL_PREFIX).unwrap_or_default())
     }
 
     fn from_this_computer(&self, request: &Request) -> bool {
@@ -617,12 +626,24 @@ fn owner_codex_home() -> PathBuf {
     )
 }
 
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+/// A folder only we can enter. A link in its place is replaced, never followed.
+pub(crate) fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_symlink()) {
+        std::fs::remove_file(dir)?;
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(dir)?
+        .set_permissions(std::fs::Permissions::from_mode(0o700))
 }
 
 fn link_owner_auth(codex_owner_dir: &Path, owner_home: &Path) -> io::Result<()> {
@@ -650,6 +671,7 @@ impl Run<'_> {
         space: &Path,
         resume: Option<&str>,
         session: &str,
+        private: &Path,
     ) -> io::Result<Command> {
         let home = match &self.agent.space {
             Some(dir) => std::path::absolute(dir)?,
@@ -678,7 +700,9 @@ impl Run<'_> {
         }
         match self.program {
             Program::Claude => {
-                let config = json!({"mcpServers":{"hyperidle":{"type":"http","url":self.bridge.url,"headers":{"Authorization":format!("Bearer {}",self.bridge.token)}}}});
+                let config = json!({"mcpServers":{"hyperidle":{"type":"http","url":self.bridge.url,"headers":{"Authorization":self.bridge.bearer()}}}});
+                let file = private.join("mcp.json");
+                returns::write_private(&file, config.to_string().as_bytes(), 0o600)?;
                 cmd.args([
                     "-p",
                     "--input-format",
@@ -688,11 +712,11 @@ impl Run<'_> {
                     "--verbose",
                     "--replay-user-messages",
                     "--strict-mcp-config",
-                    "--mcp-config",
-                    &config.to_string(),
                     "--permission-mode",
                     "bypassPermissions",
-                ]);
+                    "--mcp-config",
+                ])
+                .arg(file);
                 if !self.agent.model.is_empty() {
                     cmd.args(["--model", &self.agent.model]);
                 }
@@ -734,6 +758,9 @@ impl Run<'_> {
                     "mcp_servers.hyperidle.bearer_token_env_var=\"HYPERIDLE_MCP_TOKEN\"",
                     "-c",
                     "mcp_servers.hyperidle.default_tools_approval_mode=\"approve\"",
+                    // Codex itself reads it; the commands its agent runs do not get it.
+                    "-c",
+                    "shell_environment_policy.exclude=[\"HYPERIDLE_MCP_TOKEN\"]",
                     "-c",
                     &format!(
                         "projects={{\"{}\"={{trust_level=\"trusted\"}}}}",
@@ -811,9 +838,12 @@ impl Run<'_> {
             Some(id) => id.to_owned(),
             None => hyperidle_domain::uuid::v4()?,
         };
-        let mut command = self.command_with_binary(binary, &space, resume, &session)?;
+        // Only this user can look inside, and it goes with the run.
+        let private = hyperidle_domain::temp::TempDir::new()?;
+        let mut command =
+            self.command_with_binary(binary, &space, resume, &session, private.path())?;
         if steer.is_some() && self.program == Program::Claude {
-            returns::install_hook(&space, &self.bridge.url, &self.bridge.token)?;
+            returns::install_hook(&space, &self.bridge.url, &self.bridge.bearer())?;
             command.args(["--settings", ".claude/settings.json"]);
         }
         let quit = steer.as_ref().map(|s| s.quit.clone()).unwrap_or_default();
