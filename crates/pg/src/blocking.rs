@@ -82,7 +82,7 @@ pub struct Queries(crate::Client);
 
 impl Queries {
     fn ask(&mut self, sql: &str, params: Option<&[&(dyn ToSql + Sync)]>) -> Result<Reply, Error> {
-        wait(self.0.send(sql, params))
+        wait(self.0.send(sql, params)?)
     }
 
     pub fn query(&mut self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> Result<Vec<Row>, Error> {

@@ -870,3 +870,25 @@ async fn notifications_arrive_while_nothing_is_asked_and_end_with_the_connection
         .unwrap();
     assert_eq!(soon(heard.recv()).await, None);
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn a_rejected_last_statement_never_commits_the_write() {
+    let mut db = open(&server()).await;
+    db.batch_execute("CREATE TEMP TABLE writes(n int)")
+        .await
+        .unwrap();
+    for sql in ["SELECT 1\0", "SELECT 1/0"] {
+        let tx = db.transaction().await.unwrap();
+        tx.execute("INSERT INTO writes VALUES (1)", &[])
+            .await
+            .unwrap();
+        assert!(tx.commit_after(sql, &[]).await.is_err());
+        assert!(
+            db.query("SELECT * FROM writes", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+}

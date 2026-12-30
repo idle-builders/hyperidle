@@ -149,10 +149,17 @@ fn a_key_that_ends_at_one_copy_ends_quiet_connections_at_another() {
         let mut quiet = sockets::ws_connect(b, "ada", &[]).await;
         let mut other_device = sockets::ws_connect(b, "laptop", &[]).await;
 
+        let key = act(a, "edit_user", json!({"id":"bot","key":"new"})).await;
+        let mut agent = sockets::ws_connect(b, key["key"].as_str().unwrap(), &[]).await;
+        let new = act(a, "edit_user", json!({"id":"bot","key":"new"})).await;
+        ended(&mut agent).await;
+
+        let mut runner = sockets::ws_connect(b, new["key"].as_str().unwrap(), &[]).await;
         let headers = [("X-API-Key", "ada")];
         let out = support::raw_path(a, "POST", "/api/auth/sign-out", &headers, "{}").await;
         assert_eq!(out.0, 200, "{out:?}");
         ended(&mut quiet).await;
+        ended(&mut runner).await;
         sockets::expect_no_ws(&mut other_device).await;
     });
 }
@@ -226,14 +233,33 @@ fn a_burst_of_changes_arrives_merged_and_ends_nobody() {
         // While who holds which key cannot be read, what is heard piles up.
         let lock = connect(&database).await;
         lock.batch_execute("BEGIN; LOCK TABLE users").await.unwrap();
-        for _ in 0..500 {
+        // Block exactly one update before the burst. A small first batch is delivered
+        // unmerged, so racing the first snapshot makes the frame count arbitrary.
+        heard::announce(&db, "thread:th").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !db
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+                 AND application_name='b' AND wait_event_type='Lock')",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("delivery never blocked");
+        for _ in 1..500 {
             heard::announce(&db, "thread:th").await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         lock.batch_execute("ROLLBACK").await.unwrap();
         let told = drain(&mut bob).await;
         // The one it was looking at, and all that waited as one.
-        assert!((1..=2).contains(&told.len()), "{}", told.len());
+        assert_eq!(told, ["thread:th", "thread:th"]);
         heard::announce(&db, "thread:th").await;
         sockets::told(&mut bob, "thread:th").await;
     });
