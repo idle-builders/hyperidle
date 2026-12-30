@@ -13,7 +13,7 @@ use std::{net::SocketAddr, path::Path, time::Duration};
 const ISSUER: &str = "http://127.0.0.1:9";
 
 /// Ada with two signed-in devices, Bob with one, a team, an agent and a conversation.
-const SEED: &str = r#"
+pub(crate) const SEED: &str = r#"
  INSERT INTO teams(id,name,created_at,is_global) VALUES ('t','Team','2025',true);
  INSERT INTO users(id,name,kind,role,status,created_at,oidc_issuer,oidc_subject) VALUES
    ('ada','Ada','human','founder','active','2025','http://127.0.0.1:9','ada'),
@@ -30,7 +30,7 @@ const SEED: &str = r#"
 "#;
 
 /// The built server, signing in as a shared one does, on `schema` of the database.
-fn copy(database: &str, name: &str, schema: Option<&str>) -> (Process, SocketAddr) {
+pub(crate) fn copy(database: &str, name: &str, schema: Option<&str>) -> (Process, SocketAddr) {
     let mut cmd = command();
     cmd.arg("--loopback")
         .env(
@@ -45,20 +45,20 @@ fn copy(database: &str, name: &str, schema: Option<&str>) -> (Process, SocketAdd
     Process::spawn(&mut cmd)
 }
 
-async fn connect(database: &str) -> Client {
+pub(crate) async fn connect(database: &str) -> Client {
     let (db, driver) = hyperidle_pg::connect(database).await.unwrap();
     tokio::spawn(driver);
     db
 }
 
-async fn act(addr: SocketAddr, name: &str, input: Value) -> Value {
+pub(crate) async fn act(addr: SocketAddr, name: &str, input: Value) -> Value {
     let (status, body) = support::action(addr, name, Some("ada"), input).await;
     assert_eq!(status, 200, "{name}: {body}");
     body["data"].clone()
 }
 
 /// Every topic told until nothing has come for a while, the connection still open.
-async fn drain(ws: &mut Ws) -> Vec<String> {
+pub(crate) async fn drain(ws: &mut Ws) -> Vec<String> {
     let mut topics = Vec::new();
     while let Ok(frame) = tokio::time::timeout(Duration::from_millis(500), ws.receive()).await {
         let frame = frame.expect("ws open");

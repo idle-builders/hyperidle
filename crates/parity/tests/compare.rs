@@ -1012,7 +1012,6 @@ fn compare_worker(
             .bundled(hyperidle_server::BundledPlugins(
                 crate_dir().join("../../plugins"),
             ));
-        inbox.end_abandoned_huddles().await.unwrap();
         let (stop_clock, clock) = tokio::sync::oneshot::channel();
         let (stop_events, events) = tokio::sync::oneshot::channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

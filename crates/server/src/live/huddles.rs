@@ -1,5 +1,5 @@
 use super::*;
-use crate::changes::Said;
+use crate::changes::{Error as Unsaved, Said};
 use hyperidle_pg::Error;
 
 fn live(payload: &str) -> Option<Value> {
@@ -29,64 +29,45 @@ pub(super) async fn allowed(db: &Client, id: &str, from: &str, to: &str) -> Resu
         && crate::visibility::topic(db, to, &topic).await?)
 }
 
-const OPEN: &str = "SELECT id,thread_id,payload FROM messages WHERE type='huddle' AND deleted_at IS NULL AND redacted_at IS NULL AND CASE WHEN pg_input_is_valid(payload,'jsonb') THEN (payload::jsonb->'endedAt'='null'::jsonb AND payload::jsonb->'redacted' IS DISTINCT FROM 'true'::jsonb) ELSE false END";
-
 impl Inbox {
-    /// Called by the standalone server before accepting connections.
-    pub async fn end_abandoned_huddles(&self) -> Result<(), Error> {
+    /// Takes a person out of a call, with what the button announces, unless they gave a sign in
+    /// the last `silent` seconds.
+    pub(super) async fn take_out(
+        &self,
+        huddle: &str,
+        actor: &str,
+        silent: i32,
+    ) -> Result<(), Unsaved> {
         let mut db = self.db.write().await;
         let tx = db.transaction().await?;
-        let at = json!(now());
-        let mut said = Said::default();
-        for row in tx.query(&format!("{OPEN} FOR UPDATE"), &[]).await? {
-            let Some(mut h) = live(row.try_get(2)?) else {
-                continue;
-            };
-            for p in h["people"].as_array_mut().unwrap() {
-                if p["leftAt"].is_null() {
-                    p["leftAt"] = at.clone()
-                }
-            }
-            h["endedAt"] = at.clone();
-            tx.execute(
-                "UPDATE messages SET payload=$1 WHERE id=$2",
-                &[&h.to_string(), &row.try_get::<_, &str>(0)?],
+        // The conversation and the message first, then the row, as joining does.
+        let row = tx
+            .query_opt(
+                "SELECT t.id,m.payload,m.deleted_at IS NULL AND m.redacted_at IS NULL
+                 FROM threads t JOIN messages m ON m.thread_id=t.id
+                 WHERE m.id=$1 AND m.type='huddle' FOR UPDATE",
+                &[&huddle],
             )
             .await?;
-            said.changed(format!("thread:{}", row.try_get::<_, &str>(1)?));
-        }
-        said.commit(tx).await
-    }
-
-    pub(super) async fn leave_huddles(&self, actor: &str) -> Result<(), Error> {
-        let reconnected = || self.has(actor);
-        if reconnected() {
+        // Looked at again under the lock: a renewal or a new join wins.
+        let gone = tx
+            .execute(
+                "DELETE FROM huddle_presence WHERE huddle_id=$1 AND user_id=$2
+                 AND seen <= clock_timestamp() - $3::int * interval '1 second'",
+                &[&huddle, &actor, &silent],
+            )
+            .await?;
+        if gone == 0 {
+            tx.rollback().await?;
             return Ok(());
         }
-        let mut db = self.db.write().await;
-        if reconnected() {
-            return Ok(());
+        let mut said = Said::default();
+        if let Some(row) = row
+            && row.try_get(2)?
+            && live(row.try_get(1)?).is_some_and(|h| joined(&h, actor))
+        {
+            said.event(crate::adjust::leave(&tx, actor, row.try_get(0)?, huddle, &now()).await?);
         }
-        for row in db.query(OPEN, &[]).await? {
-            if !live(row.try_get(2)?).is_some_and(|h| joined(&h, actor)) {
-                continue;
-            }
-            if reconnected() {
-                break;
-            }
-            let input = json!({"id":row.try_get::<_,&str>(1)?,"message":{"id":row.try_get::<_,&str>(0)?,"huddle":"leave"}});
-            let tx = db.transaction().await?;
-            match crate::adjust::write(&tx, actor, &input, &now()).await {
-                Ok(saved) => {
-                    let mut said = Said::default();
-                    for event in saved.events {
-                        said.event(event)
-                    }
-                    self.commit(tx, said).await?;
-                }
-                Err(_) => tx.rollback().await?,
-            }
-        }
-        Ok(())
+        Ok(self.commit(tx, said).await?)
     }
 }

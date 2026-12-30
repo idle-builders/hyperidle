@@ -578,6 +578,9 @@ pub async fn write(
         tx.query_one(&format!("INSERT INTO messages(id,sender_id,thread_id,type,payload,client_key,created_at) VALUES(gen_random_uuid()::text,$1,$2,$3,$4,COALESCE($5,gen_random_uuid()::text),$6) RETURNING {MESSAGE}"),&[&actor,&thread,&kind,&payload.to_string(),&text(input,"clientKey"),&now]).await?
     };
     let id: &str = stored.try_get("id")?;
+    if kind == "huddle" {
+        tx.execute(crate::adjust::IN_CALL, &[&id, &actor]).await?;
+    }
     let mut resolved = None;
     if let Some(target) = &reply {
         if tx

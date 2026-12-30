@@ -379,6 +379,7 @@ fn another_person_gets_a_new_socket_and_nothing_from_the_old_one() {
         events,
         who: None,
         topics: BTreeSet::new(),
+        huddle: None,
         epoch: 0,
     };
     live.show(server.who(), topics(&["tasks"]));
@@ -536,6 +537,7 @@ fn only_a_difference_is_ordered() {
         events,
         who: None,
         topics: BTreeSet::new(),
+        huddle: None,
         epoch: 0,
     };
     let who = server().who();
@@ -806,4 +808,24 @@ fn a_misbehaving_server_is_left_and_retried_more_slowly() {
         );
         t += Duration::from_secs(expected_wait);
     }
+}
+
+#[test]
+fn the_call_is_stated_on_joining_and_on_every_new_connection_and_a_quit_says_goodbye() {
+    let server = server();
+    let mut live = Live::start(|| {});
+    live.show(server.who(), topics(&["tasks"]));
+    let in_call = |id: &str| format!(r#"{{"huddleId":{id},"type":"huddle"}}"#);
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    live.huddle(Some("h1".into()));
+    assert_eq!(heard(&mut peer), in_call(r#""h1""#));
+    drop(peer);
+    let mut peer = server.peer();
+    answer(&mut peer, &["tasks"]);
+    assert_eq!(heard(&mut peer), in_call(r#""h1""#));
+    live.huddle(None);
+    assert_eq!(heard(&mut peer), in_call("null"));
+    live.goodbye();
+    assert!(matches!(peer.read().unwrap(), Message::Close(_)));
 }

@@ -12,7 +12,7 @@ pub async fn open(
     let user = if id.is_empty() {
         None
     } else {
-        crate::directory::rows(db, &json!({"ids":[id]}))
+        crate::directory::rows(db, &json!({"ids":[id]}), false)
             .await?
             .pop()
     };

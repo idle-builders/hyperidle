@@ -205,23 +205,21 @@ async fn serve(
     let listener = listen(loopback, port)
         .await
         .map_err(|_| "Cannot bind API port")?;
-    inbox
-        .end_abandoned_huddles()
-        .await
-        .map_err(|_| "Workspace unavailable")?;
     let addr = listener.local_addr().map_err(|_| "Missing API address")?;
 
     let (shutdown, stop) = oneshot::channel();
     let (stop_clock, clock) = oneshot::channel();
     let (stop_events, events) = oneshot::channel();
     let (stop_cleanup, cleanup) = oneshot::channel();
+    let (stop_presence, presence) = oneshot::channel();
     let mut http = tokio::spawn(hyperidle_server::serve_until(listener, app, async {
         let _ = stop.await;
     }));
     let clock = inbox.run_workflows_until(clock);
     let events = inbox.run_events_until(events);
     let cleanup = inbox.run_cleanup_until(cleanup);
-    tokio::pin!(clock, events, cleanup);
+    let presence = inbox.run_presence_until(presence);
+    tokio::pin!(clock, events, cleanup, presence);
     {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{addr}")
@@ -239,14 +237,16 @@ async fn serve(
         _ = &mut clock => return Err("Workflow clock stopped"),
         _ = &mut events => return Err("Workflow delivery stopped"),
         _ = &mut cleanup => return Err("Clean-up stopped"),
+        _ = &mut presence => return Err("Presence stopped"),
         _ = &mut http => return Err("API listener stopped"),
     }
     let _ = shutdown.send(());
     let _ = stop_clock.send(());
     let _ = stop_events.send(());
     let _ = stop_cleanup.send(());
+    let _ = stop_presence.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
-        let (http, ..) = tokio::join!(http, clock, events, cleanup);
+        let (http, ..) = tokio::join!(http, clock, events, cleanup, presence);
         http.map_err(|_| "Worker stopped unexpectedly")
     })
     .await

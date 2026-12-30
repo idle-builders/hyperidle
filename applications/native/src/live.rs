@@ -46,6 +46,10 @@ pub type Who = Option<(Connection, String)>;
 pub enum Order {
     Who(u64, Who),
     Topics(BTreeSet<String>),
+    /// The huddle this window is in, told to the server.
+    Huddle(Option<String>),
+    /// Closes the socket as the app quits; the sender is dropped once that is done.
+    Goodbye(Sender<()>),
     /// A frame to send while connected.
     Send(String),
     /// The socket may be dead, as after sleep: connect again now.
@@ -62,6 +66,7 @@ pub struct Live {
     events: Receiver<(u64, Event)>,
     who: Who,
     topics: BTreeSet<String>,
+    huddle: Option<String>,
     epoch: u64,
 }
 
@@ -80,8 +85,26 @@ impl Live {
             events,
             who: None,
             topics: BTreeSet::new(),
+            huddle: None,
             epoch: 0,
         }
+    }
+
+    /// States which huddle this window is in, after [`Self::show`]: a change of person closes
+    /// the old socket while the server still knows its call.
+    pub fn huddle(&mut self, huddle: Option<String>) {
+        if self.huddle != huddle {
+            self.huddle = huddle.clone();
+            self.order(Order::Huddle(huddle));
+        }
+    }
+
+    /// Tells the server the app is quitting, so that its call is left at once. It waits briefly
+    /// for that to go out, as the process ends next.
+    pub fn goodbye(&self) {
+        let (done, closed) = mpsc::channel();
+        self.order(Order::Goodbye(done));
+        let _ = closed.recv_timeout(Duration::from_millis(500));
     }
 
     /// States who is here and what is shown. Only a difference is passed on.
@@ -101,6 +124,11 @@ impl Live {
 
     pub fn order(&self, order: Order) {
         let _ = self.orders.send(order);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stated(&self) -> Option<&str> {
+        self.huddle.as_deref()
     }
 
     pub fn next(&self) -> Option<Event> {
@@ -148,6 +176,9 @@ struct Socket {
     who: Who,
     topics: BTreeSet<String>,
     subscribed: BTreeSet<String>,
+    huddle: Option<String>,
+    /// The huddle last told on this connection.
+    said: Option<String>,
     ws: Option<WebSocket>,
     failures: usize,
     retry: Option<Instant>,
@@ -175,6 +206,8 @@ impl Default for Socket {
             who: None,
             topics: BTreeSet::new(),
             subscribed: BTreeSet::new(),
+            huddle: None,
+            said: None,
             ws: None,
             failures: 0,
             retry: None,
@@ -214,6 +247,11 @@ impl Socket {
                 self.who = who;
             }
             Order::Topics(topics) => self.topics = topics,
+            Order::Huddle(huddle) => self.huddle = huddle,
+            Order::Goodbye(_done) => {
+                self.huddle = None;
+                self.close();
+            }
             Order::Send(frame) => {
                 if self.ws.is_some() && !self.send(Message::Text(frame)) {
                     self.drop_socket(Instant::now(), emit);
@@ -277,6 +315,15 @@ impl Socket {
         ok
     }
 
+    fn sync_huddle(&mut self) -> bool {
+        if self.said == self.huddle {
+            return true;
+        }
+        let frame = serde_json::json!({"type":"huddle","huddleId":self.huddle});
+        self.said.clone_from(&self.huddle);
+        self.send(Message::Text(frame.to_string()))
+    }
+
     /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting
     /// takes a while: what follows it is counted from its end.
     fn tick(&mut self, mut clock: impl FnMut() -> Instant, emit: &mut dyn FnMut(u64, Event)) {
@@ -302,6 +349,7 @@ impl Socket {
             self.retry = None;
             self.waiting_since = None;
             self.subscribed.clear();
+            self.said = None;
             self.owed.clear();
             self.opened = now;
             self.heard = now;
@@ -311,7 +359,7 @@ impl Socket {
         if self.owed.is_empty() && now.saturating_duration_since(self.opened) >= WAIT {
             self.failures = 0;
         }
-        if !self.sync_topics() {
+        if !self.sync_topics() || !self.sync_huddle() {
             return self.drop_socket(clock(), emit);
         }
         if !self.owed.is_empty() {

@@ -170,8 +170,12 @@ impl State {
             .filter(|s| !s.user.is_empty())
             .map(|s| (s.link.clone(), s.user.clone()));
         let topics = self.topics();
+        #[cfg(target_os = "macos")]
+        let huddle = self.huddle_id();
         if let Some(live) = &mut self.live {
             live.show(who, topics);
+            #[cfg(target_os = "macos")]
+            live.huddle(huddle);
         }
     }
 }

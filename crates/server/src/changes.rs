@@ -1,4 +1,4 @@
-use hyperidle_pg::{Client, Transaction};
+use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 
 /// Each copy of the server listens here, on the channel named after its schema.
@@ -6,6 +6,14 @@ pub const CHANNEL: &str = "SELECT 'hyperidle_' || quote_ident(current_schema()):
 const ANNOUNCE: &str =
     "SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid, payload)
  FROM unnest($1::text[]) payload";
+/// `write`, telling in the same statement every copy that the lists of people changed.
+pub fn telling_users(write: &str) -> String {
+    format!(
+        "WITH done AS ({write})
+         SELECT pg_notify('hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
+                          '[\"users\",null,0]')"
+    )
+}
 /// The payload that says some key has ended. Any other is a topic, a conversation and a number.
 pub const KEYS: &str = "keys";
 
@@ -82,10 +90,6 @@ impl Said {
         } else {
             tx.commit_after(ANNOUNCE, &[&self.payloads]).await
         }
-    }
-    /// For what has no transaction of its own.
-    pub async fn send(self, db: &Client) -> Result<(), hyperidle_pg::Error> {
-        db.execute(ANNOUNCE, &[&self.payloads]).await.map(drop)
     }
 }
 pub enum Error {

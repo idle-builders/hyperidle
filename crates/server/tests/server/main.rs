@@ -29,6 +29,7 @@ mod live;
 mod messages;
 mod notices;
 mod plugins;
+mod presence;
 mod profile;
 mod reads;
 mod report;

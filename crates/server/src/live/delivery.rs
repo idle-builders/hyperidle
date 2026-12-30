@@ -170,7 +170,7 @@ async fn look(
             Work::KeysEnded => {
                 for (&id, (actor, hash)) in concerned {
                     if !seen.holds(actor, hash) {
-                        ws.inbox.open().end(id);
+                        ws.inbox.open().revoke(id);
                     }
                 }
             }
@@ -182,7 +182,7 @@ async fn look(
                     continue;
                 };
                 if !seen.holds(actor, hash) {
-                    ws.inbox.open().end(id);
+                    ws.inbox.open().revoke(id);
                 } else if let Err(error) = seen.asked(&ws.inbox, id, actor, command).await {
                     ws.inbox.open().end(id);
                     if seen.tx_aborted(&error) {
@@ -304,7 +304,7 @@ impl Seen<'_> {
         let thread = thread.filter(|_| topic == "conversations" || topic.starts_with("task:"));
         for (id, actor, hash) in followers {
             if !self.holds(&actor, &hash) {
-                inbox.open().end(id);
+                inbox.open().revoke(id);
                 continue;
             }
             if self.coalesce && self.sent.contains(&(id, topic.clone())) {
@@ -396,7 +396,7 @@ impl Seen<'_> {
                         if self.holds(&to, &hash) {
                             open.send(receiver, Out::Frame(frame.clone()));
                         } else {
-                            open.end(receiver);
+                            open.revoke(receiver);
                         }
                     }
                 }

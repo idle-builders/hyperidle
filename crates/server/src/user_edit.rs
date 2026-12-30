@@ -420,7 +420,7 @@ pub async fn write(
     let old = if creating {
         Value::Null
     } else {
-        crate::directory::rows(tx, &json!({"ids":[id]}))
+        crate::directory::rows(tx, &json!({"ids":[id]}), false)
             .await?
             .pop()
             .ok_or_else(|| unavailable("edit_user: existing user missing from directory"))?

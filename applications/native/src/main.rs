@@ -604,7 +604,15 @@ fn launch() -> Result<(), &'static str> {
     .on_close(|_s: &mut State, _| {
         // Closing the window ended the old app's call.
         #[cfg(target_os = "macos")]
-        _s.end_huddle();
+        {
+            // A quit ends the process: the server is told first.
+            if _s.huddle.active()
+                && let Some(live) = &_s.live
+            {
+                live.goodbye();
+            }
+            _s.end_huddle();
+        }
         window_state::keeper(|k| k.close())
     })
     .args(rune.iter().map(|arg| arg.to_string_lossy().into_owned()));
