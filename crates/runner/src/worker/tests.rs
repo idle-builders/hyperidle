@@ -611,6 +611,8 @@ fn revoked_person_stops_turn() {
     h.ws()
         .execute("UPDATE users SET key_hash=NULL WHERE id='person'", &[])
         .unwrap();
+    // As the announcement of a changed key does.
+    worker.live.due.lock().unwrap().all = true;
     assert!(matches!(worker.tick(), Err(Error::Revoked)));
     worker.shutdown().unwrap();
     assert!(load_held_agent_runner_keys(&mut db).unwrap().is_empty());
@@ -2750,6 +2752,8 @@ fn agent_move_then_account_logout_drops_presence_and_reclaims_cleanly() {
             &[],
         )
         .unwrap();
+    // As the announcement of a changed key does.
+    worker.live.due.lock().unwrap().all = true;
     worker.tick().unwrap();
     wait_until(Duration::from_secs(2), || !online("bot"));
     assert!(online("bot2"), "unrelated held agent should remain online");
@@ -2761,6 +2765,8 @@ fn agent_move_then_account_logout_drops_presence_and_reclaims_cleanly() {
             &[],
         )
         .unwrap();
+    // As the announcement of a changed key does.
+    worker.live.due.lock().unwrap().all = true;
     assert!(matches!(worker.tick(), Err(Error::Revoked)));
     worker.shutdown().unwrap();
     wait_until(Duration::from_secs(2), || !online("bot2"));
