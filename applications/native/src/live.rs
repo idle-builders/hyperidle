@@ -206,7 +206,9 @@ impl Socket {
             }
             Order::Topics(topics) => self.topics = topics,
             Order::Send(frame) => {
-                self.send(Message::Text(frame));
+                if self.ws.is_some() && !self.send(Message::Text(frame)) {
+                    self.drop_socket(Instant::now(), emit);
+                }
             }
             Order::Reconnect => {
                 if self.close() {

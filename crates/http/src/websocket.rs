@@ -384,6 +384,8 @@ pub struct WebSocket<S = Stream> {
     closing: bool,
     /// The other side has said goodbye; nothing more is read.
     closed: bool,
+    /// Theirs, told once it is answered.
+    goodbye: Option<Message>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
@@ -400,22 +402,37 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             pong: None,
             closing: false,
             closed: false,
+            goodbye: None,
         }
     }
 
     /// The next message. A ping is answered before the one after it is read; a close is
-    /// answered by the next call, which then fails.
+    /// answered before it is returned, even if the reply spans several calls.
     pub async fn receive(&mut self) -> io::Result<Message> {
-        loop {
+        'receive: loop {
             self.flush().await?;
             if self.closed {
-                return Err(io::ErrorKind::ConnectionAborted.into());
+                return self
+                    .goodbye
+                    .take()
+                    .ok_or_else(|| io::ErrorKind::ConnectionAborted.into());
             }
             while self.at < self.input.len() {
                 let (used, message) = self.reader.read(&self.input[self.at..]).map_err(invalid)?;
                 self.at += used;
                 if let Some(message) = message {
-                    self.note(&message)?;
+                    match &message {
+                        Message::Ping(data) if !self.closing => self.pong = Some(data.clone()),
+                        Message::Close(_) => {
+                            if !self.closing {
+                                self.queue(&message)?;
+                            }
+                            self.closed = true;
+                            self.goodbye = Some(message);
+                            continue 'receive;
+                        }
+                        _ => {}
+                    }
                     return Ok(message);
                 }
             }
@@ -426,21 +443,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
         }
-    }
-
-    /// What a message that arrived makes due.
-    fn note(&mut self, message: &Message) -> io::Result<()> {
-        match message {
-            Message::Ping(data) if !self.closing => self.pong = Some(data.clone()),
-            Message::Close(said) => {
-                self.closed = true;
-                if !self.closing {
-                    self.queue(&Message::Close(said.clone()))?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
     }
 
     fn queue(&mut self, message: &Message) -> io::Result<()> {
@@ -463,16 +465,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
         if self.closing {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
+        // A pending TLS write must be retried with the same bytes and length.
+        if !self.out.is_empty() {
+            self.flush().await?;
+        }
         self.queue(&message)?;
         self.flush().await
     }
 
     /// Says goodbye; the other side's goodbye is what `receive` then gives.
     pub async fn close(&mut self) -> io::Result<()> {
-        if !self.closing {
-            self.queue(&Message::Close(None))?;
+        if self.closing {
+            self.flush().await
+        } else {
+            self.send(Message::Close(None)).await
         }
-        self.flush().await
     }
 
     /// Writes everything that is waiting.

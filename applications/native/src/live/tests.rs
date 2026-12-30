@@ -640,3 +640,18 @@ fn person_change_and_sign_out_clear_all_former_state_and_topics() {
     assert_eq!(rt.state.reader.thread_id(), None);
     assert!(!rt.state.topics().contains("thread:ada-private-thread"));
 }
+
+#[test]
+fn a_failed_signal_drops_the_socket_once_even_with_more_orders_waiting() {
+    let (stream, peer) = tokio::io::duplex(1);
+    drop(peer);
+    let mut socket = Socket::default();
+    socket.ws = Some(WebSocket::new(Box::new(stream), vec![], false));
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        socket.apply(Order::Send("signal".into()), &mut |_, event| {
+            events.push(event)
+        });
+    }
+    assert_eq!(events, [Event::Dropped]);
+}

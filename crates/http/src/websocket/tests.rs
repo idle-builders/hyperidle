@@ -376,3 +376,36 @@ async fn the_client_takes_only_a_right_answer() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_stalled_write_keeps_its_bytes_until_the_stream_accepts_them() {
+    let mut socket = WebSocket::new(
+        Narrow {
+            wrote: vec![],
+            room: 1,
+        },
+        vec![],
+        true,
+    );
+    assert!(!at_once(socket.send(Message::Text("first".into()))).await);
+    let pending = socket.out[socket.sent..].to_vec();
+    assert!(!at_once(socket.send(Message::Text("second".into()))).await);
+    assert_eq!(&socket.out[socket.sent..], pending);
+}
+
+#[tokio::test]
+async fn a_peer_gets_its_close_reply_even_when_the_caller_stops_at_close() {
+    let mut socket = WebSocket::new(
+        Narrow {
+            wrote: vec![],
+            room: 1,
+        },
+        vec![0x88, 2, 3, 232],
+        false,
+    );
+    assert!(!at_once(socket.receive()).await);
+    socket.stream.room = usize::MAX;
+    let close = Message::Close(Some((1000, String::new())));
+    assert_eq!(socket.receive().await.unwrap(), close);
+    assert_eq!(read_all(true, &socket.stream.wrote, 1), (vec![close], None));
+}
