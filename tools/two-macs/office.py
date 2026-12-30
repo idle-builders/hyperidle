@@ -231,6 +231,11 @@ try:
     for port, to in [(https, listener.getsockname()[1]), (https + 1, serve(SignIn))]:
         children.append(subprocess.Popen(["tailscale", "serve", f"--https={port}", f"http://127.0.0.1:{to}"],
                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL))
+        # Two at once and Tailscale refuses the second.
+        while f":{port}" not in subprocess.check_output(["tailscale", "serve", "status", "--json"]).decode():
+            if children[-1].poll() is not None:
+                raise RuntimeError(f"tailscale does not serve {port}")
+            time.sleep(0.2)
     copies += [start(), start()]
     say(f"join at https://{host}:{https}   control 127.0.0.1:{serve(Control)}")
     for line in sys.stdin:
