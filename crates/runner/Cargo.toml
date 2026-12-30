@@ -16,6 +16,5 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros","rt-multi-thread","io-util","net","signal","time","sync","process"] }
 
 [dev-dependencies]
-axum = "0.8"
 native-tls = "0.2"
 hyperidle-server = { path = "../server" }

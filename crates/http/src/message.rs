@@ -3,8 +3,9 @@
 use std::{fmt::Write, time::SystemTime};
 
 /// The longest head that is read, and the most fields in one.
-pub const MAX_HEAD: usize = 8192 + 4096 * 100;
+pub const MAX_HEAD: usize = 96 * 1024;
 const MAX_FIELDS: usize = 100;
+const MAX_METHOD: usize = 64;
 const MAX_TARGET: usize = 65_534;
 /// The longest chunk-size line, and all trailer lines together.
 const MAX_LINE: usize = 16 * 1024;
@@ -32,7 +33,7 @@ impl Headers {
     }
 
     /// Every value sent under `name`, which is in lower case.
-    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
+    pub fn all<'a>(&'a self, name: &'a str) -> impl DoubleEndedIterator<Item = &'a [u8]> {
         self.0
             .iter()
             .filter(move |(n, _)| n == name)
@@ -54,13 +55,20 @@ impl Headers {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Default, PartialEq)]
 pub struct Head {
     pub method: String,
     pub target: String,
     /// HTTP/1.1, not 1.0.
     pub http11: bool,
     pub headers: Headers,
+}
+
+/// Method and path only: a query or a field may hold a key or a ticket.
+impl std::fmt::Debug for Head {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.method, self.path())
+    }
 }
 
 impl Head {
@@ -165,11 +173,16 @@ pub fn request_head(buf: &[u8]) -> Result<Option<(Head, usize)>, Bad> {
     else {
         return Err(Bad::Syntax);
     };
+    if method.len() > MAX_METHOD {
+        return Err(Bad::Syntax);
+    }
     if target.len() > MAX_TARGET {
         return Err(Bad::Target);
     }
-    // Visible ASCII only; a path, an http(s) address, or `*`.
-    if !target.bytes().all(|b| (0x21..=0x7e).contains(&b))
+    // Visible ASCII only, no fragment; a path, an http(s) address, or `*`.
+    if !target
+        .bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && b != b'#')
         || !(target.starts_with('/') || target == "*" || absolute_authority(target).is_some())
     {
         return Err(Bad::Syntax);
@@ -334,10 +347,10 @@ impl Decoder {
         matches!(self.state, State::Done)
     }
 
-    /// Remaining fixed body length, if known from `Content-Length`.
+    /// Remaining known body or chunk length, if announced.
     pub fn remaining_length(&self) -> Option<u64> {
         match self.state {
-            State::Length(left) => Some(left),
+            State::Length(left) | State::ChunkData(left) => Some(left),
             _ => None,
         }
     }
@@ -449,6 +462,7 @@ fn line(input: &[u8], max: usize, scanned: &mut usize) -> Result<Option<usize>, 
 fn reason(status: u16) -> &'static str {
     match status {
         100 => "Continue",
+        101 => "Switching Protocols",
         200 => "OK",
         202 => "Accepted",
         400 => "Bad Request",
@@ -456,10 +470,14 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         414 => "URI Too Long",
+        422 => "Unprocessable Entity",
         431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "",
     }
 }

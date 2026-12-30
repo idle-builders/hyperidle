@@ -72,7 +72,7 @@ deploy/bin/service install
 
 ## A server you run yourself
 
-Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` and `HYPERIDLE_INSTALLED_PLUGINS_DIR` if you move it out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. Restart it after a failure: losing the database connection makes the server exit.
+Under any other service manager, build with `cargo build --release --locked -p hyperidle-server`, keep `framework/db/drizzle` and `plugins` with the binary (set `HYPERIDLE_BUNDLED_PLUGINS_DIR` and `HYPERIDLE_INSTALLED_PLUGINS_DIR` if you move it out of the checkout), apply the migrations and start it. The [shared backend guide](shared-backend.md#start-the-server) has the commands. Add `--loopback` when a proxy on the same host is the only way in. A `--loopback` server with no sign-in set up answers only requests addressed to this computer (`localhost`, `127.0.0.1`), unless `HYPERIDLE_TRUST_PROXY=true`. Restart it after a failure: losing the database connection makes the server exit.
 
 ## Signing in
 

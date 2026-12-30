@@ -1,14 +1,10 @@
 use crate::{
-    AuthenticatedUser, Failure, Workspace,
+    Failure, Person, Workspace,
     conversation_hits::{Mode, page},
     excerpt::{excerpt, trim},
 };
-use axum::{
-    Extension, Json,
-    extract::{Query, State},
-    http::StatusCode,
-};
 use hyperidle_domain::app_page;
+use hyperidle_http::form_decode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio_postgres::{Error, Transaction};
@@ -16,10 +12,14 @@ use tokio_postgres::{Error, Transaction};
 const LIMIT: usize = 5;
 
 pub(super) async fn get(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    Query(params): Query<Vec<(String, String)>>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    query: Option<&str>,
+    disconnected: impl std::future::Future<Output = ()>,
+) -> Result<Option<Value>, Failure> {
+    let params = form_decode(query.unwrap_or_default());
     let q = params
         .iter()
         .find(|(k, _)| k == "q")
@@ -27,17 +27,19 @@ pub(super) async fn get(
         .unwrap_or_default();
     if !(1..=200).contains(&q.chars().count()) {
         return Err((
-            StatusCode::BAD_REQUEST,
-            Json(
-                json!({"error":"Query parameter 'q' is required (1–200 chars)","code":"VALIDATION_ERROR"}),
-            ),
+            400,
+            json!({"error":"Query parameter 'q' is required (1–200 chars)","code":"VALIDATION_ERROR"}),
         ));
     }
-    let mut db = ws.inbox.reader().await;
+    let mut db = tokio::select! {
+        biased;
+        db = ws.inbox.reader() => db,
+        () = disconnected => return Ok(None),
+    };
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
     search(&tx, &actor, q)
         .await
-        .map(Json)
+        .map(Some)
         .map_err(crate::internal)
 }
 

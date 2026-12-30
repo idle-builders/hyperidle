@@ -54,7 +54,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let mut global = ws_connect(addr, "secret", &["documents"]).await;
     let edit =
         async |input: Value| support::action(addr, "edit_document", Some("secret"), input).await;

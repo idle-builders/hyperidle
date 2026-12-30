@@ -1,17 +1,29 @@
 use super::*;
 use crate::login_token::Token;
-use axum::{body::Body, http::HeaderMap};
-use hyperidle_http::{Address, Client, ClientRequest, Config};
-use std::time::Duration;
-use tokio::sync::OnceCell;
+use hyperidle_http::{Address, Client, ClientRequest, Config, Headers, form_decode};
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, OnceCell};
 
 const MAX_PROVIDER_BODY: usize = 256 * 1024;
+/// The one body read before anyone has signed in; a logout token is a few kilobytes.
+const MAX_LOGOUT_BODY: usize = 128 << 10;
+/// How long the provider's keys are kept, and how soon a token of none of them asks again.
+const KEEP_KEYS: Duration = Duration::from_secs(600);
+const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 struct Provider {
     issuer: String,
     auth: String,
     token: String,
     keys: String,
+}
+
+type Keys = Arc<Vec<Value>>;
+
+#[derive(Default)]
+struct KeyCache {
+    kept: Option<(Instant, Keys)>,
+    pending: Arc<OnceCell<Result<Keys, Failure>>>,
 }
 
 #[derive(Clone)]
@@ -21,6 +33,7 @@ pub(super) struct SignIn {
     client_id: String,
     http: Client,
     provider: Arc<OnceCell<Provider>>,
+    keys: Arc<Mutex<KeyCache>>,
 }
 
 fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
@@ -36,33 +49,26 @@ fn valid_url(input: &str, allow_loopback_http: bool) -> bool {
 
 fn bad_provider() -> Failure {
     (
-        StatusCode::BAD_GATEWAY,
-        Json(json!({"error":"The sign-in service did not answer.","code":"INTERNAL_ERROR"})),
+        502,
+        json!({"error":"The sign-in service did not answer.","code":"INTERNAL_ERROR"}),
     )
 }
 
 fn denied() -> Failure {
     (
-        StatusCode::UNAUTHORIZED,
-        Json(
-            json!({"error":"Sign in again. The provider could not verify your account.","code":"UNAUTHORIZED"}),
-        ),
+        401,
+        json!({"error":"Sign in again. The provider could not verify your account.","code":"UNAUTHORIZED"}),
     )
 }
 
 fn invalid(message: &str) -> Failure {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({"error":message,"code":"VALIDATION_ERROR"})),
-    )
+    (400, json!({"error":message,"code":"VALIDATION_ERROR"}))
 }
 
 fn needs_team() -> Failure {
     (
-        StatusCode::CONFLICT,
-        Json(
-            json!({"error":"This server is new: name your company.","code":"CONFLICT","details":{"needsTeam":true}}),
-        ),
+        409,
+        json!({"error":"This server is new: name your company.","code":"CONFLICT","details":{"needsTeam":true}}),
     )
 }
 
@@ -71,11 +77,11 @@ fn is_blank(text: &str) -> bool {
         .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
-fn bearer_token(headers: &HeaderMap) -> Option<&str> {
-    let mut values = headers.get_all("authorization").iter();
+fn bearer_token(headers: &Headers) -> Option<&str> {
+    let mut values = headers.all("authorization");
     values
         .next()
-        .and_then(|v| v.to_str().ok())
+        .and_then(visible)
         .and_then(|s| s.strip_prefix("Bearer "))
         .filter(|_| values.next().is_none())
 }
@@ -111,6 +117,7 @@ impl SignIn {
             client_id: id.into(),
             http,
             provider: Default::default(),
+            keys: Default::default(),
         })
     }
 
@@ -160,67 +167,87 @@ impl SignIn {
             .await
     }
 
+    /// The provider's keys, asked for no longer ago than `oldest`: a stranger's made-up tokens
+    /// must not make us flood the provider.
+    async fn keys(&self, url: &str, oldest: Duration) -> Result<Keys, Failure> {
+        let pending = {
+            let mut cache = self.keys.lock().await;
+            if let Some((at, keys)) = &cache.kept
+                && at.elapsed() < oldest
+            {
+                return Ok(keys.clone());
+            }
+            if cache.pending.initialized() {
+                cache.pending = Default::default();
+            }
+            cache.pending.clone()
+        };
+        // Share even a failed answer, without making a still-current key wait for the network.
+        pending
+            .get_or_init(|| async {
+                let Value::Array(keys) = self.fetch(url).await?["keys"].take() else {
+                    return Err(bad_provider());
+                };
+                if !keys.iter().all(Value::is_object) {
+                    return Err(bad_provider());
+                }
+                let keys = Arc::new(keys);
+                self.keys.lock().await.kept = Some((Instant::now(), keys.clone()));
+                Ok(keys)
+            })
+            .await
+            .clone()
+    }
+
     async fn verified(&self, token: &str, logout: bool) -> Result<Value, Failure> {
         let provider = self.discover().await?;
         let token = Token::read(token).ok_or_else(denied)?;
-        let jwks = self.fetch(&provider.keys).await?;
-        let keys = jwks["keys"].as_array().ok_or_else(bad_provider)?;
-        keys.iter()
-            .any(|key| token.signed_by(key))
+        let mut keys = self.keys(&provider.keys, KEEP_KEYS).await?;
+        if !keys.iter().any(|key| token.matches(key)) {
+            keys = self.keys(&provider.keys, ASK_AGAIN).await?;
+        }
+        let known = keys.iter().any(|key| token.signed_by(key));
+        known
             .then(|| token.claims(&provider.issuer, &self.client_id, logout))
             .flatten()
             .ok_or_else(denied)
     }
 }
 
-pub(super) fn routes(config: SignIn) -> Router<Workspace> {
-    Router::new()
-        .route("/join", get(discover).post(join))
-        .route(
-            "/auth/backchannel-logout",
-            axum::routing::post(provider_logout).layer(axum::middleware::map_response(
-                async |mut response: axum::response::Response| {
-                    response.headers_mut().insert(
-                        "cache-control",
-                        axum::http::HeaderValue::from_static("no-store"),
-                    );
-                    response
-                },
-            )),
-        )
-        .layer(Extension(config))
-}
-
-async fn discover(Extension(config): Extension<SignIn>) -> Result<Json<Value>, Failure> {
+pub(super) async fn discover(config: &SignIn) -> Result<Value, Failure> {
     let p = config.discover().await?;
-    Ok(Json(
-        json!({"clientId":config.client_id,"authorizationEndpoint":p.auth,"tokenEndpoint":p.token}),
-    ))
+    Ok(json!({"clientId":config.client_id,"authorizationEndpoint":p.auth,"tokenEndpoint":p.token}))
 }
 
 fn claim<'a>(claims: &'a Value, name: &str) -> Option<&'a str> {
     claims[name].as_str().filter(|s| !s.trim().is_empty())
 }
 
-async fn provider_logout(
-    State(ws): State<Workspace>,
-    Extension(config): Extension<SignIn>,
-    form: Result<axum::Form<Vec<(String, String)>>, axum::extract::rejection::FormRejection>,
-) -> Result<StatusCode, Failure> {
+pub(super) async fn provider_logout(
+    ws: &Workspace,
+    config: &SignIn,
+    request: &mut Request,
+) -> Result<(), Failure> {
     let bad = || invalid("Invalid logout token.");
-    let axum::Form(fields) = form.map_err(|_| bad())?;
+    let is_form = request
+        .head
+        .headers
+        .get("content-type")
+        .is_some_and(|v| v.starts_with(b"application/x-www-form-urlencoded"));
+    if !is_form {
+        return Err(bad());
+    }
+    let body = request.body(MAX_LOGOUT_BODY).await.map_err(|_| bad())?;
+    let fields = form_decode(&String::from_utf8_lossy(&body));
     let mut tokens = fields.iter().filter(|(name, _)| name == "logout_token");
     let (_, token) = tokens.next().ok_or_else(bad)?;
     if tokens.next().is_some() {
         return Err(bad());
     }
-    let claims = config.verified(token, true).await.map_err(|err| {
-        if err.0 == StatusCode::UNAUTHORIZED {
-            bad()
-        } else {
-            err
-        }
-    })?;
+    let claims = config
+        .verified(token, true)
+        .await
+        .map_err(|err| if err.0 == 401 { bad() } else { err })?;
     let issued = claims["iat"].as_i64().ok_or_else(bad)?;
     let now =
         (hyperidle_domain::dates::unix_nanos(std::time::SystemTime::now()) / 1_000_000_000) as i64;
@@ -261,8 +288,8 @@ async fn provider_logout(
         .await
         .map_err(crate::internal)?;
     let hashes = rows.into_iter().map(|r| r.get(0)).collect();
-    finish_logout(tx, &ws, hashes).await?;
-    Ok(StatusCode::OK)
+    finish_logout(tx, ws, hashes).await?;
+    Ok(())
 }
 
 async fn finish_logout(
@@ -387,15 +414,15 @@ async fn join_tx(
 }
 
 pub(super) async fn sign_out(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(id, hash)): Extension<AuthenticatedUser>,
-    Extension(credential): Extension<Credential>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id,
+        hash,
+        credential,
+    }: Person,
+) -> Result<Value, Failure> {
     if ws.issuer.is_none() || credential != Credential::Device || id.is_empty() {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"A shared sign-in is required"})),
-        ));
+        return Err((403, json!({"error":"A shared sign-in is required"})));
     }
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(crate::internal)?;
@@ -413,19 +440,19 @@ pub(super) async fn sign_out(
     {
         return Err(unauthorized());
     }
-    finish_logout(tx, &ws, vec![hash]).await?;
-    Ok(Json(json!({"ok":true})))
+    finish_logout(tx, ws, vec![hash]).await?;
+    Ok(json!({"ok":true}))
 }
 
-async fn join(
-    State(ws): State<Workspace>,
-    Extension(config): Extension<SignIn>,
-    headers: HeaderMap,
-    body: Body,
-) -> Result<Json<Value>, Failure> {
-    let token = bearer_token(&headers).ok_or_else(denied)?;
+pub(super) async fn join(
+    ws: &Workspace,
+    config: &SignIn,
+    request: &mut Request,
+) -> Result<Value, Failure> {
+    let token = bearer_token(&request.head.headers).ok_or_else(denied)?;
     let identity = config.verified(token, false).await?;
-    let bytes = axum::body::to_bytes(body, usize::MAX)
+    let bytes = request
+        .body(crate::MAX_BODY)
         .await
         .map_err(|_| invalid("Name your company."))?;
     if identity.get("events").is_some()
@@ -466,18 +493,68 @@ async fn join(
     if stale.is_empty() {
         tx.commit().await.map_err(crate::internal)?;
     } else {
-        finish_logout(tx, &ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
+        finish_logout(tx, ws, stale.into_iter().map(|r| r.get(0)).collect()).await?;
     }
     drop(db);
     if let Some(saved) = created {
         saved.publish(&ws.inbox);
     }
-    Ok(Json(json!({"key":key})))
+    Ok(json!({"key":key}))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::valid_url;
+    use super::*;
+
+    #[tokio::test]
+    async fn concurrent_sign_ins_share_a_failed_refresh_and_the_next_can_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let login = SignIn::new(&url, "app").unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = tokio::spawn(hyperidle_http::serve(
+            listener,
+            std::future::pending(),
+            move |_| {
+                let reply = match count.fetch_add(1, Ordering::Relaxed) {
+                    0 => Response::new(503),
+                    1 => Response::new(200).body("application/json", r#"{"keys":[null]}"#),
+                    _ => Response::new(200).body("application/json", r#"{"keys":[{"kid":"new"}]}"#),
+                };
+                Box::pin(async move { reply })
+            },
+        ));
+        let get = || login.keys(&url, KEEP_KEYS);
+        let (a, b) = tokio::join!(get(), get());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!((a.unwrap_err().0, b.unwrap_err().0), (502, 502));
+        assert_eq!(get().await.unwrap_err().0, 502);
+        assert_eq!(get().await.unwrap()[0]["kid"], "new");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_bad_signature_with_a_known_key_does_not_need_the_provider() {
+        let login = SignIn::new("http://127.0.0.1:0", "app").unwrap();
+        login
+            .provider
+            .set(Provider {
+                issuer: login.issuer.clone(),
+                auth: String::new(),
+                token: String::new(),
+                keys: String::new(),
+            })
+            .ok()
+            .unwrap();
+        let examples: Value = serde_json::from_str(include_str!("signature/rfc7515.json")).unwrap();
+        let key = examples[0]["key"].clone();
+        login.keys.lock().await.kept = Some((Instant::now() - ASK_AGAIN, Arc::new(vec![key])));
+        let token = examples[0]["token"].as_str().unwrap();
+        let invalid = format!("{}.AA", token.rsplit_once('.').unwrap().0);
+        assert_eq!(login.verified(&invalid, false).await.unwrap_err(), denied());
+    }
 
     #[test]
     fn url_validation_rejects_downgrade_whitespace_and_control_chars() {

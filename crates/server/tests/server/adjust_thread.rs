@@ -74,7 +74,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
 
     let call =
         async |input: Value| support::action(addr, "adjust_thread", Some("secret"), input).await;
@@ -682,7 +682,7 @@ async fn exercise(url: &str, schema: &str) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db2), "deployment", "1").unwrap();
     let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr2 = listener2.local_addr().unwrap();
-    let server2 = tokio::spawn(async move { axum::serve(listener2, app2).await.unwrap() });
+    let server2 = tokio::spawn(hyperidle_server::serve(listener2, app2));
 
     let block_tx = locker.transaction().await.unwrap();
     block_tx
@@ -888,8 +888,7 @@ async fn exercise(url: &str, schema: &str) {
             .unwrap();
     let member_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let member_addr = member_listener.local_addr().unwrap();
-    let member_server =
-        tokio::spawn(async move { axum::serve(member_listener, member_app).await.unwrap() });
+    let member_server = tokio::spawn(hyperidle_server::serve(member_listener, member_app));
     let gate = locker.transaction().await.unwrap();
     gate.query_one("SELECT id FROM threads WHERE id=$1 FOR UPDATE", &[&room])
         .await

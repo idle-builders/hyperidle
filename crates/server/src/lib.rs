@@ -70,23 +70,27 @@ mod visibility;
 mod workflow_edit;
 mod workflow_input;
 mod workflows;
-use axum::{
-    Extension, Json, Router,
-    extract::DefaultBodyLimit,
-    extract::{OriginalUri, Request, State},
-    http::{Method, StatusCode},
-    middleware::{self, Next},
-    response::IntoResponse,
-    response::Response,
-    routing::get,
-};
 use hyperidle_domain::sha::{Sha256, hex};
+use hyperidle_http::{BodyError, Headers, Limits, Places, Request, Response, address_bucket};
 pub use live::Inbox;
 use serde_json::{Value, json};
-use std::time::SystemTime;
-use std::{fmt, sync::Arc};
+use std::time::{Duration, SystemTime};
+use std::{fmt, future::Future, hash::BuildHasher, net::IpAddr, sync::Arc};
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+// What a server on the open internet holds at most. No person, and no runner with many agents,
+// comes near any of these.
+/// Open connections in all; each costs a few kilobytes.
+const CONNECTIONS: usize = 8192;
+/// From one address: an office shares one, and 100 people with several windows stay well below.
+const PER_ADDRESS: usize = if cfg!(test) { 4 } else { 2048 };
+/// A connection with no request is closed. Longer than our clients keep one, which is 90 seconds.
+const IDLE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 120_000 });
+/// A body after sign-in. The app reads no answer above 8 MiB, so no document comes near.
+const MAX_BODY: usize = 32 << 20;
 
 #[derive(Clone)]
 struct SecretHash([u8; 32]);
@@ -104,6 +108,8 @@ struct Workspace {
     deployment: SecretHash,
     version: String,
     log: LogSink,
+    bundles: Option<BundledPlugins>,
+    storage: Option<PluginStorage>,
 }
 
 impl fmt::Debug for Workspace {
@@ -122,11 +128,36 @@ enum Credential {
     Device,
 }
 
+/// Key lookups of one sender under way at once; more wait. A stranger who floods us with
+/// wrong keys queues behind themselves, not before everybody else.
+struct Lanes {
+    lanes: [Semaphore; 256],
+    /// Seeded at random: nobody can choose whom they share a lane with.
+    seed: std::hash::RandomState,
+}
+
+impl Lanes {
+    const EACH: usize = 4;
+
+    fn new() -> Self {
+        Self {
+            lanes: std::array::from_fn(|_| Semaphore::new(Self::EACH)),
+            seed: Default::default(),
+        }
+    }
+
+    fn of(&self, sender: Option<IpAddr>) -> &Semaphore {
+        &self.lanes[self.seed.hash_one(sender) as usize % self.lanes.len()]
+    }
+}
+
 impl Workspace {
     async fn holder(
         &self,
         hash: &str,
     ) -> Result<Option<(String, Credential)>, tokio_postgres::Error> {
+        // Whatever is sent at once is answered in turn: hundreds of these would hold up every write.
+        let _turn = self.inbox.lookups.acquire().await;
         self.holder_on(&*self.inbox.db.read().await, hash).await
     }
 
@@ -190,29 +221,66 @@ impl Workspace {
         .transpose()
     }
 
-    fn log_rejected_auth(&self, method: &Method, path: &str, request: &Request) {
-        (self.log)(&format_auth_log(
-            &now(),
-            "WARN",
-            "rejected request: invalid or missing API key",
-            json!({"method": method.as_str(), "path": path, "sourceIp": source_ip(
-                request, std::env::var("HYPERIDLE_TRUST_PROXY").as_deref() == Ok("true")
-            )}),
-        ));
-    }
-
-    fn log_db_unavailable(&self, method: &Method, path: &str) {
+    fn log_db_unavailable(&self, method: &str, path: &str) {
         (self.log)(&format_auth_log(
             &now(),
             "ERROR",
             "workspace database unavailable",
-            json!({"method":method.as_str(), "path":path}),
+            json!({"method":method, "path":log_path(path)}),
         ));
     }
 }
 
+/// Who sent a request.
+struct Person {
+    /// Empty for the deployment key, which is nobody's.
+    id: String,
+    hash: String,
+    credential: Credential,
+}
+
+/// What an action was sent.
+struct Sent<'a> {
+    headers: &'a Headers,
+    body: Result<Vec<u8>, BodyError>,
+}
+
+async fn sent(request: &mut Request) -> Sent<'_> {
+    let body = request.body(MAX_BODY).await;
+    Sent {
+        headers: &request.head.headers,
+        body,
+    }
+}
+
+/// A field's value, if it is visible ASCII.
+fn visible(value: &[u8]) -> Option<&str> {
+    value
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b))
+        .then(|| str::from_utf8(value).ok())
+        .flatten()
+}
+
+/// The server of one workspace, ready to answer.
 #[derive(Clone)]
-struct AuthenticatedUser(String, String);
+pub struct App {
+    ws: Workspace,
+    sign_in: Option<join::SignIn>,
+    trust_proxy: bool,
+    /// It listens on this computer only and nobody signs in: a person's own Mac.
+    local_only: bool,
+    connections: usize,
+    /// Requests under way and live connections of each sender a trusted proxy names.
+    forwarded: Arc<Places<Option<IpAddr>>>,
+    lanes: Arc<Lanes>,
+}
+
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.ws.fmt(f)
+    }
+}
 
 pub fn shared_router(
     inbox: Inbox,
@@ -220,7 +288,7 @@ pub fn shared_router(
     version: &str,
     issuer: &str,
     client: &str,
-) -> Result<Router, &'static str> {
+) -> Result<App, &'static str> {
     router_with_log(
         inbox,
         deployment,
@@ -229,7 +297,7 @@ pub fn shared_router(
         Arc::new(|line| log::write(line.to_owned())),
     )
 }
-pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<Router, &'static str> {
+pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<App, &'static str> {
     router_with_log(
         inbox,
         deployment,
@@ -245,7 +313,7 @@ fn router_with_log(
     version: &str,
     sign_in: Option<join::SignIn>,
     log: LogSink,
-) -> Result<Router, &'static str> {
+) -> Result<App, &'static str> {
     if deployment.trim().is_empty() {
         return Err("missing deployment key");
     }
@@ -260,131 +328,308 @@ fn router_with_log(
         deployment: SecretHash(Sha256::digest(deployment)),
         version,
         log,
+        bundles: None,
+        storage: None,
     };
-    let (api, protected) = match sign_in {
-        Some(s) => (join::routes(s), Router::new()),
-        None => (
-            Router::new(),
-            Router::new().route("/start", axum::routing::post(start::create)),
-        ),
+    Ok(App {
+        ws,
+        sign_in,
+        trust_proxy: std::env::var("HYPERIDLE_TRUST_PROXY").as_deref() == Ok("true"),
+        local_only: false,
+        connections: CONNECTIONS,
+        forwarded: Arc::new(Places::new(usize::MAX, PER_ADDRESS)),
+        lanes: Arc::new(Lanes::new()),
+    })
+}
+
+/// Serves `listener` with `app` until this future is dropped.
+pub async fn serve(listener: TcpListener, app: App) {
+    serve_until(listener, app, std::future::pending()).await;
+}
+
+/// Serves `listener` until `stop` ends: requests under way are then finished and live
+/// connections closed.
+pub async fn serve_until(listener: TcpListener, mut app: App, stop: impl Future<Output = ()>) {
+    app.local_only = app.sign_in.is_none()
+        && !app.trust_proxy
+        && listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    // Where few files may be open, one address does not get all the places either.
+    let per_address = PER_ADDRESS.min((app.connections / 4).max(1));
+    app.forwarded = Arc::new(Places::new(usize::MAX, per_address));
+    let limits = Limits {
+        connections: app.connections,
+        // Behind a proxy every connection is the proxy's: senders are counted where it names them.
+        per_address: if app.trust_proxy {
+            app.connections
+        } else {
+            per_address
+        },
+        idle: Some(IDLE),
     };
-    let protected = protected
-        .route(
-            "/actions/search_plugins",
-            axum::routing::post(actions::search_plugins),
-        )
-        .route(
-            "/actions/edit_plugin",
-            axum::routing::post(actions::edit_plugin),
-        )
-        .route("/search", axum::routing::get(find::get))
-        .route(
-            "/reads/read_message",
-            axum::routing::post(actions::read_message),
-        )
-        .route(
-            "/actions/open_thread",
-            axum::routing::post(actions::open_thread),
-        )
-        .route(
-            "/actions/search_threads",
-            axum::routing::post(actions::search_threads),
-        )
-        .route("/health/auth", get(auth_health))
-        .route(
-            "/actions/send_message",
-            axum::routing::post(actions::send_message),
-        )
-        .route(
-            "/actions/adjust_thread",
-            axum::routing::post(actions::adjust_thread),
-        )
-        .route("/auth/sign-out", axum::routing::post(join::sign_out))
-        .route("/auth/ws-token", axum::routing::post(live::issue))
-        .route(
-            "/reads/list_requests",
-            axum::routing::post(actions::list_requests),
-        )
-        .route(
-            "/actions/edit_workflow",
-            axum::routing::post(actions::edit_workflow),
-        )
-        .route(
-            "/actions/search_workflows",
-            axum::routing::post(actions::search_workflows),
-        )
-        .route(
-            "/actions/search_sessions",
-            axum::routing::post(actions::search_sessions),
-        )
-        .route(
-            "/actions/stop_session",
-            axum::routing::post(actions::stop_session),
-        )
-        .route(
-            "/actions/edit_session",
-            axum::routing::post(actions::edit_session),
-        )
-        .route(
-            "/actions/search_users",
-            axum::routing::post(actions::search_users),
-        )
-        .route(
-            "/actions/open_user",
-            axum::routing::post(actions::open_user),
-        )
-        .route(
-            "/actions/search_tasks",
-            axum::routing::post(actions::search_tasks),
-        )
-        .route("/runner/claim", axum::routing::post(actions::claim_agent))
-        .route(
-            "/actions/edit_user",
-            axum::routing::post(actions::edit_user),
-        )
-        .route(
-            "/actions/search_documents",
-            axum::routing::post(actions::search_documents),
-        )
-        .route(
-            "/actions/edit_document",
-            axum::routing::post(actions::edit_document),
-        )
-        .route(
-            "/actions/open_document",
-            axum::routing::post(actions::open_document),
-        )
-        .route(
-            "/actions/edit_task",
-            axum::routing::post(actions::edit_task),
-        )
-        .route(
-            "/actions/open_task",
-            axum::routing::post(actions::open_task),
-        )
-        .fallback(not_found)
-        .method_not_allowed_fallback(not_found)
-        .layer(DefaultBodyLimit::disable())
-        .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
-    let api_not_found = axum::routing::any(not_found)
-        .layer(middleware::from_fn_with_state(ws.clone(), authenticate));
-    let api = api
-        .route(
-            "/health",
-            get(health).fallback_service(api_not_found.clone()),
-        )
-        .route("/ws", get(live::upgrade).fallback_service(api_not_found))
-        .merge(protected)
-        .method_not_allowed_fallback(not_found);
-    let app = Router::new()
-        .route("/health", get(root_health))
-        .nest("/api", api)
-        .fallback(outside_api)
-        .method_not_allowed_fallback(outside_api)
-        .with_state(ws);
-    Ok(Router::new()
-        .fallback_service(app)
-        .layer(middleware::map_response(strip_allow)))
+    let app = Arc::new(app);
+    hyperidle_http::serve_limited(listener, limits, stop, move |request| {
+        let app = app.clone();
+        Box::pin(async move { app.answer(request).await })
+    })
+    .await;
+}
+
+/// The names a browser gives this computer, with any port.
+fn is_this_computer(host: &[u8]) -> bool {
+    let Some(host) = visible(host) else {
+        return false;
+    };
+    let (name, port) = match host.rfind(':') {
+        Some(at) if !host[at..].contains(']') => host.split_at(at),
+        _ => (host, ""),
+    };
+    port.bytes().skip(1).all(|b| b.is_ascii_digit())
+        && (name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]")
+}
+
+fn json_response(status: u16, value: &Value) -> Response {
+    Response::new(status).body("application/json", value.to_string())
+}
+
+fn answered(answer: Result<Value, Failure>) -> Response {
+    match answer {
+        Ok(value) => json_response(200, &value),
+        Err((status, value)) => json_response(status, &value),
+    }
+}
+
+impl App {
+    /// A Mac service can inherit just 256 open files. Leave room for the database,
+    /// plugin files and logs even when the hard limit is low.
+    pub fn reserve_files(mut self) -> Self {
+        const RESERVE: usize = 64;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // Both calls borrow this structure only for the call.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+            let current = limit.rlim_cur;
+            limit.rlim_cur = limit.rlim_max.min((CONNECTIONS + RESERVE) as libc::rlim_t);
+            if current < limit.rlim_cur
+                && unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } != 0
+            {
+                limit.rlim_cur = current;
+            }
+            self.connections = (limit.rlim_cur as usize).saturating_sub(RESERVE).max(1);
+        }
+        self
+    }
+
+    /// Where the plugins that ship with the server are.
+    pub fn bundled(mut self, plugins: BundledPlugins) -> Self {
+        self.ws.bundles = Some(plugins);
+        self
+    }
+
+    /// Where installed plugins keep their files.
+    pub fn storage(mut self, storage: PluginStorage) -> Self {
+        self.ws.storage = Some(storage);
+        self
+    }
+
+    /// The whole table of routes. A `HEAD` is answered as its `GET`, without the body.
+    pub async fn answer(&self, request: &mut Request) -> Response {
+        let head = &request.head;
+        // A page of another site whose name was pointed at this computer names that site here.
+        if self.local_only && !head.headers.get("host").is_none_or(is_this_computer) {
+            return answered(Err(forbidden()));
+        }
+        let sender = if self.trust_proxy {
+            match self.forwarded.take(self.sender(request)) {
+                None => return Response::new(503),
+                place => place,
+            }
+        } else {
+            None
+        };
+        let method = match head.method.as_str() {
+            "HEAD" => "GET",
+            method => method,
+        }
+        .to_owned();
+        let method = method.as_str();
+        let path = head.path().to_owned();
+        let api = path
+            .strip_prefix("/api")
+            .filter(|rest| rest.is_empty() || (rest.starts_with('/') && *rest != "/"));
+        let Some(route) = api else {
+            return match (method, path.as_str()) {
+                ("GET", "/health") => answered(Ok(health("0.0.0"))),
+                (_, path) if path.starts_with("/api") => answered(Err(not_found())),
+                _ => Response::text(404, "404 Not Found"),
+            };
+        };
+        // What nobody has to sign in for.
+        let ws = &self.ws;
+        match (method, route, &self.sign_in) {
+            ("GET", "/health", _) => return answered(Ok(health(&ws.version))),
+            ("GET", "/ws", _) => return live::upgrade(ws, request, sender).await,
+            ("GET", "/join", Some(config)) => return answered(join::discover(config).await),
+            ("POST", "/join", Some(config)) => {
+                return answered(join::join(ws, config, request).await);
+            }
+            ("POST", "/auth/backchannel-logout", Some(config)) => {
+                let response = match join::provider_logout(ws, config, request).await {
+                    Ok(()) => Response::new(200),
+                    Err(failure) => answered(Err(failure)),
+                };
+                return response.with("cache-control", "no-store");
+            }
+            (_, "/join" | "/auth/backchannel-logout", Some(_)) => {
+                return answered(Err(not_found()));
+            }
+            _ => {}
+        }
+        let who = match self.sign_in_of(request).await {
+            Ok(who) => who,
+            Err(failure) => return answered(Err(failure)),
+        };
+        answered(match (method, route) {
+            ("GET", "/health/auth") => Ok(auth_health(&who.id)),
+            ("GET", "/search") => {
+                match find::get(ws, who, request.head.query(), request.disconnected()).await {
+                    Ok(Some(found)) => Ok(found),
+                    Ok(None) => return Response::new(408),
+                    Err(failure) => Err(failure),
+                }
+            }
+            ("POST", "/start") if self.sign_in.is_none() => {
+                start::create(ws, who, sent(request).await).await
+            }
+            ("POST", "/auth/sign-out") => join::sign_out(ws, who).await,
+            ("POST", "/auth/ws-token") => live::issue(ws, who),
+            ("POST", "/runner/claim") => actions::claim_agent(ws, who, sent(request).await).await,
+            ("POST", "/reads/read_message") => {
+                actions::read_message(ws, who, sent(request).await).await
+            }
+            ("POST", "/reads/list_requests") => {
+                actions::list_requests(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/open_user") => {
+                actions::open_user(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_user") => {
+                actions::edit_user(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_users") => {
+                actions::search_users(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/open_task") => {
+                actions::open_task(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_task") => {
+                actions::edit_task(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_tasks") => {
+                actions::search_tasks(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/open_thread") => {
+                actions::open_thread(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/adjust_thread") => {
+                actions::adjust_thread(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_threads") => {
+                actions::search_threads(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/send_message") => {
+                actions::send_message(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/open_document") => {
+                actions::open_document(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_document") => {
+                actions::edit_document(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_documents") => {
+                actions::search_documents(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_workflow") => {
+                actions::edit_workflow(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_workflows") => {
+                actions::search_workflows(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_sessions") => {
+                actions::search_sessions(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_session") => {
+                actions::edit_session(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/stop_session") => {
+                actions::stop_session(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/edit_plugin") => {
+                actions::edit_plugin(ws, who, sent(request).await).await
+            }
+            ("POST", "/actions/search_plugins") => {
+                actions::search_plugins(ws, who, sent(request).await).await
+            }
+            _ => Err(not_found()),
+        })
+    }
+
+    /// Who is counted as one: an address, or the network of an IPv6 one. `None` for all whom a
+    /// proxy does not name.
+    fn sender(&self, request: &Request) -> Option<IpAddr> {
+        let address = if self.trust_proxy {
+            source_ip(&request.head.headers, true)?
+        } else {
+            request.peer
+        };
+        Some(address_bucket(address))
+    }
+
+    async fn sign_in_of(&self, request: &Request) -> Result<Person, Failure> {
+        let (ws, head) = (&self.ws, &request.head);
+        let (method, path) = (head.method.as_str(), head.path());
+        let rejected = || {
+            (ws.log)(&format_auth_log(
+                &now(),
+                "WARN",
+                "rejected request: invalid or missing API key",
+                json!({"method": method, "path": log_path(path), "sourceIp": source_ip(&head.headers, self.trust_proxy)}),
+            ));
+            unauthorized()
+        };
+        // Fetch joins repeated header fields before Hono looks up the key.
+        let mut key = Sha256::new();
+        let mut empty = true;
+        for (index, part) in head.headers.all("x-api-key").enumerate() {
+            if index > 0 {
+                key.update(b", ");
+            }
+            key.update(part);
+            empty = index == 0 && part.is_empty();
+        }
+        if empty {
+            return Err(rejected());
+        }
+        let digest = key.finish();
+        let hash = hex(digest);
+        let _lane = self.lanes.of(self.sender(request)).acquire().await;
+        let (id, credential) = match ws.holder(&hash).await.map_err(|error| {
+            ws.log_db_unavailable(method, path);
+            internal(error)
+        })? {
+            Some(found) => found,
+            None if hyperidle_domain::same_bytes(&digest, &ws.deployment.0) => {
+                (String::new(), Credential::Deployment)
+            }
+            None => return Err(rejected()),
+        };
+        Ok(Person {
+            id,
+            hash,
+            credential,
+        })
+    }
 }
 
 use hyperidle_domain::log::{self, timestamp};
@@ -392,50 +637,47 @@ use hyperidle_domain::log::{self, timestamp};
 fn now() -> String {
     timestamp(SystemTime::now())
 }
-fn source_ip(request: &Request, trust_proxy: bool) -> Option<&str> {
+/// The sender as a trusted proxy names it: the last address, which the proxy itself wrote.
+/// Whatever stands before it came from the sender, in any bytes.
+fn source_ip(headers: &Headers, trust_proxy: bool) -> Option<IpAddr> {
     if !trust_proxy {
         return None;
     }
-    let first = request
-        .headers()
-        .get("x-forwarded-for")?
-        .to_str()
-        .ok()?
-        .split(',')
-        .next()?
-        .trim();
-    (!first.is_empty()).then_some(first)
+    let last = headers
+        .all("x-forwarded-for")
+        .flat_map(|value| value.split(|&b| b == b','))
+        .map(<[u8]>::trim_ascii)
+        .rfind(|item| !item.is_empty())?;
+    let last = str::from_utf8(last).ok()?;
+    // Some proxies add the port.
+    let with_port = || last.parse::<std::net::SocketAddr>().map(|a| a.ip());
+    last.parse().or_else(|_| with_port()).ok()
+}
+
+/// Enough of a path for the log, which a stranger must not fill.
+fn log_path(path: &str) -> &str {
+    &path[..path.floor_char_boundary(256)]
 }
 
 fn format_auth_log(timestamp: &str, level: &str, message: &str, fields: Value) -> String {
     format!("{timestamp} {level} [server.auth] {message} {}", fields)
 }
 
-async fn root_health() -> Json<Value> {
-    Json(json!({"status":"ok","timestamp":now(),"version":"0.0.0"}))
+fn health(version: &str) -> Value {
+    json!({"status":"ok","timestamp":now(),"version":version})
 }
 
-async fn health(State(ws): State<Workspace>) -> Json<Value> {
-    Json(json!({"status":"ok","timestamp":now(),"version":ws.version}))
-}
-
-async fn strip_allow(mut response: Response) -> Response {
-    if matches!(
-        response.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
-    ) {
-        response.headers_mut().remove(axum::http::header::ALLOW);
-    }
-    response
-}
-
-type Failure = (StatusCode, Json<Value>);
+type Failure = (u16, Value);
 
 fn unauthorized() -> Failure {
     (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"})),
+        401,
+        json!({"error":"Missing or invalid API key","code":"UNAUTHORIZED"}),
     )
+}
+
+fn forbidden() -> Failure {
+    (403, json!({"error":"Forbidden","code":"FORBIDDEN"}))
 }
 
 /// The cause of an unexpected failure goes to the server's log, never to the
@@ -473,75 +715,21 @@ fn unexpected(cause: impl fmt::Display) -> Failure {
 
 fn server_error() -> Failure {
     (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Internal server error","code":"INTERNAL_ERROR"})),
+        500,
+        json!({"error":"Internal server error","code":"INTERNAL_ERROR"}),
     )
 }
 
-async fn outside_api(uri: axum::http::Uri) -> Response {
-    if uri.path().starts_with("/api") {
-        return not_found().await.into_response();
-    }
-    (StatusCode::NOT_FOUND, "404 Not Found").into_response()
+fn not_found() -> Failure {
+    (404, json!({"error":"Not found","code":"NOT_FOUND"}))
 }
 
-async fn not_found() -> Failure {
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({"error":"Not found","code":"NOT_FOUND"})),
-    )
+fn auth_health(user_id: &str) -> Value {
+    json!({"status":"ok","timestamp":now(),"userId":user_id})
 }
 
-async fn authenticate(
-    State(ws): State<Workspace>,
-    OriginalUri(uri): OriginalUri,
-    mut request: Request,
-    next: Next,
-) -> Result<Response, Failure> {
-    let method = request.method().clone();
-    let path = uri.path();
-    // Fetch joins repeated header fields before Hono looks up the key.
-    let mut key = Sha256::new();
-    let mut empty = true;
-    for (index, part) in request.headers().get_all("x-api-key").iter().enumerate() {
-        if index > 0 {
-            key.update(b", ");
-        }
-        key.update(part.as_bytes());
-        empty = index == 0 && part.is_empty();
-    }
-    if empty {
-        ws.log_rejected_auth(&method, path, &request);
-        return Err(unauthorized());
-    }
-    let digest = key.finish();
-    let hash = hex(digest);
-    let (user_id, credential) = match ws.holder(&hash).await.map_err(|error| {
-        ws.log_db_unavailable(&method, path);
-        internal(error)
-    })? {
-        Some(found) => found,
-        None if hyperidle_domain::same_bytes(&digest, &ws.deployment.0) => {
-            (String::new(), Credential::Deployment)
-        }
-        None => {
-            ws.log_rejected_auth(&method, path, &request);
-            return Err(unauthorized());
-        }
-    };
-    request
-        .extensions_mut()
-        .insert(AuthenticatedUser(user_id, hash));
-    request.extensions_mut().insert(credential);
-    Ok(next.run(request).await)
-}
-
-async fn auth_health(
-    Extension(AuthenticatedUser(user_id, _)): Extension<AuthenticatedUser>,
-) -> Json<Value> {
-    Json(json!({"status":"ok","timestamp":now(),"userId":user_id}))
-}
-
+#[cfg(test)]
+mod limit_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,22 +752,45 @@ mod tests {
 
     #[test]
     fn auth_log_line_has_metadata_and_escapes_path() {
-        let request = axum::http::Request::builder()
-            .header("x-forwarded-for", " 192.0.2.1 , 192.0.2.2")
-            .body(axum::body::Body::empty())
-            .unwrap();
-        assert_eq!(source_ip(&request, false), None);
+        let (head, _) = hyperidle_http::request_head(
+            b"GET / HTTP/1.1\r\nHost: a\r\nX-Forwarded-For: 203.0.113.9\r\nX-Forwarded-For: 192.0.2.2 , 192.0.2.1\r\n\r\n",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(source_ip(&head.headers, false), None);
         let line = format_auth_log(
             "2026-12-23T15:00:00.000Z",
             "WARN",
             "rejected request: invalid or missing API key",
-            json!({"method":"GET", "path":"/api/health/auth\nforged", "sourceIp":source_ip(&request,true)}),
+            json!({"method":"GET", "path":"/api/health/auth\nforged", "sourceIp":source_ip(&head.headers,true)}),
         );
         assert!(line.contains("\"sourceIp\":\"192.0.2.1\""));
         assert!(line.contains("WARN [server.auth]"));
         assert!(line.contains("\"method\":\"GET\""));
         assert!(line.contains("\\nforged"));
         assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn the_sender_is_the_last_address_whatever_stands_before_it() {
+        for (sent, expected) in [
+            (&b"X-Forwarded-For: \x80, 192.0.2.9"[..], Some("192.0.2.9")),
+            (
+                b"X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-For: ",
+                Some("192.0.2.9"),
+            ),
+            (
+                b"X-Forwarded-For: 192.0.2.1\r\nX-Forwarded-For: 192.0.2.9:4711",
+                Some("192.0.2.9"),
+            ),
+            (b"X-Forwarded-For: 192.0.2.9, \x80", None),
+            (b"Accept: *", None),
+        ] {
+            let raw = [b"GET / HTTP/1.1\r\nHost: a\r\n", sent, b"\r\n\r\n"].concat();
+            let (head, _) = hyperidle_http::request_head(&raw).unwrap().unwrap();
+            let expected = expected.map(|address| address.parse().unwrap());
+            assert_eq!(source_ip(&head.headers, true), expected);
+        }
     }
 
     #[tokio::test]
@@ -612,7 +823,7 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(serve(listener, app));
 
         async fn hit(addr: std::net::SocketAddr, path: &str, key: Option<&str>) -> u16 {
             let mut client = TcpStream::connect(addr).await.unwrap();

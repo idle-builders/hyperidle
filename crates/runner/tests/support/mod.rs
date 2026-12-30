@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+pub mod stand_in;
+
 use hyperidle_http::{Blocking, ClientRequest, Config};
 use hyperidle_storage::Store;
 use postgres::{Client, NoTls};

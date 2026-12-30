@@ -203,11 +203,12 @@ async fn serve(
     let installed = setting("HYPERIDLE_INSTALLED_PLUGINS_DIR")
         .map_or_else(|| "installed-plugins".into(), PathBuf::from);
     app = app
-        .layer(axum::Extension(BundledPlugins(bundled)))
-        .layer(axum::Extension(hyperidle_server::PluginStorage {
+        .reserve_files()
+        .bundled(BundledPlugins(bundled))
+        .storage(hyperidle_server::PluginStorage {
             base: std::path::absolute(installed).ok(),
             shared,
-        }));
+        });
 
     let mut term = signal(SignalKind::terminate()).map_err(|_| "Cannot listen for SIGTERM")?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|_| "Cannot listen for SIGINT")?;
@@ -224,13 +225,9 @@ async fn serve(
     let (stop_clock, clock) = oneshot::channel();
     let (stop_events, events) = oneshot::channel();
     let (stop_cleanup, cleanup) = oneshot::channel();
-    let mut http = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = stop.await;
-            })
-            .await
-    });
+    let mut http = tokio::spawn(hyperidle_server::serve_until(listener, app, async {
+        let _ = stop.await;
+    }));
     let clock = inbox.run_workflows_until(clock);
     let events = inbox.run_events_until(events);
     let cleanup = inbox.run_cleanup_until(cleanup);
@@ -259,8 +256,7 @@ async fn serve(
     let _ = stop_cleanup.send(());
     tokio::time::timeout(Duration::from_secs(20), async {
         let (http, ..) = tokio::join!(http, clock, events, cleanup);
-        http.map_err(|_| "Worker stopped unexpectedly")?
-            .map_err(|_| "Failed to drain API")
+        http.map_err(|_| "Worker stopped unexpectedly")
     })
     .await
     .map_err(|_| "Timed out draining server")?

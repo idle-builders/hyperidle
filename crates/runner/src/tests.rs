@@ -10,6 +10,8 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 mod mcp;
+#[path = "../tests/support/stand_in.rs"]
+pub(crate) mod stand_in;
 mod start;
 mod steer;
 

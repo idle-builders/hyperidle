@@ -432,3 +432,30 @@ async fn the_room_of_a_long_opening_is_not_kept() {
     assert!(socket.input.capacity() <= READ);
     assert_eq!(socket.receive().await.unwrap(), Message::Text("x".into()));
 }
+
+#[tokio::test]
+async fn a_bounded_connection_takes_no_larger_message() {
+    // In one frame, and in two that are each small enough.
+    for frames in [vec![(0x82, 9)], vec![(0x02, 5), (0x80, 4)]] {
+        let (mut client, server) = duplex(1024);
+        let mut socket = WebSocket::new(server, Vec::new(), true).bounded(8);
+        for (first, length) in frames {
+            let mut frame = vec![first, 0x80 | length, 0, 0, 0, 0];
+            frame.resize(frame.len() + usize::from(length), 1);
+            client.write_all(&frame).await.unwrap();
+        }
+        let refused = socket.receive().await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_bounded_connection_gives_up_on_a_peer_that_reads_nothing() {
+    let (_client, server) = duplex(16);
+    let mut socket = WebSocket::new(server, Vec::new(), true).bounded(1024);
+    let sending = socket.send(Message::Binary(vec![0; 1024]));
+    let gave_up = tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+        .await
+        .expect("the write had no end");
+    assert_eq!(gave_up.unwrap_err().kind(), io::ErrorKind::TimedOut);
+}

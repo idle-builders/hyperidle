@@ -39,7 +39,7 @@ fn assigned_work() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let spaces = hyperidle_domain::temp::TempDir::new().unwrap();
@@ -239,7 +239,7 @@ fn linked_folders() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let mut worker = Worker::open(&local, addr, "person-key", &root).unwrap();

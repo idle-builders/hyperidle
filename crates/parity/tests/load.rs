@@ -127,7 +127,7 @@ async fn read(url: &str, name: &str, world: &Value) {
         hyperidle_server::router(hyperidle_server::Inbox::new(db), "deployment", "1").unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
     let client = Client::default();
     let call = async |action: &str, key: &str, input: Value| {
         let request = ClientRequest::post(format!("http://{address}/api/actions/{action}"))

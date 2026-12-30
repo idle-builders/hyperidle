@@ -29,7 +29,7 @@ async fn exercise(url: &str, schema: &str) {
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     let mut private = ws_connect(addr, "read", &["thread:t", "user:recipient"]).await;
     let mut global = ws_connect(addr, "view", &["conversations"]).await;
     let send = async |input| support::action(addr, "send_message", Some("write"), input).await;

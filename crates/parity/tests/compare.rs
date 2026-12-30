@@ -1016,19 +1016,19 @@ fn compare_worker(
         // As the host starts it.
         let app = hyperidle_server::router(inbox.clone(), TEAM_KEY, version)
             .unwrap()
-            .layer(axum::Extension(hyperidle_server::BundledPlugins(
+            .bundled(hyperidle_server::BundledPlugins(
                 crate_dir().join("../../plugins"),
-            )))
-            .layer(axum::Extension(hyperidle_server::PluginStorage {
+            ))
+            .storage(hyperidle_server::PluginStorage {
                 base: Some(demo.root.join("installed-plugins")),
                 shared: false,
-            }));
+            });
         inbox.end_abandoned_huddles().await.unwrap();
         let (stop_clock, clock) = tokio::sync::oneshot::channel();
         let (stop_events, events) = tokio::sync::oneshot::channel();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        let serve = async { axum::serve(listener, app).await.unwrap() };
+        let serve = async { hyperidle_server::serve(listener, app).await };
         let work = async {
             let mut results = Vec::new();
             loop {

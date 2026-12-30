@@ -143,10 +143,11 @@ impl<'a> Token<'a> {
         })
     }
 
-    /// Whether this entry of the provider's key set may sign the token, and did.
-    pub(crate) fn signed_by(&self, key: &Value) -> bool {
-        let Some(Some(public)) = jwk(key) else {
-            return false;
+    pub(crate) fn matches(&self, key: &Value) -> bool {
+        let kind = match self.alg {
+            "ES256" => key["kty"] == "EC" && key["crv"] == "P-256",
+            "ES384" => key["kty"] == "EC" && key["crv"] == "P-384",
+            _ => key["kty"] == "RSA",
         };
         let named = self
             .kid
@@ -157,11 +158,14 @@ impl<'a> Token<'a> {
             .as_array()
             .is_none_or(|all| all.iter().any(|op| op == "verify"));
         let for_this_alg = key["alg"].as_str().is_none_or(|alg| alg == self.alg);
-        named
-            && for_signing
-            && for_verifying
-            && for_this_alg
-            && verify(self.alg, &public, self.message.as_bytes(), &self.signature)
+        kind && named && for_signing && for_verifying && for_this_alg
+    }
+
+    pub(crate) fn signed_by(&self, key: &Value) -> bool {
+        self.matches(key)
+            && jwk(key).flatten().is_some_and(|public| {
+                verify(self.alg, &public, self.message.as_bytes(), &self.signature)
+            })
     }
 
     /// The claims, when they are in order now. A logout token needs no `exp` and no `sub`.

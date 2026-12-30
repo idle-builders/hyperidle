@@ -135,7 +135,7 @@ tokio::spawn(driver);
 db.batch_execute("INSERT INTO users(id,name,role,kind,status,created_at,key_hash) VALUES('me','Me','member','human','active','2025',encode(sha256('never-print-this'),'hex'))").await.unwrap();
 let app=hyperidle_server::router(hyperidle_server::Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),"deployment","1").unwrap();
 let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-let addr=listener.local_addr().unwrap();tokio::spawn(async move{axum::serve(listener,app).await.unwrap()});addr
+let addr=listener.local_addr().unwrap();tokio::spawn(async move{hyperidle_server::serve(listener, app).await});addr
 });
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     for sig in [0, libc::SIGTERM, libc::SIGINT] {
@@ -221,7 +221,7 @@ fn live_presence_wake_and_clean_stop() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let mut local_db = Client::connect(&local, NoTls).unwrap();
@@ -525,7 +525,7 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
         .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::spawn(async move { hyperidle_server::serve(listener, app).await });
         addr
     });
     let mut db = Client::connect(&local, NoTls).unwrap();
@@ -795,31 +795,24 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
         )
         .unwrap();
         let seen = Arc::new(std::sync::Mutex::new(Some(health_seen_tx)));
-        let app = axum::Router::new()
-            .route(
-                "/api/health",
-                axum::routing::get({
-                    let release = release.clone();
-                    let seen = seen.clone();
-                    move || {
-                        let release = release.clone();
-                        let seen = seen.clone();
-                        async move {
-                            if let Some(tx) = seen.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                            if let Some(rx) = release.lock().await.take() {
-                                let _ = rx.await;
-                            }
-                            axum::Json(serde_json::json!({"status": "ok", "version": "1.9.0"}))
-                        }
-                    }
-                }),
-            )
-            .fallback_service(inner);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let release = release.clone();
+        support::stand_in::serve(listener, std::future::pending(), move |request| {
+            let (inner, release, seen) = (inner.clone(), release.clone(), seen.clone());
+            Box::pin(async move {
+                if request.head.path() != "/api/health" {
+                    return inner.answer(request).await;
+                }
+                if let Some(tx) = seen.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = release.lock().await.take() {
+                    let _ = rx.await;
+                }
+                support::stand_in::reply(200, &serde_json::json!({"status": "ok", "version": "1.9.0"}))
+            })
+        });
         addr
     });
 

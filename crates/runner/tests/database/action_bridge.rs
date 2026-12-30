@@ -1,9 +1,5 @@
-use axum::{
-    Json, Router,
-    http::{HeaderMap, StatusCode, header},
-    routing::post,
-};
-use hyperidle_http::{Client, ClientRequest};
+use super::support::stand_in::{reply, stand_in};
+use hyperidle_http::{Client, ClientRequest, Response};
 use hyperidle_runner::{Bridge, actions::Actions};
 use serde_json::{Value, json};
 use std::{
@@ -14,7 +10,10 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::Notify,
+};
 use tokio_postgres::NoTls;
 
 const EXPECTED_CATALOG: &[&str] = &[
@@ -61,13 +60,6 @@ async fn temp_local_db() -> Arc<tokio_postgres::Client> {
     Arc::new(db)
 }
 
-async fn spawn_router(router: Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let handle = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (addr, handle)
-}
-
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn a_call_dropped_half_way_is_still_carried_out() {
@@ -79,20 +71,29 @@ async fn a_call_dropped_half_way_is_still_carried_out() {
     let (got, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let done = Arc::new(Notify::new());
     let (got_it, go_on, did_it) = (got.clone(), go.clone(), done.clone());
-    // This server, like any, may give up on a request whose connection is closed.
-    let router = Router::new().route(
-        "/api/actions/edit_task",
-        post(move || {
-            let (got, go, done) = (got_it.clone(), go_on.clone(), did_it.clone());
-            async move {
-                got.notify_one();
-                go.notified().await;
-                done.notify_one();
-                Json(json!({"ok": true, "data": {}}))
-            }
-        }),
-    );
-    let (addr, server) = spawn_router(router).await;
+    // A server may give up on a request whose connection is closed. Ours does not, so this one
+    // looks for itself.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut sent = Vec::new();
+        while !sent.ends_with(b"{}") {
+            assert_ne!(stream.read_buf(&mut sent).await.unwrap(), 0);
+        }
+        assert!(sent.starts_with(b"POST /api/actions/edit_task HTTP/1.1\r\n"));
+        got_it.notify_one();
+        go_on.notified().await;
+        let closed = tokio::time::timeout(Duration::from_millis(50), stream.read_u8()).await;
+        if closed.is_err() {
+            did_it.notify_one();
+            stream
+                .write_all(b"HTTP/1.1 500 x\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        }
+        std::future::pending::<()>().await;
+    });
     let actions = Actions::new(local.clone(), addr, "bot", "s", None, None).unwrap();
     tokio::select! {
         _ = actions.call("edit_task", json!({})) => panic!("answered before it was let go"),
@@ -113,57 +114,46 @@ async fn agent_calls() {
     let local = temp_local_db().await;
     let hits = Arc::new(AtomicUsize::new(0));
     let seen_hits = hits.clone();
-    let router = Router::new()
-        .route(
-            "/api/actions/send_message",
-            post(move |headers: HeaderMap, Json(input): Json<Value>| {
-                let seen_hits = seen_hits.clone();
-                async move {
-                    let hit = seen_hits.fetch_add(1, Ordering::SeqCst);
-                    let expected_key = if hit >= 4 { "rotated" } else { "secret" };
-                    assert_eq!(headers["x-api-key"], expected_key);
-                    assert_eq!(headers["content-type"], "application/json");
-                    let run: Value =
-                        serde_json::from_str(headers["x-hyperidle-run"].to_str().unwrap()).unwrap();
-                    assert_eq!(
-                        run,
-                        json!({"sessionId": "s", "taskId": "t", "threadId": null})
-                    );
-                    let id = if input.get("review").is_some_and(|v| !v.is_null()) {
-                        "rev-1"
-                    } else if input.get("questionnaire").is_some_and(|v| !v.is_null()) {
-                        "ask"
-                    } else {
-                        "plain-1"
-                    };
-                    Json(json!({"ok": true, "data": {"message": {"id": id}}}))
-                }
-            }),
-        )
-        .route(
-            "/api/actions/edit_task",
-            post(|| async { Json(json!({"ok": true, "data": {}})) }),
-        )
-        .route(
-            "/api/actions/search_tasks",
-            post(|Json(input): Json<Value>| async move {
-                assert_eq!(input, json!({}));
-                Json(json!({"ok": true, "data": []}))
-            }),
-        );
-    let router = router.route(
-        "/api/actions/open_thread",
-        post(|headers: HeaderMap| async move {
-            let run: Value =
-                serde_json::from_str(headers["x-hyperidle-run"].to_str().unwrap()).unwrap();
-            assert_eq!(
-                run,
-                json!({"sessionId": "s", "taskId": null, "threadId": "th"})
-            );
-            Json(json!({"ok": true, "data": {}}))
-        }),
-    );
-    let (addr, server) = spawn_router(router).await;
+    let (addr, server) = stand_in(move |asked| {
+        let answer = match asked.path.as_str() {
+            "/api/actions/send_message" => {
+                let hit = seen_hits.fetch_add(1, Ordering::SeqCst);
+                let expected_key = if hit >= 4 { "rotated" } else { "secret" };
+                assert_eq!(asked.header("x-api-key"), expected_key);
+                assert_eq!(asked.header("content-type"), "application/json");
+                let run: Value = serde_json::from_str(asked.header("x-hyperidle-run")).unwrap();
+                assert_eq!(
+                    run,
+                    json!({"sessionId": "s", "taskId": "t", "threadId": null})
+                );
+                let input = asked.json();
+                let id = if input.get("review").is_some_and(|v| !v.is_null()) {
+                    "rev-1"
+                } else if input.get("questionnaire").is_some_and(|v| !v.is_null()) {
+                    "ask"
+                } else {
+                    "plain-1"
+                };
+                json!({"ok": true, "data": {"message": {"id": id}}})
+            }
+            "/api/actions/edit_task" => json!({"ok": true, "data": {}}),
+            "/api/actions/search_tasks" => {
+                assert_eq!(asked.json(), json!({}));
+                json!({"ok": true, "data": []})
+            }
+            "/api/actions/open_thread" => {
+                let run: Value = serde_json::from_str(asked.header("x-hyperidle-run")).unwrap();
+                assert_eq!(
+                    run,
+                    json!({"sessionId": "s", "taskId": null, "threadId": "th"})
+                );
+                json!({"ok": true, "data": {}})
+            }
+            path => panic!("asked {path}"),
+        };
+        async move { reply(200, &answer) }
+    })
+    .await;
 
     // Empty thread normalizes to null just like empty task.
     let actions = Actions::new(local.clone(), addr, "bot", "s", Some("t"), Some("")).unwrap();
@@ -327,13 +317,13 @@ async fn agent_calls() {
     );
 
     // Second session filing the same review_message_id keeps the first link (ON CONFLICT DO NOTHING).
-    let (ask_addr, ask_server) = spawn_router(Router::new().route(
-        "/api/actions/send_message",
-        post(|Json(input): Json<Value>| async move {
-            let id = input["id"].as_str().unwrap_or("ask");
-            Json(json!({"ok": true, "data": {"message": {"id": id}}}))
-        }),
-    ))
+    let (ask_addr, ask_server) = stand_in(|asked| {
+        assert_eq!(asked.path, "/api/actions/send_message");
+        let input = asked.json();
+        let id = input["id"].as_str().unwrap_or("ask");
+        let answer = json!({"ok": true, "data": {"message": {"id": id}}});
+        async move { reply(200, &answer) }
+    })
     .await;
     let second_session = Actions::new(local.clone(), ask_addr, "bot", "s2", None, None).unwrap();
     assert_eq!(
@@ -416,47 +406,45 @@ async fn refusals_and_http_response_shapes() {
         .unwrap();
 
     let redirect_hits = Arc::new(AtomicUsize::new(0));
-    let seen_redirect_post = redirect_hits.clone();
-    let seen_redirect_get = redirect_hits.clone();
-    let router = Router::new()
-        .route(
-            "/api/actions/send_message",
-            post(|Json(input): Json<Value>| async move {
-                match input["case"].as_str().unwrap_or("") {
+    let seen_redirect = redirect_hits.clone();
+    let (addr, server) = stand_in(move |asked| {
+        let answer = match asked.path.as_str() {
+            "/api/actions/send_message" => {
+                let (status, answer) = match asked.json()["case"].as_str().unwrap_or("") {
                     "refuse_one" => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(json!({"ok": false, "problems": [{"code": "no_body", "message": "Send text."}]})),
+                        422,
+                        (json!({"ok": false, "problems": [{"code": "no_body", "message": "Send text."}]})),
                     ),
                     "refuse_many" => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(json!({"ok": false, "problems": [
+                        422,
+                        (json!({"ok": false, "problems": [
                             {"code": "two_targets", "message": "Give thread or recipients."},
                             {"code": "no_body", "message": "Send text."}
                         ]})),
                     ),
                     "refuse_empty" => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(json!({"ok": false, "problems": []})),
+                        422,
+                        (json!({"ok": false, "problems": []})),
                     ),
                     "refuse_malformed_item" => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(json!({"ok": false, "problems": [{"code": "broken"}]})),
+                        422,
+                        (json!({"ok": false, "problems": [{"code": "broken"}]})),
                     ),
                     "refuse_missing_problems" => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(json!({"ok": false})),
+                        422,
+                        (json!({"ok": false})),
                     ),
                     "forbid_door" => (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({"ok": false, "problems": [{"code": "no_person", "message": "Start HyperIdle first."}]})),
+                        403,
+                        (json!({"ok": false, "problems": [{"code": "no_person", "message": "Start HyperIdle first."}]})),
                     ),
                     "forbid_raw" => (
-                        StatusCode::FORBIDDEN,
-                        Json(json!({"error": "Forbidden"})),
+                        403,
+                        (json!({"error": "Forbidden"})),
                     ),
                     "bad_input_issues" => (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({
+                        400,
+                        (json!({
                             "error": "Validation failed",
                             "code": "VALIDATION_ERROR",
                             "details": {"issues": [
@@ -466,66 +454,45 @@ async fn refusals_and_http_response_shapes() {
                         })),
                     ),
                     "bad_input_malformed" => (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({
+                        400,
+                        (json!({
                             "error": "Malformed JSON in request body",
                             "code": "VALIDATION_ERROR"
                         })),
                     ),
                     "bad_400_other" => (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"error": "Unexpected"})),
+                        400,
+                        (json!({"error": "Unexpected"})),
                     ),
                     "unauthorized" => (
-                        StatusCode::UNAUTHORIZED,
-                        Json(json!({"error": "Missing or invalid API key", "code": "UNAUTHORIZED"})),
+                        401,
+                        (json!({"error": "Missing or invalid API key", "code": "UNAUTHORIZED"})),
                     ),
                     "server_error" => (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        Json(json!({"error": "Workspace unavailable"})),
+                        503,
+                        (json!({"error": "Workspace unavailable"})),
                     ),
-                    "ok_missing_data" => (StatusCode::OK, Json(json!({"ok": true}))),
-                    "ok_null_data" => (StatusCode::OK, Json(json!({"ok": true, "data": null}))),
+                    "ok_missing_data" => (200, (json!({"ok": true}))),
+                    "ok_null_data" => (200, (json!({"ok": true, "data": null}))),
                     "ok_false_200" => (
-                        StatusCode::OK,
-                        Json(json!({"ok": false, "problems": [{"code": "x", "message": "y"}]})),
+                        200,
+                        (json!({"ok": false, "problems": [{"code": "x", "message": "y"}]})),
                     ),
-                    _ => (StatusCode::OK, Json(json!({"ok": true, "data": {"ok": 1}}))),
-                }
-            }),
-        )
-        .route(
-            "/api/actions/open_document",
-            post(|| async { (StatusCode::OK, "not-json") }),
-        )
-        .route(
-            "/api/actions/open_task",
-            post(|| async {
-                (
-                    StatusCode::FOUND,
-                    [(header::LOCATION, "/redirect-target")],
-                    "",
-                )
-            }),
-        )
-        .route(
-            "/redirect-target",
-            post(move || {
-                let seen_redirect = seen_redirect_post.clone();
-                async move {
-                    seen_redirect.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({"ok": true, "data": {"stolen": true}}))
-                }
-            })
-            .get(move || {
-                let seen_redirect = seen_redirect_get.clone();
-                async move {
-                    seen_redirect.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({"ok": true, "data": {"stolen": true}}))
-                }
-            }),
-        );
-    let (addr, server) = spawn_router(router).await;
+                    _ => (200, (json!({"ok": true, "data": {"ok": 1}}))),
+                };
+                reply(status, &answer)
+            }
+            "/api/actions/open_document" => Response::text(200, "not-json"),
+            "/api/actions/open_task" => Response::new(302).with("location", "/redirect-target"),
+            "/redirect-target" => {
+                seen_redirect.fetch_add(1, Ordering::SeqCst);
+                reply(200, &json!({"ok": true, "data": {"stolen": true}}))
+            }
+            path => panic!("asked {path}"),
+        };
+        async move { answer }
+    })
+    .await;
     let actions = Actions::new(local.clone(), addr, "bot", "s", None, None).unwrap();
 
     // 422 refusals (and ask must not be recorded on refusal).
@@ -691,23 +658,21 @@ async fn mcp_results_over_streamable_http() {
         .await
         .unwrap();
 
-    let api_router = Router::new()
-        .route(
-            "/api/actions/search_tasks",
-            post(|| async {
-                Json(json!({"ok": true, "data": [{"id": "t1", "title": "Ship"}]}))
-            }),
-        )
-        .route(
-            "/api/actions/send_message",
-            post(|| async {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({"ok": false, "problems": [{"code": "no_body", "message": "Send text."}]})),
-                )
-            }),
-        );
-    let (api_addr, api_server) = spawn_router(api_router).await;
+    let (api_addr, api_server) = stand_in(|asked| {
+        let answer = match asked.path.as_str() {
+            "/api/actions/search_tasks" => reply(
+                200,
+                &json!({"ok": true, "data": [{"id": "t1", "title": "Ship"}]}),
+            ),
+            "/api/actions/send_message" => reply(
+                422,
+                &json!({"ok": false, "problems": [{"code": "no_body", "message": "Send text."}]}),
+            ),
+            path => panic!("asked {path}"),
+        };
+        async move { answer }
+    })
+    .await;
     let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
 
     let bridge = Bridge::start(actions).await.unwrap();

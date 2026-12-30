@@ -54,16 +54,16 @@ async fn spawn_server(
     let inbox = hyperidle_server::Inbox::new(db);
     let app = hyperidle_server::router(inbox, "deployment", "1")
         .unwrap()
-        .layer(axum::Extension(hyperidle_server::BundledPlugins(
+        .bundled(hyperidle_server::BundledPlugins(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins"),
-        )))
-        .layer(axum::Extension(hyperidle_server::PluginStorage {
+        ))
+        .storage(hyperidle_server::PluginStorage {
             base: Some(storage_dir.to_owned()),
             shared,
-        }));
+        });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = tokio::spawn(hyperidle_server::serve(listener, app));
     (addr, server)
 }
 

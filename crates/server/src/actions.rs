@@ -2,12 +2,8 @@ mod read_input;
 use super::*;
 use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
-use axum::{
-    body::Bytes,
-    extract::rejection::BytesRejection,
-    http::{HeaderMap, header},
-};
 use hyperidle_domain::sort;
+use hyperidle_http::{BodyError, Headers};
 
 fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
     let received = match value {
@@ -22,18 +18,13 @@ fn invalid_type(expected: &str, path: Value, value: &Value) -> Value {
 }
 fn validation(issues: Vec<Value>) -> Failure {
     (
-        StatusCode::BAD_REQUEST,
-        Json(
-            json!({"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":issues}}),
-        ),
+        400,
+        json!({"error":"Validation failed","code":"VALIDATION_ERROR","details":{"issues":issues}}),
     )
 }
 /// The media types the old server read a body from.
-fn is_json_content_type(headers: &HeaderMap) -> bool {
-    let Some(raw) = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    else {
+fn is_json_content_type(headers: &Headers) -> bool {
+    let Some(raw) = headers.get("content-type").and_then(crate::visible) else {
         return false;
     };
     let raw = raw.to_ascii_lowercase();
@@ -62,11 +53,12 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
 }
 
 pub(super) async fn list_requests(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     if actor.is_empty() {
         return Err(no_person());
     }
@@ -80,7 +72,7 @@ pub(super) async fn list_requests(
     )
     .await;
     let data = result.map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 fn is_iso_datetime(s: &str) -> bool {
@@ -182,11 +174,12 @@ fn parse_search(input: Value) -> Result<Search, Failure> {
 }
 
 pub(super) async fn search_workflows(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let search = action_input(headers, body, &actor, parse_search)?;
     let rows = crate::workflows::search(
         ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
@@ -197,7 +190,7 @@ pub(super) async fn search_workflows(
     )
     .await
     .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":rows})))
+    Ok(json!({"ok":true,"data":rows}))
 }
 
 fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &mut Vec<Value>) {
@@ -216,11 +209,12 @@ fn check_keys(map: &serde_json::Map<String, Value>, allowed: &[&str], issues: &m
     }
 }
 pub(super) async fn read_message(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     use crate::reads::ResultBody::*;
     if actor.is_empty() {
         return Err(no_person());
@@ -236,8 +230,8 @@ pub(super) async fn read_message(
     .await;
     let fail = |code: &str, message: &str| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+            422,
+            json!({"ok":false,"problems":[{"code":code,"message":message}]}),
         )
     };
     let data = match result.map_err(crate::internal)? {
@@ -251,21 +245,19 @@ pub(super) async fn read_message(
             "Message exceeds the read size limit.",
         ));
     }
-    Ok(Json(body))
+    Ok(body)
 }
 
 fn no_person() -> Failure {
     (
-        StatusCode::FORBIDDEN,
-        Json(
-            json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
-        ),
+        403,
+        json!({"ok":false,"problems":[{"code":"no_person","message":"This key belongs to no one yet. Start HyperIdle or join a team first."}]}),
     )
 }
 
 fn action_input<T>(
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    headers: &Headers,
+    body: Result<Vec<u8>, BodyError>,
     actor: &str,
     parse: impl FnOnce(Value) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
@@ -353,18 +345,19 @@ None
 }
 
 pub(super) async fn search_sessions(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let search = action_input(headers, body, &actor, session_input)?;
     let mut db = ws.inbox.reader().await;
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
     let rows = crate::sessions::search(tx.client(), &actor, search)
         .await
         .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":rows})))
+    Ok(json!({"ok":true,"data":rows}))
 }
 fn id_input(input: Value) -> Result<String, Failure> {
     let Some(map) = input.as_object() else {
@@ -391,17 +384,16 @@ fn id_input(input: Value) -> Result<String, Failure> {
 }
 
 pub(super) async fn stop_session(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     use crate::stop::Outcome::*;
     let id = action_input(headers, body, &actor, id_input)?;
     let problem = |code: &str, message: &str| {
         (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"ok":false,"problems":[{"code":code,"message":message}]})),
+            422,
+            json!({"ok":false,"problems":[{"code":code,"message":message}]}),
         )
     };
     match crate::stop::request(&*ws.inbox.db.read().await, &actor, &id, &now())
@@ -419,7 +411,7 @@ pub(super) async fn stop_session(
             ));
         }
     }
-    Ok(Json(json!({"ok":true,"data":null})))
+    Ok(json!({"ok":true,"data":null}))
 }
 
 const UUID_PATTERN: &str = "/^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/";
@@ -523,12 +515,14 @@ fn report_input(input: Value) -> Result<Value, Failure> {
 }
 
 pub(super) async fn edit_session(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    Extension(credential): Extension<Credential>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor,
+        hash,
+        credential,
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, report_input)?;
     // The body may have arrived after ownership changed. Lock the credential
     // through commit so a late start cannot outlive the old runner.
@@ -555,10 +549,8 @@ pub(super) async fn edit_session(
         .map_err(crate::internal)?
     else {
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"forbidden","message":"You may only manage your own sessions."}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"forbidden","message":"You may only manage your own sessions."}]}),
         ));
     };
     drop(db);
@@ -570,15 +562,15 @@ pub(super) async fn edit_session(
             }
         }
     }
-    Ok(Json(json!({"ok":true,"data":session})))
+    Ok(json!({"ok":true,"data":session}))
 }
 
-fn action_body(headers: HeaderMap, body: Result<Bytes, BytesRejection>) -> Result<Value, Failure> {
+fn action_body(headers: &Headers, body: Result<Vec<u8>, BodyError>) -> Result<Value, Failure> {
     if !is_json_content_type(&headers) {
         return Ok(json!({}));
     }
     // Malformed JSON was an unexpected failure to the old server.
-    let bytes = body.map_err(crate::internal)?;
+    let bytes = body.map_err(|error| crate::unexpected(format_args!("{error:?}")))?;
     serde_json::from_slice(&bytes).map_err(crate::internal)
 }
 
@@ -611,11 +603,12 @@ fn profile_input(input: Value) -> Result<(Option<String>, bool), Failure> {
 }
 
 pub(super) async fn open_user(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     // First start uses the unbound deployment key to discover that no profile exists.
     let (target, unread) = profile_input(action_body(headers, body)?)?;
     let Some(data) = crate::profile::open(
@@ -630,13 +623,11 @@ pub(super) async fn open_user(
     else {
         let id = target.unwrap_or_default();
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"not_found","message":format!("No user with id '{id}'."),"path":"id"}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"not_found","message":format!("No user with id '{id}'."),"path":"id"}]}),
         ));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 fn directory_input(input: Value) -> Result<Value, Failure> {
     let Some(map) = input.as_object() else {
@@ -719,11 +710,12 @@ fn directory_input(input: Value) -> Result<Value, Failure> {
 }
 
 pub(super) async fn search_users(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, directory_input)?;
     let mut rows = crate::directory::rows(
         &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
@@ -748,7 +740,7 @@ pub(super) async fn search_users(
         });
     rows.truncate(limit);
     ws.inbox.add_presence(&mut rows);
-    Ok(Json(json!({"ok":true,"data":rows})))
+    Ok(json!({"ok":true,"data":rows}))
 }
 
 fn task_input(input: Value) -> Result<Value, Failure> {
@@ -856,11 +848,12 @@ fn task_input(input: Value) -> Result<Value, Failure> {
     }
 }
 pub(super) async fn search_tasks(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, task_input)?;
     let mut db = ws.inbox.reader().await;
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
@@ -870,16 +863,17 @@ pub(super) async fn search_tasks(
     crate::task_search::annotate(tx.client(), &actor, &mut tasks)
         .await
         .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":tasks})))
+    Ok(json!({"ok":true,"data":tasks}))
 }
 
 pub(super) async fn edit_user(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::user_input::parse(v).map_err(validation)
     })?;
@@ -896,28 +890,29 @@ pub(super) async fn edit_user(
 }
 
 pub(super) async fn claim_agent(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
     save_user(ws, actor, hash, json!({"id":id,"key":"new"}), true, None).await
 }
 
 async fn save_user(
-    ws: Workspace,
+    ws: &Workspace,
     actor: String,
     hash: String,
     input: Value,
     automatic: bool,
     key: Option<String>,
-) -> Result<Json<Value>, Failure> {
+) -> Result<Value, Failure> {
     let mut db = ws.inbox.db.write().await;
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_user", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let device = if ws.issuer.is_some() && input["id"].is_string() && input["key"] == "new" {
         // Take the same table lock order as logout, then hold the session until commit.
@@ -958,7 +953,7 @@ async fn save_user(
             .map_err(crate::internal)?;
         if eligible.is_none() {
             tx.rollback().await.map_err(crate::internal)?;
-            return Ok(Json(json!({"ok":true,"data":{"key":null}})));
+            return Ok(json!({"ok":true,"data":{"key":null}}));
         }
     }
     let saved = match crate::user_edit::write(&tx, &actor, &input, &now()).await {
@@ -992,15 +987,16 @@ async fn save_user(
     if failed {
         return Err(server_error());
     }
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_task(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let id = action_input(headers, body, &actor, id_input)?;
     let Some(data) = crate::task_view::open(
         ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
@@ -1013,24 +1009,23 @@ pub(super) async fn open_task(
     .map_err(crate::internal)?
     else {
         return Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(
-                json!({"ok":false,"problems":[{"code":"not_found","message":format!("Task {id} not found")}]}),
-            ),
+            422,
+            json!({"ok":false,"problems":[{"code":"not_found","message":format!("Task {id} not found")}]}),
         ));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn search_documents(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let titles_only = headers
         .get("x-hyperidle-document-view")
-        .is_some_and(|v| v == "titles");
+        .is_some_and(|v| v == b"titles");
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::parse(v).map_err(validation)
     })?;
@@ -1068,15 +1063,14 @@ pub(super) async fn search_documents(
         .await
         .map_err(crate::internal)?
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn open_document(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| {
         crate::input::by_id(v).map_err(validation)
     })?;
@@ -1089,23 +1083,19 @@ pub(super) async fn open_document(
                 json!({"code":"not_found","message":format!("Document {id} not found")}),
             ])
         })?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 fn refused(problems: Vec<Value>) -> Failure {
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"ok":false,"problems":problems})),
-    )
+    (422, json!({"ok":false,"problems":problems}))
 }
 
 pub(super) async fn adjust_thread(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::adjust::parse(v).map_err(validation)
     })?;
@@ -1117,7 +1107,7 @@ pub(super) async fn adjust_thread(
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "adjust_thread", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let saved = match crate::adjust::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
@@ -1135,15 +1125,15 @@ pub(super) async fn adjust_thread(
     for event in saved.events {
         event.publish(&ws.inbox)
     }
-    Ok(Json(json!({"ok":true,"data":saved.view})))
+    Ok(json!({"ok":true,"data":saved.view}))
 }
 
-fn run_header(headers: &HeaderMap) -> Value {
-    let mut runs = headers.get_all("x-hyperidle-run").iter();
+fn run_header(headers: &Headers) -> Value {
+    let mut runs = headers.all("x-hyperidle-run");
     let Some(raw) = runs
         .next()
         .filter(|_| runs.next().is_none())
-        .and_then(|h| serde_json::from_slice::<Value>(h.as_bytes()).ok())
+        .and_then(|h| serde_json::from_slice::<Value>(h).ok())
     else {
         return Value::Null;
     };
@@ -1154,12 +1144,11 @@ fn run_header(headers: &HeaderMap) -> Value {
     json!({"sessionId": session_id, "taskId": field("taskId"), "threadId": field("threadId")})
 }
 pub(super) async fn send_message(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let run = run_header(&headers);
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let run = run_header(headers);
     let input = action_input(headers, body, &actor, |v| {
         crate::send_input::parse(v).map_err(validation)
     })?;
@@ -1183,17 +1172,16 @@ pub(super) async fn send_message(
     for (user, id) in saved.nudges {
         ws.inbox.inserted(user, id)
     }
-    Ok(Json(json!({"ok":true,"data":saved.data})))
+    Ok(json!({"ok":true,"data":saved.data}))
 }
 
 pub(super) async fn edit_document(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let run = run_header(&headers);
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let run = run_header(headers);
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::edit(v).map_err(validation)
     })?;
@@ -1201,7 +1189,7 @@ pub(super) async fn edit_document(
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_document", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let saved = match crate::document_edit::write(&tx, &actor, &input, &run, &now()).await {
         Ok(saved) => saved,
@@ -1219,35 +1207,37 @@ pub(super) async fn edit_document(
     for event in saved.events {
         event.publish(&ws.inbox)
     }
-    Ok(Json(json!({"ok":true,"data":saved.view})))
+    Ok(json!({"ok":true,"data":saved.view}))
 }
 
 pub(super) async fn open_thread(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     conversations(ws, actor, hash, headers, body, true).await
 }
 
 pub(super) async fn search_threads(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     conversations(ws, actor, hash, headers, body, false).await
 }
 
 async fn conversations(
-    ws: Workspace,
+    ws: &Workspace,
     actor: String,
     hash: String,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    headers: &Headers,
+    body: Result<Vec<u8>, BodyError>,
     open: bool,
-) -> Result<Json<Value>, Failure> {
+) -> Result<Value, Failure> {
     let parse = if open {
         crate::input::by_id
     } else {
@@ -1268,16 +1258,15 @@ async fn conversations(
             "message": format!("Thread {} not found", input["id"].as_str().unwrap())
         })]));
     };
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_task(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::task_input::parse(v).map_err(validation)
     })?;
@@ -1285,7 +1274,7 @@ pub(super) async fn edit_task(
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_task", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let saved = match crate::task_edit::write(&tx, &actor, &input, &now()).await {
         Ok(saved) => saved,
@@ -1306,16 +1295,15 @@ pub(super) async fn edit_task(
     for (agent, id) in saved.nudges {
         ws.inbox.inserted(agent, id)
     }
-    Ok(Json(json!({"ok":true,"data":saved.saved.view})))
+    Ok(json!({"ok":true,"data":saved.saved.view}))
 }
 
 pub(super) async fn edit_workflow(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         crate::workflow_input::parse(v).map_err(validation)
     })?;
@@ -1323,7 +1311,7 @@ pub(super) async fn edit_workflow(
     let tx = db.transaction().await.map_err(crate::internal)?;
     let receipt = Receipt::new(key, "edit_workflow", &input);
     if let Some(data) = receipt.seen(&tx, &actor).await? {
-        return Ok(Json(json!({"ok":true,"data":data})));
+        return Ok(json!({"ok":true,"data":data}));
     }
     let failure = |error| match error {
         crate::changes::Error::Problems(p) => refused(p),
@@ -1341,16 +1329,16 @@ pub(super) async fn edit_workflow(
     tx.commit().await.map_err(crate::internal)?;
     drop(db);
     effects.publish(&ws.inbox);
-    Ok(Json(json!({"ok":true,"data":views.map_err(failure)?})))
+    Ok(json!({"ok":true,"data":views.map_err(failure)?}))
 }
 
 pub(super) async fn search_plugins(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, hash)): Extension<AuthenticatedUser>,
-    bundles: Option<Extension<BundledPlugins>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
+    ws: &Workspace,
+    Person {
+        id: actor, hash, ..
+    }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| {
         plugins::parse(v).map_err(validation)
     })?;
@@ -1369,23 +1357,19 @@ pub(super) async fn search_plugins(
         .map_err(crate::internal)?;
     drop(tx);
     drop(db);
-    let data = tokio::task::spawn_blocking(move || {
-        plugins::list(rows, &input, &teams, bundles.map(|Extension(b)| b))
-    })
-    .await
-    .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    let bundles = ws.bundles.clone();
+    let data = tokio::task::spawn_blocking(move || plugins::list(rows, &input, &teams, bundles))
+        .await
+        .map_err(crate::internal)?;
+    Ok(json!({"ok":true,"data":data}))
 }
 
 pub(super) async fn edit_plugin(
-    State(ws): State<Workspace>,
-    Extension(AuthenticatedUser(actor, _)): Extension<AuthenticatedUser>,
-    bundles: Option<Extension<BundledPlugins>>,
-    storage: Option<Extension<PluginStorage>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Json<Value>, Failure> {
-    let key = receipts::key(&headers)?;
+    ws: &Workspace,
+    Person { id: actor, .. }: Person,
+    Sent { headers, body }: Sent<'_>,
+) -> Result<Value, Failure> {
+    let key = receipts::key(headers)?;
     let input = action_input(headers, body, &actor, |v| {
         plugin_input::parse(v).map_err(validation)
     })?;
@@ -1412,7 +1396,7 @@ pub(super) async fn edit_plugin(
     drop(tx);
     drop(db);
     let snapshot = if let Some(source) = input.get("source") {
-        if source["kind"] != "bundled" && storage.as_ref().is_some_and(|s| s.0.shared) {
+        if source["kind"] != "bundled" && ws.storage.as_ref().is_some_and(|s| s.shared) {
             return Err(failed(
                 "On a shared server only bundled plugins can be installed.".into(),
             ));
@@ -1432,15 +1416,14 @@ pub(super) async fn edit_plugin(
         {
             return Err(unknown_team(team));
         }
-        let config = storage.map(|s| s.0).unwrap_or_default();
+        let config = ws.storage.clone().unwrap_or_default();
+        let bundles = ws.bundles.clone();
         let source = source.clone();
         Some(
-            tokio::task::spawn_blocking(move || {
-                plugin_files::stage(config, source, bundles.map(|b| b.0))
-            })
-            .await
-            .map_err(crate::internal)?
-            .map_err(failed)?,
+            tokio::task::spawn_blocking(move || plugin_files::stage(config, source, bundles))
+                .await
+                .map_err(crate::internal)?
+                .map_err(failed)?,
         )
     } else {
         None
@@ -1477,12 +1460,12 @@ pub(super) async fn edit_plugin(
 }
 
 /// Answers with the plugin and whether its source is still there right now.
-async fn installed(mut view: Value) -> Result<Json<Value>, Failure> {
+async fn installed(mut view: Value) -> Result<Value, Failure> {
     let data = tokio::task::spawn_blocking(move || {
         plugins::decorate(&mut view);
         view
     })
     .await
     .map_err(crate::internal)?;
-    Ok(Json(json!({"ok":true,"data":data})))
+    Ok(json!({"ok":true,"data":data}))
 }
