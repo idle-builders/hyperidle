@@ -8,6 +8,8 @@ From the checkout root, build the server with `cargo build --release --locked -p
 target/release/hyperidle-server --migrate-shared studio "$PWD/framework/db/drizzle"
 ```
 
+On Linux, the server and the agent runner need PostgreSQL's client library, `libpq` 16 or newer (Debian and Ubuntu: `libpq5`). The server image has it.
+
 Leave out the schema name to use the one the role already works in. The server started without `--shared-schema` serves that schema.
 
 Set `HYPERIDLE_API_KEY`, and set up [signing in](self-hosting.md#signing-in) (`HYPERIDLE_SIGN_IN_ISSUER` and `HYPERIDLE_SIGN_IN_CLIENT_ID`). With `--shared-schema` all three are required: the server exits without them. Keep the server key private. Use one issuer per workspace: if you change providers, old keys stop working immediately, and the first successful sign-in with the new provider closes the old sessions and releases their agents.
@@ -56,6 +58,8 @@ The Mac app joins servers of its own major version. `GET /api/health` reports th
 | `require`, `prefer`, `allow` | TLS. No certificate is checked. |
 | `verify-ca` | TLS. The certificate's authority is checked, the host name is not. |
 | `verify-full` | TLS. Authority and host name are both checked. |
+
+A server on a Mac cannot encrypt this connection: the Mac app's copy of the library is built without TLS. Every mode but `disable` is refused there.
 
 `sslrootcert` names a PEM file with the authorities to trust. Without it, or if the file cannot be read, the host's own authorities are used.
 

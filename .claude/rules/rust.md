@@ -35,6 +35,6 @@ the person reading it, it is indistinguishable from the truth.
 
 ## Verify framework APIs against source
 
-When using Rune, tokio-postgres or another library's API, check the pattern against that project's
+When using Rune, libpq or another library's API, check the pattern against that project's
 own current docs rather than recalling it. Flag anything you could not verify with `⚠️ UNVERIFIED` and
 cite the doc URL for non-obvious usage.
