@@ -427,6 +427,9 @@ pub(super) fn upgrade(
     let Some(answer) = websocket::answer(head) else {
         return crate::json_response(400, &json!({"error":"WebSocket upgrade required"}));
     };
+    if ws.inbox.open().stopping {
+        return Response::new(503);
+    }
     let runner = form_decode(head.query().unwrap_or_default())
         .iter()
         .find(|(name, _)| name == "runner")

@@ -567,6 +567,7 @@ async fn a_switched_connection_belongs_to_what_took_it_until_the_server_stops() 
         },
     );
     let ended = tokio::spawn(serving);
+    let mut late = TcpStream::connect(address).await.unwrap();
     let mut stream = TcpStream::connect(address).await.unwrap();
     // What follows the head in one piece is the new protocol's.
     stream
@@ -582,11 +583,17 @@ async fn a_switched_connection_belongs_to_what_took_it_until_the_server_stops() 
     assert_eq!(&echoed, b"more");
 
     stop.send(()).unwrap();
+    assert_eq!(rest(&mut stream).await, "");
+    late.write_all(b"GET /a HTTP/1.1\r\nHost: a\r\n\r\n")
+        .await
+        .unwrap();
+    let answer = rest(&mut late).await;
+    assert_eq!(answers(&answer), [(503, String::new())]);
+    assert!(answer.contains("connection: close"), "{answer}");
     tokio::time::timeout(Duration::from_secs(5), ended)
         .await
         .expect("the stop waited for the switched connection")
         .unwrap();
-    assert_eq!(rest(&mut stream).await, "");
 }
 
 #[test]

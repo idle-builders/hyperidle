@@ -365,3 +365,23 @@ fn editing_a_call_into_text_removes_every_callers_row() {
         assert_eq!(count(&db, "huddle_presence").await, 0);
     });
 }
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_stopping_copy_refuses_upgrades_while_presence_drains() {
+    support::migrated(async |url, name| {
+        let db = connect(&format!("{url} dbname={name}")).await;
+        let inbox = heard::inbox(Arc::new(tokio::sync::RwLock::new(db)), url).await;
+        let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(hyperidle_server::serve(listener, app));
+        let _open = socket(addr, "/api/ws", "deployment").await;
+        inbox.stop_presence();
+        assert!(
+            sockets::connect(addr, "/api/ws", "deployment")
+                .await
+                .is_err()
+        );
+    });
+}
