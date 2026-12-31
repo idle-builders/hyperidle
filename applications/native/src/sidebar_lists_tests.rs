@@ -230,18 +230,18 @@ fn a_mention_waits_on_you_until_you_have_read_it() {
             mentions_you: true,
             ..Default::default()
         };
-        let inbox = notifications_of(&[InboxRow {
+        let inbox = [Notification {
             id: "ib-1",
             read,
-            change: Some(Change {
+            change: Change {
                 object: "thread",
                 object_id: "th",
                 kind: "message",
                 actor: "maya",
                 at: NINE,
                 ..Default::default()
-            }),
-        }]);
+            },
+        }];
         let items = conversation_items(
             &[thread],
             "finn",
@@ -451,33 +451,23 @@ fn drafts_of_others_come_first_then_what_was_edited() {
         page("theirs", true, "maya"),
         page("live", false, "maya"),
     ];
-    let edited = |read, object_id| InboxRow {
+    let edited = |read, object_id| Notification {
         id: object_id,
         read,
-        change: Some(Change {
+        change: Change {
             object: "document",
             object_id,
             kind: "changed",
             actor: "gone",
             at: "2026-10-21T11:00:00.000Z",
             ..Default::default()
-        }),
+        },
     };
-    let about_nothing = InboxRow {
-        id: "bare",
-        read: false,
-        change: None,
-    };
-    let inbox = notifications_of(&[
-        about_nothing,
+    let inbox = [
         edited(false, "theirs"),
         edited(false, "live"),
         edited(false, "deleted"),
-    ]);
-    assert_eq!(
-        inbox.iter().map(|n| n.id).collect::<Vec<_>>(),
-        ["theirs", "live", "deleted"]
-    );
+    ];
     let teams = [Team {
         id: "growth".into(),
         name: "Growth".into(),

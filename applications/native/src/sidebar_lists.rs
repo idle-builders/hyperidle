@@ -130,14 +130,6 @@ pub struct Change<'a> {
     pub refs: Option<&'a Value>,
 }
 
-/// An inbox row as the server sends it.
-#[derive(Clone, Copy)]
-pub struct InboxRow<'a> {
-    pub id: &'a str,
-    pub read: bool,
-    pub change: Option<Change<'a>>,
-}
-
 #[derive(Clone, Copy)]
 pub struct Notification<'a> {
     pub id: &'a str,
@@ -199,19 +191,6 @@ fn unread_about<'a>(inbox: &[Notification<'a>], object: &str) -> Vec<(&'a str, C
             .filter(|n| !n.read && n.change.object == object)
             .map(|n| (n.change.object_id, n.change)),
     )
-}
-
-/// The rows a window shows: every one of a person's rows is about a change.
-pub fn notifications_of<'a>(rows: &[InboxRow<'a>]) -> Vec<Notification<'a>> {
-    rows.iter()
-        .filter_map(|r| {
-            r.change.map(|change| Notification {
-                id: r.id,
-                read: r.read,
-                change,
-            })
-        })
-        .collect()
 }
 
 /// Open rows and the archived ones below them.

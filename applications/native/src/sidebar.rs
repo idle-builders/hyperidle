@@ -439,7 +439,7 @@ impl Sidebar {
             new: self.held.as_ref().zip(threads).map_or(0, |(held, now)| {
                 new_since(&held.at, now.iter().map(|t| (t.id, t.last_active_at)))
             }),
-            unread: data.unread(),
+            unread: inbox.iter().filter(|n| !n.read).count(),
             waiting: data.waiting(),
             notes: bell::rows(&inbox, &names, you, clock),
         };
@@ -727,7 +727,8 @@ impl State {
         };
         // Held before anything new is taken in.
         changed |= sidebar.hold(writing, clock);
-        changed |= sidebar.data.poll();
+        let answered = sidebar.data.poll();
+        changed |= answered;
         changed |= sidebar.sync(clock);
         if let Some(sidebar) = &mut self.sidebar
             && sidebar.follow_team(&self.navigation.places.history.current().page)
@@ -737,7 +738,10 @@ impl State {
         }
         changed |= self.start_at(tx);
         self.read_open_page();
-        self.sync_notes();
+        // The bell's list changes only with an answer.
+        if answered {
+            self.sync_notes();
+        }
         if let Some(notes) = self.sidebar.as_mut().and_then(|s| s.notes.as_mut()) {
             changed |= notes.poll();
         }
