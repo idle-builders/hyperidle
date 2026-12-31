@@ -319,7 +319,7 @@ impl Margin {
         let thread = self.thread.iter();
         std::iter::once(&self.found)
             .chain(thread.flat_map(|t| [&t.page, &t.tasks]))
-            .flat_map(|load| load.topics().to_vec())
+            .flat_map(|load| load.topics().iter().cloned())
     }
 
     fn open_thread(&mut self, id: &str) {
@@ -387,7 +387,6 @@ impl Margin {
                     .collect();
             }
             if thread.page.problem().is_none() {
-                polled.moved = true;
                 let messages = thread
                     .page
                     .data()
@@ -419,7 +418,6 @@ impl Margin {
                     self.turn_to(None);
                 }
                 self.reread();
-                polled.moved = true;
             }
         }
         if let Some(answer) = Pending::poll(&mut self.deciding, navigation::UNSENT) {
@@ -727,8 +725,6 @@ impl Margin {
 #[derive(Default)]
 pub(super) struct Polled {
     pub(super) changed: bool,
-    /// The comments changed: their words are to be found and measured again.
-    pub(super) moved: bool,
     /// What a post came to: sent, or why not.
     pub(super) sent: Option<Result<(), String>>,
     /// What applying or dismissing a change came to.

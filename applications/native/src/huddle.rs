@@ -563,11 +563,10 @@ impl State {
             changed = true;
         }
         for (thread, pending) in std::mem::take(&mut self.huddle.leaving) {
-            let mut slot = Some(pending);
-            if Pending::poll(&mut slot, UNSENT).is_some() {
+            if pending.try_answer(UNSENT).is_some() {
                 self.refresh_after_send(&thread);
                 changed = true;
-            } else if let Some(pending) = slot {
+            } else {
                 self.huddle.leaving.push((thread, pending));
             }
         }

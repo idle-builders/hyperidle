@@ -376,7 +376,7 @@ impl Panel {
         };
         [&open.view, &open.users, &open.tree]
             .iter()
-            .flat_map(|load| load.topics().to_vec())
+            .flat_map(|load| load.topics().iter().cloned())
             .chain(open.margin.topics())
             .collect()
     }
