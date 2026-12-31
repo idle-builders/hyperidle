@@ -165,7 +165,7 @@ impl State {
         {
             return;
         }
-        if !self.open_destination(Destination::Workflow, None, tx) {
+        if !self.open_destination(Destination::Workflow, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);

@@ -642,14 +642,16 @@ fn settled(live: &mut Live) {
         let Some(r) = &open.reads else {
             return false;
         };
-        [&open.view, &r.tasks, &r.users, &r.mine, &r.files, &r.plugins]
-            .into_iter()
-            .chain(
-                [&r.theirs, &r.sessions, &r.documents, &r.workflows]
-                    .into_iter()
-                    .flatten(),
-            )
-            .all(|load| !load.pending())
+        [
+            &open.view, &r.tasks, &r.users, &r.mine, &r.files, &r.plugins,
+        ]
+        .into_iter()
+        .chain(
+            [&r.theirs, &r.sessions, &r.documents, &r.workflows]
+                .into_iter()
+                .flatten(),
+        )
+        .all(|load| !load.pending())
     });
 }
 

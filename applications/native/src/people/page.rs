@@ -503,7 +503,7 @@ impl State {
         {
             return;
         }
-        if !self.open_destination(Destination::Person, None, tx) {
+        if !self.open_destination(Destination::Person, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
@@ -594,8 +594,7 @@ impl State {
                 let input = object([("scopeKind", "user".into())]);
                 start_list(wake, session, input, &["documents"])
             }),
-            workflows: agent
-                .then(|| read("search_workflows", object([("agentId", id())]), &[])),
+            workflows: agent.then(|| read("search_workflows", object([("agentId", id())]), &[])),
             files: read("search_documents", files, &["documents"]),
         };
         open.reads = Some(reads);

@@ -85,7 +85,7 @@ impl State {
             }
             return;
         }
-        if !self.open_destination(Destination::Plugin, None, tx) {
+        if !self.open_destination(Destination::Plugin, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
