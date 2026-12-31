@@ -228,13 +228,12 @@ impl Program {
     }
 }
 /// What the agent's run settings say about the program it starts.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Agent {
-    /// The agent's space, which holds its logins. The working folder when unset.
-    pub space: Option<PathBuf>,
+    /// The agent's space, which holds its logins.
+    pub space: PathBuf,
     pub own_login: bool,
     pub model: String,
-    pub model_provider: String,
     /// `agent_run_config.model_options_json`, as stored.
     pub options: Option<String>,
 }
@@ -680,10 +679,7 @@ impl Run<'_> {
         session: &str,
         private: &Path,
     ) -> io::Result<Command> {
-        let home = match &self.agent.space {
-            Some(dir) => std::path::absolute(dir)?,
-            None => space.to_owned(),
-        };
+        let home = std::path::absolute(&self.agent.space)?;
         let options = option_args(self.program, self.agent.options.as_deref());
         let mut cmd = Command::new(binary);
         let names: &[&str] = match self.program {

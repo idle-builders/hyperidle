@@ -468,10 +468,9 @@ impl Worker {
         };
         let program = slot.program;
         let mut settings = Agent {
-            space: Some(config.root),
+            space: config.root,
             own_login: config.login == "own",
             model: config.model.unwrap_or_default(),
-            model_provider: provider,
             options: config.model_options,
         };
         let space = config.path;
@@ -551,9 +550,7 @@ impl Worker {
             let _wake = Wake(ready);
             let (agent_space, folder) = (settings.space.clone(), turn_space.clone());
             tokio::task::spawn_blocking(move || {
-                if let Some(space) = agent_space {
-                    crate::mounts::mount(&space, &folder, owner_folder.as_deref())?;
-                }
+                crate::mounts::mount(&agent_space, &folder, owner_folder.as_deref())?;
                 crate::mounts::init_repository(&folder)
             })
             .await

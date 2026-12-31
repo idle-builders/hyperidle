@@ -1750,12 +1750,9 @@ fn the_agents_run_settings_reach_the_program() {
     let seen = seen.lock().unwrap();
     let (folder, agent) = &seen[0];
     assert!(folder.starts_with(&space) && folder != &space);
-    assert_eq!(agent.space.as_deref(), Some(space.as_path()));
+    assert_eq!(agent.space, space);
     assert!(agent.own_login);
-    assert_eq!(
-        (agent.model.as_str(), agent.model_provider.as_str()),
-        ("opus", "anthropic")
-    );
+    assert_eq!(agent.model, "opus");
     assert_eq!(agent.options.as_deref(), Some(r#"{"effort":"low"}"#));
     // As in the old app: a verdict resume keeps the model and takes no options.
     assert_eq!(seen[1].1.model, "opus");

@@ -36,12 +36,22 @@ async fn turn(program: Program, space: &Path, agent: &Agent, prompt: &str) -> io
     result
 }
 
+/// Settings that choose nothing, for an agent whose space is this folder.
+pub(crate) fn plain(space: &Path) -> Agent {
+    Agent {
+        space: space.into(),
+        own_login: false,
+        model: String::new(),
+        options: None,
+    }
+}
+
 fn chosen(space: &Path, model: &str, options: &str) -> Agent {
     Agent {
-        space: Some(space.into()),
+        space: space.into(),
+        own_login: false,
         model: model.into(),
         options: Some(options.into()),
-        ..Default::default()
     }
 }
 

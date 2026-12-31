@@ -44,7 +44,7 @@ async fn start(program: Program, gate: Gate, body: &str) -> Running {
             program,
             space: &space,
             bridge: &bridge,
-            agent: &Default::default(),
+            agent: &plain(&space),
         };
         let result = run.steered(&script, "hi", None, stopping, steer).await;
         bridge.stop().await;

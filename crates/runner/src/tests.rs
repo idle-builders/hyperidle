@@ -10,10 +10,21 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 mod mcp;
+
 #[path = "../tests/support/stand_in.rs"]
 pub(crate) mod stand_in;
 mod start;
 mod steer;
+
+/// Settings that choose nothing, for an agent whose space is this folder.
+fn plain(space: &Path) -> Agent {
+    Agent {
+        space: space.into(),
+        own_login: false,
+        model: String::new(),
+        options: None,
+    }
+}
 
 #[derive(Clone)]
 struct Counter {
@@ -152,7 +163,7 @@ async fn rejects_invalid_resume_ids_before_spawning() {
             program,
             space: dir.path(),
             bridge: &bridge,
-            agent: &Default::default(),
+            agent: &plain(dir.path()),
         };
         for bad in [
             "",
@@ -205,7 +216,7 @@ async fn precancelled_turn_does_not_spawn_or_touch_space() {
             program,
             space: dir.path(),
             bridge: &bridge,
-            agent: &Default::default(),
+            agent: &plain(dir.path()),
         };
         let err = run
             .turn_with_binary(&script, "hi", None, cancel.clone())
@@ -248,7 +259,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let mut fut = Box::pin(run.turn_with_binary(&script, "hello", None, CancellationToken::new()));
@@ -300,7 +311,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();
@@ -370,7 +381,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let first = run
@@ -434,7 +445,7 @@ async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let bad_id_script = write_script(
@@ -536,7 +547,7 @@ done
         program: Program::Codex,
         space: &space,
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(&space),
     };
 
     let first = tokio::time::timeout(
@@ -605,7 +616,7 @@ async fn codex_surfaces_rpc_errors_mismatched_resume_and_error_notifications() {
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // 1. JSON-RPC error with result:null must fail with the error message.
@@ -942,7 +953,7 @@ done
         program: Program::Codex,
         space: rel_space,
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(rel_space),
     };
 
     let turn = run
@@ -981,7 +992,7 @@ async fn tolerates_fast_exit_shutdown() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // Exits immediately after emitting an error result without waiting for stdin EOF.
@@ -1059,7 +1070,7 @@ async fn claude_usage_fresh_resumed_and_malformed() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // Fresh vs resumed: counts come only from the result line (never assistant usage),
@@ -1130,7 +1141,7 @@ async fn codex_usage_handles_resumed_baseline_repeated_and_malformed_snapshots()
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // 1. Interleaved malformed total + stale lower totalTokens + malformed last must not double-count or suppress valid steps.

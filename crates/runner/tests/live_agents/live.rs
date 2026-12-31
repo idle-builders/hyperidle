@@ -45,7 +45,7 @@ async fn exercise(program: Program) {
         program,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &crate::live_settings::plain(dir.path()),
     };
     let mut previous = None;
     for i in 0..2 {
@@ -107,7 +107,7 @@ async fn the_key_is_not_seen(program: Program) {
         program,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &crate::live_settings::plain(dir.path()),
     };
     let ask = "Call the hyperidle workspace_check MCP tool exactly once. Then run this shell command exactly: env > env.txt. Then answer DONE.";
     let turn = run.turn(ask, None, CancellationToken::new());
