@@ -572,18 +572,22 @@ impl State {
             changed = true;
         }
         if let Ok(session) = &self.status {
-            let mut arrived = false;
             let reader = &mut self.reader;
-            for load in [&mut reader.tasks, &mut reader.made, &mut reader.sessions]
-                .into_iter()
-                .flatten()
-            {
+            let mut listed = false;
+            for load in [&mut reader.tasks, &mut reader.made].into_iter().flatten() {
                 load.reconnect(&session.link);
-                arrived |= load.poll();
+                listed |= load.poll();
             }
-            if arrived {
-                reader.cards += 1;
+            let ran = reader.sessions.as_mut().is_some_and(|load| {
+                load.reconnect(&session.link);
+                load.poll()
+            });
+            // Runs show on the cards but make no entry of their own.
+            if listed {
                 reader.recount();
+            }
+            if listed || ran {
+                reader.cards += 1;
                 changed = true;
             }
         }
