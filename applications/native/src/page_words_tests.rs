@@ -485,7 +485,9 @@ fn a_team_lists_each_person_with_their_agents_you_last_and_no_runs() {
 #[test]
 fn a_reason_at_a_time_reads_in_words() {
     // What is no hour and minute is written so that the server refuses it.
-    for time in ["1e1:2", "0x10:0", "+5:6", "8.30", "", "8:", ":30", "10:30:45"] {
+    for time in [
+        "1e1:2", "0x10:0", "+5:6", "8.30", "", "8:", ":30", "10:30:45",
+    ] {
         let cron = cron_of(Often::Day, "Monday", time);
         assert!(cron.split(' ').any(|part| part == "NaN"), "{time}: {cron}");
     }
@@ -1177,7 +1179,10 @@ fn how_long_ago() {
         (6, "last week"),
         (14, "2 weeks ago"),
     ] {
-        assert_eq!(plugin::ago_words(&days_ago(days), UTC).as_deref(), Some(words));
+        assert_eq!(
+            plugin::ago_words(&days_ago(days), UTC).as_deref(),
+            Some(words)
+        );
     }
 }
 
@@ -1255,7 +1260,10 @@ fn a_pages_box_says_who_they_are_and_when_you_last_talked() {
     ));
     let direct = direct_thread(&threads, "me", "bot").unwrap();
     assert_eq!(string(direct, "id"), Some("two"));
-    assert_eq!(last_talked(direct, UTC).as_deref(), Some("You last talked 3h"));
+    assert_eq!(
+        last_talked(direct, UTC).as_deref(),
+        Some("You last talked 3h")
+    );
     assert_eq!(
         last_talked(&value(r#"{"lastActiveAt":"unreadable"}"#), UTC),
         None
@@ -1297,10 +1305,7 @@ fn notifications_and_follows_read_in_order() {
 fn a_time_that_cannot_be_read_takes_its_words_with_it() {
     let users = rows(r#"[{"id":"me","name":"Sam"}]"#);
     let doc = value(r#"{"updatedBy":"me","updatedAt":"unreadable"}"#);
-    assert_eq!(
-        edited_words(Some(&doc), &users, "me", UTC),
-        "you edited it"
-    );
+    assert_eq!(edited_words(Some(&doc), &users, "me", UTC), "you edited it");
     let doing = Doing {
         paused: false,
         unwritten: false,

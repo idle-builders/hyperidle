@@ -523,8 +523,8 @@ pub fn agent_stand(doing: &Doing, now_ms: i64) -> String {
             0 => String::new(),
             n => format!(", and {n} more"),
         };
-        let since = for_words(since, now_ms)
-            .map_or_else(String::new, |long| format!(", {long} in"));
+        let since =
+            for_words(since, now_ms).map_or_else(String::new, |long| format!(", {long} in"));
         return format!("Working on “{title}”{since}{more}.");
     }
     let next = doing

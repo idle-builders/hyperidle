@@ -751,9 +751,13 @@ mod box_and_picker {
         typed(&mut b, "x");
         // Composed text after a deletion, as Japanese input sends it: no key arrives.
         b.delete(1);
-        b.live.rt.ime(rune::Ime::Preedit("にほ".into(), None, Vec::new()));
+        b.live
+            .rt
+            .ime(rune::Ime::Preedit("にほ".into(), None, Vec::new()));
         b.live.poll();
-        b.live.rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+        b.live
+            .rt
+            .ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
         b.live.rt.ime(rune::Ime::Commit("日本".into()));
         b.live.poll();
         let whole = "one tee\n日本";
@@ -859,9 +863,10 @@ mod box_and_picker {
             };
             desk.hit_with(key, mods);
             if !selectors.is_empty() {
-                desk.live.rt.core_mut().queue_edit_commands(
-                    rune::edit::KeyCommands::from_macos_selectors(selectors),
-                );
+                desk.live
+                    .rt
+                    .core_mut()
+                    .queue_edit_commands(rune::edit::KeyCommands::from_macos_selectors(selectors));
                 desk.live.work();
                 desk.live.poll();
                 desk.live.poll();

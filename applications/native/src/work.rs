@@ -722,10 +722,7 @@ fn summary(task: &Value, owner: &str, now_ms: i64) -> [El; 2] {
             None => format!("by {owner}"),
         }
     };
-    [
-        page::section_head("Summary", &by),
-        page::task_list(&lines),
-    ]
+    [page::section_head("Summary", &by), page::task_list(&lines)]
 }
 
 /// Shift.tsx `Conversation` under its heading: what was said on the picked part, why the last

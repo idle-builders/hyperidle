@@ -17,12 +17,16 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - A conversation scrolls to the newest message only when a new sender's block, a task or a document arrives. A message that joins the last block (same sender, within minutes) stays below the edge, your own too (`Thread.tsx:440`). Session 8 saw 125 of 240.
 - The bell keeps its number when a message was marked read somewhere else.
 - "waiting for X to respond" stays after Stop. Find shows texts of removed workflows and plugins.
-- "Invalid Date", "NaN weeks ago", "just now ago", `@` with an id instead of a name, "Nobody" as a summary, `Z�` for an emoji's initials.
+- `@` with an id instead of a name, "Nobody" as a summary.
 - The card covers the line "2 comments". The link box hides behind a format bar of two lines.
 - The example on a team page sends an empty person.
 
 ## Different on purpose
 
+- Undo in the message box goes back a run of typing at a time, and word keys, Control+O and Control+T act as in a Mac text field.
+- No emoji is cut in half in initials or quotes.
+- A time that is missing or broken shows nothing, not "Invalid Date" or "NaN weeks ago", and what was just saved reads "just now".
+- A typed time of a workflow takes hours 0–23 and minutes 0–59 only.
 - Leaving and joining a huddle quickly connects. Return with unfinished Japanese letters does not send. What is typed while a document is being saved is kept.
 - Dictation details (C61), look and 24 hours of the time picker (WF19), an emoji cut in two is kept (DO77).
 - A parent task is finished together with its last part. The list of people refreshes when a program makes an agent.
