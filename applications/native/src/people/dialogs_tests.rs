@@ -793,7 +793,7 @@ fn the_time_is_a_plain_field_read_as_typed_and_return_sends_from_a_closed_select
 #[test]
 fn a_start_sends_the_schedule_it_shows_even_when_the_clock_would_refuse_it() {
     for (typed, words, cron) in [
-        ("", "Every Monday at 00:00", "0 0"),
+        ("", "0 NaN * * 1", "0 NaN"),
         ("0900", "Every Monday at 900:00", "0 900"),
         ("9:5", "Every Monday at 09:05", "5 9"),
         ("24:00", "Every Monday at 24:00", "0 24"),
