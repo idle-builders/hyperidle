@@ -1,4 +1,3 @@
-use hyperidle_domain::needs::{ThreadMessage, compute_thread_need};
 use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -44,18 +43,6 @@ pub async fn list(tx: &Transaction<'_>, actor: &str, input: &Value) -> Result<Va
             .map(|row| (row.created_at.clone(), row.message_id.clone()));
         for row in batch {
             if access.get(&row.thread_id) != Some(&true) {
-                continue;
-            }
-            let message = ThreadMessage {
-                kind: &row.kind,
-                sender_id: &row.sender_id,
-                sender_is_agent: false,
-                reviewer: (row.kind == "review")
-                    .then_some(row.reviewer.as_deref())
-                    .flatten()
-                    .filter(|s| !s.is_empty()),
-            };
-            if compute_thread_need(actor, &[message]).is_none() {
                 continue;
             }
             let task_id = (row.kind == "review").then_some(row.task_id).flatten();

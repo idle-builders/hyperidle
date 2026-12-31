@@ -16,8 +16,9 @@ use crate::{
     route::{Page, Route},
     sidebar_data::SidebarData,
     sidebar_lists::{
-        Clock, Item, Team, conversation_items, conversations_by_order, first_doc, knowledge_items,
-        knowledge_tree, new_since, position_changes, split_inbox, work_by_order, work_items,
+        Clock, Item, Node, Team, conversation_items, conversations_by_order, first_doc,
+        knowledge_items, knowledge_tree, new_since, position_changes, split_inbox, work_by_order,
+        work_items,
     },
 };
 use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
@@ -106,11 +107,7 @@ fn home_of(
     }
     let first = items.and_then(|items| match spine {
         Spine::Knowledge => items.first(),
-        _ => split_inbox(items)
-            .0
-            .first()
-            .copied()
-            .or_else(|| items.first()),
+        _ => items.iter().find(|i| !i.archived).or_else(|| items.first()),
     });
     first
         .map(|item| item.id.as_str())
@@ -266,7 +263,7 @@ impl Request for Writes {
         let mut result = Ok(());
         for (action, body) in self.0 {
             let path = format!("actions/{action}");
-            if crate::reader::post(client, &session.link, &path, body).is_err() {
+            if crate::reader::post(client, &session.link, &path, body).is_none() {
                 result = Err(UNSENT);
             }
         }
@@ -296,7 +293,7 @@ struct Cache {
     first_doc: Option<String>,
     /// How many documents the tree is made of. `None` until the first answer.
     documents: Option<usize>,
-    tree: Vec<knowledge::Node>,
+    tree: Vec<Node>,
     /// Conversations that are new since they were held.
     new: usize,
     unread: usize,
@@ -399,15 +396,20 @@ impl Sidebar {
         let mut tasks = data
             .tasks()
             .map(|rows| work_items(&rows, &names, &inbox, clock));
-        let open = |team: Option<&str>| {
-            let of_team = |i: &&Item| team.is_none() || i.team.as_deref() == team;
-            let items = tasks.iter().flatten().filter(|i| !i.archived);
-            items.filter(of_team).count()
-        };
-        let open_tasks = open(None);
+        let mut open_tasks = 0;
+        let mut open_of: HashMap<&str, usize> = HashMap::new();
+        for task in tasks.iter().flatten().filter(|i| !i.archived) {
+            open_tasks += 1;
+            if let Some(team) = task.team.as_deref() {
+                *open_of.entry(team).or_default() += 1;
+            }
+        }
         let team_counts = teams
             .iter()
-            .map(|team| (team.clone(), open(Some(&team.id))))
+            .map(|team| {
+                let open = open_of.get(team.id.as_str()).copied().unwrap_or(0);
+                (team.clone(), open)
+            })
             .collect();
         if let (Some(tasks), Some(team)) = (&mut tasks, &self.team) {
             tasks.retain(|i| i.team.as_ref() == Some(team));
@@ -422,13 +424,11 @@ impl Sidebar {
             List::new(items, |_| (Vec::new(), 0))
         });
         let documents = docs.as_ref().map(Vec::len);
-        let nested = docs
+        let tree = docs
             .as_deref()
             .map(|rows| knowledge_tree(rows, &teams))
             .unwrap_or_default();
-        let first_doc = first_doc(&nested).map(str::to_owned);
-        let mut tree = Vec::new();
-        knowledge::flatten(nested, 0, &mut tree);
+        let first_doc = first_doc(&tree).map(str::to_owned);
         self.cache = Cache {
             stamp: Some(stamp),
             lists: [conversations, work, knowledge],
@@ -440,7 +440,7 @@ impl Sidebar {
             new: self.held.as_ref().zip(threads).map_or(0, |(held, now)| {
                 new_since(&held.at, now.iter().map(|t| (t.id, t.last_active_at)))
             }),
-            unread: data.unread(),
+            unread: inbox.iter().filter(|n| !n.read).count(),
             waiting: data.waiting(),
             notes: bell::rows(&inbox, &names, you, clock),
         };
@@ -728,7 +728,8 @@ impl State {
         };
         // Held before anything new is taken in.
         changed |= sidebar.hold(writing, clock);
-        changed |= sidebar.data.poll();
+        let answered = sidebar.data.poll();
+        changed |= answered;
         changed |= sidebar.sync(clock);
         if let Some(sidebar) = &mut self.sidebar
             && sidebar.follow_team(&self.navigation.places.history.current().page)
@@ -738,7 +739,10 @@ impl State {
         }
         changed |= self.start_at(tx);
         self.read_open_page();
-        self.sync_notes();
+        // The bell's list changes only with an answer.
+        if answered {
+            self.sync_notes();
+        }
         if let Some(notes) = self.sidebar.as_mut().and_then(|s| s.notes.as_mut()) {
             changed |= notes.poll();
         }

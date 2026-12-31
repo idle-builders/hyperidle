@@ -103,42 +103,19 @@ fn huddle_label(payload: &Value, who: &dyn Fn(&str) -> String) -> String {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Failure {
-    Denied,
-    TooLarge,
-    Other,
-}
-
-pub(crate) fn post(
-    client: &Client,
-    link: &Connection,
-    path: &str,
-    body: Value,
-) -> Result<Value, Failure> {
+/// The data of an action that worked, and nothing for any failure.
+pub(crate) fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Option<Value> {
     let request =
         Request::action(&link.endpoint, path, &link.key, body).timeout(Duration::from_secs(5));
-    let reply = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
-    let status = reply.status;
-    if matches!(status, 401 | 403 | 404) {
-        return Err(Failure::Other);
+    let reply = crate::transport::send(client, &request).ok()?;
+    if reply.status != 200 {
+        return None;
     }
-    let data = std::str::from_utf8(&reply.body)
-        .ok()
-        .and_then(json)
-        .ok_or(Failure::Other)?;
-    if status == 200 && data.get("ok").and_then(Value::as_bool) == Some(true) {
-        return data.get("data").cloned().ok_or(Failure::Other);
+    let mut data = json(std::str::from_utf8(&reply.body).ok()?)?;
+    if data.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
     }
-    let problem = data
-        .get("problems")
-        .and_then(Value::as_array)
-        .and_then(|p| p.first());
-    Err(match problem.and_then(|p| string(p, "code")) {
-        Some("not_found") if status == 422 => Failure::Denied,
-        Some("message_too_large") => Failure::TooLarge,
-        _ => Failure::Other,
-    })
+    data.get_mut("data").map(Value::take)
 }
 
 /// What a write that worked does to the open conversation.
@@ -260,13 +237,13 @@ pub struct Page {
 static ANSWERS: AtomicU64 = AtomicU64::new(0);
 
 impl Page {
-    pub fn parse(data: &Value, id: &str) -> Option<Self> {
+    /// Takes the messages out of `data`.
+    pub fn parse(data: &mut Value, id: &str) -> Option<Self> {
         let thread = data.get("thread")?;
         if string(thread, "id") != Some(id) {
             return None;
         }
-        let rows = timeline::messages(data.get("messages")?.as_array()?);
-        Some(Self {
+        let mut page = Self {
             title: string(thread, "computedTitle")?.into(),
             pinned: thread.get("pinned").and_then(Value::as_bool) == Some(true),
             archived: string(thread, "resolvedAt").is_some(),
@@ -280,9 +257,13 @@ impl Page {
                 .filter(|m| m.get("isAgent").and_then(Value::as_bool) == Some(false))
                 .filter_map(|m| string(m, "id").map(str::to_owned))
                 .collect(),
-            rows,
+            rows: Vec::new(),
             number: ANSWERS.fetch_add(1, Ordering::Relaxed),
-        })
+        };
+        page.rows = std::mem::take(data.get_mut("messages")?.as_array_mut()?);
+        page.rows.retain(timeline::live);
+        page.rows.reverse();
+        Some(page)
     }
 }
 
@@ -338,7 +319,8 @@ impl Reader {
     #[cfg(test)]
     pub fn test_show(&mut self, data: &str) {
         let id = self.thread.clone().expect("a conversation is open");
-        self.page = Some(Page::parse(&json(data).unwrap(), &id).expect("a conversation"));
+        let mut data = json(data).unwrap();
+        self.page = Some(Page::parse(&mut data, &id).expect("a conversation"));
         self.recount();
     }
 
@@ -590,18 +572,22 @@ impl State {
             changed = true;
         }
         if let Ok(session) = &self.status {
-            let mut arrived = false;
             let reader = &mut self.reader;
-            for load in [&mut reader.tasks, &mut reader.made, &mut reader.sessions]
-                .into_iter()
-                .flatten()
-            {
+            let mut listed = false;
+            for load in [&mut reader.tasks, &mut reader.made].into_iter().flatten() {
                 load.reconnect(&session.link);
-                arrived |= load.poll();
+                listed |= load.poll();
             }
-            if arrived {
-                reader.cards += 1;
+            let ran = reader.sessions.as_mut().is_some_and(|load| {
+                load.reconnect(&session.link);
+                load.poll()
+            });
+            // Runs show on the cards but make no entry of their own.
+            if listed {
                 reader.recount();
+            }
+            if listed || ran {
+                reader.cards += 1;
                 changed = true;
             }
         }
@@ -618,7 +604,7 @@ impl State {
         }
         if load.problem().is_some() {
             tx.clear_text_selection();
-        } else if let Some(page) = load.data().and_then(|data| Page::parse(data, &thread))
+        } else if let Some(page) = load.data_mut().and_then(|data| Page::parse(data, &thread))
             && self.show_conversation(&thread, page)
         {
             tx.focus_when_shown(crate::composer::FIELD, false);
@@ -672,7 +658,7 @@ impl State {
     #[cfg(test)]
     pub fn arrive(&mut self, data: &str) {
         let thread = self.reader.thread.clone().expect("a conversation is open");
-        let page = Page::parse(&json(data).unwrap(), &thread).expect("a conversation");
+        let page = Page::parse(&mut json(data).unwrap(), &thread).expect("a conversation");
         self.show_conversation(&thread, page);
     }
 

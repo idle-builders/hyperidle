@@ -1,6 +1,6 @@
 use crate::input::{Field, Rule::*, parse_fields};
 use hyperidle_domain::{plugin_manifest, sort};
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 
@@ -34,7 +34,8 @@ pub fn matches(p: &Value, input: &Value) -> bool {
         })
 }
 
-pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value>, Error> {
+/// The installed plugins, or only the one named.
+pub async fn installed(db: &Queries, actor: &str, id: Option<&str>) -> Result<Vec<Value>, Error> {
     let query = format!(
         r#"WITH parts AS (
  SELECT c.*,u.name,w.id AS workflow,s.event,s.schedule,s.who,
@@ -50,11 +51,11 @@ pub async fn installed(db: &impl GenericClient, actor: &str) -> Result<Vec<Value
  CASE WHEN row_number() OVER (PARTITION BY p.id ORDER BY c.seq)=1 THEN p.mcp_servers END,
  c.kind,c.entity_id,c.detached_at,c.detached_by,c.name,c.workflow,c.event,c.schedule,c.who,c.title,c.slot,c.parent_kind,c.parent_id
  FROM plugins p LEFT JOIN parts c ON c.plugin_id=p.id
- WHERE p.state<>'removed' ORDER BY p.installed_at,p.id,c.seq"#,
+ WHERE p.state<>'removed' AND ($2::text IS NULL OR p.id=$2) ORDER BY p.installed_at,p.id,c.seq"#,
         crate::document_rows::VISIBLE
     );
     let mut rows = Vec::<Value>::new();
-    for row in db.query(&query, &[&actor]).await? {
+    for row in db.query(&query, &[&actor, &id]).await? {
         let get = |i: usize| row.try_get::<_, &str>(i);
         let opt = |i: usize| row.try_get::<_, Option<&str>>(i);
         let id = get(0)?;
@@ -169,7 +170,7 @@ fn available(m: &Value, path: &Path) -> Value {
     for server in plugin_manifest::mcp(path) {
         add(
             "mcp_server",
-            &server["name"],
+            &json!(server),
             None,
             &Value::Null,
             &Value::Null,
@@ -185,7 +186,9 @@ pub fn list(
     bundles: Option<BundledPlugins>,
 ) -> Vec<Value> {
     let mut options = vec![];
-    if !teams.is_empty()
+    // Only a bundle that is not installed can be asked for as "available".
+    if input.get("state").is_none_or(|state| state == "available")
+        && !teams.is_empty()
         && let Some(root) = bundles
         && let Ok(entries) = std::fs::read_dir(root.0)
     {

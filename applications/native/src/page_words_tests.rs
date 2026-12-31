@@ -250,14 +250,14 @@ fn answer(name: &str, input: &Value) -> Value {
         }
         "workflowExamples" => {
             let mut n = 0;
-            let made = workflow_examples(text("team"), text("you"), || {
+            let mut new_id = || {
                 n += 1;
                 format!("id-{n}")
-            });
-            array(
-                made.into_iter()
-                    .map(|(title, add)| object([("title", title.into()), ("add", add)])),
-            )
+            };
+            array(EXAMPLES.into_iter().enumerate().map(|(i, title)| {
+                let add = workflow_example(i, text("team"), text("you"), &mut new_id);
+                object([("title", title.into()), ("add", add)])
+            }))
         }
         "pluginName" => s(plugin::plugin_name(text("name"))),
         "plugin" => {
@@ -310,19 +310,16 @@ fn answer(name: &str, input: &Value) -> Value {
             let jobs = waiting_jobs(many("threads"), int("now"));
             object([
                 ("jobs", array(jobs.iter().map(job_row))),
-                ("stand", s(person_stand(&jobs, flag("you")))),
+                ("stand", s(person_stand(needed(&jobs), flag("you")))),
             ])
         }
         "agentStand" => {
-            let running: Vec<(String, String)> = many("running")
-                .iter()
-                .map(|r| {
-                    (
-                        string(r, "title").unwrap().into(),
-                        string(r, "startedAt").unwrap().into(),
-                    )
-                })
-                .collect();
+            let running = many("running");
+            let running = running.first().map(|r| Running {
+                title: string(r, "title").unwrap(),
+                since: string(r, "startedAt").unwrap(),
+                more: running.len() - 1,
+            });
             let next_run = input
                 .get("nextRun")
                 .filter(|n| !matches!(n, Value::Null))
@@ -335,7 +332,7 @@ fn answer(name: &str, input: &Value) -> Value {
             let doing = Doing {
                 paused: flag("paused"),
                 unwritten: flag("unwritten"),
-                running: &running,
+                running,
                 asking: int("asking") as usize,
                 next_run,
             };
@@ -357,12 +354,12 @@ fn answer(name: &str, input: &Value) -> Value {
             ),
         ]),
         "viewerMayTake" => viewer_may_take(at("agent"), text("viewer"), many("teams")).into(),
-        "runnerButtonState" => maybe(
-            runner_button(flag("hasRunner"), flag("held"), flag("movedAway")).map(|b| match b {
+        "runnerButtonState" => maybe(runner_button(flag("held"), flag("movedAway")).map(
+            |b| match b {
                 RunnerButton::MoveHere => "move-here",
                 RunnerButton::MovedAway => "moved-away",
-            }),
-        ),
+            },
+        )),
         "applyMoveHere" => maybe(move_here_problem(
             input.get("held").and_then(Value::as_bool),
             text("name"),
@@ -562,6 +559,10 @@ fn an_agents_list_is_its_unfinished_parts_and_what_it_finished_today() {
     assert_eq!(jobs.done_today[0].href.to_string(), "/work/utc");
 }
 
+fn needed(jobs: &[Job]) -> impl Iterator<Item = Need> + '_ {
+    jobs.iter().filter_map(|j| j.needs)
+}
+
 fn thread(id: &str, need: &str) -> Value {
     value(&format!(
         r#"{{"id":"{id}","computedTitle":"About {id}","need":{need},"lastActiveAt":"{}"}}"#,
@@ -591,10 +592,10 @@ fn what_waits_on_a_person_and_the_line_that_counts_it() {
         ]
     );
     assert_eq!(
-        person_stand(&waiting, true),
+        person_stand(needed(&waiting), true),
         "One review and 2 questions wait for you."
     );
-    assert_eq!(person_stand(&[], false), "Nothing waits for them.");
+    assert_eq!(person_stand(needed(&[]), false), "Nothing waits for them.");
 }
 
 fn names(pairs: &[(&str, &str)]) -> Names {
@@ -654,12 +655,17 @@ fn what_an_agent_does_now() {
     let idle = || Doing {
         paused: false,
         unwritten: false,
-        running: &[],
+        running: None,
         asking: 0,
         next_run: None,
     };
     let say = |d: Doing| agent_stand(&d, NOW);
-    let running = [("Reminder email".to_owned(), ago(0.2))];
+    let since = ago(0.2);
+    let running = Some(Running {
+        title: "Reminder email",
+        since: &since,
+        more: 0,
+    });
     assert_eq!(
         say(Doing {
             paused: true,
@@ -675,10 +681,7 @@ fn what_an_agent_does_now() {
         "New. It has no instructions yet."
     );
     assert_eq!(
-        say(Doing {
-            running: &running,
-            ..idle()
-        }),
+        say(Doing { running, ..idle() }),
         "Working on “Reminder email”, 12 min in."
     );
     assert_eq!(
@@ -702,16 +705,9 @@ fn what_an_agent_does_now() {
 
 #[test]
 fn the_move_here_button_and_its_refusal() {
-    assert_eq!(runner_button(false, false, false), None);
-    assert_eq!(
-        runner_button(true, false, false),
-        Some(RunnerButton::MoveHere)
-    );
-    assert_eq!(
-        runner_button(true, false, true),
-        Some(RunnerButton::MovedAway)
-    );
-    assert_eq!(runner_button(true, true, false), None);
+    assert_eq!(runner_button(false, false), Some(RunnerButton::MoveHere));
+    assert_eq!(runner_button(false, true), Some(RunnerButton::MovedAway));
+    assert_eq!(runner_button(true, false), None);
     let problem = Some("Could not move Claude here. Try again.".to_owned());
     assert_eq!(move_here_problem(None, "Claude"), problem);
     assert_eq!(move_here_problem(Some(false), "Claude"), problem);
@@ -1199,13 +1195,24 @@ fn a_teams_page_knows_who_runs_and_asks_and_which_plugins_it_lists() {
         ago(1.),
         ago(2.)
     ));
+    let (first, then) = (ago(1.), ago(2.));
     let running = running_of(&sessions, &tasks);
     assert_eq!(
         running["builder"],
-        [
-            ("Wire".to_owned(), ago(1.)),
-            ("a conversation".to_owned(), ago(2.))
-        ]
+        Running {
+            title: "Wire",
+            since: &first,
+            more: 1
+        }
+    );
+    let queued = running_of(&sessions[1..], &tasks);
+    assert_eq!(
+        queued["builder"],
+        Running {
+            title: "a conversation",
+            since: &then,
+            more: 0
+        }
     );
     assert!(plugin::for_team(&habits("{}"), "t1"));
     assert!(!plugin::for_team(&habits("{}"), "t2"));

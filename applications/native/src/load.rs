@@ -54,6 +54,8 @@ pub(crate) fn quiet() -> bool {
 pub struct Load {
     link: Connection,
     action: &'static str,
+    /// `x-hyperidle-document-view`: what a document read leaves out.
+    view: Option<&'static str>,
     input: String,
     topics: Vec<String>,
     wake: Waker,
@@ -74,9 +76,21 @@ impl Load {
         topics: &[&str],
         wake: Waker,
     ) -> Self {
+        Self::viewing(None, link, action, input, topics, wake)
+    }
+
+    pub fn viewing(
+        view: Option<&'static str>,
+        link: &Connection,
+        action: &'static str,
+        input: impl Into<String>,
+        topics: &[&str],
+        wake: Waker,
+    ) -> Self {
         let mut load = Self {
             link: link.clone(),
             action,
+            view,
             input: input.into(),
             topics: topics.iter().map(|&t| t.into()).collect(),
             wake,
@@ -97,6 +111,11 @@ impl Load {
     /// The last good answer.
     pub fn data(&self) -> Option<&Value> {
         self.data.as_ref()
+    }
+
+    /// The last good answer, for a reader that takes rows out of it instead of copying them.
+    pub fn data_mut(&mut self) -> Option<&mut Value> {
+        self.data.as_mut()
     }
 
     /// Why the last read was refused, in the server's words.
@@ -157,7 +176,10 @@ impl Load {
         self.due = false;
         let link = &self.link;
         let path = format!("actions/{}", self.action);
-        let request = Request::action(&link.endpoint, &path, &link.key, &self.input);
+        let mut request = Request::action(&link.endpoint, &path, &link.key, &self.input);
+        if let Some(view) = self.view {
+            request = request.header("x-hyperidle-document-view", view);
+        }
         let wake = self.wake.clone();
         #[cfg(test)]
         let under_way = UNDER_WAY.with(std::sync::Arc::clone);

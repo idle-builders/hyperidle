@@ -49,24 +49,23 @@ impl Said {
         }
     }
     pub fn event(&mut self, event: Event) {
-        let data = event.data;
-        let id = data["objectId"].as_str().unwrap_or_default();
-        let thread = (data["object"] == "thread").then(|| id.to_owned());
+        let id = &event.id;
+        let thread = (event.object == "thread").then(|| id.to_owned());
         self.events |= event.queued;
         for topic in event.topics {
             self.topic(topic, thread.clone());
         }
-        match data["object"].as_str() {
-            Some("document") => {
+        match event.object {
+            "document" => {
                 self.changed(format!("document:{id}"));
                 self.changed("documents".into());
             }
-            Some("thread") => {
+            "thread" => {
                 self.changed(format!("thread:{id}"));
                 self.topic("conversations".into(), thread);
             }
             // Every list of people, and the person's own page.
-            Some("user") => {
+            "user" => {
                 self.changed("users".into());
                 self.changed(format!("user:{id}"));
             }
@@ -145,11 +144,11 @@ pub struct Effects {
     pub nudges: Vec<String>,
 }
 pub async fn record_change(
-    object: &str,
+    object: &'static str,
     tx: &Transaction<'_>,
     actor: &str,
     now: &str,
-    kind: &str,
+    kind: &'static str,
     before: Option<Value>,
     after: Value,
 ) -> Result<crate::changes::Event, Error> {
@@ -159,16 +158,27 @@ pub async fn record_change(
         .to_owned();
     record_at(object, &id, tx, actor, now, kind, before, after, None).await
 }
+/// A row of `changes`, as it was written.
+pub struct Change {
+    pub id: String,
+    pub object: &'static str,
+    pub object_id: String,
+    pub kind: &'static str,
+    pub actor: String,
+    pub before: Option<Value>,
+    pub after: Value,
+    pub at: String,
+}
 pub async fn append(
-    object: &str,
+    object: &'static str,
     id: &str,
     tx: &Transaction<'_>,
     actor: &str,
     now: &str,
-    kind: &str,
+    kind: &'static str,
     before: Option<Value>,
     after: Value,
-) -> Result<Value, Error> {
+) -> Result<Change, Error> {
     let change: String = tx
         .query_one(
             r#"INSERT INTO changes(id,object,object_id,kind,actor,"before","after",at)
@@ -185,51 +195,54 @@ pub async fn append(
         )
         .await?
         .try_get(0)?;
-    Ok(
-        json!({"id":change,"object":object,"objectId":id,"kind":kind,"actor":actor,"before":before,"after":after,"at":now}),
-    )
+    Ok(Change {
+        id: change,
+        object,
+        object_id: id.to_owned(),
+        kind,
+        actor: actor.to_owned(),
+        before,
+        after,
+        at: now.to_owned(),
+    })
 }
 pub async fn notify(
     tx: &Transaction<'_>,
-    mut data: Value,
+    change: Change,
     woke: Option<&str>,
 ) -> Result<Event, Error> {
-    let field = |k: &str| {
-        data[k]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| unavailable(format!("notify: missing {k}")))
-    };
-    let (change, object, id, kind) = (
-        field("id")?,
-        field("object")?,
-        field("objectId")?,
-        field("kind")?,
-    );
-    let queued = crate::events::enqueue(tx, &change).await?;
-    let notices = crate::notices::stage(tx, &data, woke).await?;
-    data["kind"] = json!(format!("{object}.{kind}"));
-    let topics = task_topics(tx, &object, &id, &kind, &data["after"]).await?;
+    let queued = crate::events::enqueue(tx, &change.id).await?;
+    let notices = crate::notices::stage(tx, &change, woke).await?;
+    let topics = task_topics(
+        tx,
+        change.object,
+        &change.object_id,
+        change.kind,
+        &change.after,
+    )
+    .await?;
     Ok(Event {
-        data,
+        change: change.id,
+        object: change.object,
+        id: change.object_id,
         notices,
         topics,
         queued,
     })
 }
 pub async fn record_at(
-    object: &str,
+    object: &'static str,
     id: &str,
     tx: &Transaction<'_>,
     actor: &str,
     now: &str,
-    kind: &str,
+    kind: &'static str,
     before: Option<Value>,
     after: Value,
     woke: Option<&str>,
 ) -> Result<crate::changes::Event, Error> {
-    let data = append(object, id, tx, actor, now, kind, before, after).await?;
-    notify(tx, data, woke).await
+    let change = append(object, id, tx, actor, now, kind, before, after).await?;
+    notify(tx, change, woke).await
 }
 async fn task_topics(
     tx: &Transaction<'_>,
@@ -277,17 +290,22 @@ async fn task_topics(
 pub struct Event {
     topics: Vec<String>,
     queued: bool,
-    pub data: Value,
+    /// The row of `changes`; empty where none was written.
+    pub change: String,
+    object: &'static str,
+    id: String,
     pub notices: Vec<String>,
 }
 impl Event {
     /// An agent that came or changed with something else. The runner that will hold it listens
     /// for people, not yet for this one.
-    pub fn agent(id: &str, now: &str) -> Self {
+    pub fn agent(id: &str) -> Self {
         Self {
             topics: vec![],
             queued: false,
-            data: json!({"object":"user","objectId":id,"kind":"user.changed","at":now}),
+            change: String::new(),
+            object: "user",
+            id: id.to_owned(),
             notices: vec![],
         }
     }

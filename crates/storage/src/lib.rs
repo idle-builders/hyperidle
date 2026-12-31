@@ -6,7 +6,7 @@ use hyperidle_domain::{
     plugin_manifest,
     sha::{Sha256, hex},
 };
-use hyperidle_pg::blocking::{Client, Error as PgError, IsolationLevel, Transaction};
+use hyperidle_pg::blocking::{Client, Error as PgError, Transaction};
 use serde_json::Value;
 use std::{collections::HashSet, error::Error, fs, path::Path};
 
@@ -157,10 +157,7 @@ pub fn last_workspace_migration() -> Option<i64> {
 /// with the tenant search path already set for a shared workspace.
 pub fn migrate(client: &mut Client, store: Store, folder: &Path) -> Result<usize, Box<dyn Error>> {
     let migrations = load_migrations(store, folder)?;
-    let mut tx = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::ReadCommitted)
-        .start()?;
+    let mut tx = client.read_committed()?;
     let schema_row = tx.query_one(
         "SELECT current_schema(), quote_ident(current_schema())",
         &[],

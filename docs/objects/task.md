@@ -2,7 +2,7 @@
 
 A task is a unit of work. Tasks form a tree via `parentTaskId`; a root task has no parent. Every task has a thread (`tasks.threadId NOT NULL`, team-hosted).
 
-Source: `crates/server/src/task_edit.rs`, `crates/domain/src/transitions.rs`, `needs.rs`, `dependencies.rs`.
+Source: `crates/server/src/task_edit.rs`, `crates/domain/src/transitions.rs`, `needs.rs`.
 
 ## States
 

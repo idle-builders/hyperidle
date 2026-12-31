@@ -13,12 +13,11 @@ pub use hyperidle_http::ClientRequest as Request;
 pub struct Client(Blocking);
 
 impl Client {
-    fn new(tls: Option<native_tls::TlsConnector>) -> Self {
+    fn new(config: Config) -> Self {
         Self(Blocking::new(Config {
             timeout: Some(Duration::from_secs(60)),
             connect_timeout: Some(Duration::from_secs(30)),
-            tls,
-            ..Config::default()
+            ..config
         }))
     }
 
@@ -28,7 +27,7 @@ impl Client {
 }
 
 pub fn client() -> Client {
-    Client::new(None)
+    Client::new(Config::default())
 }
 
 /// Reads a URL that is already in the form it is sent in: no blank, nothing outside ASCII.
@@ -127,7 +126,10 @@ pub(crate) fn client_with_root(pem: &[u8]) -> Client {
         .add_root_certificate(native_tls::Certificate::from_pem(pem).unwrap())
         .build()
         .unwrap();
-    Client::new(Some(tls))
+    Client::new(Config {
+        tls: Some(tls),
+        ..Config::default()
+    })
 }
 
 #[test]
@@ -171,9 +173,9 @@ fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
         .unwrap();
         stream.flush().unwrap();
     });
-    assert!(crate::api::request(&client(), &link, None).is_err());
+    assert!(crate::api::health(&client(), &link).is_err());
     let trusted = client_with_root(ca);
-    assert_eq!(crate::api::request(&trusted, &link, None).unwrap(), "ada");
+    assert_eq!(crate::api::health(&trusted, &link).unwrap(), "ada");
     task.join().unwrap();
 }
 

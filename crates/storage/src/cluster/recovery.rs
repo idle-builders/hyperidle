@@ -188,14 +188,3 @@ fn parent_pid(pid: i32) -> Result<i32> {
         .parse()?;
     Ok(ppid)
 }
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn parent_pid(pid: i32) -> Result<i32> {
-    let out = Command::new("ps")
-        .args(["-o", "ppid=", "-p", &pid.to_string()])
-        .output()?;
-    if !out.status.success() {
-        return Err("could not inspect backend process".into());
-    }
-    Ok(String::from_utf8(out.stdout)?.trim().parse()?)
-}

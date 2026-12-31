@@ -446,11 +446,6 @@ impl Response {
         &self.head
     }
 
-    /// The body's length, where the head tells it.
-    pub fn content_length(&self) -> Option<u64> {
-        self.length
-    }
-
     fn done(&self) -> bool {
         self.body.as_ref().is_some_and(Decoder::done)
     }
@@ -480,8 +475,23 @@ impl Response {
 
     /// The next piece of the body; `None` once it is complete.
     pub async fn chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let mut data = Vec::new();
+        let more = self.append(&mut data, usize::MAX).await?;
+        Ok(more.then_some(data))
+    }
+
+    /// Appends the next piece of the body to `data`, which may not grow past `limit`; `false`
+    /// once the body is complete.
+    async fn append(&mut self, data: &mut Vec<u8>, limit: usize) -> Result<bool, Error> {
+        let before = data.len();
+        let add = |data: &mut Vec<u8>, piece: &[u8]| {
+            if piece.len() > limit - data.len() {
+                return Err(Error::TooLarge);
+            }
+            data.extend_from_slice(piece);
+            Ok(())
+        };
         loop {
-            let mut data = Vec::new();
             match &mut self.body {
                 Some(decoder) => {
                     let mut used = 0;
@@ -493,21 +503,24 @@ impl Response {
                             break;
                         }
                         used += step;
-                        data.extend_from_slice(piece);
+                        add(data, piece)?;
                     }
                     self.buf.drain(..used);
                 }
-                None => data = std::mem::take(&mut self.buf),
+                None => {
+                    add(data, &self.buf)?;
+                    self.buf.clear();
+                }
             }
             self.finish();
-            if !data.is_empty() {
-                return Ok(Some(data));
+            if data.len() > before {
+                return Ok(true);
             }
             if self.done() {
-                return Ok(None);
+                return Ok(false);
             }
             let Some(stream) = &mut self.stream else {
-                return Ok(None);
+                return Ok(false);
             };
             self.buf.reserve(READ);
             let read = async { stream.read_buf(&mut self.buf).await.map_err(Error::Broken) };
@@ -516,7 +529,7 @@ impl Response {
                     return Err(Error::Broken(io::ErrorKind::UnexpectedEof.into()));
                 }
                 self.stream = None;
-                return Ok(None);
+                return Ok(false);
             }
         }
     }
@@ -527,12 +540,7 @@ impl Response {
             return Err(Error::TooLarge);
         }
         let mut body = Vec::new();
-        while let Some(piece) = self.chunk().await? {
-            if piece.len() > limit - body.len() {
-                return Err(Error::TooLarge);
-            }
-            body.extend_from_slice(&piece);
-        }
+        while self.append(&mut body, limit).await? {}
         Ok(body)
     }
 

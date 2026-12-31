@@ -1,5 +1,6 @@
 //! What the keys and buttons do, as the old editor does it.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::commands::{Chord, Cmd};
@@ -137,7 +138,7 @@ impl Editor {
         Rc::make_mut(&mut self.blocks[i])
     }
 
-    /// Moves the selection and the highlights along with a change. `right` says which way a
+    /// Moves the selection along with a change. `right` says which way a
     /// position at the change leans.
     fn remap(&mut self, f: impl Fn(Pos, bool) -> Pos) {
         self.sel = Selection {
@@ -145,10 +146,6 @@ impl Editor {
             head: f(self.sel.head, true),
             hold: self.sel.hold,
         };
-        for (from, to) in &mut self.marked {
-            *from = f(*from, true);
-            *to = f(*to, false).max(*from);
-        }
     }
 
     /// Puts `new` in place of the bytes `from..to` of block `i`.
@@ -163,9 +160,9 @@ impl Editor {
 
     /// Gives the words from `from` to `to` of block `i` other marks: nothing moves.
     fn restyle(&mut self, i: usize, from: usize, to: usize, runs: Vec<Run>) {
-        let (sel, marked) = (self.sel, self.marked.clone());
+        let sel = self.sel;
         self.splice(i, from, to, runs);
-        (self.sel, self.marked) = (sel, marked);
+        self.sel = sel;
     }
 
     /// [`Editor::replace`] with no step for the history.
@@ -296,11 +293,11 @@ impl Editor {
         if !all || !self.blocks.iter().all(empty) || self.blocks.iter().all(plain) {
             return;
         }
-        let (mut cmd, spots) = self.command();
+        let mut cmd = self.command();
         cmd.clear_nodes();
         cmd.sync();
         if !cmd.tr.steps.is_empty() {
-            self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+            self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
         }
     }
 
@@ -527,7 +524,7 @@ impl Editor {
     /// of its own that Backspace takes back.
     fn input_rule(&mut self, rule: impl FnOnce(&mut Cmd, usize, usize) -> bool) -> bool {
         let offset = self.sel.head.offset;
-        let (mut cmd, spots) = self.command();
+        let mut cmd = self.command();
         let to = cmd.head;
         if !rule(&mut cmd, to - offset, to) {
             return false;
@@ -535,7 +532,7 @@ impl Editor {
         self.record_step();
         let typed = self.snapshot();
         cmd.sync();
-        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
         // The line the old editor adds at the end forgets the rule, and Backspace with it.
         let last = cmd.tr.doc.kids.last();
         if last.is_some_and(|n| n.ty == Ty::Paragraph) {
@@ -707,11 +704,11 @@ impl Editor {
 
     /// Takes the command's change into the document, joined to the last step to undo when typed
     /// at once. A picked node is picked as the old editor shows it.
-    fn commit(&mut self, mut cmd: Cmd, spots: &[(usize, usize)]) {
+    fn commit(&mut self, mut cmd: Cmd) {
         cmd.sync();
         if !cmd.tr.steps.is_empty() {
             self.record();
-            self.adopt(&cmd.tr, spots, false, (cmd.anchor, cmd.head));
+            self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
         }
         let after = places(&cmd.tr.doc, true);
         let Some(pos) = cmd.node else {
@@ -764,9 +761,9 @@ impl Editor {
             self.delete_selected();
         }
         let marks = self.marks_kept();
-        let (mut cmd, spots) = self.command();
+        let mut cmd = self.command();
         cmd.enter();
-        self.commit(cmd, &spots);
+        self.commit(cmd);
         self.pending = marks;
         self.clear_emptied();
         self.finish();
@@ -830,9 +827,9 @@ impl Editor {
             let from = previous(&self.blocks[i].text(), offset);
             self.replace(i, from, offset, Vec::new());
         } else {
-            let (mut cmd, spots) = self.command();
+            let mut cmd = self.command();
             cmd.backspace(chord);
-            self.commit(cmd, &spots);
+            self.commit(cmd);
         }
         self.clear_emptied();
         self.finish();
@@ -862,9 +859,9 @@ impl Editor {
             let to = next(&self.blocks[i].text(), offset);
             self.replace(i, offset, to, Vec::new());
         } else {
-            let (mut cmd, spots) = self.command();
+            let mut cmd = self.command();
             cmd.delete(chord);
-            self.commit(cmd, &spots);
+            self.commit(cmd);
         }
         self.clear_emptied();
         self.finish();
@@ -902,7 +899,6 @@ impl Editor {
             let all = history::length(&self.blocks);
             self.steps.push([(0, all, 2), (0, 0, 0)]);
             self.blocks = vec![Rc::new(Block::new(Vec::new(), Kind::Paragraph))];
-            self.marked.clear();
             self.caret(Pos::new(0, 0));
             return true;
         }
@@ -923,7 +919,7 @@ impl Editor {
                 .iter()
                 .all(|x| x.table().is_none())
         {
-            let (mut cmd, spots) = self.command();
+            let mut cmd = self.command();
             // What typing and the buttons do; the keys also take what is left empty.
             let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
             cmd.tr.replace(from, to, &Slice::default());
@@ -938,7 +934,7 @@ impl Editor {
                     cmd.tr.note_insert(pos, n);
                 }
             }
-            self.adopt(&cmd.tr, &spots, false, (at, at));
+            self.adopt(&cmd.tr, (at, at));
             return true;
         }
         let first = self.blocks[a.block].clone();
@@ -1078,14 +1074,14 @@ impl Editor {
         if picked {
             return true;
         }
-        let (mut cmd, spots) = self.command();
+        let mut cmd = self.command();
         cmd.tab(back);
         cmd.sync();
         if cmd.tr.steps.is_empty() {
             return false;
         }
         self.record();
-        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
         true
     }
 
@@ -1144,29 +1140,33 @@ impl Editor {
 
     /// Ticks or unticks the `n`th box of the document.
     pub fn check(&mut self, n: usize) {
-        let mut boxes = Vec::new();
-        for (i, block) in self.blocks.iter().enumerate() {
-            for pair in block.path.windows(2) {
-                if let [
+        // A box stands where its item first shows.
+        let mut seen = HashSet::new();
+        let found = self
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, block)| block.path.windows(2).map(move |pair| (i, pair)))
+            .filter_map(|(i, pair)| match pair {
+                [
                     Frame::List {
                         kind: ListKind::Task,
                         ..
                     },
                     item @ Frame::Item { .. },
-                ] = pair
-                    && !boxes.iter().any(|(_, b)| b == item)
-                {
-                    boxes.push((i, *item));
-                }
-            }
-        }
-        let Some(&(first, item)) = boxes.get(n) else {
+                ] => Some((i, *item)),
+                _ => None,
+            })
+            .filter(|(_, item)| seen.insert(*item))
+            .nth(n);
+        let Some((first, item)) = found else {
             return;
         };
         let depth = self.blocks[first].path.iter().position(|f| *f == item);
         let depth = depth.expect("in the item") + 1;
-        let (mut cmd, spots) = self.command();
-        let at = Resolved::new(&cmd.tr.doc, spots[first].0).before(depth);
+        let mut cmd = self.command();
+        let spot = places(&cmd.tr.doc, true)[first].0;
+        let at = Resolved::new(&cmd.tr.doc, spot).before(depth);
         let Some(mut like) = node_at(&cmd.tr.doc, at) else {
             return;
         };
@@ -1174,13 +1174,13 @@ impl Editor {
         cmd.tr.set_markup(at, &like);
         self.record();
         let sel = self.sel;
-        self.adopt(&cmd.tr, &spots, false, (cmd.anchor, cmd.head));
+        self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
         self.sel = sel;
     }
 
     /// ⇧⌘B: Quote, and where no quote can be made or left, TipTap's Bold on the same keys.
     pub fn quote_key(&mut self) {
-        let (mut cmd, _) = self.command();
+        let mut cmd = self.command();
         cmd.format(Format::Quote);
         let quotes = !cmd.tr.steps.is_empty();
         self.format(if quotes { Format::Quote } else { Format::Bold });
@@ -1274,11 +1274,11 @@ impl Editor {
             self.insert_table();
         } else {
             let whole = self.all_selected;
-            let (mut cmd, spots) = self.command();
+            let mut cmd = self.command();
             cmd.format(format);
             cmd.sync();
             if !cmd.tr.steps.is_empty() {
-                self.adopt(&cmd.tr, &spots, whole, (cmd.anchor, cmd.head));
+                self.adopt(&cmd.tr, (cmd.anchor, cmd.head));
                 self.pending = None;
                 self.all_selected = whole;
             }
@@ -1336,8 +1336,7 @@ impl Editor {
     /// TipTap's `insertTable`: three by three with a header row in place of the selection, the
     /// caret in the first cell.
     fn insert_table(&mut self) {
-        let whole = self.all_selected;
-        let (mut cmd, spots) = self.command();
+        let mut cmd = self.command();
         let (from, to) = (cmd.anchor.min(cmd.head), cmd.anchor.max(cmd.head));
         let table = new_table();
         replace_with(&mut cmd.tr, from, to, table);
@@ -1345,7 +1344,7 @@ impl Editor {
         // count that as part of where the change stands.
         fix_tables(&mut cmd.tr.doc, 0, &mut Vec::new());
         let at = near(&cmd.tr.doc, (from + 1).min(size(&cmd.tr.doc.kids)), false);
-        self.adopt(&cmd.tr, &spots, whole, (at, at));
+        self.adopt(&cmd.tr, (at, at));
     }
 
     fn toggle_mark(&mut self, format: Format) {

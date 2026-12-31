@@ -487,9 +487,7 @@ fn made_up_trees_answer_as_the_old_functions_did() {
                 list_at(expected, 7).iter().map(words).collect::<Vec<_>>(),
                 "{task}"
             );
-            let below = [Need::Input, Need::Review]
-                .map(|k| tree.needs_below(task, k) as u64)
-                .to_vec();
+            let below = tree.needs_below(task).map(|n| n as u64).to_vec();
             assert_eq!(
                 below,
                 list_at(expected, 8)

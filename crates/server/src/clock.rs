@@ -1,15 +1,14 @@
-use crate::changes::Said;
-use hyperidle_pg::{Client, Error, Transaction};
+use crate::changes::{Error, Said};
+use hyperidle_pg::{Client, Transaction};
 use std::time::SystemTime;
 
-async fn run_step<T, E: From<Error>>(
+async fn run_step(
     db: &mut Client,
     row: hyperidle_pg::Row,
     now: SystemTime,
     stamp: &str,
-    fire: &mut impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
-    said: &mut impl FnMut(T) -> Said,
-) -> Result<bool, E> {
+    fire: &mut impl AsyncFnMut(&Transaction<'_>, String) -> Result<Said, Error>,
+) -> Result<bool, Error> {
     let id: String = row.try_get(0)?;
     let schedule: &str = row.try_get(1)?;
     let expected: &str = row.try_get(2)?;
@@ -32,8 +31,8 @@ async fn run_step<T, E: From<Error>>(
     // A step that fails to start has had its run: the next one is at the next time.
     let fired = crate::changes::alone(&tx, fire(&tx, id)).await?;
     match fired {
-        Ok(value) => {
-            said(value).commit(tx).await?;
+        Ok(said) => {
+            said.commit(tx).await?;
             Ok(true)
         }
         Err(error) => {
@@ -43,14 +42,13 @@ async fn run_step<T, E: From<Error>>(
     }
 }
 
-/// Claims each due step and has `fire` write what it starts in the claim's transaction.
-/// `said` puts what was written into words, told as it commits.
-async fn tick<T, E: From<Error>>(
+/// Claims each due step and has `fire` write what it starts in the claim's transaction;
+/// what it returns is told as that commits.
+async fn tick(
     db: &mut Client,
     now: SystemTime,
-    mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<T, E>,
-    mut said: impl FnMut(T) -> Said,
-) -> Result<usize, E> {
+    mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<Said, Error>,
+) -> Result<usize, Error> {
     let stamp = crate::timestamp(now);
     let due = db
         .query(
@@ -63,7 +61,7 @@ async fn tick<T, E: From<Error>>(
     let mut count = 0;
     let mut first_error = None;
     for row in due {
-        match run_step(db, row, now, &stamp, &mut fire, &mut said).await {
+        match run_step(db, row, now, &stamp, &mut fire).await {
             Ok(true) => count += 1,
             Ok(false) => {}
             Err(err) => {
@@ -89,26 +87,14 @@ impl crate::Inbox {
         let mut events = false;
         let result = {
             let mut db = self.db.write().await;
-            tick(
-                &mut db,
-                now,
-                async |tx, step| {
-                    crate::workflow_edit::fire(
-                        tx,
-                        &step,
-                        crate::workflow_edit::Trigger::Schedule,
-                        &stamp,
-                    )
-                    .await
-                    .map(|(_, effects)| effects)
-                },
-                |effects| {
-                    let mut said = Said::default();
-                    said.effects(effects);
-                    events |= said.events;
-                    said
-                },
-            )
+            tick(&mut db, now, async |tx, step| {
+                let trigger = crate::workflow_edit::Trigger::Schedule;
+                let (_, effects) = crate::workflow_edit::fire(tx, &step, trigger, &stamp).await?;
+                let mut said = Said::default();
+                said.effects(effects);
+                events |= said.events;
+                Ok(said)
+            })
             .await
         };
         if events {

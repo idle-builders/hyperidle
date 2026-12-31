@@ -1,8 +1,8 @@
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::Value;
 
 pub async fn candidates(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     query: &str,
     after: Option<&Value>,
@@ -41,7 +41,7 @@ const MESSAGE_DISPLAY: &str = r#"
 "#;
 
 pub async fn page(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     query: &str,
     after: Option<&Value>,
@@ -72,11 +72,11 @@ pub async fn page(
             let sql = format!(
                 r#"
                 SELECT json_build_object(
-                    'id', t.id, 'hostKind', t.host_kind, 'hostId', t.host_id,
-                    'lastActiveAt', t.last_active_at, 'participants', t.participants,
+                    'id', t.id, 'lastActiveAt', t.last_active_at,
                     'messageId', m.id, 'messageAt', m.created_at,
-                    'text', m.display_text,
-                    'html', coalesce(m.html, false), 'titleMatch', title.matches
+                    -- Only an app's source is read again.
+                    'text', CASE WHEN m.html THEN m.display_text END,
+                    'html', coalesce(m.html, false)
                 )::text
                 FROM threads AS t
                 CROSS JOIN LATERAL (
@@ -112,11 +112,9 @@ pub async fn page(
             let sql = format!(
                 r#"
                 SELECT json_build_object(
-                    'id', t.id, 'title', t.title, 'hostKind', t.host_kind, 'hostId', t.host_id,
-                    'lastActiveAt', t.last_active_at, 'participants', t.participants,
+                    'id', t.id, 'title', t.title, 'lastActiveAt', t.last_active_at,
                     'messageId', m.id, 'messageAt', m.created_at,
-                    'text', m.display_text,
-                    'html', coalesce(m.html, false), 'titleMatch', title.matches
+                    'text', m.display_text, 'html', coalesce(m.html, false)
                 )::text
                 FROM threads AS t
                 CROSS JOIN LATERAL (
@@ -156,7 +154,7 @@ pub async fn page(
                 r#"
                 SELECT json_build_object(
                     'id', t.id, 'messageId', m.id, 'messageAt', m.created_at,
-                    'text', m.text, 'html', true
+                    'text', m.text
                 )::text
                 FROM threads AS t
                 CROSS JOIN LATERAL (
@@ -253,9 +251,8 @@ mod tests {
         assert_eq!(
             hits[0],
             serde_json::json!({
-                "id": "z", "hostKind": "document", "hostId": "host", "lastActiveAt": "2",
-                "participants": "[\"other\"]", "messageId": null, "messageAt": null,
-                "text": null, "html": false, "titleMatch": true
+                "id": "z", "lastActiveAt": "2", "messageId": null, "messageAt": null,
+                "text": null, "html": false
             })
         );
         assert_eq!(hits[1]["messageId"], "a");
@@ -372,7 +369,7 @@ mod tests {
                 .unwrap(),
             hits[7..]
         );
-        assert_eq!(hits[7]["titleMatch"], true);
+        assert_eq!(hits[7]["messageId"], Value::Null);
         assert_eq!(hits[7]["text"], Value::Null);
     }
 

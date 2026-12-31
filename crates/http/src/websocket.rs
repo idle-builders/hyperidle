@@ -189,20 +189,19 @@ impl Reader {
             PING => Some(Message::Ping(control(self))),
             PONG => Some(Message::Pong(control(self))),
             CLOSE => Some(Message::Close(close_of(&control(self))?)),
-            _ => {
+            _ if !frame.fin => {
+                // Bad text is refused before the message ends. A character may go on in the
+                // next frame.
                 if self.kind == TEXT {
                     match std::str::from_utf8(&self.data[self.checked..]) {
                         Ok(_) => self.checked = self.data.len(),
-                        // A character may go on in the next frame.
-                        Err(e) if e.error_len().is_none() && !frame.fin => {
-                            self.checked += e.valid_up_to();
-                        }
+                        Err(e) if e.error_len().is_none() => self.checked += e.valid_up_to(),
                         Err(_) => return Err(Bad::Utf8),
                     }
                 }
-                if !frame.fin {
-                    return Ok(None);
-                }
+                None
+            }
+            _ => {
                 let data = std::mem::take(&mut self.data);
                 self.checked = 0;
                 Some(match std::mem::take(&mut self.kind) {

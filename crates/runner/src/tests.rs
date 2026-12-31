@@ -10,10 +10,21 @@ use std::{
 use tokio::io::AsyncReadExt;
 
 mod mcp;
+
 #[path = "../tests/support/stand_in.rs"]
 pub(crate) mod stand_in;
 mod start;
 mod steer;
+
+/// Settings that choose nothing, for an agent whose space is this folder.
+fn plain(space: &Path) -> Agent {
+    Agent {
+        space: space.into(),
+        own_login: false,
+        model: String::new(),
+        options: None,
+    }
+}
 
 #[derive(Clone)]
 struct Counter {
@@ -152,7 +163,7 @@ async fn rejects_invalid_resume_ids_before_spawning() {
             program,
             space: dir.path(),
             bridge: &bridge,
-            agent: &Default::default(),
+            agent: &plain(dir.path()),
         };
         for bad in [
             "",
@@ -205,7 +216,7 @@ async fn precancelled_turn_does_not_spawn_or_touch_space() {
             program,
             space: dir.path(),
             bridge: &bridge,
-            agent: &Default::default(),
+            agent: &plain(dir.path()),
         };
         let err = run
             .turn_with_binary(&script, "hi", None, cancel.clone())
@@ -248,7 +259,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let mut fut = Box::pin(run.turn_with_binary(&script, "hello", None, CancellationToken::new()));
@@ -300,7 +311,7 @@ sleep 30
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();
@@ -370,7 +381,7 @@ printf '{{"type":"result","subtype":"success","is_error":false,"session_id":"ses
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let first = run
@@ -434,7 +445,7 @@ async fn claude_rejects_bad_session_id_and_surfaces_error_messages() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     let bad_id_script = write_script(
@@ -536,7 +547,7 @@ done
         program: Program::Codex,
         space: &space,
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(&space),
     };
 
     let first = tokio::time::timeout(
@@ -605,7 +616,7 @@ async fn codex_surfaces_rpc_errors_mismatched_resume_and_error_notifications() {
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // 1. JSON-RPC error with result:null must fail with the error message.
@@ -716,7 +727,10 @@ done
         .await
         .unwrap();
     assert_eq!(turn.text, "HELLO");
-    assert_eq!(turn.usage, Some(json!({"input":20,"output":4})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":20,"output":4}))
+    );
 
     bridge.stop().await;
 }
@@ -939,7 +953,7 @@ done
         program: Program::Codex,
         space: rel_space,
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(rel_space),
     };
 
     let turn = run
@@ -978,7 +992,7 @@ async fn tolerates_fast_exit_shutdown() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // Exits immediately after emitting an error result without waiting for stdin EOF.
@@ -1002,42 +1016,44 @@ async fn tolerates_fast_exit_shutdown() {
 
 #[test]
 fn normalizes_program_usage() {
-    assert_eq!(usage(&json!({}), false), None);
-    assert_eq!(usage(&json!(null), false), None);
-    assert_eq!(usage(&json!("bad"), true), None);
+    assert_eq!(usage(&json!({}), false).map(crate::Usage::json), None);
+    assert_eq!(usage(&json!(null), false).map(crate::Usage::json), None);
+    assert_eq!(usage(&json!("bad"), true).map(crate::Usage::json), None);
     assert_eq!(
         usage(
             &json!({"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":99}),
             false
-        ),
+        )
+        .map(crate::Usage::json),
         None
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":-5,"output_tokens":"4","cache_read_input_tokens":true}),
             false
-        ),
+        )
+        .map(crate::Usage::json),
         None
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":0,"output_tokens":4,"cache_read_input_tokens":12,"cache_creation_input_tokens":0}),
             false
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":0,"output":4,"cachedInput":12}))
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":6}),
             false
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":3,"output":4,"cachedInput":2,"cacheCreationInput":6}))
     );
     assert_eq!(
         usage(
             &json!({"inputTokens":10,"outputTokens":1,"cachedInputTokens":8,"cacheWriteInputTokens":5,"reasoningOutputTokens":7}),
             true
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":10,"output":1,"cachedInput":8,"cacheCreationInput":5}))
     );
 }
@@ -1054,7 +1070,7 @@ async fn claude_usage_fresh_resumed_and_malformed() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // Fresh vs resumed: counts come only from the result line (never assistant usage),
@@ -1081,7 +1097,7 @@ fi
         .await
         .unwrap();
     assert_eq!(
-        fresh.usage,
+        fresh.usage.map(crate::Usage::json),
         Some(json!({"input":11,"output":7,"cachedInput":120,"cacheCreationInput":30}))
     );
     let resumed = run
@@ -1094,7 +1110,7 @@ fi
         .await
         .unwrap();
     assert_eq!(
-        resumed.usage,
+        resumed.usage.map(crate::Usage::json),
         Some(json!({"input":0,"output":9,"cachedInput":500}))
     );
 
@@ -1108,7 +1124,7 @@ fi
         .turn_with_binary(&malformed, "bad", None, CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(bad.usage, None);
+    assert_eq!(bad.usage.map(crate::Usage::json), None);
 
     bridge.stop().await;
 }
@@ -1125,7 +1141,7 @@ async fn codex_usage_handles_resumed_baseline_repeated_and_malformed_snapshots()
         program: Program::Codex,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &plain(dir.path()),
     };
 
     // 1. Interleaved malformed total + stale lower totalTokens + malformed last must not double-count or suppress valid steps.
@@ -1164,7 +1180,7 @@ done
         .await
         .unwrap();
     assert_eq!(
-        turn.usage,
+        turn.usage.map(crate::Usage::json),
         Some(json!({"input":23,"output":6,"cachedInput":6,"cacheCreationInput":1}))
     );
 
@@ -1192,7 +1208,10 @@ done
         .turn_with_binary(&no_total_tokens, "hi", None, CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(turn.usage, Some(json!({"input":10,"output":2})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":10,"output":2}))
+    );
 
     // 3. Resumed turn: thread/resume replays prior turn total (120); if turn_2 re-emits that stale
     // snapshot before the new step, only turn_2's own step is counted.
@@ -1233,7 +1252,7 @@ done
         .unwrap();
     assert_eq!(turn.text, "RESUMED_OK");
     assert_eq!(
-        turn.usage,
+        turn.usage.map(crate::Usage::json),
         Some(json!({"input":30,"output":5,"cachedInput":12}))
     );
 

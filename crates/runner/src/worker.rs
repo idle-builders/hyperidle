@@ -105,16 +105,6 @@ fn map_owner_error(err: ownership::Error) -> Error {
     }
 }
 
-fn usage_tokens(usage: Option<&serde_json::Value>) -> Option<String> {
-    let map = usage?.as_object()?;
-    if !map.values().all(|v| v.as_u64().is_some())
-        || !map.values().any(|v| v.as_u64().is_some_and(|n| n > 0))
-    {
-        return None;
-    }
-    Some(serde_json::Value::Object(map.clone()).to_string())
-}
-
 fn read_note_file(work: &Path, name: &str) -> std::result::Result<Option<String>, ()> {
     let file = work.join(name);
     match std::fs::symlink_metadata(&file) {
@@ -478,10 +468,9 @@ impl Worker {
         };
         let program = slot.program;
         let mut settings = Agent {
-            space: Some(config.root),
+            space: config.root,
             own_login: config.login == "own",
             model: config.model.unwrap_or_default(),
-            model_provider: provider,
             options: config.model_options,
         };
         let space = config.path;
@@ -534,8 +523,7 @@ impl Worker {
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let payload = lease.payload.clone();
-        let resume = payload["resume"]["harnessSessionId"]
+        let resume = lease.payload["resume"]["harnessSessionId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
@@ -546,14 +534,15 @@ impl Worker {
         let token = cancel.clone();
         let executor = self.executor.clone();
         let turn_space = space.clone();
-        let owner_folder = self.owner_folder(&payload)?;
+        let owner_folder = self.owner_folder(&lease.payload)?;
         let saving = self.saving.clone();
         let quitting = self.quitting.clone();
         let ready = self.live.ready.clone();
-        let thread = payload["callingThreadId"]
+        let thread = lease.payload["callingThreadId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let calling = thread.clone();
         let (input, inbox) = mpsc::unbounded_channel();
         let open = Arc::new(AtomicBool::new(false));
         let taking = open.clone();
@@ -561,9 +550,7 @@ impl Worker {
             let _wake = Wake(ready);
             let (agent_space, folder) = (settings.space.clone(), turn_space.clone());
             tokio::task::spawn_blocking(move || {
-                if let Some(space) = agent_space {
-                    crate::mounts::mount(&space, &folder, owner_folder.as_deref())?;
-                }
+                crate::mounts::mount(&agent_space, &folder, owner_folder.as_deref())?;
                 crate::mounts::init_repository(&folder)
             })
             .await
@@ -597,9 +584,8 @@ impl Worker {
                 &agent,
                 &id,
                 task.as_deref(),
-                payload["callingThreadId"].as_str(),
-            )
-            .map_err(io::Error::other)?;
+                calling.as_deref(),
+            );
             let steer = Steer {
                 gate: actions.gate.clone(),
                 inbox,
@@ -662,7 +648,7 @@ impl Worker {
             if let Err(err) = &result
                 && actions.gate.returned()
             {
-                let usage = crate::error_usage(err).cloned();
+                let usage = crate::error_usage(err);
                 return Err(io::Error::other(crate::returns::Returned { usage }));
             }
             result
@@ -898,13 +884,14 @@ impl Worker {
                 .block_on(a.turn)
                 .unwrap_or_else(|_| Err(io::Error::other("Program task stopped")));
             let at = ownership::now();
-            let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
+            let ownership_lost = !self.owner.holds(&a.lease.agent);
             let (message, after, reason);
             let (mut gave_up, mut never_began) = (None, None);
             let tokens = match &result {
-                Ok(turn) => usage_tokens(turn.usage.as_ref()),
-                Err(err) => usage_tokens(crate::error_usage(err)),
-            };
+                Ok(turn) => turn.usage,
+                Err(err) => crate::error_usage(err),
+            }
+            .map(|usage| usage.json().to_string());
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
                     ResultOfTurn::Completed {
@@ -943,11 +930,10 @@ impl Worker {
                         let decision = decide(RetryInput {
                             failure: FailureInput {
                                 outcome: failure_outcome(e),
-                                error_name: None,
                                 error_message: (!message.is_empty()).then_some(message.as_str()),
                             },
                             agent_id: &a.lease.agent,
-                            harness_type: Some(a.harness),
+                            harness_type: a.harness,
                             attempt_count: i64::from(a.lease.attempt),
                             previous_error: a.lease.previous_error.as_deref(),
                         });
@@ -973,9 +959,7 @@ impl Worker {
                                 notice,
                             } => {
                                 let scope = match scope {
-                                    PauseScope::Account(harness) => {
-                                        format!("account:{}", harness.unwrap_or("unknown"))
-                                    }
+                                    PauseScope::Account(harness) => format!("account:{harness}"),
                                     PauseScope::NetworkRunner => "network:runner".into(),
                                     PauseScope::NetworkProvider(harness) => {
                                         format!("network:provider:{harness}")
@@ -1210,7 +1194,7 @@ impl Worker {
             return error;
         }
         let state = || json!({"type":"state","reqId":req});
-        if kind == "take" && self.owner.cancellation(id).is_none() {
+        if kind == "take" && !self.owner.holds(id) {
             if self.owner.take(id).is_err() {
                 let _ = self.sync_live();
                 return error;
@@ -1221,13 +1205,12 @@ impl Worker {
         if self.sync_live().is_err() {
             return error;
         }
-        let Ok(moved) = hyperidle_storage::keys::load_moved_away_agent_ids(&mut self.owner.db)
-        else {
+        let Ok(moved) = hyperidle_storage::keys::moved_away(&mut self.owner.db, id) else {
             return error;
         };
         let mut reply = state();
-        reply["held"] = self.owner.cancellation(id).is_some().into();
-        reply["movedAway"] = moved.iter().any(|s| s == id).into();
+        reply["held"] = self.owner.holds(id).into();
+        reply["movedAway"] = moved.into();
         reply
     }
 

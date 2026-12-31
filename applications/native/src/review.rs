@@ -19,7 +19,7 @@ use crate::navigation::{Pending, dispatch};
 use crate::reader::{self, object, string};
 use crate::route::Route;
 use crate::{State, timeline};
-use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, rounds_of};
+use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, round_of, rounds_of};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
 
@@ -100,7 +100,7 @@ impl Open {
 
     /// The review asked for, once it has been read.
     fn round(&self) -> Option<&Value> {
-        rounds_of(&self.messages, &self.review).pop()
+        round_of(&self.messages, &self.review)
     }
 
     /// Every read has answered.
@@ -223,10 +223,12 @@ impl State {
         ] {
             load.reconnect(&session.link);
         }
-        let mut changed = open.people.poll() || heard;
+        let mut changed = open.people.poll();
         if changed {
             open.pins_rev += 1;
         }
+        // What a preview page says changes none of the questions.
+        changed |= heard;
         changed |= open.me.poll();
         changed |= open.tasks.poll();
         for (rejects, pending) in &mut open.sending {
@@ -250,13 +252,14 @@ impl State {
         if !open.view.poll() {
             return changed;
         }
-        open.messages = open
+        let messages = open
             .view
             .data()
             .map(|data| timeline::messages(list(data, "messages")))
             .unwrap_or_default();
+        let was = std::mem::replace(&mut open.messages, messages);
         open.pins_rev += 1;
-        let round = rounds_of(&open.messages, &open.review).pop();
+        let round = round_of(&open.messages, &open.review);
         let task = round
             .and_then(|r| string(payload(r), "taskId"))
             .filter(|id| !id.is_empty());
@@ -280,7 +283,12 @@ impl State {
             return true;
         };
         open.tried = false;
-        open.shown.read(list(payload(round), "parts"));
+        // The parts read before stay while they are the same: a comment changes none of them.
+        let parts = list(payload(round), "parts");
+        let read = round_of(&was, &open.review).map(|r| list(payload(r), "parts"));
+        if read != Some(parts) {
+            open.shown.read(parts);
+        }
         if open.wide.is_some() && wide_part(open).is_none() {
             self.less_space();
             return true;
@@ -331,7 +339,7 @@ impl State {
         #[cfg(target_os = "macos")]
         if let (Ok(session), Some(open)) = (&self.status, &mut self.navigation.review) {
             open.shown.stop_pages();
-            if let Some(round) = rounds_of(&open.messages, &open.review).pop() {
+            if let Some(round) = round_of(&open.messages, &open.review) {
                 let parts = list(payload(round), "parts");
                 let ours = session.link.endpoint.to_string();
                 open.shown.run_pages(parts, open.wide.as_deref(), &ours);
@@ -901,7 +909,7 @@ pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
         .border_sides([0., 0., t.line_w, 0.], t.line)
         .border_layout()
         .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
-        .child(line(&parts::title(part), t.t_meta, t.ink_3));
+        .child(line(&open.shown.title(index, part), t.t_meta, t.ink_3));
     #[cfg(target_os = "macos")]
     {
         // The desktop window's own buttons are in this corner, and the bar moves the window.

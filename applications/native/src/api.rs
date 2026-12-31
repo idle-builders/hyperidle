@@ -1,5 +1,6 @@
-use crate::local::{Connection, json};
+use crate::local::{Connection, Endpoint, json};
 use crate::transport::{Client, Request};
+use hyperidle_http::BlockingResponse;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -10,63 +11,77 @@ pub const STARTED: &str = "HyperIdle has already started here.";
 pub const OTHER_PERSON: &str = "Workspace identity changed. Sign in again.";
 const INVALID: &str = "Unexpected workspace response. Checking again…";
 
-pub fn request(
-    client: &Client,
+fn send<'a>(
+    client: &'a Client,
     link: &Connection,
-    start: Option<(&str, &str)>,
-) -> Result<String, &'static str> {
-    let base = &link.endpoint;
-    if start.is_some() && matches!(base, crate::local::Endpoint::Joined { .. }) {
-        return Err(INVALID);
+    request: Request,
+) -> Result<BlockingResponse<'a>, &'static str> {
+    let request = request
+        .header("X-API-Key", &link.key)
+        .timeout(Duration::from_secs(5));
+    client.send(&request).map_err(|_| OFFLINE)
+}
+
+/// What a status other than the expected one says.
+fn refused(link: &Connection, status: u16) -> &'static str {
+    match status {
+        401 if matches!(link.endpoint, Endpoint::Joined { .. }) => SIGNED_OUT,
+        401 | 403 => "Workspace access denied. Checking again…",
+        _ => OFFLINE,
     }
-    let request = match start {
-        Some((name, company)) => Request::post(format!("{base}/api/start"))
-            .header("Content-Type", "application/json")
-            .body(
-                crate::reader::object([("name", name.into()), ("company", company.into())])
-                    .to_string()
-                    .into_bytes(),
-            ),
-        None => Request::get(format!("{base}/api/health/auth")),
-    };
-    let response = client
-        .send(
-            &request
-                .header("X-API-Key", &link.key)
-                .timeout(Duration::from_secs(5)),
-        )
-        .map_err(|_| OFFLINE)?;
-    match response.status() {
-        200 => {}
-        400 if start.is_some() => return Err(BAD_START),
-        409 if start.is_some() => return Err(STARTED),
-        401 if matches!(base, crate::local::Endpoint::Joined { .. }) => return Err(SIGNED_OUT),
-        401 | 403 => return Err("Workspace access denied. Checking again…"),
-        _ => return Err(OFFLINE),
-    }
+}
+
+fn read(response: BlockingResponse) -> Result<Value, &'static str> {
     let data = response
         .read_to_end_limited(8 * 1024 * 1024)
         .map_err(|_| INVALID)?;
-    let data = json(std::str::from_utf8(&data).map_err(|_| INVALID)?).ok_or(INVALID)?;
-    if start.is_none() && data.get("status").and_then(Value::as_str) != Some("ok") {
+    json(std::str::from_utf8(&data).map_err(|_| INVALID)?).ok_or(INVALID)
+}
+
+/// Whether the workspace answers, and as whom.
+pub fn health(client: &Client, link: &Connection) -> Result<String, &'static str> {
+    let url = format!("{}/api/health/auth", link.endpoint);
+    let response = send(client, link, Request::get(url))?;
+    match response.status() {
+        200 => {}
+        status => return Err(refused(link, status)),
+    }
+    let data = read(response)?;
+    if data.get("status").and_then(Value::as_str) != Some("ok") {
         return Err(INVALID);
     }
-    let field = if start.is_some() {
-        "threadId"
-    } else {
-        "userId"
-    };
-    if let crate::local::Endpoint::Joined { person, .. } = base
-        && (person.is_empty()
-            || data.get("userId").and_then(Value::as_str) != Some(person.as_str()))
+    let user = data.get("userId").and_then(Value::as_str);
+    if let Endpoint::Joined { person, .. } = &link.endpoint
+        && (person.is_empty() || user != Some(person.as_str()))
     {
         return Err(OTHER_PERSON);
     }
-    data.get(field)
-        .and_then(Value::as_str)
-        .filter(|id| start.is_none() || !id.is_empty())
-        .map(str::to_owned)
-        .ok_or(INVALID)
+    user.map(str::to_owned).ok_or(INVALID)
+}
+
+/// Starts a workspace on this Mac for its first person, and gives their first conversation.
+pub fn start(
+    client: &Client,
+    link: &Connection,
+    name: &str,
+    company: &str,
+) -> Result<String, &'static str> {
+    if matches!(link.endpoint, Endpoint::Joined { .. }) {
+        return Err(INVALID);
+    }
+    let body = crate::reader::object([("name", name.into()), ("company", company.into())]);
+    let url = format!("{}/api/start", link.endpoint);
+    let response = send(client, link, Request::post(url).json(body))?;
+    match response.status() {
+        200 => {}
+        400 => return Err(BAD_START),
+        409 => return Err(STARTED),
+        status => return Err(refused(link, status)),
+    }
+    let data = read(response)?;
+    let thread = data.get("threadId").and_then(Value::as_str);
+    let thread = thread.filter(|id| !id.is_empty());
+    thread.map(str::to_owned).ok_or(INVALID)
 }
 
 #[cfg(test)]
@@ -139,11 +154,11 @@ mod tests {
                 base: format!("http://127.0.0.1:{port}/studio"),
                 person: "ada".into(),
             };
-            assert_eq!(request(&client, &c, None).is_ok(), who == "ada");
+            assert_eq!(health(&client, &c).is_ok(), who == "ada");
             let sent = server.join().unwrap();
             assert!(sent.starts_with("GET /studio/api/health/auth "));
             assert!(sent.to_ascii_lowercase().contains("x-api-key: k"));
-            assert!(request(&client, &c, Some(("name", "company"))).is_err());
+            assert!(start(&client, &c, "name", "company").is_err());
         }
         let (port, server) = serve_once(
             "200 OK",
@@ -175,7 +190,7 @@ mod tests {
             person: String::new(),
         };
         assert_eq!(
-            request(&client, &c, None),
+            health(&client, &c),
             Err("Workspace identity changed. Sign in again.")
         );
         server.join().unwrap();
@@ -187,7 +202,7 @@ mod tests {
             person: "ada".into(),
         };
         assert_eq!(
-            request(&client, &denied, None),
+            health(&client, &denied),
             Err("Signed out. Open Workspaces to sign in again.")
         );
         server.join().unwrap();
@@ -205,7 +220,7 @@ mod tests {
             base: format!("http://127.0.0.1:{port}/studio"),
             person: "ada".into(),
         };
-        assert_eq!(request(&client, &c, None), Err(OFFLINE));
+        assert_eq!(health(&client, &c), Err(OFFLINE));
         let sent = server.join().unwrap();
         assert!(sent.starts_with("GET /studio/api/health/auth "));
         assert!(matches!(
@@ -216,26 +231,24 @@ mod tests {
 
     #[test]
     fn find_gets_the_hits_with_the_workspace_key() {
-        use crate::reader::Failure;
-
         let client = crate::transport::client();
         let search = |port| crate::find::load(&client, &link(port), "Day 7 & %!*");
         let body = r#"{"conversations":[{"id":"t","title":"Trial","snippet":"Day 7","team":null,"at":"2030-01-07T09:00:00Z"}],"work":[],"documents":[],"apps":[]}"#;
         let (port, server) = serve_once("200 OK", "", body);
-        assert_eq!(search(port).map(|hits| hits.len()), Ok(1));
+        assert_eq!(search(port).map(|hits| hits.len()), Some(1));
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /api/search?q=Day%207%20%26%20%25!* "));
         assert!(request.contains("X-API-Key: k\r\n"));
 
         let (port, server) = serve_once("403 Forbidden", "", body);
-        assert_eq!(search(port), Err(Failure::Other));
+        assert_eq!(search(port), None);
         server.join().unwrap();
     }
 
     #[test]
     fn decodes_health_and_start_and_refuses_bad_responses() {
         let client = crate::transport::client();
-        for (status, headers, body, start, expected) in [
+        for (status, headers, body, form, expected) in [
             (
                 "200 OK",
                 "",
@@ -302,7 +315,12 @@ mod tests {
             ),
         ] {
             let (port, handle) = serve_once(status, headers, body);
-            assert_eq!(request(&client, &link(port), start), expected);
+            let link = link(port);
+            let got = match form {
+                None => health(&client, &link),
+                Some((name, company)) => start(&client, &link, name, company),
+            };
+            assert_eq!(got, expected);
             let raw = handle.join().unwrap();
             assert!(raw.contains("X-API-Key: k\r\n"));
         }

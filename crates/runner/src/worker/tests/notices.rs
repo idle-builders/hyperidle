@@ -230,9 +230,9 @@ fn a_run_that_cannot_start_says_why_where_a_person_reads() {
     let mut worker = l.worker();
     let seen = listen(&mut worker);
     let off = |source: &str, thread: &str| {
-        queue::enqueue(
+        super::queued(
             &mut l.h.local(),
-            &json!({"sourceKind":"assistant","sourceId":source,"defaultAgentId":"bot",
+            json!({"sourceKind":"assistant","sourceId":source,"defaultAgentId":"bot",
                     "streamId":format!("thread:{thread}"),"callingThreadId":thread,
                     "sourceCorrelation":{"threadId":thread},
                     "agentConfig":{"kind":"ai","status":"retired"}}),

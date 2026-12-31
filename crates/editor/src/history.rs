@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::paste::changed;
 use crate::transform::Map;
-use crate::tree::{from_blocks, size};
+use crate::tree::from_blocks;
 use crate::{Block, Kind};
 
 /// How many blocks are the same at the start and at the end.
@@ -77,5 +77,12 @@ pub(crate) fn adjacent(map: &Map, last: &[(usize, usize)]) -> bool {
 
 /// The length of the document tree.
 pub(crate) fn length(blocks: &[Rc<Block>]) -> usize {
-    size(&from_blocks(blocks).kids)
+    let last = blocks.len() - 1;
+    let block = &blocks[last];
+    // A rule is one place; other blocks end with their text and a closing one.
+    let rest = match block.kind {
+        Kind::Rule => 0,
+        _ => block.len() + 1,
+    };
+    text_start(blocks, last) + rest + block.path.len()
 }

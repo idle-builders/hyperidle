@@ -10,8 +10,8 @@ pub fn matches(
     workflow: &str,
     actor: &str,
     object_id: &str,
-    before: &Value,
-    after: &Value,
+    before: Option<&str>,
+    after: Option<&str>,
     task_workflow: Option<&str>,
     made_by: Option<&str>,
     started_by: Option<&str>,
@@ -27,7 +27,14 @@ pub fn matches(
             return false;
         }
         if let Some(state) = filter.get("state") {
-            if !same_scalar(after.get("state"), state) || same_scalar(before.get("state"), state) {
+            // Read only here: either side can be a whole document.
+            let side = |raw: Option<&str>| {
+                raw.and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .unwrap_or_default()
+            };
+            if !same_scalar(side(after).get("state"), state)
+                || same_scalar(side(before).get("state"), state)
+            {
                 return false;
             }
         }
@@ -98,8 +105,8 @@ mod tests {
                 "flow",
                 "actor",
                 "object",
-                &case[6],
-                &case[7],
+                Some(&case[6].to_string()),
+                Some(&case[7].to_string()),
                 case[2].as_str(),
                 case[3].as_str(),
                 case[4].as_str(),

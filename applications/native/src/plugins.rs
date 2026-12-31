@@ -19,7 +19,7 @@ use crate::{
 };
 use rune::{El, Tx, text};
 use serde_json::Value;
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 /// useNow: how often ages are worked out again.
 const TICK: i64 = 30_000;
@@ -36,7 +36,7 @@ struct Open {
     me: Load,
     users: Load,
     plugins: Load,
-    model: Option<((u64, i64), Rc<Model>)>,
+    model: Option<((u64, i64), Model)>,
     /// New whenever something shown changed.
     rev: u64,
     tried: bool,
@@ -85,7 +85,7 @@ impl State {
             }
             return;
         }
-        if !self.open_destination(Destination::Plugin, None, tx) {
+        if !self.open_destination(Destination::Plugin, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
@@ -128,7 +128,7 @@ impl State {
         let stamp = (open.rev, clock.now_ms.div_euclid(TICK));
         let stale = open.model.as_ref().is_none_or(|(had, _)| *had != stamp);
         if stale {
-            open.model = model(open, clock).map(|model| (stamp, Rc::new(model)));
+            open.model = model(open, clock).map(|model| (stamp, model));
         }
         if open.model.is_some() {
             tx.wake_after(Duration::from_millis(TICK as u64));
@@ -187,7 +187,7 @@ fn items(title: &str, items: &[crate::people::words::Pair]) -> Option<[El; 2]> {
     })
 }
 
-fn main_column(m: &Rc<Model>) -> El {
+fn main_column(m: &Model) -> El {
     let t = theme();
     let p = &m.page;
     let back = m.back.clone();

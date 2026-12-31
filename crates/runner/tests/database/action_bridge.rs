@@ -93,7 +93,7 @@ async fn a_call_dropped_half_way_is_still_carried_out() {
         }
         std::future::pending::<()>().await;
     });
-    let actions = Actions::new(local.clone(), addr, "bot", "s", None, None).unwrap();
+    let actions = Actions::new(local.clone(), addr, "bot", "s", None, None);
     tokio::select! {
         _ = actions.call("edit_task", json!({})) => panic!("answered before it was let go"),
         _ = got.notified() => {}
@@ -155,7 +155,7 @@ async fn agent_calls() {
     .await;
 
     // Empty thread normalizes to null just like empty task.
-    let actions = Actions::new(local.clone(), addr, "bot", "s", Some("t"), Some("")).unwrap();
+    let actions = Actions::new(local.clone(), addr, "bot", "s", Some("t"), Some(""));
 
     // Catalog matches buildActionCatalog() static draft-7 export.
     let names: Vec<&str> = actions
@@ -186,7 +186,7 @@ async fn agent_calls() {
         SocketAddr::from(([192, 0, 2, 1], 3001)),
         SocketAddr::from(([0, 0, 0, 0], 3001)),
     ] {
-        let blocked = Actions::new(local.clone(), remote, "bot", "s", None, None).unwrap();
+        let blocked = Actions::new(local.clone(), remote, "bot", "s", None, None);
         assert_eq!(
             blocked.call("search_tasks", json!({})).await.unwrap_err(),
             json!({"code": "unavailable", "error": "Workspace unavailable."})
@@ -220,7 +220,6 @@ async fn agent_calls() {
 
     // A run called from a conversation says which.
     Actions::new(local.clone(), addr, "bot", "s", None, Some("th"))
-        .unwrap()
         .call("open_thread", json!({"id": "th"}))
         .await
         .unwrap();
@@ -324,7 +323,7 @@ async fn agent_calls() {
         async move { reply(200, &answer) }
     })
     .await;
-    let second_session = Actions::new(local.clone(), ask_addr, "bot", "s2", None, None).unwrap();
+    let second_session = Actions::new(local.clone(), ask_addr, "bot", "s2", None, None);
     assert_eq!(
         second_session
             .call(
@@ -348,7 +347,7 @@ async fn agent_calls() {
     );
 
     // Empty sessionId refuses recording review_sessions.
-    let empty_session = Actions::new(local.clone(), ask_addr, "bot", "", None, None).unwrap();
+    let empty_session = Actions::new(local.clone(), ask_addr, "bot", "", None, None);
     assert_eq!(
         empty_session
             .call(
@@ -492,7 +491,7 @@ async fn refusals_and_http_response_shapes() {
         async move { answer }
     })
     .await;
-    let actions = Actions::new(local.clone(), addr, "bot", "s", None, None).unwrap();
+    let actions = Actions::new(local.clone(), addr, "bot", "s", None, None);
 
     // 422 refusals (and ask must not be recorded on refusal).
     assert_eq!(
@@ -674,7 +673,7 @@ async fn mcp_results_over_streamable_http() {
         async move { answer }
     })
     .await;
-    let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None).unwrap();
+    let actions = Actions::new(local.clone(), api_addr, "bot", "s", Some("t1"), None);
 
     let bridge = Bridge::start(actions).await.unwrap();
 

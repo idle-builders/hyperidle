@@ -226,10 +226,13 @@ impl Open {
             me: read("open_user", object([]), &[]),
             members: read("search_users", object([]), &["users"]),
             users: read("search_users", object([("runs", true.into())]), &["users"]),
-            tree: read(
+            tree: Load::viewing(
+                Some("list"),
+                link,
                 "search_documents",
-                object([("inTree", true.into())]),
+                object([("inTree", true.into())]).to_string(),
                 &["documents"],
+                wake.clone(),
             ),
             picking: false,
             problem: None,

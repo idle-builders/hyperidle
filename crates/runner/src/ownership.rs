@@ -128,6 +128,10 @@ impl Owner {
     pub fn cancellation(&self, id: &str) -> Option<CancellationToken> {
         self.active.get(id).map(CancellationToken::child_token)
     }
+    /// Whether the agent's key is held, without a token that would hear of its loss.
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        self.active.contains_key(id)
+    }
     fn post(&self, path: &str, body: Value) -> Result<Value> {
         post(&self.http, &self.addr, &self.person, path, body).map_err(|e| match e {
             Error::Invalid => Error::Refused,

@@ -1,15 +1,13 @@
 use std::collections::HashMap;
 
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_domain::sort;
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 
-/// Builds the public directory rows before ordering and limiting. `online` says of each whether
+/// The public directory rows, in the order of their names, at most `limit` of them: 500 unless
+/// asked for runs, which are all given. `online` says of each whether
 /// they are connected, or an agent its owner's runner runs.
-pub async fn rows(
-    db: &impl GenericClient,
-    input: &Value,
-    online: bool,
-) -> Result<Vec<Value>, Error> {
+pub async fn rows(db: &Queries, input: &Value, online: bool) -> Result<Vec<Value>, Error> {
     let ids = input["ids"].as_array().map(|ids| {
         ids.iter()
             .map(|id| id.as_str().expect("validated user ID"))
@@ -27,7 +25,7 @@ pub async fn rows(
     let team_id = input["teamId"].as_str();
     let runs = input["runs"].as_bool() == Some(true);
 
-    let users = db
+    let mut users = db
         .query(
             "
             SELECT u.id, u.kind, u.name, u.role, u.status, u.avatar_url, u.created_at,
@@ -64,6 +62,12 @@ pub async fn rows(
             ],
         )
         .await?;
+    // Cut before the teams and edges of each are read.
+    users.sort_by(|a, b| sort::names(a.get("name"), b.get("name")));
+    let limit = input["limit"]
+        .as_f64()
+        .map_or(if runs { users.len() } else { 500 }, |n| n as usize);
+    users.truncate(limit);
     if users.is_empty() {
         return Ok(Vec::new());
     }
@@ -107,7 +111,7 @@ pub async fn rows(
 }
 
 async fn teams_by_user(
-    db: &impl GenericClient,
+    db: &Queries,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let mut teams = HashMap::<String, Vec<Value>>::new();
@@ -139,7 +143,7 @@ async fn teams_by_user(
 }
 
 async fn edges_by_user(
-    db: &impl GenericClient,
+    db: &Queries,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let edge_rows = db

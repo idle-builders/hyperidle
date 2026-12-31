@@ -3,7 +3,24 @@
 use serde_json::Value;
 
 pub fn title(html: &str) -> Option<String> {
+    title_in(html, &html.to_ascii_lowercase())
+}
+
+/// What the page says it is, else its title.
+pub fn summary(html: &str) -> Option<String> {
     let folded = html.to_ascii_lowercase();
+    description(html, &folded).or_else(|| title_in(html, &folded))
+}
+
+/// The title and the summary of one page.
+pub fn about(html: &str) -> (Option<String>, Option<String>) {
+    let folded = html.to_ascii_lowercase();
+    let title = title_in(html, &folded);
+    let summary = description(html, &folded).or_else(|| title.clone());
+    (title, summary)
+}
+
+fn title_in(html: &str, folded: &str) -> Option<String> {
     let opening = folded.find("<title")?;
     let start = opening + folded[opening..].find('>')? + 1;
     let end = start + folded[start..].find("</title>")?;
@@ -11,8 +28,7 @@ pub fn title(html: &str) -> Option<String> {
     (!title.is_empty()).then_some(title)
 }
 
-pub fn summary(html: &str) -> Option<String> {
-    let folded = html.to_ascii_lowercase();
+fn description(html: &str, folded: &str) -> Option<String> {
     let mut cursor = 0;
     while let Some(offset) = folded[cursor..].find("<meta") {
         let start = cursor + offset;
@@ -49,7 +65,7 @@ pub fn summary(html: &str) -> Option<String> {
             return Some(decode(content));
         }
     }
-    title(html)
+    None
 }
 
 fn word(byte: u8) -> bool {
@@ -155,23 +171,12 @@ fn js_text(value: &Value) -> String {
         Value::Array(items) => items.iter().map(js_text).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_owned(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                int.to_string()
-            } else if let Some(uint) = number.as_u64() {
-                uint.to_string()
-            } else if let Some(float) = number.as_f64() {
-                if float == 0.0 {
-                    "0".to_owned()
-                } else if float.fract() == 0.0 && float.abs() < 1e21 {
-                    format!("{float:.0}")
-                } else {
-                    float.to_string()
-                }
-            } else {
-                number.to_string()
-            }
-        }
+        Value::Number(number) => match number.as_f64().filter(|_| number.is_f64()) {
+            None => number.to_string(),
+            Some(0.0) => "0".to_owned(),
+            Some(float) if float.fract() == 0.0 && float.abs() < 1e21 => format!("{float:.0}"),
+            Some(float) => float.to_string(),
+        },
     }
 }
 
@@ -213,6 +218,7 @@ mod tests {
             ),
         ] {
             assert_eq!(summary(html).as_deref(), expected, "{html}");
+            assert_eq!(about(html), (title(html), summary(html)), "{html}");
         }
         assert_eq!(
             summary("<metadata name='description' content='skip'><META content=''><meta content=' Read &amp; write ' NAME=\"Description'><title>Fallback</title>").as_deref(),

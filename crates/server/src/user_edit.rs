@@ -4,7 +4,8 @@ use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 
 pub struct Saved {
-    pub revoked: Vec<String>,
+    /// Some key stopped working.
+    pub revoked: bool,
     pub data: Value,
     pub topics: Vec<String>,
     pub events: Vec<crate::changes::Event>,
@@ -16,7 +17,7 @@ impl Saved {
     /// What the edit tells, to go out with its commit. Keys that stopped working lose their
     /// sockets first.
     pub fn said(self, said: &mut crate::changes::Said) {
-        if !self.revoked.is_empty() {
+        if self.revoked {
             said.keys();
         }
         // Documents saved in later steps push before the user event (and still push if a subsequent step failed).
@@ -178,7 +179,7 @@ impl Edit<'_> {
         id: &str,
         before: Option<Value>,
         after: Value,
-    ) -> Result<Value, Error> {
+    ) -> Result<crate::changes::Change, Error> {
         let kind = if before.is_none() {
             "created"
         } else {
@@ -191,8 +192,8 @@ impl Edit<'_> {
         .map_err(|_| Error::Unavailable)
     }
 
-    async fn emit_change(&mut self, data: Value) -> Result<(), Error> {
-        let event = crate::changes::notify(self.tx, data, None)
+    async fn emit_change(&mut self, change: crate::changes::Change) -> Result<(), Error> {
+        let event = crate::changes::notify(self.tx, change, None)
             .await
             .map_err(|_| Error::Unavailable)?;
         self.events.push(event);
@@ -281,14 +282,14 @@ impl Edit<'_> {
     }
 
     async fn document(&mut self, input: Value) -> Result<(), Error> {
-        let saved =
+        let (_, events) =
             crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, self.now, true)
                 .await
                 .map_err(|error| match error {
                     crate::changes::Error::Unavailable => Error::Unavailable,
                     crate::changes::Error::Problems(p) => Error::Problems(p),
                 })?;
-        self.events.extend(saved.events);
+        self.events.extend(events);
         Ok(())
     }
 }
@@ -296,7 +297,7 @@ impl Edit<'_> {
 #[derive(Default)]
 struct Later {
     key: Option<String>,
-    revoked: Option<String>,
+    revoked: bool,
     failed: bool,
 }
 
@@ -305,20 +306,20 @@ async fn rotate_key(
     tx: &Transaction<'_>,
     id: &str,
     now: &str,
-) -> Result<(String, Option<String>, Vec<String>), Error> {
+) -> Result<(String, bool, Vec<String>), Error> {
     let (key, hash) = new_key()?;
-    let old: Option<String> = tx
+    let had_key: bool = tx
         .query_one(
-            "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash",
+            "UPDATE users SET key_hash=$2 WHERE id=$1 RETURNING old.key_hash IS NOT NULL",
             &[&id, &hash],
         )
         .await?
         .get(0);
     let mut topics = Vec::new();
-    if old.is_some() {
+    if had_key {
         topics = crate::sessions::stop_agents(tx, &[id.to_owned()], now).await?;
     }
-    Ok((key, old, topics))
+    Ok((key, had_key, topics))
 }
 
 fn split_line(s: &str) -> (&str, &str) {
@@ -452,9 +453,13 @@ pub async fn write(
     if !creating {
         check_edit(tx, actor, id, &old, v).await?;
     }
-    let problems = user_teams::validate(tx, actor, id, v, creating).await?;
-    if !problems.is_empty() {
-        return Err(Error::Problems(problems));
+    // Only these name a team; no other edit reads or changes who is in one.
+    let joins = creating || v.get("teams").is_some() || v.get("defaultRunnerFor").is_some();
+    if joins {
+        let problems = user_teams::validate(tx, actor, id, v, creating).await?;
+        if !problems.is_empty() {
+            return Err(Error::Problems(problems));
+        }
     }
     if let Some(p) = user_links::validate(tx, id, v).await? {
         return Err(Error::Problems(vec![p]));
@@ -473,7 +478,11 @@ pub async fn write(
     if creating {
         insert(tx, id, v, now).await?;
     }
-    let (teams, released) = user_teams::apply(tx, id, v, now, creating).await?;
+    let (teams, released) = if joins {
+        user_teams::apply(tx, id, v, now, creating).await?
+    } else {
+        Default::default()
+    };
     let mut before = json!({});
     let mut after = json!({});
     if !creating {
@@ -510,10 +519,10 @@ pub async fn write(
     if !creating && v["key"] == "new" {
         after["keyRotated"] = true.into();
     }
-    let (ids, mut revoked): (Vec<_>, Vec<String>) = released.into_iter().unzip();
-    if !ids.is_empty() {
+    let mut revoked = !released.is_empty();
+    if revoked {
         edit.topics
-            .extend(crate::sessions::stop_agents(tx, &ids, now).await?);
+            .extend(crate::sessions::stop_agents(tx, &released, now).await?);
     }
     let main_change = if creating {
         let created = json!({
@@ -533,12 +542,12 @@ pub async fn write(
         .or_else(|| old["name"].as_str())
         .ok_or_else(|| unavailable("edit_user: stored user missing name"))?;
     let later = edit.later(id, kind, name, v, creating).await?;
-    revoked.extend(later.revoked);
+    revoked |= later.revoked;
     // Build the response before commit so a failed read can't hide a successful rotation.
     let mut data = Value::Null;
     if !later.failed {
-        if let Some(change_data) = main_change {
-            edit.emit_change(change_data).await?;
+        if let Some(change) = main_change {
+            edit.emit_change(change).await?;
         }
         data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
             .await?

@@ -69,7 +69,8 @@ fn with_migration(root: &Path, shipped: &Path, name: &str, sql: &str) -> PathBuf
     let entries = journal["entries"].as_array_mut().unwrap();
     let last = entries.last().unwrap().clone();
     entries.push(json!({"idx":entries.len(),"version":last["version"],
-        "when":last["when"].as_i64().unwrap() + 1,"tag":name,"breakpoints":true}));
+        "when":last["when"].as_i64().unwrap() + 1,"tag":name,"breakpoints":true,
+        "adds":true}));
     fs::write(path, journal.to_string()).unwrap();
     fs::write(folder.join(format!("{name}.sql")), sql).unwrap();
     resources

@@ -107,8 +107,8 @@ struct Start {
     /// Reasons whose switch changed, in the order they first did, and whether each is now paused.
     paused: Vec<(String, bool)>,
     times: Vec<Time>,
-    /// `event`, or `event:state`, in the order picked.
-    events: Vec<String>,
+    /// In the order picked.
+    events: Vec<Choice>,
     name: TextEdit,
 }
 
@@ -166,15 +166,8 @@ fn or_null(said: &str) -> Value {
     }
 }
 
-fn event_key(choice: &Choice) -> String {
-    match choice.state {
-        Some(state) => format!("{}:{state}", choice.event),
-        None => choice.event.to_owned(),
-    }
-}
-
 /// Adds `picked`, or takes it away if it is there.
-fn flip(all: &mut Vec<String>, picked: String) {
+fn flip(all: &mut Vec<Choice>, picked: Choice) {
     match all.iter().position(|had| *had == picked) {
         Some(at) => drop(all.remove(at)),
         None => all.push(picked),
@@ -214,13 +207,7 @@ impl State {
     fn read_documents(&self) -> Option<Load> {
         let session = self.status.as_ref().ok()?;
         let input = object([("inTree", true.into())]);
-        Some(super::page::start(
-            &self.wake,
-            session,
-            "search_documents",
-            input,
-            &[],
-        ))
+        Some(super::page::start_list(&self.wake, session, input, &[]))
     }
 
     fn open_user_dialog(&mut self, adding: bool, about: Option<&About>) {
@@ -472,11 +459,11 @@ impl State {
             .map(|(id, paused)| object([("id", id.as_str().into()), ("paused", (*paused).into())]))
             .collect();
         if !facts.agent {
-            let add = start.events.iter().map(|key| {
-                // A person has no filter: the event's own name is what is followed.
-                let event = key.split(':').next().unwrap_or(key);
-                object([("event", event.into())])
-            });
+            // A person has no filter: the event's own name is what is followed.
+            let add = start
+                .events
+                .iter()
+                .map(|choice| object([("event", choice.event.into())]));
             let follows = object([
                 ("add", Value::Array(add.collect())),
                 ("change", Value::Array(change)),
@@ -506,14 +493,12 @@ impl State {
                 ("steps", Value::Array(vec![fields(step.collect())])),
             ])
         };
-        let events = start.events.iter().map(|key| {
-            let (event, state) = match key.split_once(':') {
-                Some((event, state)) => (event, Some(state)),
-                None => (key.as_str(), None),
-            };
-            let filter = state.map(|state| ("filter", object([("state", state.into())])));
+        let events = start.events.iter().map(|choice| {
+            let filter = choice
+                .state
+                .map(|state| ("filter", object([("state", state.into())])));
             routine(
-                std::iter::once(("event", event.into()))
+                std::iter::once(("event", choice.event.into()))
                     .chain(filter)
                     .collect(),
             )
@@ -935,15 +920,17 @@ fn start_dialog(state: &State, start: &Start, problem: Option<&str>) -> Option<E
         .gap(t.sp_2)
         .children(choices.iter().map(|(about, does)| {
             let chips = does.iter().map(|choice| {
-                let key = event_key(choice);
-                let on = start.events.contains(&key);
-                controls::chip(format!("dlg-event-{key}"), choice.words, on).on_press(
-                    move |s: &mut State| {
-                        if let Some(start) = s.start_form() {
-                            flip(&mut start.events, key.clone());
-                        }
-                    },
-                )
+                let choice = *choice;
+                let on = start.events.contains(&choice);
+                let key = match choice.state {
+                    Some(state) => format!("dlg-event-{}:{state}", choice.event),
+                    None => format!("dlg-event-{}", choice.event),
+                };
+                controls::chip(key, choice.words, on).on_press(move |s: &mut State| {
+                    if let Some(start) = s.start_form() {
+                        flip(&mut start.events, choice);
+                    }
+                })
             });
             controls::events_row(about, chips)
         }));

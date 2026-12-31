@@ -35,6 +35,8 @@ struct Open {
     name: String,
     me: Load,
     users: Load,
+    /// The page's team among the users' teams, looked up when the users are read.
+    team: Option<Value>,
     plugins: Load,
     tasks: Load,
     sessions: Load,
@@ -161,7 +163,8 @@ fn model(open: &Open, clock: Clock) -> Model {
     let me = open.me.data().and_then(|d| d.get("user"));
     let you = me.and_then(|u| string(u, "id")).unwrap_or_default();
     let users = rows(Some(&open.users));
-    let team = team_named(users, &open.name).and_then(|t| Some((string(t, "id")?, t)));
+    let team = open.team.as_ref();
+    let team = team.and_then(|t| Some((string(t, "id")?, t)));
     let id = team.map_or("", |t| t.0);
     let crew = words::crew_of(users, id, you);
     let tasks = rows(Some(&open.tasks));
@@ -190,7 +193,7 @@ fn model(open: &Open, clock: Clock) -> Model {
         let doing = Doing {
             paused: string(u, "status") == Some("inactive"),
             unwritten: false,
-            running: running.get(id).map_or(&[], Vec::as_slice),
+            running: running.get(id).copied(),
             asking: asking.get(id).copied().unwrap_or(0),
             next_run: None,
         };
@@ -202,8 +205,8 @@ fn model(open: &Open, clock: Clock) -> Model {
         .map(|(person, agents)| {
             let id = string(person, "id").unwrap_or_default();
             let threads = rows(open.threads.get(id));
-            let waiting = words::waiting_jobs(threads, clock.now_ms);
-            let row = member(person, words::person_stand(&waiting, id == you));
+            let waiting = words::waiting(threads).map(|(_, need)| need);
+            let row = member(person, words::person_stand(waiting, id == you));
             let who = if id == you { "You" } else { &row.name };
             let said = format!("{who} and their agents");
             (said, row, agents.iter().map(agent).collect())
@@ -255,7 +258,7 @@ impl State {
         {
             return;
         }
-        if !self.open_destination(Destination::Team, None, tx) {
+        if !self.open_destination(Destination::Team, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
@@ -265,6 +268,7 @@ impl State {
             name,
             me: read("open_user", object([]), &[]),
             users: read("search_users", object([]), &["users"]),
+            team: None,
             plugins: read("search_plugins", object([]), &[]),
             tasks: read("search_tasks", object([]), &["tasks"]),
             sessions: read(
@@ -313,6 +317,9 @@ impl State {
         };
         open.users.reconnect(&session.link);
         let users_changed = open.users.poll();
+        if users_changed {
+            open.team = team_named(rows(Some(&open.users)), &open.name).cloned();
+        }
         let mut changed = users_changed;
         for load in open.other_loads() {
             load.reconnect(&session.link);
@@ -336,11 +343,11 @@ impl State {
             false
         });
         // The list is there as long as the team is.
-        let team = open.users.problem().is_none().then(|| {
-            let users = rows(Some(&open.users));
-            team_named(users, &open.name).and_then(|t| string(t, "id"))
-        });
-        match team.flatten().map(str::to_owned) {
+        let team = open
+            .team
+            .as_ref()
+            .filter(|_| open.users.problem().is_none());
+        match team.and_then(|t| string(t, "id")).map(str::to_owned) {
             Some(team) => {
                 let list = open
                     .list

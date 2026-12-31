@@ -77,11 +77,11 @@ fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.get(at + 1).map(String::as_str)
 }
 
-fn configured(model: &str, options: &str) -> Agent {
+fn configured(space: &Path, model: &str, options: &str) -> Agent {
     Agent {
         model: model.into(),
         options: Some(options.into()),
-        ..Agent::default()
+        ..plain(space)
     }
 }
 
@@ -99,7 +99,7 @@ async fn claude_gets_the_old_rights_model_and_effort() {
         let options = json!({"variant":"unused","effort":effort}).to_string();
         turn(
             Program::Claude,
-            &configured("opus", &options),
+            &configured(dir.path(), "opus", &options),
             dir.path(),
             &body,
             None,
@@ -110,7 +110,7 @@ async fn claude_gets_the_old_rights_model_and_effort() {
         assert_eq!(after(&args, "--effort"), Some(effort));
         assert!(!args.iter().any(|arg| arg == "unused"));
     }
-    let agent = configured("opus", r#"{"effort":"high","variant":"max"}"#);
+    let agent = configured(dir.path(), "opus", r#"{"effort":"high","variant":"max"}"#);
     for resume in [None, Some("s0")] {
         turn(Program::Claude, &agent, dir.path(), &body, resume)
             .await
@@ -150,7 +150,7 @@ async fn unusable_settings_leave_the_invocation_alone() {
     ] {
         turn(
             Program::Claude,
-            &configured("", options),
+            &configured(dir.path(), "", options),
             dir.path(),
             &body,
             None,
@@ -174,7 +174,7 @@ async fn codex_gets_model_and_effort_on_a_fresh_start_and_a_resume() {
         (r#"{"model_reasoning_effort":3.0}"#, "3"),
         (r#"{"model_reasoning_effort":true}"#, "true"),
     ] {
-        let agent = configured("gpt-x", options);
+        let agent = configured(dir.path(), "gpt-x", options);
         for (resume, method) in [(None, "thread/start"), (Some("thr"), "thread/resume")] {
             turn(
                 Program::Codex,
@@ -209,7 +209,7 @@ async fn codex_gets_model_and_effort_on_a_fresh_start_and_a_resume() {
     }
     turn(
         Program::Codex,
-        &Agent::default(),
+        &plain(dir.path()),
         dir.path(),
         &codex(dir.path(), DONE),
         None,
@@ -232,7 +232,7 @@ async fn codex_questions_are_approved() {
     );
     turn(
         Program::Codex,
-        &Agent::default(),
+        &plain(dir.path()),
         dir.path(),
         &codex(dir.path(), &then),
         None,
@@ -249,7 +249,7 @@ async fn broken_lines_are_skipped() {
     let noise = r#"printf 'not json {{{\n5\n[]\n"text"\n\377\n{"type":"mystery"}\n'"#;
     let claude = turn(
         Program::Claude,
-        &Agent::default(),
+        &plain(dir.path()),
         dir.path(),
         &format!("{noise}\n{RESULT}"),
         None,
@@ -258,9 +258,15 @@ async fn broken_lines_are_skipped() {
     .unwrap();
     assert_eq!(claude.text, "ok");
     let spoken = codex(dir.path(), &format!("{noise}\n      {DONE}"));
-    turn(Program::Codex, &Agent::default(), dir.path(), &spoken, None)
-        .await
-        .unwrap();
+    turn(
+        Program::Codex,
+        &plain(dir.path()),
+        dir.path(),
+        &spoken,
+        None,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -268,7 +274,7 @@ async fn only_is_error_makes_a_claude_result_a_failure() {
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let turn = |body: &'static str| {
         let space = dir.path();
-        async move { turn(Program::Claude, &Agent::default(), space, body, None).await }
+        async move { turn(Program::Claude, &plain(space), space, body, None).await }
     };
     let done = turn(
         r#"printf '{"type":"result","subtype":"error_max_turns","is_error":false,"session_id":"s1"}\n'"#,
@@ -289,24 +295,24 @@ async fn only_is_error_makes_a_claude_result_a_failure() {
 async fn claude_stderr_fails_the_turn_and_says_why() {
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let body = format!("echo 'API Error: rate_limit_error' >&2\necho >&2\n{RESULT}");
-    let result = turn(Program::Claude, &Agent::default(), dir.path(), &body, None).await;
+    let result = turn(Program::Claude, &plain(dir.path()), dir.path(), &body, None).await;
     assert_eq!(failure(result), "API Error: rate_limit_error");
 
     let body = r#"printf '{"type":"result","is_error":true,"result":"Not logged in"}\n'
 echo 'and more' >&2"#;
-    let result = turn(Program::Claude, &Agent::default(), dir.path(), body, None).await;
+    let result = turn(Program::Claude, &plain(dir.path()), dir.path(), body, None).await;
     assert_eq!(failure(result), "Not logged in\nand more");
 
     // A program that complains and then hangs is stopped.
     let started = std::time::Instant::now();
     let body = "echo 'fetch failed' >&2\nsleep 60";
-    let result = turn(Program::Claude, &Agent::default(), dir.path(), body, None).await;
+    let result = turn(Program::Claude, &plain(dir.path()), dir.path(), body, None).await;
     assert_eq!(failure(result), "fetch failed");
     assert!(started.elapsed() < Duration::from_secs(10));
 
     // No trailing newline and invalid UTF-8 on stderr still surface cleanly on exit.
     let body = format!("printf 'bad \\377 tail' >&2\n{RESULT}");
-    let said = failure(turn(Program::Claude, &Agent::default(), dir.path(), &body, None).await);
+    let said = failure(turn(Program::Claude, &plain(dir.path()), dir.path(), &body, None).await);
     assert_eq!(said, "bad \u{fffd} tail");
 
     // A helper holding stdout and stderr open does not hang or outlive a finished turn.
@@ -315,7 +321,7 @@ echo 'and more' >&2"#;
         "echo $$ > '{}'\n(trap '' TERM; exec sleep 60) &\n{RESULT}",
         pgid_file.display()
     );
-    let done = turn(Program::Claude, &Agent::default(), dir.path(), &body, None)
+    let done = turn(Program::Claude, &plain(dir.path()), dir.path(), &body, None)
         .await
         .unwrap();
     assert_eq!(done.text, "ok");
@@ -337,7 +343,7 @@ async fn endless_stderr_neither_blocks_the_program_nor_grows() {
             dir.path().join("wrote").display()
         ),
     );
-    let said = failure(turn(Program::Codex, &Agent::default(), dir.path(), &body, None).await);
+    let said = failure(turn(Program::Codex, &plain(dir.path()), dir.path(), &body, None).await);
     assert!(dir.path().join("wrote").exists());
     assert!(said.ends_with("\n401 Unauthorized"), "{}", said.len());
     assert!(said.len() <= STDERR_KEPT);
@@ -350,7 +356,7 @@ async fn codex_quotes_stderr_only_when_it_ends_badly() {
     let run = |then: String| {
         let body = codex(dir.path(), &then);
         let space = dir.path();
-        async move { turn(Program::Codex, &Agent::default(), space, &body, None).await }
+        async move { turn(Program::Codex, &plain(space), space, &body, None).await }
     };
     run(format!("{noisy}\n      {DONE}")).await.unwrap();
     assert_eq!(
@@ -380,7 +386,7 @@ async fn codex_errors_read_as_they_did() {
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let run = |body: String| {
         let space = dir.path();
-        async move { turn(Program::Codex, &Agent::default(), space, &body, None).await }
+        async move { turn(Program::Codex, &plain(space), space, &body, None).await }
     };
     let exits = "read line; echo 'not signed in' >&2; exit 7".to_string();
     assert_eq!(
@@ -419,7 +425,7 @@ async fn a_cancelled_turn_stays_cancelled_despite_output_on_exit() {
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
     let ready = dir.path().join("ready");
     let bridge = bridge().await;
-    let agent = Agent::default();
+    let agent = plain(dir.path());
 
     for (program, body) in [
         (
@@ -488,9 +494,8 @@ async fn each_login_has_its_own_folder_in_the_agents_space() {
         (true, Program::Codex, "CODEX_HOME", Some(".codex")),
     ] {
         let agent = Agent {
-            space: Some(dir.path().to_owned()),
             own_login: own,
-            ..Agent::default()
+            ..plain(dir.path())
         };
         let body = match program {
             Program::Claude => body.clone(),
@@ -569,7 +574,7 @@ async fn programs_get_the_old_environment_and_no_secrets() {
         names.sort();
         names
     };
-    let agent = Agent::default();
+    let agent = plain(dir.path());
     turn(
         Program::Claude,
         &agent,
@@ -620,7 +625,7 @@ async fn programs_are_found_on_the_login_shells_path() {
     crate::shell_path::enrich();
     let home = std::env::var("HOME").unwrap();
     let bridge = bridge().await;
-    let agent = Agent::default();
+    let agent = plain(Path::new(&home));
     let run = Run {
         program: Program::Claude,
         space: Path::new(&home),
@@ -645,7 +650,7 @@ async fn programs_are_found_on_the_login_shells_path() {
 #[tokio::test]
 async fn failed_turns_keep_their_token_usage() {
     let dir = hyperidle_domain::temp::TempDir::new().unwrap();
-    let agent = Agent::default();
+    let agent = plain(dir.path());
     let claude_err = turn(
         Program::Claude,
         &agent,
@@ -658,8 +663,8 @@ printf '%s\n' '{"type":"result","is_error":true,"session_id":"s1","result":"rate
     .unwrap_err();
     assert_eq!(claude_err.to_string(), "rate limit");
     assert_eq!(
-        crate::error_usage(&claude_err),
-        Some(&serde_json::json!({"input": 12, "output": 4}))
+        crate::error_usage(&claude_err).map(crate::Usage::json),
+        Some(serde_json::json!({"input": 12, "output": 4}))
     );
 
     let codex_body = codex(
@@ -672,8 +677,8 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr","turn":{"id
         .unwrap_err();
     assert_eq!(codex_err.to_string(), "failed to connect");
     assert_eq!(
-        crate::error_usage(&codex_err),
-        Some(&serde_json::json!({"input": 20, "output": 7}))
+        crate::error_usage(&codex_err).map(crate::Usage::json),
+        Some(serde_json::json!({"input": 20, "output": 7}))
     );
 }
 
@@ -690,7 +695,7 @@ async fn a_stopped_program_gets_the_old_time_to_end_and_less_when_the_runner_qui
         ),
     );
     let bridge = bridge().await;
-    let agent = Agent::default();
+    let agent = plain(dir.path());
     for (program, quit_after, least, most) in [
         (Program::Claude, None, 5_000, 8_000),
         (Program::Codex, None, 3_000, 5_000),
@@ -770,7 +775,7 @@ async fn a_program_that_is_not_there_is_named() {
         program: Program::Claude,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Agent::default(),
+        agent: &plain(dir.path()),
     };
     let gone = run
         .turn_with_binary(&dir.path().join("claude"), "hi", None, Default::default())

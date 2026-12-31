@@ -216,7 +216,7 @@ fn competing_devices() {
     assert!(winner.cancellation("a").is_none());
     assert!(!cancel_b.is_cancelled());
     assert!(winner.cancellation("b").is_some());
-    assert_eq!(load_moved_away_agent_ids(&mut inspect).unwrap(), ["a"]);
+    assert!(moved_away(&mut inspect, "a").unwrap());
     let pending_a = request_state(&mut inspect, "req-a-pending");
     assert_eq!(pending_a.0, "cancelled");
     assert_eq!(
@@ -245,7 +245,7 @@ fn competing_devices() {
     let mut restarted = open(store, addr);
     assert!(restarted.cancellation("a").is_none());
     assert!(restarted.cancellation("b").is_none());
-    assert_eq!(load_moved_away_agent_ids(&mut inspect).unwrap(), ["a", "b"]);
+    assert!(moved_away(&mut inspect, "a").unwrap() && moved_away(&mut inspect, "b").unwrap());
     assert_eq!(request_state(&mut inspect, "req-b-pending").0, "cancelled");
     let claimed_b = request_state(&mut inspect, "req-b-claimed");
     assert_eq!(claimed_b.0, "cancelled");
@@ -296,7 +296,7 @@ fn competing_devices() {
         .unwrap();
     restarted.discover().unwrap();
     assert!(restarted.cancellation("b").is_some());
-    assert!(load_moved_away_agent_ids(&mut inspect).unwrap().is_empty());
+    assert!(!moved_away(&mut inspect, "a").unwrap());
 }
 
 #[test]

@@ -209,14 +209,14 @@ async fn replace_memberships(
     Ok(())
 }
 
-async fn clear_keys(tx: &Transaction<'_>, team: &str) -> Result<Vec<(String, String)>, Error> {
+async fn clear_keys(tx: &Transaction<'_>, team: &str) -> Result<Vec<String>, Error> {
     let rows=tx.query(
         "UPDATE users u SET key_hash = NULL, runner_device_hash = NULL FROM user_teams m
-         WHERE m.user_id = u.id AND m.team_id = $1 AND u.kind = 'ai' AND u.owner_user_id IS NULL AND u.key_hash IS NOT NULL RETURNING u.id,old.key_hash",
+         WHERE m.user_id = u.id AND m.team_id = $1 AND u.kind = 'ai' AND u.owner_user_id IS NULL AND u.key_hash IS NOT NULL RETURNING u.id",
         &[&team],
     )
     .await?;
-    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
 }
 
 pub async fn apply(
@@ -225,7 +225,7 @@ pub async fn apply(
     input: &Value,
     now: &str,
     creating: bool,
-) -> Result<(Vec<String>, Vec<(String, String)>), Error> {
+) -> Result<(Vec<String>, Vec<String>), Error> {
     let mut released = Vec::new();
     let old = tx
         .query(
@@ -408,7 +408,7 @@ mod tests {
             .map(str::to_owned)
     }
 
-    async fn runner_of(db: &impl hyperidle_pg::GenericClient, team: &str) -> Option<String> {
+    async fn runner_of(db: &hyperidle_pg::Queries, team: &str) -> Option<String> {
         db.query_opt(
             "SELECT user_id FROM user_teams WHERE team_id = $1 AND is_default_runner",
             &[&team],
@@ -418,7 +418,7 @@ mod tests {
         .map(|r| r.get(0))
     }
 
-    async fn key_of(db: &impl hyperidle_pg::GenericClient, user: &str) -> Option<String> {
+    async fn key_of(db: &hyperidle_pg::Queries, user: &str) -> Option<String> {
         db.query_one("SELECT key_hash FROM users WHERE id = $1", &[&user])
             .await
             .unwrap()

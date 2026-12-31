@@ -360,31 +360,37 @@ pub fn full_names(users: &[Value]) -> Names {
 /// A workflow's row on its team's page: its steps in one line, and what stands at the end.
 pub fn workflow_row(workflow: &Value, names: &Names) -> (String, String) {
     let steps = list(workflow, "steps");
-    let triggers: Vec<&Value> = steps
-        .iter()
-        .filter(|s| filter_field(s, "step").is_none_or(str::is_empty))
-        .filter(|s| filled(s, "event").is_some() || filled(s, "schedule").is_some())
-        .collect();
     let end = if workflow.get("paused").and_then(Value::as_bool) == Some(true) {
         "Paused".into()
     } else {
-        match triggers[..] {
-            [] => "By hand".into(),
-            [first] => starts_words(first, steps),
+        let mut triggers = steps
+            .iter()
+            .filter(|s| filter_field(s, "step").is_none_or(str::is_empty))
+            .filter(|s| filled(s, "event").is_some() || filled(s, "schedule").is_some());
+        match (triggers.next(), triggers.next()) {
+            (None, _) => "By hand".into(),
+            (Some(first), None) => starts_words(first, steps),
             _ => "Multiple triggers".into(),
         }
     };
     (steps_line(steps, names), end)
 }
 
-/// The examples a team can start from, each with what `edit_workflow` adds. Each names only
-/// programs and the person adding it.
-pub fn workflow_examples(
+/// The examples a team can start from, by name.
+pub const EXAMPLES: [&str; 3] = [
+    "Ship a change",
+    "Upgrade dependencies every Monday",
+    "Codex checks Claude",
+];
+
+/// What `edit_workflow` adds for the example `at`. Each names only programs and the person
+/// adding it.
+pub fn workflow_example(
+    at: usize,
     team: &str,
     you: &str,
     mut new_id: impl FnMut() -> String,
-) -> [(&'static str, Value); 3] {
-    let (build, check, write) = (new_id(), new_id(), new_id());
+) -> Value {
     let program = |p: &str| object([("type", "program".into()), ("program", p.into())]);
     let after = |step: &str, state: &str| object([("step", step.into()), ("state", state.into())]);
     let added = |name: &str, steps: Vec<Value>| {
@@ -407,9 +413,9 @@ pub fn workflow_examples(
         ]);
         Value::Object(fields.into_iter().collect())
     };
-    [
-        (
-            "Ship a change",
+    match at {
+        0 => {
+            let (build, check) = (new_id(), new_id());
             added(
                 "Ship a change",
                 vec![
@@ -432,24 +438,21 @@ pub fn workflow_examples(
                         "Look at the result and mark this task done when you are happy.",
                     ),
                 ],
-            ),
+            )
+        }
+        1 => added(
+            "Upgrade dependencies",
+            vec![object([
+                ("who", program("codex")),
+                ("schedule", "0 9 * * 1".into()),
+                (
+                    "prompt",
+                    "Upgrade the dependencies and open a pull request.".into(),
+                ),
+            ])],
         ),
-        (
-            "Upgrade dependencies every Monday",
-            added(
-                "Upgrade dependencies",
-                vec![object([
-                    ("who", program("codex")),
-                    ("schedule", "0 9 * * 1".into()),
-                    (
-                        "prompt",
-                        "Upgrade the dependencies and open a pull request.".into(),
-                    ),
-                ])],
-            ),
-        ),
-        (
-            "Codex checks Claude",
+        _ => {
+            let write = new_id();
             added(
                 "Second opinion",
                 vec![
@@ -465,7 +468,7 @@ pub fn workflow_examples(
                         "Check the work from the task that fired you and say what you found.",
                     ),
                 ],
-            ),
-        ),
-    ]
+            )
+        }
+    }
 }

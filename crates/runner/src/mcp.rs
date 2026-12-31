@@ -2,7 +2,7 @@
 //! POST, no sessions, no streams. A client that opens with a newer version than these is refused
 //! and falls back to `initialize`.
 //! https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::future::Future;
 
 /// What a run's program can call.
@@ -73,7 +73,8 @@ pub async fn answer(
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({"tools": tools.list()}),
+        // Moved in: `json!` would copy the whole list.
+        "tools/list" => Value::Object(Map::from_iter([("tools".into(), tools.list().into())])),
         "tools/call" => {
             let args = match &params["arguments"] {
                 Value::Null => json!({}),
@@ -90,10 +91,9 @@ pub async fn answer(
         }
         _ => return error(200, id, -32601, "Method not found"),
     };
-    (
-        200,
-        Some(json!({"jsonrpc": "2.0", "id": id, "result": result})),
-    )
+    let mut reply = json!({"jsonrpc": "2.0", "id": id});
+    reply["result"] = result;
+    (200, Some(reply))
 }
 
 fn refuse(id: Value, code: i64, message: &str) -> (u16, Option<Value>) {

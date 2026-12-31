@@ -75,7 +75,7 @@ impl Rig {
         })
         .await;
         let db = Arc::new(db);
-        let actions = Actions::new(db.clone(), addr, "bot", "s", Some("t1"), None).unwrap();
+        let actions = Actions::new(db.clone(), addr, "bot", "s", Some("t1"), None);
         let dir = hyperidle_domain::temp::TempDir::new().unwrap();
         for folder in ["knowledge/rules", "knowledge/people", "work", ".fabric"] {
             fs::create_dir_all(dir.path().join(folder)).unwrap();

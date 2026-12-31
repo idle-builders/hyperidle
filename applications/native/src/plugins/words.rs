@@ -171,11 +171,15 @@ fn joined(words: [Option<String>; 4]) -> String {
 }
 
 /// "1 agent, 2 skills and 2 reasons to start".
-fn adds_words(parts: &[Part]) -> String {
+fn adds_words(listing: &Value) -> String {
+    let field = match Stand::of(listing) {
+        Stand::New => "adds",
+        _ => "contributions",
+    };
     let n = |kind: &str, slot: Option<&str>| {
-        parts
+        list(listing, field)
             .iter()
-            .filter(|p| p.kind == kind && p.slot == slot)
+            .filter(|p| string(p, "kind").unwrap_or("") == kind && string(p, "slot") == slot)
             .count()
     };
     joined([
@@ -261,7 +265,7 @@ pub fn page(
 ) -> Page {
     let parts = parts(listing, users);
     let state = Stand::of(listing);
-    let adds = adds_words(&parts);
+    let adds = adds_words(listing);
     let team_name = |id: Option<&str>| {
         let id = id.unwrap_or("");
         team.filter(|t| t.id == id)
@@ -397,7 +401,7 @@ pub fn line(listing: &Value) -> String {
         Stand::New => "Comes with HyperIdle · not installed".into(),
         Stand::Off => "Off · what it added is paused".into(),
         Stand::On => {
-            let adds = adds_words(&parts(listing, &[]));
+            let adds = adds_words(listing);
             if adds.is_empty() {
                 "On".into()
             } else {

@@ -1,26 +1,28 @@
 use std::collections::HashSet;
 
+use crate::changes::Change;
 use serde_json::Value;
 
 /// Selects candidate recipients using caller-resolved thread members and task starter.
 /// The caller checks recipient eligibility, access, and subscriptions.
 pub fn recipients<'a>(
-    change: &'a Value,
+    change: &'a Change,
     members: &'a [String],
     started_by: Option<&'a str>,
 ) -> Vec<(&'static str, &'a str)> {
-    let actor = change["actor"].as_str();
-    let after = &change["after"];
+    let actor = change.actor.as_str();
+    let after = &change.after;
     let mut recipients = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |reason, id| {
-        if actor != Some(id) && seen.insert(id) {
+        if actor != id && seen.insert(id) {
             recipients.push((reason, id));
         }
     };
 
-    match (change["object"].as_str(), change["kind"].as_str()) {
-        (Some("thread"), Some("message")) if change.get("before") == Some(&Value::Null) => {
+    let before = change.before.as_ref();
+    match (change.object, change.kind) {
+        ("thread", "message") if before.is_none_or(Value::is_null) => {
             let payload = &after["payload"];
             match after["type"].as_str() {
                 Some("review") => {
@@ -51,10 +53,10 @@ pub fn recipients<'a>(
                 _ => {}
             }
         }
-        (Some("task"), Some("changed")) => {
+        ("task", "changed") => {
             let state = after["state"].as_str();
             if matches!(state, Some("done" | "blocked"))
-                && change["before"]["state"].as_str() != state
+                && before.and_then(|before| before["state"].as_str()) != state
                 && let Some(starter) = started_by.filter(|id| !id.is_empty())
             {
                 add("started.done_or_stuck", starter);
@@ -71,36 +73,48 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn change(object: &'static str, kind: &'static str, after: Value) -> Change {
+        Change {
+            id: "change".into(),
+            object,
+            object_id: "object".into(),
+            kind,
+            actor: "actor".into(),
+            before: None,
+            after,
+            at: "2025".into(),
+        }
+    }
+
     #[test]
     fn review_uses_named_reviewer_or_ordered_members() {
         let members = ["actor", "b", "a", "b"].map(String::from);
-        let mut change = json!({"actor":"actor","object":"thread","kind":"message","before":null,
-            "after":{"type":"review","payload":{"reviewer":"outside"}}});
+        let after = json!({"type":"review","payload":{"reviewer":"outside"}});
+        let mut change = change("thread", "message", after);
         assert_eq!(
             recipients(&change, &members, None),
             vec![("review.raised_for_me", "outside")]
         );
-        change["after"]["payload"]["reviewer"] = json!("actor");
+        change.after["payload"]["reviewer"] = json!("actor");
         assert!(recipients(&change, &members, None).is_empty());
-        change["after"]["payload"]["reviewer"] = json!(null);
+        change.after["payload"]["reviewer"] = json!(null);
         assert_eq!(
             recipients(&change, &members, None),
             vec![("review.raised_for_me", "b"), ("review.raised_for_me", "a")]
         );
-        change["before"] = json!({});
+        change.before = Some(json!({}));
         assert!(recipients(&change, &members, None).is_empty());
     }
 
     #[test]
     fn huddles_and_mentions_skip_self_and_duplicates() {
         let members = ["actor", "b", "a", "b"].map(String::from);
-        let mut change = json!({"actor":"actor","object":"thread","kind":"message","before":null,
-            "after":{"type":"huddle"}});
+        let mut change = change("thread", "message", json!({"type":"huddle"}));
         assert_eq!(
             recipients(&change, &members, None),
             vec![("mention.of_me", "b"), ("mention.of_me", "a")]
         );
-        change["after"] = json!({"type":"plain","payload":{"refs":[null,
+        change.after = json!({"type":"plain","payload":{"refs":[null,
             {"kind":"link","identityId":"ignored"},{"kind":"mention","identityId":42},
             {"kind":"mention","identityId":"actor"},{"kind":"mention","identityId":"a"},
             {"kind":"mention","identityId":"outside"},{"kind":"mention","identityId":"a"}]}});
@@ -108,15 +122,15 @@ mod tests {
             recipients(&change, &members, None),
             vec![("mention.of_me", "a"), ("mention.of_me", "outside")]
         );
-        change.as_object_mut().unwrap().remove("before");
+        change.before = Some(json!({}));
         assert!(recipients(&change, &members, None).is_empty());
     }
 
     #[test]
     fn only_task_changes_entering_done_or_blocked_notify_the_starter() {
         for state in ["done", "blocked"] {
-            let mut change = json!({"actor":"actor","object":"task","kind":"changed",
-                "before":{"state":"active"},"after":{"state":state}});
+            let mut change = change("task", "changed", json!({"state":state}));
+            change.before = Some(json!({"state":"active"}));
             assert_eq!(
                 recipients(&change, &[], Some("starter")),
                 vec![("started.done_or_stuck", "starter")]
@@ -124,10 +138,10 @@ mod tests {
             for starter in [None, Some("actor"), Some("")] {
                 assert!(recipients(&change, &[], starter).is_empty());
             }
-            change["before"]["state"] = json!(state);
+            change.before = Some(json!({"state":state}));
             assert!(recipients(&change, &[], Some("starter")).is_empty());
-            change["before"] = json!(null);
-            change["kind"] = json!("created");
+            change.before = None;
+            change.kind = "created";
             assert!(recipients(&change, &[], Some("starter")).is_empty());
         }
     }

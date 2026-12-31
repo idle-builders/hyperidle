@@ -1,5 +1,5 @@
 use hyperidle_domain::sort;
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub enum Target {
 
 /// Resolve the destination after send input validation.
 pub async fn resolve(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     input: &Value,
     caller: Option<&Value>,
@@ -74,17 +74,14 @@ pub async fn resolve(
     })))
 }
 
-async fn user_kind(db: &impl GenericClient, id: &str) -> Result<Option<String>, Error> {
+async fn user_kind(db: &Queries, id: &str) -> Result<Option<String>, Error> {
     Ok(db
         .query_opt("SELECT kind FROM users WHERE id = $1", &[&id])
         .await?
         .map(|row| row.get(0)))
 }
 
-async fn sole_human_for_agent(
-    db: &impl GenericClient,
-    agent: &str,
-) -> Result<Option<String>, Error> {
+async fn sole_human_for_agent(db: &Queries, agent: &str) -> Result<Option<String>, Error> {
     let rows = db
         .query(
             "SELECT human.id,
@@ -101,27 +98,23 @@ async fn sole_human_for_agent(
             &[&agent],
         )
         .await?;
-    let mut candidates: Vec<(String, String)> = rows
-        .iter()
-        .filter(|row| row.get::<_, bool>(2))
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    if candidates.is_empty() {
-        candidates = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-    }
-    // Match JS `a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)`.
-    candidates.sort_by(|(a_id, a_at), (b_id, b_at)| {
-        if a_at == b_at {
-            sort::names(a_id, b_id)
-        } else {
-            sort::names(a_at, b_at)
-        }
+    // Those who share a team come first. Then, as JS had it:
+    // `a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)`.
+    let first = rows.iter().min_by(|a, b| {
+        let [a_id, a_at, b_id, b_at]: [&str; 4] = [a.get(0), a.get(1), b.get(0), b.get(1)];
+        b.get::<_, bool>(2).cmp(&a.get(2)).then_with(|| {
+            if a_at == b_at {
+                sort::names(a_id, b_id)
+            } else {
+                sort::names(a_at, b_at)
+            }
+        })
     });
-    Ok(candidates.into_iter().next().map(|(id, _)| id))
+    Ok(first.map(|row| row.get(0)))
 }
 
 async fn direct_target(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     recipient: &str,
     host_kind: &str,

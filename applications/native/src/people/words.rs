@@ -417,14 +417,17 @@ pub fn agent_jobs(tasks: &[Value], agent: &str, clock: Clock) -> AgentJobs {
     AgentJobs { on, done_today }
 }
 
-/// What waits on someone: the conversations with a question or a review for them.
+/// The conversations with a question or a review for someone, and which of the two.
+pub fn waiting(threads: &[Value]) -> impl Iterator<Item = (&Value, Need)> {
+    let asking = threads.iter().filter(|t| !null(t, "need"));
+    asking.map(|t| (t, marked(need_of(t)).unwrap_or(Need::Input)))
+}
+
+/// What waits on someone, a row for each conversation.
 pub fn waiting_jobs(threads: &[Value], now_ms: i64) -> Vec<Job> {
-    threads
-        .iter()
-        .filter(|t| !null(t, "need"))
-        .map(|t| {
-            let need = need_of(t);
-            let what = match need {
+    waiting(threads)
+        .map(|(t, needs)| {
+            let what = match need_of(t) {
                 Some(needs::Need::Review) => "Review",
                 Some(needs::Need::Stuck) => "Question · an agent waits",
                 _ => "Question",
@@ -434,7 +437,7 @@ pub fn waiting_jobs(threads: &[Value], now_ms: i64) -> Vec<Job> {
                 title: text(t, "computedTitle").into(),
                 words: format!("{what} · {}", for_words(text(t, "lastActiveAt"), now_ms)),
                 done: false,
-                needs: marked(need).or(Some(Need::Input)),
+                needs: Some(needs),
                 href: Route::conversation(text(t, "id")),
             }
         })
@@ -501,8 +504,7 @@ pub fn started_jobs(
 pub struct Doing<'a> {
     pub paused: bool,
     pub unwritten: bool,
-    /// Each running session: what it works on, and since when.
-    pub running: &'a [(String, String)],
+    pub running: Option<Running<'a>>,
     pub asking: usize,
     /// Its next scheduled run: what it does, and when, in words.
     pub next_run: Option<(String, String)>,
@@ -515,12 +517,12 @@ pub fn agent_stand(doing: &Doing, now_ms: i64) -> String {
     if doing.unwritten {
         return "New. It has no instructions yet.".into();
     }
-    if let Some(((title, started), more)) = doing.running.split_first() {
-        let more = match more.len() {
+    if let Some(Running { title, since, more }) = doing.running {
+        let more = match more {
             0 => String::new(),
             n => format!(", and {n} more"),
         };
-        let since = for_words(started, now_ms);
+        let since = for_words(since, now_ms);
         return format!("Working on “{title}”, {since} in{more}.");
     }
     let next = doing
@@ -545,33 +547,52 @@ pub fn asking(tasks: &[Value], agent: &str) -> usize {
         .count()
 }
 
-/// What each running session works on and since when, by agent, from `search_sessions`.
-pub fn running_of(sessions: &[Value], tasks: &[Value]) -> HashMap<String, Vec<(String, String)>> {
+/// An agent's running sessions: what the first works on, since when, and how many more there are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Running<'a> {
+    pub title: &'a str,
+    pub since: &'a str,
+    pub more: usize,
+}
+
+/// Each agent's running sessions, from `search_sessions`.
+pub fn running_of<'a>(sessions: &'a [Value], tasks: &'a [Value]) -> HashMap<&'a str, Running<'a>> {
+    let mut running = HashMap::new();
+    if sessions.is_empty() {
+        return running;
+    }
     let all = by_id(tasks);
-    let mut running: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for s in sessions {
-        let title = filled(s, "taskId")
-            .and_then(|id| all.get(id))
-            .and_then(|t| filled(t, "title"))
-            .unwrap_or("a conversation");
-        let since = string(s, "startedAt")
-            .or_else(|| string(s, "queuedAt"))
-            .unwrap_or("");
         running
-            .entry(text(s, "agentId").into())
-            .or_default()
-            .push((title.into(), since.into()));
+            .entry(text(s, "agentId"))
+            .and_modify(|r: &mut Running| r.more += 1)
+            .or_insert_with(|| {
+                let title = filled(s, "taskId")
+                    .and_then(|id| all.get(id))
+                    .and_then(|t| filled(t, "title"))
+                    .unwrap_or("a conversation");
+                let since = string(s, "startedAt")
+                    .or_else(|| string(s, "queuedAt"))
+                    .unwrap_or("");
+                Running {
+                    title,
+                    since,
+                    more: 0,
+                }
+            });
     }
     running
 }
 
 /// What waits on a person, in one line.
-pub fn person_stand(waiting: &[Job], you: bool) -> String {
-    let reviews = waiting
-        .iter()
-        .filter(|j| j.needs == Some(Need::Review))
-        .count();
-    let questions = waiting.len() - reviews;
+pub fn person_stand(waiting: impl Iterator<Item = Need>, you: bool) -> String {
+    let (reviews, questions) = waiting.fold((0, 0), |(reviews, questions), need| {
+        if need == Need::Review {
+            (reviews + 1, questions)
+        } else {
+            (reviews, questions + 1)
+        }
+    });
     let parts: Vec<String> = [
         (reviews, "One review", "reviews"),
         (questions, "one question", "questions"),
@@ -590,7 +611,11 @@ pub fn person_stand(waiting: &[Job], you: bool) -> String {
     if parts.is_empty() {
         return format!("Nothing waits for {whom}.");
     }
-    let wait = if waiting.len() == 1 { "waits" } else { "wait" };
+    let wait = if reviews + questions == 1 {
+        "waits"
+    } else {
+        "wait"
+    };
     format!(
         "{} {wait} for {whom}.",
         first_cased(&join_words(&parts), true)
@@ -628,11 +653,11 @@ pub enum RunnerButton {
 }
 
 /// Which button an agent's page shows for where it runs.
-pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<RunnerButton> {
-    match (has_runner && !held, moved_away) {
-        (false, _) => None,
-        (true, true) => Some(RunnerButton::MovedAway),
-        (true, false) => Some(RunnerButton::MoveHere),
+pub fn runner_button(held: bool, moved_away: bool) -> Option<RunnerButton> {
+    match (held, moved_away) {
+        (true, _) => None,
+        (false, true) => Some(RunnerButton::MovedAway),
+        (false, false) => Some(RunnerButton::MoveHere),
     }
 }
 

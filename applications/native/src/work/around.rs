@@ -77,20 +77,17 @@ impl Around {
             self.round = None;
             return;
         }
-        let answer = |load: &Load| load.data().filter(|_| load.problem().is_none()).cloned();
-        let found = answer(&round.documents);
-        self.documents = rows(found.as_ref()).to_vec();
-        let answers: Vec<(&str, Option<Value>)> = round
-            .threads
-            .iter()
-            .map(|(thread, load)| (thread.as_str(), answer(load)))
-            .collect();
+        fn answer(load: &Load) -> Option<&Value> {
+            load.data().filter(|_| load.problem().is_none())
+        }
+        self.documents = rows(answer(&round.documents)).to_vec();
         let mut open = vec![];
         for (task, thread) in &round.needy {
-            let messages = answers
+            let messages = round
+                .threads
                 .iter()
                 .find(|(had, _)| had == thread)
-                .and_then(|(_, data)| data.as_ref()?.get("messages"));
+                .and_then(|(_, load)| answer(load)?.get("messages"));
             for message in rows(messages) {
                 if asked_at(message, task) {
                     open.push((task.as_str(), message));

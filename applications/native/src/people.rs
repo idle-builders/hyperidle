@@ -41,7 +41,7 @@ pub(crate) mod tests {
         type Output = usize;
         fn run(self, client: &Client, session: &Session) -> navigation::Result<usize> {
             let data = post(client, &session.link, "actions/search_users", object([]))
-                .map_err(|_| "Unavailable.")?;
+                .ok_or("Unavailable.")?;
             data.as_array().map(Vec::len).ok_or("Unexpected.")
         }
     }
@@ -336,7 +336,7 @@ pub(crate) mod tests {
 
         // Open a screen, then go back: reader thread, in-memory draft, and on-disk draft stay intact.
         rt.update(|state, tx| {
-            state.open_destination(Destination::Plugin, None, tx);
+            state.open_destination(Destination::Plugin, tx);
         });
         rt.frame(1. / 60.);
         rt.update(|state, tx| {
@@ -356,7 +356,7 @@ pub(crate) mod tests {
 
         // Identity change resets the screen via poll_screen even without direct suspend_screens call.
         rt.update(|state, tx| {
-            state.open_destination(Destination::Plugin, None, tx);
+            state.open_destination(Destination::Plugin, tx);
         });
         assert!(jobs.try_recv().is_err());
         rt.state.status = Ok(s2.clone());
@@ -368,7 +368,7 @@ pub(crate) mod tests {
         rt.state.status = Ok(s1);
         rt.state.updates = Some(upd_rx);
         rt.update(|state, tx| {
-            state.open_destination(Destination::Plugin, None, tx);
+            state.open_destination(Destination::Plugin, tx);
         });
         upd_tx
             .send((Err(IDENTITY_CHANGED), None, false, None))

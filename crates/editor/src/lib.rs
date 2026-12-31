@@ -212,7 +212,6 @@ impl Selection {
 struct Snapshot {
     blocks: Vec<Rc<Block>>,
     sel: Selection,
-    marked: Vec<(Pos, Pos)>,
     whole: bool,
 }
 
@@ -222,7 +221,6 @@ struct UndoDiff {
     old_blocks: Vec<Rc<Block>>,
     new_len: usize,
     sel: Selection,
-    marked: Vec<(Pos, Pos)>,
     whole: bool,
 }
 
@@ -232,8 +230,6 @@ pub struct Editor {
     sel: Selection,
     /// True after `select_all`: deleting or typing replaces the whole document with a plain paragraph.
     all_selected: bool,
-    /// Stretches that stay on their words while the text changes (comment highlights).
-    marked: Vec<(Pos, Pos)>,
     /// Marks the next typed text takes, when chosen with nothing selected.
     pending: Option<Marks>,
     /// What ⌃Y puts back: the words last cut away by the word or line.
@@ -272,7 +268,6 @@ impl Editor {
             blocks: blocks.into_iter().map(Rc::new).collect(),
             sel: Selection::default(),
             all_selected: false,
-            marked: Vec::new(),
             pending: None,
             killed: String::new(),
             killing: false,
@@ -304,7 +299,6 @@ impl Editor {
         let fresh = Editor::load(markdown);
         self.blocks = fresh.blocks;
         self.next_id = self.next_id.max(fresh.next_id);
-        self.marked.clear();
         self.all_selected = false;
         self.pending = None;
         self.revert = None;
@@ -369,15 +363,6 @@ impl Editor {
         self.all_selected = false;
     }
 
-    pub fn marked(&self) -> &[(Pos, Pos)] {
-        &self.marked
-    }
-
-    pub fn mark(&mut self, from: Pos, to: Pos) {
-        let range = (self.clamp(from), self.clamp(to));
-        self.marked.push(range);
-    }
-
     /// The time in seconds. Changes more than half a second apart are separate undo steps.
     pub fn set_time(&mut self, seconds: f64) {
         self.now = seconds;
@@ -411,7 +396,7 @@ impl Editor {
     }
 
     fn apply_diff(&mut self, diff: UndoDiff) -> UndoDiff {
-        let (cur_sel, cur_marked) = (self.sel, self.marked.clone());
+        let cur_sel = self.sel;
         let whole = self.all_selected;
         let old_len = diff.old_blocks.len();
         let replaced: Vec<Rc<Block>> = self
@@ -420,7 +405,6 @@ impl Editor {
             .collect();
         self.seen = self.blocks.clone();
         self.sel = diff.sel;
-        self.marked = diff.marked;
         self.all_selected = diff.whole;
         self.pending = None;
         self.revert = None;
@@ -430,7 +414,6 @@ impl Editor {
             old_blocks: replaced,
             new_len: old_len,
             sel: cur_sel,
-            marked: cur_marked,
             whole,
         }
     }
@@ -439,7 +422,6 @@ impl Editor {
         Snapshot {
             blocks: self.blocks.clone(),
             sel: self.sel,
-            marked: self.marked.clone(),
             whole: self.all_selected,
         }
     }
@@ -450,7 +432,7 @@ impl Editor {
         let mut steps: Vec<transform::Map> =
             self.steps.iter().rev().map(transform::inverted).collect();
         self.record();
-        (self.blocks, self.sel, self.marked) = (typed.blocks, typed.sel, typed.marked);
+        (self.blocks, self.sel) = (typed.blocks, typed.sel);
         let at = history::text_start(&self.blocks, self.sel.head.block) + self.sel.head.offset;
         steps.push([(at.saturating_sub(1), 1, 1), (0, 0, 0)]);
         self.steps = steps;
@@ -507,7 +489,6 @@ impl Editor {
             old_blocks: before.blocks[p..before.blocks.len() - s].to_vec(),
             new_len: after.blocks.len() - p - s,
             sel: before.sel,
-            marked: before.marked,
             whole: before.whole,
         });
         // The old history's depth, with its slack.
@@ -539,12 +520,18 @@ impl Editor {
         if self.blocks[block].kind == Kind::Rule {
             return self.first_text(block);
         }
-        let text = self.blocks[block].text();
-        let mut offset = p.offset.min(text.len());
-        while !text.is_char_boundary(offset) {
-            offset -= 1;
+        let mut start = 0;
+        for run in &self.blocks[block].runs {
+            if p.offset < start + run.text.len() {
+                let mut offset = p.offset - start;
+                while !run.text.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                return Pos::new(block, start + offset);
+            }
+            start += run.text.len();
         }
-        Pos { block, offset }
+        Pos::new(block, start)
     }
 
     /// The start of the first block at or after `from` that holds text.

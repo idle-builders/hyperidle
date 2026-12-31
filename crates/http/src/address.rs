@@ -181,14 +181,13 @@ fn number(text: &str) -> Option<u64> {
 }
 
 fn ipv4(name: &str) -> Option<Ipv4Addr> {
-    let mut parts: Vec<&str> = name.split('.').collect();
-    if parts.last() == Some(&"") {
-        parts.pop();
-    }
-    if parts.len() > 4 {
+    let name = name.strip_suffix('.').unwrap_or(name);
+    // One more than an address has tells that there are too many.
+    let parts = name.split('.').take(5).map(number);
+    let mut numbers = parts.collect::<Option<Vec<_>>>()?;
+    if numbers.len() > 4 {
         return None;
     }
-    let mut numbers = parts.into_iter().map(number).collect::<Option<Vec<_>>>()?;
     // The last number fills whatever the others left.
     let last = numbers.pop()?;
     if last > u64::from(u32::MAX) >> (8 * numbers.len()) || numbers.iter().any(|n| *n > 255) {

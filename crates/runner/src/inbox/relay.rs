@@ -1,6 +1,6 @@
 use super::{Door, Error, Memory, Result, lock_queue, queue_error, verify_key, verify_key_tx};
 use crate::{bake, queue, relay_input};
-use hyperidle_pg::blocking::{Client, GenericClient, error::SqlState};
+use hyperidle_pg::blocking::{Client, Queries, error::SqlState};
 use serde_json::{Value, json};
 
 enum Prior {
@@ -21,7 +21,7 @@ fn map_ts(e: hyperidle_pg::blocking::Error) -> Error {
 }
 
 fn already_queued(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent: &str,
     row_key: &str,
     review_key: Option<&str>,
@@ -37,7 +37,7 @@ fn already_queued(
 }
 
 fn is_busy(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent: &str,
     thread_id: &str,
     target_stream: Option<&str>,
@@ -479,7 +479,7 @@ pub(super) fn handle(
     if is_busy(&mut tx, agent, thread_id, request["streamId"].as_str(), now)? {
         return Ok(false);
     }
-    queue::enqueue(&mut tx, &request, &key, now).map_err(queue_error)?;
+    queue::enqueue(&mut tx, request, &key, now).map_err(queue_error)?;
     tx.commit()?;
     Ok(true)
 }

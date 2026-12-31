@@ -118,7 +118,7 @@ impl Thumbs {
 
     pub(super) fn picture(&self, key: &Key) -> Pixels {
         let mut slots = self.slots.borrow_mut();
-        slots.entry(key.clone()).or_default().picture.clone()
+        slot(&mut slots, key).picture.clone()
     }
 
     /// Asks for the picture at this width, once. A page that gave none is asked again only at
@@ -126,7 +126,7 @@ impl Thumbs {
     pub(super) fn want(self: &Rc<Self>, key: &Key, width: u32) {
         {
             let mut slots = self.slots.borrow_mut();
-            let slot = slots.entry(key.clone()).or_default();
+            let slot = slot(&mut slots, key);
             slot.width = width;
             if slot.taking || slot.asked == width || width == 0 {
                 return;
@@ -139,7 +139,7 @@ impl Thumbs {
             url.get(..scheme.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
         });
-        let shot = match inline_page::page("preview", url) {
+        let shot = match inline_page::page(url) {
             Some(html) => Shot::Sealed(html),
             None if web => Shot::Address {
                 url: url.clone(),
@@ -159,7 +159,7 @@ impl Thumbs {
     fn taken(self: &Rc<Self>, key: &Key, picture: Taken) {
         let width = {
             let mut slots = self.slots.borrow_mut();
-            let slot = slots.entry(key.clone()).or_default();
+            let slot = slot(&mut slots, key);
             slot.taking = false;
             let width = slot.width;
             if let Some((w, h, rgba)) = picture {
@@ -187,6 +187,14 @@ impl Thumbs {
         };
         self.slots.borrow().values().map(size).sum()
     }
+}
+
+/// The key is copied only for a new slot: it holds the whole address, at times a whole page.
+fn slot<'a>(slots: &'a mut HashMap<Key, Slot>, key: &Key) -> &'a mut Slot {
+    if !slots.contains_key(key) {
+        slots.insert(key.clone(), Slot::default());
+    }
+    slots.get_mut(key).expect("the slot was just made")
 }
 
 fn blank(slots: &mut HashMap<Key, Slot>, key: &Key) {

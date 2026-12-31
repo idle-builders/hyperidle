@@ -18,14 +18,13 @@ fn does(part: El, name: &'static str) -> El {
     part.on_press(move |s: &mut S, _: &mut Tx| s.pressed.push(name))
 }
 
-fn doc(id: &str, title: &str, space: bool, children: Vec<Doc>) -> Doc {
+fn doc(id: &str, title: &str, space: bool) -> Doc {
     Doc {
         id: id.into(),
         title: title.into(),
         team: "design".into(),
         icon: None,
         note: None,
-        children,
         space,
     }
 }
@@ -59,14 +58,10 @@ fn view(_: &S, cx: &mut Cx<S>) -> El {
         age: "Mon".into(),
         ..Item::default()
     };
-    let space = doc(
-        "sp",
-        "Design",
-        true,
-        vec![doc("plan", "Plan names", false, vec![])],
-    );
-    let empty_space = doc("empty", "Product", true, vec![]);
-    let current_doc = doc("curr", "Handbook", false, vec![]);
+    let space = doc("sp", "Design", true);
+    let plan = doc("plan", "Plan names", false);
+    let empty_space = doc("empty", "Product", true);
+    let current_doc = doc("curr", "Handbook", false);
     let bind = |part: TreePart, el: El| {
         does(
             el,
@@ -123,18 +118,12 @@ fn view(_: &S, cx: &mut Cx<S>) -> El {
             [does(nav::nav_more("more", 2), "more")],
         ),
         nav::tree_wrap([
-            nav::tree_row(&space, space.children.len(), true, false, bind),
+            nav::tree_row(&space, 1, true, false, bind),
             nav::tree_kids([
-                nav::tree_row(
-                    &space.children[0],
-                    space.children[0].children.len(),
-                    false,
-                    false,
-                    bind,
-                ),
-                nav::tree_row(&current_doc, current_doc.children.len(), false, true, bind),
+                nav::tree_row(&plan, 0, false, false, bind),
+                nav::tree_row(&current_doc, 0, false, true, bind),
             ]),
-            nav::tree_row(&empty_space, empty_space.children.len(), false, false, bind),
+            nav::tree_row(&empty_space, 0, false, false, bind),
         ])
         .key("tree-wrap"),
         surfaces::icon_pick([
@@ -449,7 +438,7 @@ fn rows_notifications_and_cards_collapse_spaces_but_keep_nonbreaking_spaces() {
                 state: dirty("Sender"),
                 ..Item::default()
             };
-            let doc = doc("d", &dirty("Tree"), false, vec![]);
+            let doc = doc("d", &dirty("Tree"), false);
             rune::col()
                 .w(260.)
                 .child(nav::nrow("row", &row, false, false))

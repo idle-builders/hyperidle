@@ -1,6 +1,6 @@
 //! Durable run requests. No lease is held across an HTTP or program call.
 use crate::ownership::canonical;
-use hyperidle_pg::blocking::{Client, GenericClient};
+use hyperidle_pg::blocking::{Client, Queries};
 use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum Error {
@@ -14,10 +14,24 @@ impl From<hyperidle_pg::blocking::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) -> Result<String> {
+/// One already queued for this source under this key stays as it is.
+pub fn enqueue(db: &mut Queries, mut baked: Value, key: &str, at: &str) -> Result<()> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     if !baked.is_object() || key.is_empty() {
         return Err(Error::Invalid);
+    }
+    let mut payload = json!({});
+    for field in [
+        "transcript",
+        "contextBundle",
+        "agentConfig",
+        "callingThreadId",
+        "resume",
+        "shareRepoOf",
+    ] {
+        if let Some(v) = baked.get_mut(field).filter(|v| !v.is_null()) {
+            payload[field] = v.take();
+        }
     }
     let required = |field: &str| {
         baked[field]
@@ -41,26 +55,12 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
     if !baked["sourceCorrelation"].is_object() {
         return Err(Error::Invalid);
     }
-    let mut payload = json!({});
-    for field in [
-        "transcript",
-        "contextBundle",
-        "agentConfig",
-        "callingThreadId",
-        "resume",
-        "shareRepoOf",
-    ] {
-        if let Some(v) = baked.get(field).filter(|v| !v.is_null()) {
-            payload[field] = v.clone();
-        }
-    }
     let payload = (payload != json!({})).then(|| payload.to_string());
     let source = required("sourceId")?;
-    let row = db
-        .query_opt(
+    db.execute(
             "INSERT INTO agent_session_requests(id,source_kind,source_id,stream_id,agent_id,task_id,team_id,user_id,prompt_mode,payload_json,source_correlation_json,idempotency_key,status,created_at,updated_at)
  SELECT gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',$12,$12
- ON CONFLICT(source_kind,source_id,idempotency_key) DO NOTHING RETURNING id",
+ ON CONFLICT(source_kind,source_id,idempotency_key) DO NOTHING",
             &[
                 &kind,
                 &source,
@@ -75,15 +75,8 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
                 &key,
                 &at,
             ],
-        )?;
-    let row = match row {
-        Some(r) => r,
-        None => db.query_one(
-            "SELECT id FROM agent_session_requests WHERE source_kind=$1 AND source_id=$2 AND idempotency_key=$3",
-            &[&kind, &source, &key],
-        )?,
-    };
-    Ok(row.try_get(0)?)
+    )?;
+    Ok(())
 }
 pub struct Lease {
     pub id: String,
@@ -97,7 +90,6 @@ pub struct Lease {
     pub correlation: String,
     pub payload: Value,
     pub attempt: i32,
-    pub server_session: Option<String>,
     pub previous_error: Option<String>,
 }
 /// Takes the oldest request that is due, passing over those that must wait for now. Without a
@@ -121,7 +113,9 @@ pub fn claim<'a>(
     loop {
         let row = tx.query_opt(
             "WITH ts AS MATERIALIZED (SELECT coalesce($1::text::timestamptz, clock_timestamp()) AS at)
- SELECT q.*, to_char(ts.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
+ SELECT q.id,q.agent_id,q.stream_id,q.task_id,q.team_id,q.source_kind,q.source_id,
+ q.source_correlation_json,q.payload_json,q.attempt_count,q.previous_error,
+ to_char(ts.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
  FROM agent_session_requests q, ts
  WHERE (q.status='pending' OR (q.status='claimed' AND q.claim_expires_at::timestamptz<ts.at))
  AND (q.retry_after IS NULL OR q.retry_after::timestamptz<=ts.at)
@@ -171,14 +165,13 @@ pub fn claim<'a>(
             correlation: r.try_get("source_correlation_json")?,
             payload,
             attempt: r.try_get("attempt_count")?,
-            server_session: r.try_get("server_session_id")?,
             previous_error: r.try_get("previous_error")?,
         };
         tx.commit()?;
         return Ok(Some(lease));
     }
 }
-pub fn start(db: &mut impl GenericClient, lease: &Lease, session: &str, at: &str) -> Result<bool> {
+pub fn start(db: &mut Queries, lease: &Lease, session: &str, at: &str) -> Result<bool> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     if session.is_empty() {
         return Err(Error::Invalid);
@@ -193,7 +186,7 @@ WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at
         == 1)
 }
 /// Extends a claim that still holds. A lapsed or lost one stays lost.
-pub fn renew(db: &mut impl GenericClient, lease: &Lease, lease_ms: i32) -> Result<bool> {
+pub fn renew(db: &mut Queries, lease: &Lease, lease_ms: i32) -> Result<bool> {
     Ok(db.execute(
         "UPDATE agent_session_requests
  SET claim_expires_at=to_char((clock_timestamp() + $3::int * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
@@ -202,7 +195,7 @@ pub fn renew(db: &mut impl GenericClient, lease: &Lease, lease_ms: i32) -> Resul
     )? == 1)
 }
 /// Puts a claimed request back to wait.
-pub fn release(db: &mut impl GenericClient, lease: &Lease) -> Result<()> {
+pub fn release(db: &mut Queries, lease: &Lease) -> Result<()> {
     db.execute(
         "UPDATE agent_session_requests
  SET status='pending',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL
@@ -216,13 +209,7 @@ pub enum End {
     Failed,
     Cancelled,
 }
-pub fn finish(
-    db: &mut impl GenericClient,
-    id: &str,
-    session: &str,
-    end: End,
-    at: &str,
-) -> Result<bool> {
+pub fn finish(db: &mut Queries, id: &str, session: &str, end: End, at: &str) -> Result<bool> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     let state = match end {
         End::Completed => "completed",

@@ -1,4 +1,4 @@
-use hyperidle_domain::needs::{Need, TaskMessage, compute_task_need};
+use hyperidle_domain::needs::{Need, compute_task_need};
 use hyperidle_pg::{Client, Error};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -23,15 +23,12 @@ pub async fn annotate(db: &Client, actor: &str, tasks: &mut [Value]) -> Result<(
         )
         .await?
     };
-    let mut by_thread = HashMap::<&str, Vec<TaskMessage>>::new();
+    let mut by_thread = HashMap::<&str, Vec<&str>>::new();
     for row in &asks {
         by_thread
             .entry(row.try_get(0)?)
             .or_default()
-            .push(TaskMessage {
-                kind: row.try_get(1)?,
-                resolved_at: None,
-            });
+            .push(row.try_get(1)?);
     }
     for task in tasks {
         let cards = task["threadId"]

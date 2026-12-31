@@ -1,5 +1,5 @@
 use hyperidle_domain::dates::{from_unix_nanos, parse_rfc3339, unix_nanos, utc};
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use std::borrow::Cow;
 
 pub struct Row {
@@ -10,7 +10,6 @@ pub struct Row {
     pub title: String,
     pub created_at: String,
     pub task_id: Option<String>,
-    pub reviewer: Option<String>,
 }
 
 fn pg_cursor_timestamp(raw: &str) -> Cow<'_, str> {
@@ -35,7 +34,7 @@ fn pg_cursor_timestamp(raw: &str) -> Cow<'_, str> {
 }
 
 pub async fn batch(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     can_review: bool,
     before: Option<(&str, &str)>,
@@ -48,7 +47,7 @@ pub async fn batch(
         .query(
             r#"
             SELECT m.id, m.thread_id, m.type, m.sender_id, fields.title,
-                   m.created_at, fields.task_id, fields.reviewer
+                   m.created_at, fields.task_id
             FROM messages m
             JOIN threads t ON t.id = m.thread_id
             CROSS JOIN LATERAL (
@@ -132,7 +131,6 @@ pub async fn batch(
                 title: row.try_get("title")?,
                 created_at: row.try_get("created_at")?,
                 task_id: row.try_get("task_id")?,
-                reviewer: row.try_get("reviewer")?,
             })
         })
         .collect()

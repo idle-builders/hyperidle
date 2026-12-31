@@ -154,10 +154,10 @@ fn start_with(
     mut again: impl FnMut() -> bool,
     mut tell: impl FnMut(&Path, StartFailure),
 ) -> Result<()> {
-    let mut left: Vec<_> = list(root)
+    let mut left: Vec<_> = discover(root)
         .into_iter()
-        .filter(|w| !w.unstarted)
-        .map(|w| (w.path, None))
+        .filter(|(_, path)| !crate::workspaces::unstarted(path))
+        .map(|(_, path)| (path, None))
         .collect();
     let mut failed = false;
     loop {
@@ -213,16 +213,12 @@ impl Welcome {
             wake: std::sync::Arc::new(|| {}),
         }
     }
-    fn worker(&mut self, job: impl FnOnce(&dyn Fn(Update)) -> Result<Update> + Send + 'static) {
+    fn worker(&mut self, job: impl FnOnce() -> Result<Update> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.updates = Some(rx);
         let wake = self.wake.clone();
         thread::spawn(move || {
-            let result = job(&|event| {
-                let _ = tx.send(Ok(event));
-                wake()
-            });
-            let _ = tx.send(result);
+            let _ = tx.send(job());
             wake();
         });
     }
@@ -525,7 +521,7 @@ fn stop(s: &mut State, path: PathBuf, sign_out: Option<(String, hyperidle_profil
         Step::Stopping
     };
     s.notice = None;
-    w.worker(move |_| {
+    w.worker(move || {
         let check = sign_out.clone();
         stop_and_then(
             &root,
@@ -569,11 +565,14 @@ fn open(s: &mut State, choice: Choice) {
         Choice::Create => splash::STARTING,
         Choice::Existing(path) => splash::waiting(path),
     };
-    w.worker(move |_| {
+    w.worker(move || {
         // A first-start page nobody finished is used again, not another beside it.
         let choice = match choice {
-            Choice::Create => match list(&root).into_iter().find(|w| w.unstarted) {
-                Some(left) => Choice::Existing(left.path),
+            Choice::Create => match discover(&root)
+                .into_iter()
+                .find(|(_, path)| crate::workspaces::unstarted(path))
+            {
+                Some((_, path)) => Choice::Existing(path),
                 None => Choice::Create,
             },
             choice => choice,
@@ -627,91 +626,72 @@ fn back(s: &mut State) {
 }
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
-    loop {
-        let next = {
-            let Some(w) = s.navigation.welcome.as_ref() else {
-                break;
-            };
-            let Some(rx) = &w.updates else {
-                break;
-            };
-            rx.try_recv()
-        };
-        match next {
-            Err(mpsc::TryRecvError::Empty) => break,
-            Ok(Ok(Update::Opened(profile, lock))) => {
-                if let Some(w) = s.navigation.welcome.as_ref()
-                    && matches!(w.step, Step::Opening)
-                {
-                    let wake = w.wake.clone();
-                    let others = w
-                        .list
-                        .iter()
-                        .any(|row| !row.unstarted && row.path != profile);
-                    let root = s.profile.clone();
-                    failure::watch(&profile);
-                    *s = crate::initial(profile);
-                    s.first.others = others;
-                    s.navigation.finder = Some((root, lock));
-                    crate::menus::switch_folder(&s.profile);
-                    tx.clear_text_selection();
-                    crate::connect(s, wake);
-                    if !tx.window_visible() {
-                        s.visibility(false);
-                    }
-                    return true;
+    let next = s
+        .navigation
+        .welcome
+        .as_ref()
+        .and_then(|w| match w.updates.as_ref()?.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => None,
+            answer => Some(answer.unwrap_or_else(|_| {
+                Err(match w.step {
+                    Step::SigningOut => SIGN_OUT,
+                    Step::Stopping => STOP,
+                    Step::Choose | Step::Opening => OPEN,
+                })
+            })),
+        });
+    match next {
+        None => {}
+        Some(Ok(Update::Opened(profile, lock))) => {
+            if let Some(w) = s.navigation.welcome.as_ref()
+                && matches!(w.step, Step::Opening)
+            {
+                let wake = w.wake.clone();
+                let others = w
+                    .list
+                    .iter()
+                    .any(|row| !row.unstarted && row.path != profile);
+                let root = s.profile.clone();
+                failure::watch(&profile);
+                *s = crate::initial(profile);
+                s.first.others = others;
+                s.navigation.finder = Some((root, lock));
+                crate::menus::switch_folder(&s.profile);
+                tx.clear_text_selection();
+                crate::connect(s, wake);
+                if !tx.window_visible() {
+                    s.visibility(false);
                 }
+                return true;
             }
-            // The old app showed its message and left, whatever was pressed but Retry.
-            Ok(Ok(Update::Failed(path, failure))) => {
-                if failure::spawn_box(&path, &failure, s.profile.as_os_str()).is_some() {
-                    tx.quit();
-                } else {
-                    back(s);
-                    s.notice = Some(OPEN);
-                }
-                changed = true;
-            }
-            Ok(Ok(Update::Elsewhere)) => {
+        }
+        // The old app showed its message and left, whatever was pressed but Retry.
+        Some(Ok(Update::Failed(path, failure))) => {
+            if failure::spawn_box(&path, &failure, s.profile.as_os_str()).is_some() {
+                tx.quit();
+            } else {
                 back(s);
-                changed = true;
+                s.notice = Some(OPEN);
             }
-            Ok(Ok(Update::Stopped(path))) => {
-                if let Some(w) = &mut s.navigation.welcome
-                    && w.current.as_ref() == Some(&path)
-                {
-                    w.current = None;
-                }
-                back(s);
-                changed = true;
+            changed = true;
+        }
+        Some(Ok(Update::Elsewhere)) => {
+            back(s);
+            changed = true;
+        }
+        Some(Ok(Update::Stopped(path))) => {
+            if let Some(w) = &mut s.navigation.welcome
+                && w.current.as_ref() == Some(&path)
+            {
+                w.current = None;
             }
-            other => {
-                let signing_out = s
-                    .navigation
-                    .welcome
-                    .as_ref()
-                    .is_some_and(|w| matches!(w.step, Step::SigningOut));
-                let stopping = s
-                    .navigation
-                    .welcome
-                    .as_ref()
-                    .is_some_and(|w| matches!(w.step, Step::Stopping));
-                let opening = s
-                    .navigation
-                    .welcome
-                    .as_ref()
-                    .is_some_and(|w| matches!(w.step, Step::Opening));
-                let error = match other {
-                    Ok(Err(e)) => e,
-                    _ if opening => OPEN,
-                    _ if signing_out => SIGN_OUT,
-                    _ if stopping => STOP,
-                    _ => OPEN,
-                };
-                back(s);
-                s.notice = Some(error);
-                changed = true;
-            }
+            back(s);
+            changed = true;
+        }
+        Some(Err(error)) => {
+            back(s);
+            s.notice = Some(error);
+            changed = true;
         }
     }
     if let Some(w) = &mut s.navigation.welcome

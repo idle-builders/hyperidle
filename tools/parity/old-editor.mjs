@@ -13,7 +13,7 @@ import { launch, temporaryFolder, runWatched, startWatched } from "./programs.mj
 const MOMENT = "2030-01-07T10:00:00Z";
 const KEY = "parity-finn-key";
 
-export async function withOldEditor(old, use, { width = 1440, height = 900, scheme = "light" } = {}) {
+export async function withOldEditor(old, use) {
 	const root = path.resolve(import.meta.dirname, "../..");
 	const target = process.env.CARGO_TARGET_DIR ?? path.join(root, "target");
 	const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: old, encoding: "utf-8" }).trim();
@@ -71,11 +71,11 @@ export async function withOldEditor(old, use, { width = 1440, height = 900, sche
 			},
 		});
 		closers.push(() => web.close());
-		const browser = await launch(old, { args: ["--disable-gpu"] });
+		const browser = await launch(old, ["--disable-gpu"]);
 		closers.push(() => browser.close());
 		const context = await browser.newContext({
-			viewport: { width, height },
-			colorScheme: scheme,
+			viewport: { width: 1440, height: 900 },
+			colorScheme: "light",
 			reducedMotion: "reduce",
 		});
 		await context.addInitScript((apiKey) => {

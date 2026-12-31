@@ -250,17 +250,21 @@ fn answering(thread: &Load, you: &str) -> Answering {
 impl State {
     /// Who answers: the thread's agent once asked, else the one picked, else the first.
     pub(super) fn asked_agent(&self) -> Option<Target> {
-        if let Some((_, agent)) = &self.find.ask.thread {
-            return Some(agent.clone());
-        }
-        let mut agents = self.askable();
-        let picked = agents
-            .iter()
-            .position(|a| Some(&a.id) == self.find.ask.picked.as_ref());
-        (!agents.is_empty()).then(|| agents.swap_remove(picked.unwrap_or(0)))
+        self.chosen(&self.choices()).cloned()
     }
 
-    fn askable(&self) -> Vec<Target> {
+    fn chosen<'a>(&self, choices: &'a [Target]) -> Option<&'a Target> {
+        let picked = choices
+            .iter()
+            .find(|a| Some(&a.id) == self.find.ask.picked.as_ref());
+        picked.or(choices.first())
+    }
+
+    /// Who can be asked: only the thread's agent once there is a thread.
+    fn choices(&self) -> Vec<Target> {
+        if let Some((_, agent)) = &self.find.ask.thread {
+            return vec![agent.clone()];
+        }
         let Some(users) = self
             .find
             .users
@@ -426,7 +430,8 @@ impl State {
 pub(super) fn body(state: &State) -> El {
     let t = theme();
     let ask = &state.find.ask;
-    let agent = state.asked_agent();
+    let choices = state.choices();
+    let agent = state.chosen(&choices);
     let mut said = col()
         .key("find-ask")
         .shrink()
@@ -436,8 +441,8 @@ pub(super) fn body(state: &State) -> El {
         .gap(t.sp_4)
         .selection_group(true)
         .scroll(ScrollSpec::default())
-        .child(asker(state, agent.as_ref()));
-    match (&ask.thread, &agent) {
+        .child(asker(state, &choices, agent));
+    match (&ask.thread, agent) {
         (Some(_), Some(agent)) => said = said.children(answer(state, agent)),
         (None, Some(agent)) => {
             said = said.child(none(format!(
@@ -466,13 +471,8 @@ fn none(words: String) -> El {
 }
 
 /// app.css `.pal-asker`
-fn asker(state: &State, agent: Option<&Target>) -> El {
+fn asker(state: &State, agents: &[Target], agent: Option<&Target>) -> El {
     let t = theme();
-    let asked = state.find.ask.thread.as_ref();
-    let agents = match asked {
-        Some((_, agent)) => vec![agent.clone()],
-        None => state.askable(),
-    };
     if agents.is_empty() {
         return none("No agent to ask.".into()).key("ask-nobody");
     }
@@ -488,7 +488,7 @@ fn asker(state: &State, agent: Option<&Target>) -> El {
         &options,
         |s: &mut State, id, _| s.find.ask.picked = Some(id.to_owned()),
     );
-    if asked.is_some() {
+    if state.find.ask.thread.is_some() {
         // Chrome's own look of a `select:disabled`.
         select = select.disabled(true).focusable(false).opacity(0.7);
     }

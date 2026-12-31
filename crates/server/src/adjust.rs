@@ -1,5 +1,5 @@
 use crate::{
-    changes::{Error, Saved, problem, record_change},
+    changes::{Error, Event, problem, record_change},
     input::{Field, parse_fields},
 };
 use hyperidle_pg::Transaction;
@@ -147,7 +147,7 @@ pub async fn write(
     actor: &str,
     input: &Value,
     now: &str,
-) -> Result<Saved, Error> {
+) -> Result<(String, Vec<Event>), Error> {
     let issues = problems(input);
     if !issues.is_empty() {
         return Err(Error::Problems(issues));
@@ -239,6 +239,5 @@ pub async fn write(
         events.push(record_change("thread", tx, actor, now, "created", None, after).await?);
         id
     };
-    let view = crate::conversations::after_write(tx, actor, &id).await?;
-    Ok(Saved { view, events })
+    Ok((id, events))
 }
