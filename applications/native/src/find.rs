@@ -113,28 +113,19 @@ pub fn load(client: &Client, link: &Connection, query: &str) -> Option<Vec<Hit>>
 }
 
 /// The bytes of `text` the first match of `query` covers, ignoring case; empty without one.
-/// Counted in UTF-16 units, as the old app cut it.
 pub(crate) fn found_at(text: &str, query: &str) -> Range<usize> {
-    let lower = text.to_lowercase();
-    let Some(at) = lower
-        .find(&query.to_lowercase())
-        .filter(|_| !query.is_empty())
-    else {
+    let Some(found) = hyperidle_domain::find_lowercase(text, &query.to_lowercase()) else {
         return 0..0;
     };
-    let start = lower[..at].encode_utf16().count();
-    let end = start + query.encode_utf16().count();
-    let byte = |units: usize| {
-        let mut seen = 0;
-        text.char_indices()
-            .find(|(_, c)| {
-                let here = seen >= units;
-                seen += c.len_utf16();
-                here
-            })
-            .map_or(text.len(), |(at, _)| at)
-    };
-    byte(start)..byte(end)
+    let mut end = 0;
+    let mut start = 0;
+    while end < found.end {
+        if end <= found.start {
+            start = end;
+        }
+        end = rune::edit::next_char(text, end);
+    }
+    start..end
 }
 
 #[derive(Default)]
@@ -425,7 +416,11 @@ fn body(state: &State) -> El {
             .team
             .clone()
             .unwrap_or_else(|| crate::sidebar_lists::age(&hit.at, clock));
-        format!("{group} · {home}")
+        if home.is_empty() {
+            group.to_string()
+        } else {
+            format!("{group} · {home}")
+        }
     };
     let mut list = Vec::new();
     if !query.is_empty()

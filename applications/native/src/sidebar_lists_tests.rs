@@ -387,7 +387,7 @@ fn reordering_moves_an_item_to_the_target_slot() {
 #[test]
 fn ages_step_from_now_to_a_date() {
     for (at, words) in [
-        ("", "Invalid Date"),
+        ("", ""),
         ("2027-01-01T00:00:00.000Z", "now"),
         ("2026-10-21T11:59:00.001Z", "now"),
         ("2026-10-21T11:59:00.000Z", "1m"),
@@ -428,9 +428,12 @@ fn names_and_titles_sort_as_the_browser_sorts_them() {
 }
 
 #[test]
-fn letters_are_cut_where_the_old_app_cuts_them() {
+fn initials_never_cut_a_letter_as_seen() {
     assert_eq!(marks::initials("😀😃"), "😀");
-    assert_eq!(marks::initials("🚀 Launch"), "\u{fffd}L");
+    assert_eq!(marks::initials("a😀"), "A😀");
+    assert_eq!(marks::initials("👨‍👩‍👧"), "👨‍👩‍👧");
+    assert_eq!(marks::initials("🇨🇭 👍🏽"), "🇨🇭👍🏽");
+    assert_eq!(marks::initials("🚀 Launch"), "🚀L");
     assert_eq!(marks::initials("ß"), "SS");
     assert_eq!(program_name("CODEX"), "Codex");
 }

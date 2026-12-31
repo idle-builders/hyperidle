@@ -76,6 +76,20 @@ pub(crate) fn parse_iso_ms(raw: &str) -> Option<i64> {
     Some(dates::unix_nanos(at).div_euclid(1_000_000) as i64)
 }
 
+pub(crate) fn prefix(text: &str, max_units: usize) -> &str {
+    let mut end = 0;
+    let mut units = 0;
+    while end < text.len() {
+        let next = rune::edit::next_char(text, end);
+        units += text[end..next].encode_utf16().count();
+        if units > max_units {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
 fn format_duration(ms: i64) -> String {
     let minutes = ((ms.max(0) + 30_000) / 60_000).max(1);
     if minutes < 60 {
@@ -102,14 +116,14 @@ fn huddle_label(payload: &Value, who: &dyn Fn(&str) -> String) -> String {
         .filter(|id| seen.insert(*id))
         .map(who)
         .collect();
-    let lasted = string(payload, "endedAt")
-        .and_then(parse_iso_ms)
-        .map(|ended| format_duration(ended - started));
-    format!(
-        "Huddle · {} · {}",
-        names.join(", "),
-        lasted.as_deref().unwrap_or("live")
-    )
+    // Without an end it is live; an end that cannot be read says nothing.
+    let lasted = match string(payload, "endedAt") {
+        None => " · live".to_owned(),
+        Some(ended) => parse_iso_ms(ended).map_or_else(String::new, |ended| {
+            format!(" · {}", format_duration(ended - started))
+        }),
+    };
+    format!("Huddle · {}{lasted}", names.join(", "))
 }
 
 /// The data of an action that worked, and nothing for any failure.
@@ -869,7 +883,10 @@ fn log(state: &State, page: &Page) -> El {
                 .filter(|label| !label.is_empty());
             let mut at = timeline::clock(at, clock.now_ms, clock.utc_offset_secs);
             if let Some(spot) = spot {
-                at = format!("{at} · on {spot}");
+                at = match at.as_str() {
+                    "" => format!("on {spot}"),
+                    time => format!("{time} · on {spot}"),
+                };
             }
             let open =
                 (sender != SYSTEM.0 && people.get(sender).is_some_and(|p| !p.human)).then(|| {

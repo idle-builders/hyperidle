@@ -539,8 +539,7 @@ fn sender_rules_cover_edge_cases() {
     assert_eq!(look("spaces").who, "");
     assert_eq!(look("accent").who, "ÉV");
     assert_eq!(look("sharp_s").who, "SS");
-    // Cut in UTF-16 units as the old app does: half an emoji reads as the replacement character.
-    assert_eq!(look("emoji_words").who, "\u{fffd}L");
+    assert_eq!(look("emoji_words").who, "🚀L");
     assert_eq!(look("emoji_pair").who, "😀");
     assert_eq!(
         (

@@ -119,16 +119,15 @@ INSERT INTO messages(id,sender_id,thread_id,created_at,type,payload,client_key) 
         assert_eq!(code, 400, "expected 400 for {bad}, got {code}: {body}");
     }
 
-    // Valid ISO-8601 cursors beyond Postgres's +-15:59 text cast limit and year 0000
-    // must not fail with 500.
+    // A cursor time PostgreSQL cannot read (16 hours or more off UTC, year 0000) is an empty
+    // page, not a 500.
     let (code, wide_tz) = call(
         "secret",
         json!({"before": {"createdAt": "2025-01-01T20:00:00+20:00", "messageId": "b"}}),
     )
     .await;
     assert_eq!(code, 200, "{wide_tz}");
-    assert_eq!(wide_tz["data"]["items"].as_array().unwrap().len(), 1);
-    assert_eq!(wide_tz["data"]["items"][0]["messageId"], "a");
+    assert_eq!(wide_tz["data"], json!({"items": [], "next": null}));
 
     let (code, year_zero) = call(
         "secret",

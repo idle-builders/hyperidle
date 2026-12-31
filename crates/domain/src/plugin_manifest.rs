@@ -323,7 +323,7 @@ fn workflow(item: &OrderedJson) -> Result<Value, String> {
     }))
 }
 
-// Value's default map sorts keys. JS enumeration order matters for warnings,
+// Value's default map sorts keys. The order as written matters for warnings,
 // MCP entries and the serialized workflow filter, including nested objects.
 enum OrderedJson {
     Object(Vec<(String, Self)>),
@@ -360,13 +360,6 @@ impl OrderedJson {
                     }
                 }
                 advance(input, 1);
-                // JS enumerates array-index keys first in ascending order.
-                entries.sort_by_key(|(key, _)| {
-                    key.parse::<u32>()
-                        .ok()
-                        .filter(|index| index.to_string() == *key)
-                        .unwrap_or(u32::MAX)
-                });
                 Self::Object(entries)
             }
             b'[' => {
@@ -516,7 +509,7 @@ mod tests {
         assert_eq!(result["skills"][0]["discipline"], "dev # tools");
         assert_eq!(
             result["workflows"][0]["filter"],
-            r#"{"2":0,"z":1,"b":[{"y":2,"a":3}]}"#
+            r#"{"z":1,"b":[{"y":2,"a":3}],"2":0}"#
         );
         assert_eq!(result["workflows"][1]["filter"], Value::Null);
         assert_eq!(result["workflows"].as_array().unwrap().len(), 2);
@@ -558,7 +551,7 @@ mod tests {
             "mcp.json",
             r#"{"z":{"args":["${PLUGIN_ROOT}"]},"junk":[],"a":{},"2":{}}"#,
         );
-        assert_eq!(mcp(&fixture.0), ["2", "z", "a"]);
+        assert_eq!(mcp(&fixture.0), ["z", "a", "2"]);
     }
 
     #[cfg(unix)]

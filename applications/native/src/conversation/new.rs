@@ -46,14 +46,7 @@ pub fn title_from(text: &str, names: &[&str]) -> String {
         sentence.to_owned()
     } else {
         // As many UTF-16 units as the old app keeps, then back to the last whole word.
-        let mut units = 0;
-        let cut = sentence
-            .char_indices()
-            .find(|(_, c)| {
-                units += c.len_utf16();
-                units > TITLE_MAX
-            })
-            .map_or(sentence, |(at, _)| &sentence[..at]);
+        let cut = crate::reader::prefix(sentence, TITLE_MAX);
         format!("{}…", cut.rfind(' ').map_or(cut, |at| &cut[..at]))
     };
     if title.is_empty() {

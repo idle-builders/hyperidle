@@ -597,10 +597,11 @@ fn the_pick_is_clamped_when_a_shorter_answer_arrives() {
 }
 
 #[test]
-fn unicode_marks_follow_the_old_utf16_offsets() {
+fn unicode_marks_cover_the_original_letters() {
     for (text, query, want) in [
         ("🐝 Straße", "ß", "ß"),
-        ("İabc", "a", "b"),
+        ("İabc", "a", "a"),
+        ("👩‍💻abc", "💻", "👩‍💻"),
         ("İabc", "İ", "İ"),
         ("Straße", "ss", ""),
     ] {

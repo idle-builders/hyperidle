@@ -82,48 +82,19 @@ pub enum Often {
     Month,
 }
 
-/// JavaScript's `Number(text)` as it is written back into a schedule: nothing is 0, and what is
-/// no number is `NaN`.
-fn js_number(text: &str) -> String {
-    let radix = |marks: [&str; 2], base| {
-        let digits = marks.iter().find_map(|m| text.strip_prefix(m))?;
-        let plain = !digits.starts_with(['+', '-']);
-        let n = plain
-            .then(|| u64::from_str_radix(digits, base).ok())
-            .flatten();
-        Some(n.map(|n| n as f64))
-    };
-    let number = radix(["0x", "0X"], 16)
-        .or_else(|| radix(["0o", "0O"], 8))
-        .or_else(|| radix(["0b", "0B"], 2))
-        .unwrap_or_else(|| match text {
-            "" => Some(0.0),
-            "Infinity" | "+Infinity" => Some(f64::INFINITY),
-            "-Infinity" => Some(f64::NEG_INFINITY),
-            // Rust also reads `inf` and `nan`, which JavaScript does not.
-            _ => text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b".eE+-".contains(&b))
-                .then(|| text.parse().ok())
-                .flatten(),
-        });
-    match number {
-        None => "NaN".into(),
-        Some(f64::INFINITY) => "Infinity".into(),
-        Some(f64::NEG_INFINITY) => "-Infinity".into(),
-        Some(n) if n == 0.0 => "0".into(),
-        Some(n) if n.abs() >= 1e21 => format!("{n:e}").replace('e', "e+"),
-        Some(n) if n.abs() < 1e-6 => format!("{n:e}"),
-        Some(n) => n.to_string(),
-    }
-}
-
-/// The schedule the "At a time" row stands for. `time` is "08:30"; the month form is on its 1st.
+/// The schedule the "At a time" row stands for. `time` is "08:30", or the hour alone; the month
+/// form is on its 1st. A part that is no whole number is written `NaN`, which the server refuses,
+/// as it does an hour over 23 or a minute over 59.
 pub fn cron_of(often: Often, day: &str, time: &str) -> String {
-    let number = |text: &str| js_number(text.trim_matches(js_space));
-    let mut parts = time.split(':');
-    let hour = parts.next().unwrap_or("8");
-    let minute = parts.next().unwrap_or("0");
+    let number = |text: &str| {
+        let text = text.trim_matches(js_space);
+        // `parse` alone would take "+5".
+        text.parse::<u32>()
+            .ok()
+            .filter(|_| !text.starts_with('+'))
+            .map_or_else(|| "NaN".into(), |n| n.to_string())
+    };
+    let (hour, minute) = time.split_once(':').unwrap_or((time, "0"));
     let at = format!("{} {}", number(minute), number(hour));
     match often {
         Often::Day => format!("{at} * * *"),

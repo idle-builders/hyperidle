@@ -85,16 +85,24 @@ fn a_selection_stands_in_the_source_where_the_old_page_put_it() {
 }
 
 #[test]
-fn a_few_words_are_quoted_and_cut_after_thirty_nine_units() {
+fn a_few_words_are_quoted_and_cut_between_letters() {
     for (words, quoted) in [
         ("a".repeat(40), format!("“{}”", "a".repeat(40))),
         ("a".repeat(41), format!("“{}…”", "a".repeat(39))),
         ("é".repeat(41), format!("“{}…”", "é".repeat(39))),
         ("  x \u{a0}\u{feff}\n\t y  ".into(), "“x y”".into()),
-        // The old page cuts an emoji in half; here the half reads as the replacement mark.
+        // A letter as seen that does not fit goes whole: an emoji, a family, a flag.
         (
             format!("{}😀bcd", "a".repeat(38)),
-            format!("“{}\u{fffd}…”", "a".repeat(38)),
+            format!("“{}…”", "a".repeat(38)),
+        ),
+        (
+            format!("{}👨‍👩‍👧 bcd", "a".repeat(35)),
+            format!("“{}…”", "a".repeat(35)),
+        ),
+        (
+            format!("{}🇨🇭 bcd", "a".repeat(37)),
+            format!("“{}…”", "a".repeat(37)),
         ),
     ] {
         assert_eq!(spots::quote(&words), quoted, "{words:?}");

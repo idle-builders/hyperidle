@@ -192,9 +192,9 @@ fn answer(name: &str, input: &Value) -> Value {
                 .collect::<Vec<_>>(),
         )),
         "countWords" => s(count_words(int("people") as usize, int("agents") as usize)),
-        "forWords" => s(for_words(text("at"), int("now"))),
-        "agoWords" => s(plugin::ago_words(text("at"), clock)),
-        "sinceWords" => s(since_words(text("at"), clock)),
+        "forWords" => maybe(for_words(text("at"), int("now"))),
+        "agoWords" => maybe(plugin::ago_words(text("at"), clock)),
+        "sinceWords" => maybe(since_words(text("at"), clock)),
         "cronWords" => s(cron_words(text("schedule"))),
         "cronOf" => {
             let often = match text("often") {
@@ -484,10 +484,14 @@ fn a_team_lists_each_person_with_their_agents_you_last_and_no_runs() {
 
 #[test]
 fn a_reason_at_a_time_reads_in_words() {
-    assert_eq!(
-        cron_of(Often::Month, "Thursday", "1e-8:1e21"),
-        "1e+21 1e-8 1 * *"
-    );
+    // What is no hour and minute is written so that the server refuses it.
+    for time in [
+        "1e1:2", "0x10:0", "+5:6", "8.30", "", "8:", ":30", "10:30:45",
+    ] {
+        let cron = cron_of(Often::Day, "Monday", time);
+        assert!(cron.split(' ').any(|part| part == "NaN"), "{time}: {cron}");
+    }
+    assert_eq!(cron_of(Often::Day, "Monday", " 9 : 05 "), "5 9 * * *");
     for (cron, words) in [
         ("0 7 * * 1", "Every Monday at 07:00"),
         ("30 16 * * 5", "Every Friday at 16:30"),
@@ -847,7 +851,7 @@ fn the_next_run_is_the_soonest_scheduled_step_of_a_running_workflow() {
     let broken = [workflow("Daily", &at("unreadable", "0 8 * * *"), "{}")];
     assert_eq!(
         next_run(&broken, "growth", NOW),
-        Some(("Daily".into(), "in NaN days".into()))
+        Some(("Daily".into(), String::new()))
     );
     let event = [workflow("event-only", r#"{"event":"task.changed"}"#, "{}")];
     assert_eq!(next_run(&event, "growth", NOW), None);
@@ -1175,7 +1179,10 @@ fn how_long_ago() {
         (6, "last week"),
         (14, "2 weeks ago"),
     ] {
-        assert_eq!(plugin::ago_words(&days_ago(days), UTC), words);
+        assert_eq!(
+            plugin::ago_words(&days_ago(days), UTC).as_deref(),
+            Some(words)
+        );
     }
 }
 
@@ -1253,10 +1260,13 @@ fn a_pages_box_says_who_they_are_and_when_you_last_talked() {
     ));
     let direct = direct_thread(&threads, "me", "bot").unwrap();
     assert_eq!(string(direct, "id"), Some("two"));
-    assert_eq!(last_talked(direct, UTC), "You last talked 3h");
+    assert_eq!(
+        last_talked(direct, UTC).as_deref(),
+        Some("You last talked 3h")
+    );
     assert_eq!(
         last_talked(&value(r#"{"lastActiveAt":"unreadable"}"#), UTC),
-        "You last talked Invalid Date"
+        None
     );
 }
 
@@ -1289,6 +1299,26 @@ fn notifications_and_follows_read_in_order() {
         follow_words(&[]),
         "You follow a task or a document from its own page."
     );
+}
+
+#[test]
+fn a_time_that_cannot_be_read_takes_its_words_with_it() {
+    let users = rows(r#"[{"id":"me","name":"Sam"}]"#);
+    let doc = value(r#"{"updatedBy":"me","updatedAt":"unreadable"}"#);
+    assert_eq!(edited_words(Some(&doc), &users, "me", UTC), "you edited it");
+    let doing = Doing {
+        paused: false,
+        unwritten: false,
+        running: Some(Running {
+            title: "Ship",
+            since: "unreadable",
+            more: 0,
+        }),
+        asking: 0,
+        next_run: None,
+    };
+    assert_eq!(agent_stand(&doing, 0), "Working on “Ship”.");
+    assert_eq!(since_words("unreadable", UTC), None);
 }
 
 #[test]
@@ -1329,7 +1359,7 @@ fn an_agents_instructions_skills_and_memory() {
         [
             row(
                 "Instructions",
-                "Who Ops is and how it works · you edited it just now ago",
+                "Who Ops is and how it works · you edited it just now",
                 "/knowledge/d1"
             ),
             row("Skill · Deploys", "", "/knowledge/s"),

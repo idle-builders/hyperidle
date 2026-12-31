@@ -112,25 +112,17 @@ fn local_day(at_ms: i64, clock: Clock) -> i64 {
     (at_ms + (clock.utc_offset_secs)(at_ms) * 1000).div_euclid(DAY)
 }
 
-/// "3 July".
-pub fn since_words(at: &str, clock: Clock) -> String {
-    parse_iso_ms(at).map_or_else(
-        || "Invalid Date".into(),
-        |at| {
-            let (month, day) = month_and_day(local_day(at, clock));
-            format!("{day} {}", MONTHS[month])
-        },
-    )
+/// "3 July"; nothing for no time.
+pub fn since_words(at: &str, clock: Clock) -> Option<String> {
+    let (month, day) = month_and_day(local_day(parse_iso_ms(at)?, clock));
+    Some(format!("{day} {}", MONTHS[month]))
 }
 
-/// "12 min", "6h", "2 days": how long something has been as it is.
-pub fn for_words(at: &str, now_ms: i64) -> String {
-    let Some(at) = parse_iso_ms(at) else {
-        return "NaN days".into();
-    };
-    let ms = (now_ms - at).max(0);
+/// "12 min", "6h", "2 days": how long something has been as it is; nothing for no time.
+pub fn for_words(at: &str, now_ms: i64) -> Option<String> {
+    let ms = (now_ms - parse_iso_ms(at)?).max(0);
     let round = |by: i64| (ms + by / 2) / by;
-    if ms < HOUR {
+    Some(if ms < HOUR {
         format!("{} min", round(MINUTE).max(1))
     } else if ms < DAY {
         format!("{}h", round(HOUR))
@@ -139,6 +131,14 @@ pub fn for_words(at: &str, now_ms: i64) -> String {
             1 => "1 day".into(),
             days => format!("{days} days"),
         }
+    })
+}
+
+/// "Needs input · 2h", without the time and its dot when there is none.
+fn how_long(what: &str, at: &str, now_ms: i64) -> String {
+    match for_words(at, now_ms) {
+        Some(long) => format!("{what} · {long}"),
+        None => what.to_owned(),
     }
 }
 
@@ -268,7 +268,7 @@ pub fn next_run(workflows: &[Value], agent: &str, now_ms: i64) -> Option<(String
     }
     let title = text(workflow, "name").to_owned();
     let Some(at) = parse_iso_ms(at) else {
-        return Some((title, "in NaN days".into()));
+        return Some((title, String::new()));
     };
     let ms = at - now_ms;
     let mins = (ms + MINUTE / 2).div_euclid(MINUTE);
@@ -315,8 +315,7 @@ fn task_words(task: &Value, now_ms: i64) -> String {
         return pause_words(paused).into();
     }
     if let Some(need) = need_of(task) {
-        let since = for_words(text(task, "updatedAt"), now_ms);
-        return format!("{} · {since}", need_words(need));
+        return how_long(need_words(need), text(task, "updatedAt"), now_ms);
     }
     match text(task, "state") {
         "proposed" | "accepted" | "hold" => "Waits",
@@ -408,7 +407,8 @@ pub fn agent_jobs(tasks: &[Value], agent: &str, clock: Clock) -> AgentJobs {
             Job {
                 id: text(t, "id").into(),
                 title: text(t, "title").into(),
-                words: format!("Done · {} ago", for_words(at, clock.now_ms)),
+                words: for_words(at, clock.now_ms)
+                    .map_or_else(|| "Done".into(), |long| format!("Done · {long} ago")),
                 done: true,
                 needs: None,
                 href: Route::task(text(t, "id")),
@@ -436,7 +436,7 @@ pub fn waiting_jobs(threads: &[Value], now_ms: i64) -> Vec<Job> {
             Job {
                 id: text(t, "id").into(),
                 title: text(t, "computedTitle").into(),
-                words: format!("{what} · {}", for_words(text(t, "lastActiveAt"), now_ms)),
+                words: how_long(what, text(t, "lastActiveAt"), now_ms),
                 done: false,
                 needs: Some(needs),
                 href: Route::conversation(text(t, "id")),
@@ -523,14 +523,19 @@ pub fn agent_stand(doing: &Doing, now_ms: i64) -> String {
             0 => String::new(),
             n => format!(", and {n} more"),
         };
-        let since = for_words(since, now_ms);
-        return format!("Working on “{title}”, {since} in{more}.");
+        let since =
+            for_words(since, now_ms).map_or_else(String::new, |long| format!(", {long} in"));
+        return format!("Working on “{title}”{since}{more}.");
     }
     let next = doing
         .next_run
         .as_ref()
         .map_or_else(String::new, |(title, when)| {
-            format!(" Its next run is “{title}”, {}.", first_cased(when, false))
+            let when = match when.as_str() {
+                "" => String::new(),
+                when => format!(", {}", first_cased(when, false)),
+            };
+            format!(" Its next run is “{title}”{when}.")
         });
     match doing.asking {
         0 => format!("Idle.{next}"),
@@ -805,8 +810,9 @@ pub fn facts(user: &Value, you: &str, users: &[Value], clock: Clock) -> Vec<Stri
         };
         vec![who.into(), place]
     };
-    let since = since_words(text(user, "createdAt"), clock);
-    facts.push(format!("Here since {since}"));
+    if let Some(since) = since_words(text(user, "createdAt"), clock) {
+        facts.push(format!("Here since {since}"));
+    }
     if let Some(discipline) = filled(user, "discipline") {
         facts.push(if agent {
             format!("Discipline {discipline} · gets the documents marked {discipline}")
@@ -830,14 +836,9 @@ pub fn direct_thread<'a>(threads: &'a [Value], you: &str, them: &str) -> Option<
 }
 
 /// "You last talked 3h".
-pub fn last_talked(thread: &Value, clock: Clock) -> String {
+pub fn last_talked(thread: &Value, clock: Clock) -> Option<String> {
     let when = age(text(thread, "lastActiveAt"), clock);
-    let when = if when.is_empty() {
-        "Invalid Date"
-    } else {
-        &when
-    };
-    format!("You last talked {when}")
+    (!when.is_empty()).then(|| format!("You last talked {when}"))
 }
 
 /// The conversations someone started, for [`started_jobs`].
@@ -891,17 +892,17 @@ pub fn follow_words(follows: &[Value]) -> String {
     format!("{some}You follow a task or a document from its own page.")
 }
 
-/// "Maya edited it 3h ago"; empty with no document. The old page says "just now ago".
+/// "Maya edited it 3h ago"; empty with no document.
 pub fn edited_words(doc: Option<&Value>, users: &[Value], you: &str, clock: Clock) -> String {
     doc.map_or_else(String::new, |doc| {
         let at = text(doc, "updatedAt");
         let when = if age(at, clock) == "now" {
-            "just now".into()
+            " just now".into()
         } else {
-            for_words(at, clock.now_ms)
+            for_words(at, clock.now_ms).map_or_else(String::new, |long| format!(" {long} ago"))
         };
         let who = name_of(users, text(doc, "updatedBy"), you);
-        format!("{who} edited it {when} ago")
+        format!("{who} edited it{when}")
     })
 }
 

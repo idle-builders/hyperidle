@@ -17,6 +17,7 @@ use rune::{El, InputCause, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[cfg(target_os = "macos")]
 pub(crate) use speech::speech_path;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 const SAVE_FAILED: &str = "Could not save this message locally.";
 const UNKNOWN: &str = "Delivery unknown. Your message may already have been sent.";
@@ -121,13 +122,29 @@ pub struct Composer {
     last_text: String,
     /// The picker shows everyone without an `@` typed.
     opening: bool,
+    /// When the person last changed the text, and whether that deleted.
+    changed: Option<(Instant, bool)>,
     checked: bool,
     delivered: bool,
     confirm_discard: bool,
     notice: Option<&'static str>,
 }
 
+/// Typing that stops this long starts a new undo step.
+const PAUSE: Duration = Duration::from_secs(1);
+
 impl Composer {
+    /// Starts a new undo step where Rune's field would go on with the last one: after a pause,
+    /// and for typing after a deletion.
+    fn new_step(&mut self, deletes: bool) {
+        if self
+            .changed
+            .is_some_and(|(at, deleted)| at.elapsed() >= PAUSE || (deleted && !deletes))
+        {
+            self.edit.break_history_group();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn unsaved(&self) -> bool {
         self.edit.is_composing() || self.notice == Some(SAVE_FAILED)
@@ -222,6 +239,12 @@ impl Composer {
         &mut self.edit
     }
 
+    /// As if the last change were `by` longer ago.
+    #[cfg(test)]
+    pub(crate) fn age_change(&mut self, by: Duration) {
+        self.changed = self.changed.map(|(at, deleted)| (at - by, deleted));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_test_scope(&mut self, scope: Scope) {
         self.target = Target::Thread {
@@ -279,10 +302,12 @@ impl State {
             .next_back()
             .is_some_and(|c| !js_space(c));
         let lead = if typed.is_none() && inside { " " } else { "" };
-        composer.edit.set_selection(from, caret);
-        composer.edit.insert(&format!("{lead}@{name} "));
-        composer.edit.clear_history();
+        composer.edit.undo_group(|edit| {
+            edit.set_selection(from, caret);
+            edit.insert(&format!("{lead}@{name} "));
+        });
         composer.active = 0;
+        composer.last_text.clone_from(&composer.edit.text);
         composer.closed_at = Some(from + lead.len());
         composer.opening = false;
         self.save_edit();
@@ -293,6 +318,7 @@ impl State {
     fn typed_in_box(&mut self, cause: Option<InputCause>) {
         let composer = &mut self.composer;
         textarea_edit(&mut composer.edit, &composer.last_text, cause);
+        composer.changed = Some((Instant::now(), cause == Some(InputCause::Delete)));
         composer.last_text.clone_from(&composer.edit.text);
         composer.active = 0;
         composer.opening = false;
@@ -312,6 +338,12 @@ impl State {
         if self.composer.edit.is_composing() {
             return false;
         }
+        match &event.key {
+            Key::Text(_) if !event.mods.ctrl && !event.mods.cmd => self.composer.new_step(false),
+            Key::Enter => self.composer.edit.break_history_group(),
+            Key::Backspace | Key::Delete => self.composer.new_step(true),
+            _ => {}
+        }
         let options = self.mention_options();
         match surfaces::picker_key(&event.key, self.composer.active, options.len(), true) {
             Some(PickerKey::Choose(next)) => self.composer.active = next,
@@ -328,7 +360,7 @@ impl State {
         true
     }
 
-    /// Where a Mac textarea moves or deletes differently from Rune's field. Returns whether the
+    /// Where a Mac text field moves or deletes differently from Rune's. Returns whether the
     /// key is used up; a move only sets where Rune starts from.
     fn textarea_key(&mut self, event: &KeyEvent) -> bool {
         let edit = &mut self.composer.edit;
@@ -337,34 +369,19 @@ impl State {
         let control = |letter: &str| {
             mods.ctrl && !mods.cmd && !mods.alt && matches!(&event.key, Key::Text(t) if t == letter)
         };
-        // Chromium drops the insert command in Control+O, leaving only moveBackward.
-        if control("o") {
-            let at = if from == to {
-                rune::edit::prev_char(&edit.text, from)
-            } else {
-                from
-            };
-            edit.set_selection(at, at);
-            return true;
-        }
+        // A textarea's Command and forward Delete does nothing; Rune takes a letter.
         if mods.cmd && event.key == Key::Delete {
             return true;
         }
-        if control("t") && from == to {
-            transpose(edit);
-            self.typed_in_box(Some(InputCause::Typed));
-            return true;
-        }
-        let line = |i: usize| edit.text.as_bytes().get(i) == Some(&b'\n');
         let back = event.key == Key::Backspace;
-        if (back || event.key == Key::Delete) && (mods.alt || mods.cmd) && from == to {
-            // At a line's edge only the line break goes.
+        if (back || event.key == Key::Delete) && mods.cmd && from == to {
+            // At a line's edge only the line break goes; Rune takes nothing.
             let gone = if back {
                 from.checked_sub(1)
             } else {
                 Some(from)
             };
-            let Some(at) = gone.filter(|&at| line(at)) else {
+            let Some(at) = gone.filter(|&at| edit.text.as_bytes().get(at) == Some(&b'\n')) else {
                 return false;
             };
             edit.set_selection(at, at + 1);
@@ -372,17 +389,7 @@ impl State {
             self.typed_in_box(Some(InputCause::Delete));
             return true;
         }
-        // A word move does not cross a line's edge: Left stays, Right goes to the next line.
-        let focus = edit.focus;
-        if mods.alt && event.key == Key::Left && focus.checked_sub(1).is_some_and(line) {
-            return true;
-        }
-        if mods.alt && event.key == Key::Right && line(focus) {
-            let anchor = if mods.shift { edit.anchor } else { focus + 1 };
-            edit.set_selection(anchor, focus + 1);
-            return true;
-        }
-        // Shift+Home and Shift+End pick up to the document's ends, not the line's.
+        // A Mac picks to the text's ends with Shift and Home or End; Rune's field to the line's.
         if mods.shift && !mods.cmd && matches!(event.key, Key::Home | Key::End) {
             let to_end = event.key == Key::End;
             let anchor = if to_end { from } else { to };
@@ -393,6 +400,7 @@ impl State {
         if from == to {
             return false;
         }
+        let focus = edit.focus;
         let forwards = match &event.key {
             Key::Right | Key::Down if mods.cmd => Some(true),
             Key::Left | Key::Up if mods.cmd => Some(false),
@@ -439,7 +447,7 @@ impl State {
     }
 }
 
-/// What the old textarea does to its text and undo steps that Rune's field does not.
+/// What a text field does to its text and undo steps that Rune's does not.
 fn textarea_edit(edit: &mut TextEdit, before: &str, cause: Option<InputCause>) {
     match cause {
         // Undoing a deletion picks what came back.
@@ -470,34 +478,11 @@ fn textarea_edit(edit: &mut TextEdit, before: &str, cause: Option<InputCause>) {
                 edit.amend_text(text);
                 edit.set_selection(caret, caret);
             }
-            // React writes defaultValue after each change. In Chrome only the first two
-            // letters typed into an empty box share an undo step.
-            if cause != Some(InputCause::Typed) || !before.is_empty() {
+            if cause == Some(InputCause::LineBreak) {
                 edit.break_history_group();
             }
         }
     }
-}
-
-/// Control+T in a Mac textarea: the two letters around the caret change places.
-fn transpose(edit: &mut TextEdit) {
-    let caret = edit.range().0;
-    let text = &edit.text;
-    let end = if text[caret..].is_empty() || text[caret..].starts_with('\n') {
-        caret
-    } else {
-        rune::edit::next_char(text, caret)
-    };
-    let mid = rune::edit::prev_char(text, end);
-    let start = rune::edit::prev_char(text, mid);
-    let pair = &text[start..end];
-    // Chromium exchanges exactly two UTF-16 units, never part of a grapheme.
-    if start == mid || pair.contains('\n') || pair.encode_utf16().count() != 2 {
-        return;
-    }
-    let swapped = format!("{}{}", &text[mid..end], &text[start..mid]);
-    edit.set_selection(start, end);
-    edit.insert(&swapped);
 }
 
 /// A message going out, or being looked up: at most one per conversation.
@@ -820,6 +805,10 @@ impl State {
     }
 
     pub fn poll_delivery(&mut self, tx: &mut Tx) -> bool {
+        // Composed text (Japanese, dead keys) arrives without a key: look before it is committed.
+        if self.composer.edit.is_composing() {
+            self.composer.new_step(false);
+        }
         let mut finished = false;
         for delivery in std::mem::take(&mut self.deliveries) {
             let receipt = match delivery.response.try_recv() {
@@ -1003,7 +992,7 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
                 return;
             }
             compose::apply_format(&mut s.composer.edit, kind);
-            s.composer.edit.clear_history();
+            s.composer.last_text.clone_from(&s.composer.edit.text);
             s.composer.closed_at = None;
             s.composer.active = 0;
             s.save_edit();

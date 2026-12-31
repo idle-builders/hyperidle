@@ -235,26 +235,23 @@ fn upper(s: &str) -> String {
         .map_or_else(String::new, |c| c.to_uppercase().chain(letters).collect())
 }
 
-/// "12 min ago", "6h ago", "yesterday", "9 days ago", "2 weeks ago".
-pub fn ago(iso: &str, now_ms: i64) -> String {
+/// "12 min ago", "6h ago", "yesterday", "9 days ago", "2 weeks ago"; nothing for no time.
+pub fn ago(iso: &str, now_ms: i64) -> Option<String> {
     let round = |n: i64, by: i64| (n + by / 2).div_euclid(by);
-    let Some(at) = parse_iso_ms(iso) else {
-        return "NaN weeks ago".into();
-    };
-    let since = now_ms - at;
+    let since = now_ms - parse_iso_ms(iso)?;
     let minutes = round(since, 60_000).max(1);
     if minutes < 60 {
-        return format!("{minutes} min ago");
+        return Some(format!("{minutes} min ago"));
     }
     let hours = round(minutes, 60);
     if hours < 24 {
-        return format!("{hours}h ago");
+        return Some(format!("{hours}h ago"));
     }
-    match round(hours, 24) {
+    Some(match round(hours, 24) {
         1 => "yesterday".into(),
         days if days < 14 => format!("{days} days ago"),
         days => format!("{} weeks ago", round(days, 7)),
-    }
+    })
 }
 
 /// "6 of 12 done · 1 needs input · 1 needs review · 1 running"; a stopped task says only that.
@@ -389,7 +386,7 @@ pub fn stand_line<'a>(
     if state == Some(TaskState::Killed) {
         return "Called off. It will not run again.".into();
     }
-    let when = ago(finished_at(task), now_ms);
+    let when = ago(finished_at(task), now_ms).map_or_else(String::new, |when| format!(" {when}"));
     if !tree.children(task).is_empty() {
         let c = tree.counts(task, running);
         if done {
@@ -398,7 +395,7 @@ pub fn stand_line<'a>(
             } else {
                 format!("All {} parts are", say(c.all))
             };
-            return format!("Done {when}. {all} finished.");
+            return format!("Done{when}. {all} finished.");
         }
         let rest: Vec<String> = [
             (c.input, "needs input", "need input"),
@@ -428,7 +425,7 @@ pub fn stand_line<'a>(
         } else {
             "was reviewed before it closed"
         };
-        return format!("Done {when}. It {how}.");
+        return format!("Done{when}. It {how}.");
     }
     match need(task) {
         Some(Need::Stuck) => {

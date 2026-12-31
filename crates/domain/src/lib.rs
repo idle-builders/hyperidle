@@ -32,6 +32,26 @@ pub fn js_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
+/// Byte range in the original text, even when lowercasing expands a letter such as İ.
+pub fn find_lowercase(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
+    let at = text.to_lowercase().find(needle)?;
+    if needle.is_empty() || text.is_ascii() {
+        return Some(at..at + needle.len());
+    }
+    let mut lower = 0;
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if lower <= at {
+            start = i;
+        }
+        lower += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if lower >= at + needle.len() {
+            return Some(start..i + c.len_utf8());
+        }
+    }
+    None
+}
+
 /// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
 /// starting right now still has a copy of it, and the lock with it.
 pub struct Lock(pub std::fs::File);

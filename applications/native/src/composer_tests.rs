@@ -726,6 +726,64 @@ mod box_and_picker {
     }
 
     #[test]
+    fn undo_goes_back_a_run_of_typing_at_a_time_and_redo_follows() {
+        let cmd = Mods {
+            cmd: true,
+            logo: true,
+            ..Mods::default()
+        };
+        let cmd_shift = Mods { shift: true, ..cmd };
+        let mut b = Desk::open();
+        let typed = |b: &mut Desk, words: &str| {
+            for c in words.chars() {
+                b.hit(Key::Text(c.to_string()));
+            }
+        };
+        let z = || Key::Text("z".into());
+        typed(&mut b, "one");
+        b.live
+            .rt
+            .update(|s, _| s.composer.age_change(std::time::Duration::from_secs(1)));
+        typed(&mut b, " two");
+        b.delete(2);
+        typed(&mut b, "ee");
+        b.shift_return();
+        typed(&mut b, "x");
+        // Composed text after a deletion, as Japanese input sends it: no key arrives.
+        b.delete(1);
+        b.live
+            .rt
+            .ime(rune::Ime::Preedit("にほ".into(), None, Vec::new()));
+        b.live.poll();
+        b.live
+            .rt
+            .ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+        b.live.rt.ime(rune::Ime::Commit("日本".into()));
+        b.live.poll();
+        let whole = "one tee\n日本";
+        let steps = [
+            whole,
+            "one tee\n",
+            "one tee\nx",
+            "one tee\n",
+            "one tee",
+            "one t",
+            "one two",
+            "one",
+            "",
+        ];
+        assert_eq!(b.words(), whole);
+        for back in &steps[1..] {
+            b.hit_with(z(), cmd);
+            assert_eq!(b.words(), *back);
+        }
+        for forth in steps.iter().rev().skip(1) {
+            b.hit_with(z(), cmd_shift);
+            assert_eq!(b.words(), *forth);
+        }
+    }
+
+    #[test]
     fn home_and_end_follow_wrapping_but_shift_reaches_the_whole_box() {
         let mut desk = Desk::open();
         let text = "one two three four five six seven eight nine ten ".repeat(12);
@@ -773,13 +831,11 @@ mod box_and_picker {
         ("Shift+ArrowDown", 30, 17),
         ("Shift+Alt+ArrowDown", 30, 17),
         ("Shift+Control+n", 30, 17),
-        // After a formatting button, undoing what was typed leaves the caret at the end there,
-        // and picks the word again here.
-        ("a word made bold, typed, undone twice", 0, 0),
     ];
 
     /// Every press and sequence recorded in the old box (`tools/parity/record-box.mjs`): the same
-    /// text, selection, picker and sent words here.
+    /// text, selection, picker and sent words here. Where undo, a word's keys at a line's edge,
+    /// Control+O and Control+T now do what a Mac text field does, the table says that instead.
     #[test]
     fn keys_do_in_the_box_what_they_did_in_the_old_one() {
         use serde_json::Value;
@@ -798,7 +854,21 @@ mod box_and_picker {
             desk.live.focus("message-draft");
             desk.live.poll();
             let (key, mods) = chord(name);
+            let selectors: &[&str] = match name {
+                "Control+o" => &["insertNewlineIgnoringFieldEditor:", "moveBackward:"],
+                "Control+t" => &["transpose:"],
+                _ => &[],
+            };
             desk.hit_with(key, mods);
+            if !selectors.is_empty() {
+                desk.live
+                    .rt
+                    .core_mut()
+                    .queue_edit_commands(rune::edit::KeyCommands::from_macos_selectors(selectors));
+                desk.live.work();
+                desk.live.poll();
+                desk.live.poll();
+            }
             let edit = desk.live.rt.state.composer.edit();
             let after = press[5].as_str().unwrap_or(text);
             let mut got = (edit.anchor, edit.focus, edit.text.as_str());
@@ -832,13 +902,13 @@ mod box_and_picker {
                 } else if let Some(button) = step.strip_prefix("click:") {
                     desk.live
                         .click(&format!("format-{}", button.to_lowercase()));
-                } else if matches!(step, "Meta+Backspace" | "Control+y") {
+                } else if let Some(selector) = match step {
+                    "Meta+Backspace" => Some("deleteToBeginningOfLine:"),
+                    "Control+y" => Some("yank:"),
+                    "Control+t" => Some("transpose:"),
+                    _ => None,
+                } {
                     // The Mac sends selectors, which share Rune's kill buffer.
-                    let selector = if step == "Control+y" {
-                        "yank:"
-                    } else {
-                        "deleteToBeginningOfLine:"
-                    };
                     desk.live.rt.core_mut().queue_edit_commands(
                         rune::edit::KeyCommands::from_macos_selectors(&[selector]),
                     );
@@ -1018,7 +1088,15 @@ mod box_and_picker {
                 "{btn_key} selection on {initial:?}"
             );
             b.hit_with(Key::Command('z'), cmd_z);
-            assert_eq!(b.words(), expected_text, "{btn_key} cannot be undone");
+            assert_eq!(b.words(), initial, "undo {btn_key}");
+            b.hit_with(
+                Key::Command('z'),
+                Mods {
+                    shift: true,
+                    ..cmd_z
+                },
+            );
+            assert_eq!(b.words(), expected_text, "redo {btn_key}");
         }
 
         // Enter with empty list (@zzz) sends the message.

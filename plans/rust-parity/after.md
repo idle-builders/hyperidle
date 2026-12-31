@@ -17,14 +17,18 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - A conversation scrolls to the newest message only when a new sender's block, a task or a document arrives. A message that joins the last block (same sender, within minutes) stays below the edge, your own too (`Thread.tsx:440`). Session 8 saw 125 of 240.
 - The bell keeps its number when a message was marked read somewhere else.
 - "waiting for X to respond" stays after Stop. Find shows texts of removed workflows and plugins.
-- "Invalid Date", "NaN weeks ago", "just now ago", `@` with an id instead of a name, "Nobody" as a summary, `Z�` for an emoji's initials.
+- `@` with an id instead of a name, "Nobody" as a summary.
 - The card covers the line "2 comments". The link box hides behind a format bar of two lines.
 - The example on a team page sends an empty person.
 
 ## Different on purpose
 
+- Undo in the message box goes back a run of typing at a time, and word keys, Control+O and Control+T act as in a Mac text field.
+- The app keeps whole letters in initials, quotes, titles and search highlights. The server cuts search results and the runner cuts failure reasons between Unicode code points.
+- A time that is missing or broken shows nothing, not "Invalid Date" or "NaN weeks ago", and what was just saved reads "just now".
+- A workflow takes hours 0–23 and minutes 0–59. A bare hour means minute zero. Cron fields reject out-of-range numbers, backwards ranges and names outside the weekday field.
 - Leaving and joining a huddle quickly connects. Return with unfinished Japanese letters does not send. What is typed while a document is being saved is kept.
-- Dictation details (C61), look and 24 hours of the time picker (WF19), an emoji cut in two is kept (DO77).
+- Dictation details (C61), look and 24 hours of the time picker (WF19), a whole emoji is kept (DO77).
 - A parent task is finished together with its last part. The list of people refreshes when a program makes an agent.
 - Sign-in refuses EdDSA tokens. Limits against strangers: 30 seconds for a request's head, 8 seconds to open the live connection, 4 MB of repeated link text, 2 MB waiting for a live connection that does not read.
 - The live connection refuses foreign web pages. A server on this computer without sign-in answers only to its own name, unless `HYPERIDLE_TRUST_PROXY=true`.
@@ -34,6 +38,7 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - "no longer declares … under" names the install, not a folder ("restore a removed workflow"). There is no install folder to install from again ("reinstall from the install's own folder").
 - A plugin whose declarations and MCP server names come to more than 32 MiB is refused.
 - On Linux, names outside ASCII are written as `xn--`. The website shows `<team>`.
+- The server no longer copies JavaScript details: a wrong type is the only problem of its value, unknown keys are named in alphabetical order, task token totals add whole numbers only, a made-up page cursor with an offset of 16 hours or more or a year before 1 gives an empty page, and `@claude/<discipline>` keeps vowel signs.
 
 ## Only hands can test
 

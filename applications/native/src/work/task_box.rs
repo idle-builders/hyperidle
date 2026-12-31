@@ -335,18 +335,19 @@ impl<'a> Part<'a, '_> {
 
     fn facts(&self) -> El {
         let task = self.task;
-        let ago = |at: &str| task_page::ago(at, self.now);
+        // "Finished 1h ago", or the word alone for a time that cannot be read.
+        let since = |word: &str, at: &str| match task_page::ago(at, self.now) {
+            Some(at) => format!("{word} {at}"),
+            None => word.to_owned(),
+        };
         let done = self.tree.finished(task);
         let when = if done {
-            format!("Finished {}", ago(task_page::finished_at(task)))
+            since("Finished", task_page::finished_at(task))
         } else if !matches!(
             task_state(task),
             Some(TaskState::Proposed | TaskState::Accepted)
         ) {
-            format!(
-                "Started {}",
-                ago(string(task, "createdAt").unwrap_or_default())
-            )
+            since("Started", string(task, "createdAt").unwrap_or_default())
         } else if self.running.contains(self.id()) {
             "Starting".into()
         } else {
@@ -385,7 +386,8 @@ impl<'a> Part<'a, '_> {
                 } else {
                     (marks::Need::Review, "Raised")
                 };
-                let at = task_page::ago(of("createdAt"), self.now);
+                let at = task_page::ago(of("createdAt"), self.now)
+                    .map_or_else(String::new, |at| format!(" {at}"));
                 // The question is answered on this page; a review opens in its conversation.
                 let route = Route::review(of("threadId"), of("id"));
                 let root = string(self.tree.root, "id").unwrap_or_default().to_owned();
@@ -397,7 +399,7 @@ impl<'a> Part<'a, '_> {
                         .get("payload")
                         .and_then(|p| string(p, "title"))
                         .unwrap_or_default(),
-                    why: format!("{verb} by {} {at}", self.name(of("senderId"))),
+                    why: format!("{verb} by {}{at}", self.name(of("senderId"))),
                     on: (task != self.id()).then_some(task.as_str()),
                     open: Box::new(move |s: &mut State, tx: &mut Tx| {
                         if question {
@@ -415,7 +417,7 @@ impl<'a> Part<'a, '_> {
         let of = |field| string(row, field).unwrap_or_default();
         let app = of("format") == "html";
         let by = format!(
-            "{} {} · {}",
+            "{} {}{}",
             if of("status") == "proposed" {
                 "Draft by"
             } else {
@@ -423,6 +425,7 @@ impl<'a> Part<'a, '_> {
             },
             self.name(of("updatedBy")),
             task_page::ago(of("updatedAt"), self.now)
+                .map_or_else(String::new, |at| format!(" · {at}"))
         );
         let why = match app
             .then(|| app_page::summary(of("body")))
@@ -555,7 +558,7 @@ impl<'a> Part<'a, '_> {
             } else {
                 page::Run::Empty("Ended")
             };
-            let when = said(run.when).map(|at| task_page::ago(at, self.now));
+            let when = said(run.when).and_then(|at| task_page::ago(at, self.now));
             page::tbox_session(run.name, came, when.as_deref()).key(format!("run-{}", run.id))
         }));
         Some(

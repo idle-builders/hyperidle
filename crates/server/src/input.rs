@@ -39,20 +39,13 @@ fn literal_issue(expected: &str, path: &[Value]) -> Value {
     })
 }
 
-/// Zod also measures what is not of the asked type but has a length. (Not copied: an object
-/// with a field of that name.)
 fn check_length(
-    input: Option<&Value>,
-    min: usize,
-    max: usize,
+    length: usize,
+    (origin, units): (&str, &str),
+    (min, max): (usize, usize),
     path: &[Value],
     issues: &mut Vec<Value>,
 ) {
-    let (length, origin, units) = match input {
-        Some(Value::String(s)) => (s.chars().count(), "string", "characters"),
-        Some(Value::Array(a)) => (a.len(), "array", "items"),
-        _ => return,
-    };
     if length < min {
         issues.push(
             json!({"origin":origin,"code":"too_small","minimum":min,"inclusive":true,"path":path,
@@ -91,26 +84,26 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
             }
         }
         String | Nonempty | TextLimit(..) | ClientKey => {
-            let text = input.and_then(Value::as_str);
-            if text.is_none() {
+            let Some(text) = input.and_then(Value::as_str) else {
                 issues.push(invalid_type("string", input, path));
-            }
-            let (min, max) = match rule {
+                return;
+            };
+            let limits = match rule {
                 Nonempty => (1, usize::MAX),
                 TextLimit(max, required) => (usize::from(required), max),
                 ClientKey => (8, 128),
                 _ => return,
             };
-            check_length(input, min, max, path, issues);
-            if let (ClientKey, Some(key)) = (rule, text) {
-                if key.is_empty()
-                    || !key
+            let length = text.chars().count();
+            check_length(length, ("string", "characters"), limits, path, issues);
+            if matches!(rule, ClientKey)
+                && (text.is_empty()
+                    || !text
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b))
-                {
-                    let pattern = r"/^[A-Za-z0-9_\-:.]+$/";
-                    issues.push(json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":path,"message":format!("Invalid string: must match pattern {pattern}")}));
-                }
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-:.".contains(&b)))
+            {
+                let pattern = r"/^[A-Za-z0-9_\-:.]+$/";
+                issues.push(json!({"origin":"string","code":"invalid_format","format":"regex","pattern":pattern,"path":path,"message":format!("Invalid string: must match pattern {pattern}")}));
             }
         }
         True => if input != Some(&Value::Bool(true)){issues.push(json!({"code":"invalid_value","values":[true],"path":path,"message":"Invalid input: expected true"}))},
@@ -156,17 +149,11 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
             if !strict {
                 return;
             }
-            let mut keys: Vec<_> = object
+            // The map holds its keys in order, so the list is stable.
+            let keys: Vec<_> = object
                 .keys()
                 .filter(|key| !fields.iter().any(|field| field.0 == key.as_str()))
                 .collect();
-            // JavaScript enumerates array-index keys first, in numeric order.
-            keys.sort_by_key(|key| {
-                key.parse::<u32>()
-                    .ok()
-                    .filter(|index| index.to_string() == **key)
-                    .unwrap_or(u32::MAX)
-            });
             if !keys.is_empty() {
                 let names = keys
                     .iter()
@@ -237,12 +224,11 @@ fn validate(rule: Rule, input: Option<&Value>, path: &mut Vec<Value>, issues: &m
             };
             let Some(array) = input.and_then(Value::as_array) else {
                 issues.push(invalid_type("array", input, path));
-                check_length(input, min, max, path, issues);
                 return;
             };
             // Oversized arrays skip item checks.
             if array.len() < min || array.len() > max {
-                check_length(input, min, max, path, issues);
+                check_length(array.len(), ("array", "items"), (min, max), path, issues);
                 return;
             }
             for (index, value) in array.iter().enumerate() {
@@ -398,19 +384,12 @@ pub fn by_id(input: Value) -> Result<Value, Vec<Value>> {
 mod tests {
     use super::*;
     #[test]
-    fn length_checks_follow_type_errors_when_the_value_has_a_length() {
-        let issues = check(Nonempty, &json!([])).unwrap_err();
-        assert_eq!(issues.len(), 2);
-        assert_eq!(issues[0]["code"], "invalid_type");
-        assert_eq!(
-            issues[1]["message"],
-            "Too small: expected array to have >=1 items"
-        );
-        let issues = check(List(&String, 1, 2), &json!("😀😀😀")).unwrap_err();
-        assert_eq!(
-            issues[1]["message"],
-            "Too big: expected string to have <=2 characters"
-        );
+    fn a_wrong_type_is_the_only_problem_of_its_value() {
+        for (rule, value) in [(Nonempty, json!([])), (List(&String, 1, 2), json!("abc"))] {
+            let issues = check(rule, &value).unwrap_err();
+            assert_eq!(issues.len(), 1);
+            assert_eq!(issues[0]["code"], "invalid_type");
+        }
     }
 
     #[test]
@@ -498,12 +477,12 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_named_in_zods_order() {
+    fn unknown_keys_are_named_in_alphabetical_order() {
         let input = json!({"10":1,"2":1,"01":1,"a\"":1});
         let named = |rule| check(rule, &input).unwrap_err()[0]["message"].clone();
         assert_eq!(
             named(Object(&[], true)),
-            "Unrecognized keys: \"2\", \"10\", \"01\", \"a\"\""
+            "Unrecognized keys: \"01\", \"10\", \"2\", \"a\"\""
         );
     }
 

@@ -321,7 +321,7 @@ fn contributions_visibility_and_mcp_metadata() {
         assert_eq!(rows_me[3]["source"]["found"], true); // git always found
 
         let c_me = rows_me[0]["contributions"].as_array().unwrap();
-        // MCP servers prepended before DB rows in JS key order (array index "2", then "z", then "a").
+        // MCP servers prepended before DB rows in the order as written.
         assert_eq!(
             &c_me[..3],
             &[
@@ -481,9 +481,9 @@ fn bundled_malformed_manifests_and_mcp_adds() {
                 {"kind":"workflow","label":"Sweep","slot":null,"agent":"Alpha","what":null},
                 {"kind":"document","label":"Sweep","slot":"prompt","agent":"Alpha","what":null},
                 {"kind":"workflow","label":"EmptyPrompt","slot":null,"agent":null,"what":null},
-                {"kind":"mcp_server","label":"2","slot":null,"agent":null,"what":null},
                 {"kind":"mcp_server","label":"z","slot":null,"agent":null,"what":null},
                 {"kind":"mcp_server","label":"a","slot":null,"agent":null,"what":null},
+                {"kind":"mcp_server","label":"2","slot":null,"agent":null,"what":null},
             ])
         );
         server.abort();

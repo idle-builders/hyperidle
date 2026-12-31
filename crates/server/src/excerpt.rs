@@ -1,7 +1,6 @@
 use hyperidle_domain::js_space;
 
 const AROUND: usize = 60;
-const SPACE: u16 = b' ' as u16;
 
 /// Removes ECMAScript whitespace and line terminators from both ends.
 pub fn trim(text: &str) -> &str {
@@ -25,37 +24,32 @@ pub fn excerpt(text: &str, query: &str) -> Option<String> {
     }
     let stripped = stripped.trim_end_matches(' ');
     let needle = query.to_lowercase();
-    let (plain, lowercase, byte_offset) = {
-        let lower = stripped.to_lowercase();
-        if let Some(offset) = lower.find(&needle) {
-            (stripped, lower, offset)
-        } else {
-            // Preserve literal matches such as #42 when stripping Markdown removes the query.
-            let lower = text.to_lowercase();
-            let offset = lower.find(&needle)?;
-            (text, lower, offset)
-        }
+    let (plain, found) = if let Some(found) = hyperidle_domain::find_lowercase(stripped, &needle) {
+        (stripped, found)
+    } else {
+        // Preserve literal matches such as #42 when stripping Markdown removes the query.
+        (text, hyperidle_domain::find_lowercase(text, &needle)?)
     };
-    // JavaScript uses the offset in the lowercased text to slice the original.
-    let at = lowercase[..byte_offset].encode_utf16().count();
-    let plain: Vec<u16> = plain.encode_utf16().collect();
+    let at = plain[..found.start].chars().count();
+    let after = at + plain[found].chars().count();
+    let plain: Vec<char> = plain.chars().collect();
     let mut start = at.saturating_sub(AROUND);
-    let mut end = plain.len().min(at + query.encode_utf16().count() + AROUND);
+    let mut end = plain.len().min(after + AROUND);
 
     if start > 0
         && let Some(tail) = plain.get(start..)
-        && let Some(space) = tail.iter().position(|&unit| unit == SPACE)
+        && let Some(space) = tail.iter().position(|&c| c == ' ')
     {
         start += space + 1;
     }
     if end < plain.len()
-        && let Some(space) = plain[..=end].iter().rposition(|&unit| unit == SPACE)
+        && let Some(space) = plain[..=end].iter().rposition(|&c| c == ' ')
         && space > at
     {
         end = space;
     }
 
-    let slice = String::from_utf16_lossy(plain.get(start..end).unwrap_or_default());
+    let slice: String = plain.get(start..end).unwrap_or_default().iter().collect();
     let prefix = if start > 0 { "…" } else { "" };
     let suffix = if end < plain.len() { "…" } else { "" };
     Some(format!("{prefix}{}{suffix}", trim(&slice)))
@@ -87,7 +81,7 @@ mod tests {
     }
 
     #[test]
-    fn clips_at_word_boundaries_like_javascript() {
+    fn clips_at_word_boundaries() {
         let text = format!(
             "{}the trial ends here {}",
             "word ".repeat(30),
@@ -105,16 +99,19 @@ mod tests {
     }
 
     #[test]
-    fn uses_utf16_offsets_and_handles_split_surrogates() {
-        let text = format!("{}Hit{}", "😀".repeat(40), "😀".repeat(40));
-        let expected = format!("…{}Hit{}…", "😀".repeat(30), "😀".repeat(30));
+    fn counts_characters_and_never_cuts_an_emoji() {
+        let text = format!("{}Hit{}", "😀".repeat(70), "😀".repeat(70));
+        let expected = format!("…{}Hit{}…", "😀".repeat(60), "😀".repeat(60));
         assert_eq!(excerpt(&text, "hit"), Some(expected));
 
         let word = "x".repeat(59);
         let text = format!("😀{word}hit{word}😀");
-        assert_eq!(excerpt(&text, "hit"), Some(format!("…�{word}hit{word}�…")));
+        assert_eq!(excerpt(&text, "hit"), Some(text.clone()));
 
         let text = format!("{}HIT", "İ".repeat(65));
-        assert_eq!(excerpt(&text, "hit").as_deref(), Some("…"));
+        assert_eq!(
+            excerpt(&text, "hit"),
+            Some(format!("…{}HIT", "İ".repeat(60)))
+        );
     }
 }
