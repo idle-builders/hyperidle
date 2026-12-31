@@ -261,10 +261,7 @@ fn review_problems(review: &Value, result: &mut Vec<Value>) {
         let path = format!("review.parts.{i}");
         match part["kind"].as_str().unwrap_or_default() {
             kind @ ("preview" | "image") => {
-                let url = part["url"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+                let url = part["url"].as_str().unwrap_or_default().as_bytes();
                 let (data_prefixes, message): (&[&str], _) = if kind == "preview" {
                     (
                         &["data:text/html;", "data:text/html,"],
@@ -276,9 +273,15 @@ fn review_problems(review: &Value, result: &mut Vec<Value>) {
                         "An image is an http(s) address or a data:image one.",
                     )
                 };
-                if !url.starts_with("http://")
-                    && !url.starts_with("https://")
-                    && !data_prefixes.iter().any(|prefix| url.starts_with(prefix))
+                // Only the start is compared: a data address can be megabytes long.
+                let starts = |prefix: &&str| {
+                    url.get(..prefix.len())
+                        .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
+                };
+                if !["http://", "https://"]
+                    .iter()
+                    .chain(data_prefixes)
+                    .any(starts)
                 {
                     result.push(problem(
                         "part_url_unsupported",

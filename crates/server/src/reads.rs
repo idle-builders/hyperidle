@@ -18,7 +18,8 @@ fn author(r: &Row, actor: &str) -> Result<String, Error> {
         .to_owned(),
     )
 }
-fn display(row: &Row, actor: &str) -> Result<Value, Error> {
+/// The message as shown, and whether it holds a payload that is there to act on.
+fn display(row: &Row, actor: &str) -> Result<(Value, bool), Error> {
     let sender: &str = row.try_get("sender_id")?;
     let kind: &str = row.try_get("type")?;
     let redacted: Option<&str> = row.try_get("redacted_at")?;
@@ -33,13 +34,20 @@ fn display(row: &Row, actor: &str) -> Result<Value, Error> {
         .try_get::<_, Option<&str>>("payload")?
         .filter(|_| redacted.is_none())
     else {
-        return Ok(msg);
+        return Ok((msg, false));
     };
-    let payload = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({"text":"Message"}));
+    let mut live = false;
+    let payload = match serde_json::from_str::<Value>(raw) {
+        Ok(payload) => {
+            live = payload.is_object() && payload["redacted"] != true;
+            payload
+        }
+        Err(_) => json!({"text":"Message"}),
+    };
     if payload["redacted"] != true {
         msg["payload"] = payload
     }
-    Ok(msg)
+    Ok((msg, live))
 }
 
 fn summary(kind: &str, p: &Value) -> Option<String> {
@@ -94,12 +102,7 @@ async fn detail(
     if row.try_get::<_, Option<&str>>("deleted_at")?.is_some() {
         return Ok(Missing);
     }
-    let live_request = row.try_get::<_, Option<&str>>("redacted_at")?.is_none()
-        && row
-            .try_get::<_, Option<&str>>("payload")?
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-            .is_some_and(|v| v.is_object() && v["redacted"] != true);
-    let msg = display(&row, actor)?;
+    let (msg, live_request) = display(&row, actor)?;
     let mut data = json!({"message":null});
     let kind = match msg["type"].as_str() {
         Some("questionnaire") => Some("answer"),
