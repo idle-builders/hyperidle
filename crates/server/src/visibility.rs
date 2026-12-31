@@ -1,5 +1,5 @@
 use hyperidle_domain::access::{can_read_document, can_read_thread};
-use hyperidle_pg::{Error, GenericClient, Row};
+use hyperidle_pg::{Error, Queries, Row};
 use std::collections::HashSet;
 
 /// What [`readable`] judges a conversation `t` by, with the join [`DOCUMENT`]; `$1` is who asks.
@@ -12,18 +12,14 @@ pub(crate) const DOCUMENT: &str =
  ON t.host_kind='document' AND t.host_id=d.document_id";
 
 /// Resolve hosts and the viewer's owned identities in one snapshot.
-pub async fn threads(
-    db: &impl GenericClient,
-    actor: &str,
-    ids: &[String],
-) -> Result<HashSet<String>, Error> {
+pub async fn threads(db: &Queries, actor: &str, ids: &[String]) -> Result<HashSet<String>, Error> {
     visible_threads(db, actor, ids, false).await
 }
 
 // HTTP reads use an empty membership list on corrupt rows. Socket subscriptions
 // require a well-formed list even on shared hosts.
 async fn visible_threads(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     ids: &[String],
     subscribing: bool,

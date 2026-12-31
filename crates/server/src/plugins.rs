@@ -1,6 +1,6 @@
 use crate::input::{Field, Rule::*, parse_fields};
 use hyperidle_domain::{plugin_manifest, sort};
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 
@@ -35,11 +35,7 @@ pub fn matches(p: &Value, input: &Value) -> bool {
 }
 
 /// The installed plugins, or only the one named.
-pub async fn installed(
-    db: &impl GenericClient,
-    actor: &str,
-    id: Option<&str>,
-) -> Result<Vec<Value>, Error> {
+pub async fn installed(db: &Queries, actor: &str, id: Option<&str>) -> Result<Vec<Value>, Error> {
     let query = format!(
         r#"WITH parts AS (
  SELECT c.*,u.name,w.id AS workflow,s.event,s.schedule,s.who,

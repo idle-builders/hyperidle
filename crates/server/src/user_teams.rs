@@ -408,7 +408,7 @@ mod tests {
             .map(str::to_owned)
     }
 
-    async fn runner_of(db: &impl hyperidle_pg::GenericClient, team: &str) -> Option<String> {
+    async fn runner_of(db: &hyperidle_pg::Queries, team: &str) -> Option<String> {
         db.query_opt(
             "SELECT user_id FROM user_teams WHERE team_id = $1 AND is_default_runner",
             &[&team],
@@ -418,7 +418,7 @@ mod tests {
         .map(|r| r.get(0))
     }
 
-    async fn key_of(db: &impl hyperidle_pg::GenericClient, user: &str) -> Option<String> {
+    async fn key_of(db: &hyperidle_pg::Queries, user: &str) -> Option<String> {
         db.query_one("SELECT key_hash FROM users WHERE id = $1", &[&user])
             .await
             .unwrap()

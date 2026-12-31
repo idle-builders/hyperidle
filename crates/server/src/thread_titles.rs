@@ -1,4 +1,4 @@
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +16,7 @@ fn has_title(title: &str) -> bool {
 }
 
 /// Gives each thread its `computedTitle`. The caller has checked them in this snapshot.
-pub async fn add(db: &impl GenericClient, actor: &str, threads: &mut [Value]) -> Result<(), Error> {
+pub async fn add(db: &Queries, actor: &str, threads: &mut [Value]) -> Result<(), Error> {
     let mut unresolved = Vec::new();
     let mut document_ids = Vec::new();
     let mut team_ids = Vec::new();

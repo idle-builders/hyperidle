@@ -9,8 +9,7 @@ pub mod error;
 mod ffi;
 pub mod types;
 
-pub use client::{Client, IsolationLevel};
-pub use client::{GenericClient, Queries, Transaction, TransactionBuilder};
+pub use client::{Client, Queries, Transaction};
 pub use config::{Config, Host, SslMode, connect, encrypts, forget_environment, load};
 pub use connection::Connection;
 pub use error::{DbError, Error, SqlState};

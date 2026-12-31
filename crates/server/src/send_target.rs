@@ -1,5 +1,5 @@
 use hyperidle_domain::sort;
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub enum Target {
 
 /// Resolve the destination after send input validation.
 pub async fn resolve(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     input: &Value,
     caller: Option<&Value>,
@@ -74,17 +74,14 @@ pub async fn resolve(
     })))
 }
 
-async fn user_kind(db: &impl GenericClient, id: &str) -> Result<Option<String>, Error> {
+async fn user_kind(db: &Queries, id: &str) -> Result<Option<String>, Error> {
     Ok(db
         .query_opt("SELECT kind FROM users WHERE id = $1", &[&id])
         .await?
         .map(|row| row.get(0)))
 }
 
-async fn sole_human_for_agent(
-    db: &impl GenericClient,
-    agent: &str,
-) -> Result<Option<String>, Error> {
+async fn sole_human_for_agent(db: &Queries, agent: &str) -> Result<Option<String>, Error> {
     let rows = db
         .query(
             "SELECT human.id,
@@ -117,7 +114,7 @@ async fn sole_human_for_agent(
 }
 
 async fn direct_target(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     recipient: &str,
     host_kind: &str,

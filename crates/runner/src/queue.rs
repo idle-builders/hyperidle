@@ -1,6 +1,6 @@
 //! Durable run requests. No lease is held across an HTTP or program call.
 use crate::ownership::canonical;
-use hyperidle_pg::blocking::{Client, GenericClient};
+use hyperidle_pg::blocking::{Client, Queries};
 use serde_json::{Value, json};
 #[derive(Debug)]
 pub enum Error {
@@ -15,7 +15,7 @@ impl From<hyperidle_pg::blocking::Error> for Error {
 type Result<T> = std::result::Result<T, Error>;
 
 /// One already queued for this source under this key stays as it is.
-pub fn enqueue(db: &mut impl GenericClient, mut baked: Value, key: &str, at: &str) -> Result<()> {
+pub fn enqueue(db: &mut Queries, mut baked: Value, key: &str, at: &str) -> Result<()> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     if !baked.is_object() || key.is_empty() {
         return Err(Error::Invalid);
@@ -171,7 +171,7 @@ pub fn claim<'a>(
         return Ok(Some(lease));
     }
 }
-pub fn start(db: &mut impl GenericClient, lease: &Lease, session: &str, at: &str) -> Result<bool> {
+pub fn start(db: &mut Queries, lease: &Lease, session: &str, at: &str) -> Result<bool> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     if session.is_empty() {
         return Err(Error::Invalid);
@@ -186,7 +186,7 @@ WHERE r.id=$1 AND r.status='claimed' AND r.claim_token=$2 AND r.claim_expires_at
         == 1)
 }
 /// Extends a claim that still holds. A lapsed or lost one stays lost.
-pub fn renew(db: &mut impl GenericClient, lease: &Lease, lease_ms: i32) -> Result<bool> {
+pub fn renew(db: &mut Queries, lease: &Lease, lease_ms: i32) -> Result<bool> {
     Ok(db.execute(
         "UPDATE agent_session_requests
  SET claim_expires_at=to_char((clock_timestamp() + $3::int * interval '1 millisecond') AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')
@@ -195,7 +195,7 @@ pub fn renew(db: &mut impl GenericClient, lease: &Lease, lease_ms: i32) -> Resul
     )? == 1)
 }
 /// Puts a claimed request back to wait.
-pub fn release(db: &mut impl GenericClient, lease: &Lease) -> Result<()> {
+pub fn release(db: &mut Queries, lease: &Lease) -> Result<()> {
     db.execute(
         "UPDATE agent_session_requests
  SET status='pending',claimed_by=NULL,claimed_at=NULL,claim_token=NULL,claim_expires_at=NULL
@@ -209,13 +209,7 @@ pub enum End {
     Failed,
     Cancelled,
 }
-pub fn finish(
-    db: &mut impl GenericClient,
-    id: &str,
-    session: &str,
-    end: End,
-    at: &str,
-) -> Result<bool> {
+pub fn finish(db: &mut Queries, id: &str, session: &str, end: End, at: &str) -> Result<bool> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     let state = match end {
         End::Completed => "completed",

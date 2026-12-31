@@ -162,13 +162,7 @@ impl Workspace {
         actor: &str,
         hash: &str,
     ) -> Result<hyperidle_pg::Transaction<'a>, Failure> {
-        let tx = db
-            .build_transaction()
-            .isolation_level(hyperidle_pg::IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()
-            .await
-            .map_err(internal)?;
+        let tx = db.snapshot().await.map_err(internal)?;
         if !actor.is_empty()
             && self
                 .holder_on(tx.client(), hash)

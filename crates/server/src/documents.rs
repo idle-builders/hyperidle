@@ -1,13 +1,13 @@
 use crate::document_rows::{PROJECTION, VISIBLE, rows};
 use hyperidle_domain::dates::{parse_rfc3339, unix_nanos};
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::SystemTime;
 
 // A single walk for the batch. A hidden parent cuts the path in both views.
 async fn paths(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     ids: &[&str],
     compact: bool,
@@ -40,7 +40,7 @@ async fn paths(
     Ok(paths)
 }
 
-pub async fn open(db: &impl GenericClient, actor: &str, id: &str) -> Result<Option<Value>, Error> {
+pub async fn open(db: &Queries, actor: &str, id: &str) -> Result<Option<Value>, Error> {
     let sql = format!(
         "UPDATE documents d SET read_count=read_count+1,last_read_at=$3 WHERE d.id=$2 AND {VISIBLE} RETURNING {PROJECTION}"
     );
@@ -62,7 +62,7 @@ pub async fn open(db: &impl GenericClient, actor: &str, id: &str) -> Result<Opti
     Ok(Some(view(db, actor, doc).await?))
 }
 
-pub async fn view(db: &impl GenericClient, actor: &str, doc: Value) -> Result<Value, Error> {
+pub async fn view(db: &Queries, actor: &str, doc: Value) -> Result<Value, Error> {
     let id = doc["id"].as_str().unwrap();
     let ancestors = paths(db, actor, &[id], false)
         .await?
@@ -123,11 +123,7 @@ fn score(doc: &Value, tokens: &[&str], now: i128) -> i32 {
         as i32
 }
 
-pub async fn session(
-    db: &impl GenericClient,
-    actor: &str,
-    input: &Value,
-) -> Result<Vec<Value>, Error> {
+pub async fn session(db: &Queries, actor: &str, input: &Value) -> Result<Vec<Value>, Error> {
     let people: Vec<_> = input["people"]
         .as_array()
         .into_iter()

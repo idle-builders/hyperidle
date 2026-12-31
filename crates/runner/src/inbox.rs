@@ -7,7 +7,7 @@ use crate::{
     queue,
 };
 use hyperidle_http::Blocking;
-use hyperidle_pg::blocking::{Client, GenericClient, Transaction};
+use hyperidle_pg::blocking::{Client, Queries, Transaction};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -317,7 +317,7 @@ enum StreamState {
 }
 
 fn stream_state(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent: &str,
     task_id: &str,
     stream: &str,

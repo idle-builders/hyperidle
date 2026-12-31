@@ -1,5 +1,5 @@
 use hyperidle_domain::dates::{from_unix_nanos, parse_rfc3339, unix_nanos, utc};
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use std::borrow::Cow;
 
 pub struct Row {
@@ -34,7 +34,7 @@ fn pg_cursor_timestamp(raw: &str) -> Cow<'_, str> {
 }
 
 pub async fn batch(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     can_review: bool,
     before: Option<(&str, &str)>,
