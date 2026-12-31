@@ -5,7 +5,7 @@ use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
     composer::{self, mention},
-    design::{compose, content::js_space, marks, page, theme},
+    design::{compose, marks, page, theme},
     draft::{Record, new_key},
     local::{Connection, json},
     navigation::{self, Pending, UNSENT},
@@ -15,6 +15,7 @@ use crate::{
     sidebar_lists::Team,
     transport::WriteKey,
 };
+use hyperidle_domain::js_space;
 use rune::{El, ScrollSpec, Tx, col, text};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};

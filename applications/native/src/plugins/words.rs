@@ -2,11 +2,12 @@
 //! `search_plugins`. An installed plugin's parts are real rows; one not installed yet reads its
 //! manifest's.
 
-use crate::design::content::js_space;
 use crate::people::words::{Pair, join_words, since_words};
+use crate::reader::list;
 use crate::reader::{parse_iso_ms, string};
 use crate::sidebar_lists::{Clock, Team, names_of};
-use crate::workflows::words::{filled, first_cased, list};
+use crate::workflows::words::{filled, first_cased};
+use hyperidle_domain::js_space;
 use hyperidle_domain::sort;
 use serde_json::Value;
 use std::collections::HashMap;

@@ -1,11 +1,11 @@
 //! The small marks of the old app, one function each: metadata text, chips, avatars, dots, the
 //! need icon and the work chip. [`sender_looks`] says how a thread shows each sender.
 
-use super::content::js_space;
 use super::controls::pressable;
 pub use super::icons::Need;
 use super::{icons, theme};
-use rune::{Align, Anim, Curve, Easing, El, TextDecoration, col, el, row, text};
+use hyperidle_domain::js_space;
+use rune::{Align, Anim, El, TextDecoration, col, el, row, text};
 use std::collections::HashMap;
 
 /// What the old app knows about one sender.
@@ -17,6 +17,13 @@ pub struct Sender<'a> {
     pub status: Option<&'a str>,
     pub program: Option<&'a str>,
     pub discipline: Option<&'a str>,
+}
+
+impl Sender<'_> {
+    /// Tasks given to this one start by themselves.
+    pub fn runs_tasks(&self) -> bool {
+        self.run && self.status != Some("retired")
+    }
 }
 
 /// Which colours an avatar takes, app.css `.avatar--*`.
@@ -375,8 +382,7 @@ pub struct Node<'a> {
 /// app.css `.nd`. As wide as what holds it.
 pub fn node(key: impl Into<String>, n: Node) -> El {
     let t = theme();
-    let [a, b, c, d] = t.ease;
-    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    let tap = super::controls::tap(t);
     let none = t.line.alpha(0.);
     let pressed = n.pressed == Some(true);
     let fill = if pressed || n.path {

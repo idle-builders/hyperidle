@@ -4,12 +4,13 @@
 pub(crate) mod words;
 mod writes;
 
+use crate::reader::list;
 use writes::team_route;
 pub(crate) use writes::{Press, Writing, edit};
 
 use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::Load;
-use crate::people::page::{list, opening, rows, start};
+use crate::people::page::{opening, rows, start};
 use crate::route::{Removed, Route};
 use crate::sidebar_lists::{Team, teams_of};
 use crate::{

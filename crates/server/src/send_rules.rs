@@ -1,3 +1,5 @@
+use crate::changes::issue as problem;
+use hyperidle_domain::js_space;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -10,10 +12,6 @@ const BODY_FIELDS: [&str; 6] = [
     "huddle",
     "answer",
 ];
-
-fn problem(code: &str, message: impl AsRef<str>, path: impl AsRef<str>) -> Value {
-    json!({"code": code, "message": message.as_ref(), "path": path.as_ref()})
-}
 
 fn entries(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
@@ -28,7 +26,7 @@ fn blank(value: &Value) -> bool {
     value
         .as_str()
         .unwrap_or_default()
-        .trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{0085}'))
+        .trim_matches(js_space)
         .is_empty()
 }
 

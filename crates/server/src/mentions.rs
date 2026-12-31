@@ -1,3 +1,4 @@
+use hyperidle_domain::js_space;
 use hyperidle_domain::sort;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -84,12 +85,10 @@ fn resolve_text(
         }
     }
 
-    for (offset, _) in text.match_indices('@').filter(|(offset, _)| {
-        text[..*offset]
-            .chars()
-            .next_back()
-            .is_none_or(js_whitespace)
-    }) {
+    for (offset, _) in text
+        .match_indices('@')
+        .filter(|(offset, _)| text[..*offset].chars().next_back().is_none_or(js_space))
+    {
         let tail = &text[offset + 1..];
         let program_end = tail
             .find(|c: char| !c.is_ascii_alphabetic())
@@ -129,7 +128,7 @@ fn resolve_text(
             break;
         }
         if unit != u16::from(b'@')
-            || (at > 0 && !char::from_u32(text[at - 1].into()).is_some_and(js_whitespace))
+            || (at > 0 && !char::from_u32(text[at - 1].into()).is_some_and(js_space))
         {
             continue;
         }
@@ -170,10 +169,6 @@ fn resolve_text(
 
 fn ascii_word(unit: u16) -> bool {
     u8::try_from(unit).is_ok_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-fn js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 fn discipline_char(c: char) -> bool {

@@ -1,3 +1,4 @@
+use crate::like_literal;
 use hyperidle_pg::{Error, Queries};
 use serde_json::Value;
 
@@ -47,14 +48,7 @@ pub async fn page(
     after: Option<&Value>,
     mode: Mode,
 ) -> Result<Vec<Value>, Error> {
-    let mut pattern = String::from("%");
-    for ch in query.chars() {
-        if matches!(ch, '\\' | '%' | '_') {
-            pattern.push('\\');
-        }
-        pattern.push(ch);
-    }
-    pattern.push('%');
+    let pattern = format!("%{}%", like_literal(query));
 
     // Match the first longest ASCII word. Decoded app metadata is checked by the caller.
     let mut longest = "";

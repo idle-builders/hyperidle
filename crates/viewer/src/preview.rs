@@ -3,6 +3,7 @@
 
 use crate::mac::{Delegate, Web, follow_zoom, host_view, live, sealed, teardown_web};
 use core::cell::RefCell;
+use hyperidle_domain::js_space;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
     rc::autoreleasepool, runtime::AnyObject, runtime::ProtocolObject,
@@ -56,8 +57,11 @@ pub struct Pointed {
 impl Pointed {
     /// The words of a pin on this element: `“words…”`, or `the <tag>` when it has none.
     pub fn label(&self) -> String {
-        let space = |c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}';
-        let words: Vec<&str> = self.words.split(space).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = self
+            .words
+            .split(js_space)
+            .filter(|w| !w.is_empty())
+            .collect();
         if words.is_empty() {
             return format!("the {}", self.element);
         }

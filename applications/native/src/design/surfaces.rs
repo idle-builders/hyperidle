@@ -406,7 +406,7 @@ pub fn reject<S: 'static>(
                         .off(
                             reason
                                 .text
-                                .trim_matches(super::content::js_space)
+                                .trim_matches(hyperidle_domain::js_space)
                                 .is_empty(),
                         ),
                 ),

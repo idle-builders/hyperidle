@@ -1,7 +1,7 @@
 //! The Ask side of the box (Find.tsx `ask`, `askable`, `Answer`; find-hits.ts `answering`): a
 //! question becomes a thread with an agent, and the answer is read from that thread.
 
-use crate::design::content::{self, js_space};
+use crate::design::content;
 use crate::design::controls;
 use crate::design::{compose, palette, theme};
 use crate::transport::Client;
@@ -15,6 +15,7 @@ use crate::{
     route::Route,
     transport::WriteKey,
 };
+use hyperidle_domain::js_space;
 use rune::{El, ScrollSpec, Tx, col, row, text};
 use serde_json::Value;
 use std::collections::HashSet;

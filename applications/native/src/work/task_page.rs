@@ -4,7 +4,7 @@
 use crate::{
     design::marks::Sender,
     local::json,
-    reader::{parse_iso_ms, string},
+    reader::{list, parse_iso_ms, string},
     sidebar_data::{need, paused, task_state},
     sidebar_lists::{need_words, pause_words, short_name},
 };
@@ -36,14 +36,6 @@ pub struct Tree<'a> {
 
 fn id(task: &Value) -> &str {
     string(task, "id").unwrap_or_default()
-}
-
-fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
 }
 
 impl<'a> Tree<'a> {

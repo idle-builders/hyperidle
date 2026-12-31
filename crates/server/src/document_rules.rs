@@ -1,3 +1,4 @@
+use hyperidle_domain::js_space;
 use serde_json::{Value, json};
 
 const CONTENT_FIELDS: &[&str] = &[
@@ -28,16 +29,6 @@ fn document_as(row: &Value) -> &'static str {
     }
 }
 
-// ECMAScript trim includes the BOM and excludes NEL.
-fn js_whitespace(character: char) -> bool {
-    matches!(
-        character,
-        '\u{0009}'..='\u{000D}' | '\u{0020}' | '\u{00A0}' | '\u{1680}'
-            | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}'
-            | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
-
 pub fn problems(
     input: &Value,
     prev: Option<&Value>,
@@ -54,7 +45,7 @@ pub fn problems(
         .as_str()
         .or_else(|| prev.and_then(|row| row["title"].as_str()))
         .unwrap_or_default();
-    if title.trim_matches(js_whitespace).is_empty() {
+    if title.trim_matches(js_space).is_empty() {
         push("title_required", "A document needs a title.", "title");
     }
 

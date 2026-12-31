@@ -1,7 +1,7 @@
 //! People.tsx `TeamScreen`: a team's people and agents, and the box beside them. What it lists is
 //! worked out when something is read or the minute turns, not for every frame.
 
-use super::page::{list, opening, rows, start};
+use super::page::{opening, rows, start};
 use super::words::{self, Doing};
 use crate::design::{controls, controls::Kind, controls::Size, marks, page, surfaces, theme};
 use crate::load::{Answer, Call, Load, NO_REASON};
@@ -9,6 +9,7 @@ use crate::plugins::{
     Press,
     words::{for_team, line, plugin_name},
 };
+use crate::reader::list;
 use crate::route::{Page, Removed, Route};
 use crate::sidebar_lists::{Clock, latest};
 use crate::workflows::{List, team_list};
@@ -171,7 +172,7 @@ fn model(open: &Open, clock: Clock) -> Model {
     let running = words::running_of(rows(Some(&open.sessions)), tasks);
     let mut asking: HashMap<&str, usize> = HashMap::new();
     for t in tasks {
-        if matches!(string(t, "need"), Some("input" | "stuck"))
+        if words::asks(t)
             && let Some(owner) = string(t, "ownerAgentId")
         {
             *asking.entry(owner).or_default() += 1;

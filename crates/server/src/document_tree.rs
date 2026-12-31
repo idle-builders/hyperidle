@@ -1,3 +1,4 @@
+use crate::changes::issue as problem;
 use hyperidle_pg::{Error, Transaction};
 use serde_json::{Value, json};
 
@@ -7,10 +8,6 @@ fn scope_rank(scope: &str) -> i32 {
         "team" => 1,
         _ => 0,
     }
-}
-
-fn problem(code: &str, message: &str, path: &str) -> Value {
-    json!({ "code": code, "message": message, "path": path })
 }
 
 /// Check a visible document parent while the caller holds the tree lock.

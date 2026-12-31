@@ -151,7 +151,7 @@ fn remove_discovery_file(path: &Path) -> Result<()> {
 
 struct Profile {
     path: PathBuf,
-    _lock: hyperidle_profile::Lock,
+    _lock: hyperidle_domain::Lock,
     socket: UnixListener,
     id: String,
     key: String,
@@ -203,7 +203,7 @@ impl Profile {
         if !is_private(&lock_meta) {
             return Err("Unsafe host lock".into());
         }
-        let lock = hyperidle_profile::Lock(lock);
+        let lock = hyperidle_domain::Lock(lock);
         lock.0.try_lock().map_err(|_| StartFailure::Locked)?;
         check_profile_contents(&path)?;
 
@@ -263,12 +263,12 @@ impl Profile {
                         let mut secret = [0u8; 32];
                         hyperidle_domain::random::fill(&mut secret)
                             .map_err(|_| "Randomness unavailable")?;
-                        Ok(secret.iter().map(|b| format!("{b:02x}")).collect())
+                        Ok(hyperidle_domain::sha::hex(secret))
                     })?,
                 )
             }
         };
-        if !hyperidle_profile::valid_key(&key) {
+        if !hyperidle_domain::valid_key(&key) {
             return Err("Invalid profile key".into());
         }
 
@@ -902,7 +902,7 @@ fn validate_join_target(path: &Path, server: &str) -> Result<()> {
         if !is_private(&meta) {
             return Err("Unsafe host lock".into());
         }
-        let lock = hyperidle_profile::Lock(lock);
+        let lock = hyperidle_domain::Lock(lock);
         lock.0
             .try_lock()
             .map_err(|_| "Stop this profile before signing in again")?;

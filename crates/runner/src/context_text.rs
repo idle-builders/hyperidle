@@ -1,5 +1,6 @@
 //! Every word an agent reads that is not a document: word for word today's app.
 
+use hyperidle_domain::js_space;
 use serde_json::Value;
 
 /// `context/session.toon` of a task run: `key.path: value` lines.
@@ -51,7 +52,7 @@ fn flatten(value: &Value, path: &str, field: &str, lines: &mut Vec<String>) {
 
 /// ECMAScript `trim`: it takes the BOM and leaves NEL.
 pub(crate) fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+    text.trim_matches(js_space)
 }
 
 fn text(value: &Value) -> &str {

@@ -15,7 +15,7 @@ use crate::design::marks::{list_bullet, tight_col};
 use crate::design::{compose, content, marks, page, surfaces, theme};
 use crate::load::Load;
 use crate::navigation::{Pending, dispatch};
-use crate::reader::{self, object, string};
+use crate::reader::{self, list, object, string};
 use crate::route::Route;
 use crate::{State, timeline};
 use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, round_of, rounds_of};
@@ -111,14 +111,6 @@ impl Open {
 fn payload(message: &Value) -> &Value {
     static NONE: Value = Value::Null;
     message.get("payload").unwrap_or(&NONE)
-}
-
-fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
 }
 
 fn id(message: &Value) -> &str {
@@ -344,7 +336,11 @@ impl State {
         else {
             return;
         };
-        let note = open.reason.text.trim_matches(content::js_space).to_owned();
+        let note = open
+            .reason
+            .text
+            .trim_matches(hyperidle_domain::js_space)
+            .to_owned();
         if rejects && note.is_empty() {
             return;
         }

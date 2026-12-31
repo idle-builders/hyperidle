@@ -1,5 +1,7 @@
 //! Local runner preferences and stable working directories.
 use crate::queue::Lease;
+use hyperidle_domain::js_space;
+use hyperidle_domain::sha::{hex, sha1};
 use hyperidle_pg::blocking::Client;
 use serde_json::Value;
 use std::{
@@ -108,14 +110,13 @@ fn slug(name: &str, run: bool) -> String {
     } else {
         name.to_string()
     };
-    let ws = |c: char| c == '\u{feff}' || c.is_whitespace() && c != '\u{85}';
     let clean: String = name
-        .trim_matches(ws)
+        .trim_matches(js_space)
         .chars()
         .filter(|c| !c.is_control() && !"/\\<>:\"|?*".contains(*c))
         .collect();
     let joined = clean
-        .split(ws)
+        .split(js_space)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("-");
@@ -140,40 +141,7 @@ fn slug(name: &str, run: bool) -> String {
 
 /// The first six hex digits of the SHA-1 (FIPS 180-4) of `id`. Folders on disk carry them.
 fn suffix(id: &str) -> String {
-    let mut message = id.as_bytes().to_vec();
-    message.push(0x80);
-    message.resize((message.len() + 8).next_multiple_of(64) - 8, 0);
-    message.extend((id.len() as u64 * 8).to_be_bytes());
-    let mut hash: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    for block in message.chunks_exact(64) {
-        let mut words = [0u32; 80];
-        for (word, bytes) in words.iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        }
-        for i in 16..80 {
-            words[i] = (words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = hash;
-        for (i, word) in words.into_iter().enumerate() {
-            let (f, k) = match i {
-                0..20 => ((b & c) | (!b & d), 0x5A827999),
-                20..40 => (b ^ c ^ d, 0x6ED9EBA1),
-                40..60 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                _ => (b ^ c ^ d, 0xCA62C1D6),
-            };
-            let next = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(word);
-            (a, b, c, d, e) = (next, a, b.rotate_left(30), c, d);
-        }
-        for (sum, part) in hash.iter_mut().zip([a, b, c, d, e]) {
-            *sum = sum.wrapping_add(part);
-        }
-    }
-    format!("{:06x}", hash[0] >> 8)
+    hex(&sha1(id.as_bytes())[..3])
 }
 
 fn reserve(root: &Path, name: &str, id: &str) -> Result<PathBuf> {

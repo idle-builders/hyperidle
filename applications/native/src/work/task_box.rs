@@ -1,6 +1,7 @@
 //! Shift.tsx `TaskBox`: the buttons, the facts and everything attached to the picked part, and the
 //! changes its buttons make.
 use super::{Open, rows, task_page};
+use crate::design::marks::Sender;
 use crate::design::{
     controls::{self, Kind, Size},
     icons, marks, page,
@@ -205,7 +206,7 @@ impl<'a> Part<'a, '_> {
         let accept_on_start = matches!(state, Some(TaskState::Proposed | TaskState::Hold));
         let run_owner = string(task, "ownerAgentId")
             .and_then(|owner| self.people.get(owner))
-            .is_some_and(|p| p.run && p.status != Some("retired"));
+            .is_some_and(Sender::runs_tasks);
         let can_start = paused(task).is_none()
             && (accept_on_start
                 || matches!(state, Some(TaskState::Accepted | TaskState::InProgress)))

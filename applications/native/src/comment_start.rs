@@ -259,7 +259,11 @@ fn bind(field: El) -> El {
 }
 
 fn send_button(m: &Margin, label: &str) -> El {
-    let words = !m.say.text.trim_matches(content::js_space).is_empty();
+    let words = !m
+        .say
+        .text
+        .trim_matches(hyperidle_domain::js_space)
+        .is_empty();
     let ready = (words || m.replacement().is_some()) && !m.busy();
     let send = controls::btn(Kind::Accent, Size::Small, "comment-send", label)
         .keeps_text_selection()

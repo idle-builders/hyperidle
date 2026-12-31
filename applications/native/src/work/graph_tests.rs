@@ -3,16 +3,9 @@
 //! effect made of them.
 use super::super::task_page::{owner_name, running_task_ids};
 use super::*;
+use crate::reader::list;
 use crate::{design::graph::arrow_path, design::marks::Sender, local::json};
 use rune::Path;
-
-fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-}
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap().to_owned()

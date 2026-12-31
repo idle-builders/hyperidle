@@ -256,11 +256,7 @@ impl State {
         else {
             return;
         };
-        let text = open
-            .point
-            .say
-            .text
-            .trim_matches(crate::design::content::js_space);
+        let text = open.point.say.text.trim_matches(hyperidle_domain::js_space);
         if text.is_empty() || open.point.saying {
             return;
         }
@@ -692,10 +688,7 @@ impl Layer<'_, '_> {
         } else {
             ("Comment", "Ask or say something about this…")
         };
-        let trimmed = point
-            .say
-            .text
-            .trim_matches(crate::design::content::js_space);
+        let trimmed = point.say.text.trim_matches(hyperidle_domain::js_space);
         let field = controls::reply(&point.say, "pin-say", name, hint)
             .bind_field(|s: &mut State| s.open_review().map(|open| &mut open.point.say))
             .on_submit(|s: &mut State, _| s.say())

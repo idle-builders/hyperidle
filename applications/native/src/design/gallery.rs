@@ -11,8 +11,7 @@ use super::marks::{self, AvatarSize, Chip, Dot, Face, Need, NeedBox, Node, NodeM
 use super::surfaces::{self, Dialog};
 use super::{FONT_MONO, FONT_UI, Look, Theme, apply, theme};
 use rune::{
-    BackdropBlur, Color, Curve, Cx, Easing, El, ScrollSpec, Shadow, TextEdit, TextStyle, Tx, col,
-    el, row, text,
+    BackdropBlur, Color, Cx, El, ScrollSpec, Shadow, TextEdit, TextStyle, Tx, col, el, row, text,
 };
 use std::{collections::HashMap, f32::consts::PI, path::PathBuf};
 
@@ -1052,8 +1051,7 @@ fn glass() -> El {
 
 fn motion() -> El {
     let t = theme();
-    let [a, b, c, d] = t.ease;
-    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    let tap = super::controls::tap(t);
     row()
         .gap(t.sp_4)
         .items_center()

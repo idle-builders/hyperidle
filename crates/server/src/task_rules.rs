@@ -1,3 +1,4 @@
+use hyperidle_domain::js_space;
 use std::collections::HashSet;
 
 use hyperidle_domain::transitions::TaskState;
@@ -19,11 +20,6 @@ fn task_state(name: &str) -> Option<TaskState> {
     }
 }
 
-fn js_whitespace(c: char) -> bool {
-    // JavaScript trim includes BOM and excludes NEL.
-    (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
-}
-
 /// Check task invariants on a JSON task with the domain model's field types.
 pub fn problems(next: &Value, prev: Option<&Value>) -> Vec<Value> {
     let mut problems = Vec::new();
@@ -38,7 +34,7 @@ pub fn problems(next: &Value, prev: Option<&Value>) -> Vec<Value> {
     if next["title"]
         .as_str()
         .unwrap_or_default()
-        .trim_matches(js_whitespace)
+        .trim_matches(js_space)
         .is_empty()
     {
         push("title_required", "A task needs a title.", "title");

@@ -246,6 +246,18 @@ struct Sent<'a> {
     body: Result<Vec<u8>, BodyError>,
 }
 
+/// Text an `ILIKE` pattern takes as written, with `\` as the escape.
+fn like_literal(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            literal.push('\\');
+        }
+        literal.push(character);
+    }
+    literal
+}
+
 async fn sent(request: &mut Request) -> Sent<'_> {
     let body = request.body(MAX_BODY).await;
     Sent {

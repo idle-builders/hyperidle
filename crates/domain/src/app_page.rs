@@ -1,5 +1,6 @@
 //! What an app says about itself, read from its page without running it, and the
 //! line a conversation shows of its last message.
+use crate::js_space;
 use serde_json::Value;
 
 pub fn title(html: &str) -> Option<String> {
@@ -72,11 +73,6 @@ fn word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-fn space(ch: char) -> bool {
-    matches!(ch, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
-}
-
 fn quoted_values<'a>(
     tag: &'a str,
     folded: &'a str,
@@ -87,9 +83,9 @@ fn quoted_values<'a>(
             return None;
         }
         let value = tag[offset + name.len()..]
-            .trim_start_matches(space)
+            .trim_start_matches(js_space)
             .strip_prefix('=')?
-            .trim_start_matches(space);
+            .trim_start_matches(js_space);
         let quote = value.chars().next()?;
         matches!(quote, '\'' | '"').then(|| (quote, &value[1..]))
     })
@@ -114,7 +110,7 @@ fn decode(text: &str) -> String {
         rest = tail;
     }
     decoded.push_str(rest);
-    decoded.trim_matches(space).to_owned()
+    decoded.trim_matches(js_space).to_owned()
 }
 
 pub fn preview(raw: &str, viewer: &str) -> (Option<String>, bool) {

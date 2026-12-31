@@ -4,6 +4,7 @@ use crate::{
     Kqueue,
     version::{Version, is_prerelease, kind},
 };
+use hyperidle_domain::Lock;
 use hyperidle_domain::sha::{Sha512, hex};
 use serde_json::Value;
 use std::{
@@ -503,7 +504,7 @@ impl<'a> Updater<'a> {
             .mode(0o600)
             .open(self.folder.join("install.lock"));
         let Ok(lock) = lock else { return };
-        let lock = crate::Lock(lock);
+        let lock = Lock(lock);
         if lock.0.try_lock().is_err() {
             return;
         }

@@ -25,7 +25,7 @@ impl Scope {
         for id in [&self.workspace, &self.user, &self.thread] {
             // Fixed-size chunks keep directory names within filesystem limits.
             for chunk in id.as_bytes().chunks(120) {
-                path.push(hex(chunk));
+                path.push(hyperidle_domain::sha::hex(chunk));
             }
             path.push("_");
         }
@@ -152,22 +152,12 @@ fn decode(bytes: &[u8]) -> Option<Record> {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 15) as usize] as char);
-    }
-    output
-}
-
 pub fn new_key() -> io::Result<String> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let key = hex(&bytes);
+    let key = hyperidle_domain::sha::hex(&bytes);
     Ok(format!(
         "{}-{}-{}-{}-{}",
         &key[..8],

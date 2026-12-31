@@ -170,6 +170,20 @@ impl Door<'_> {
         )
     }
 
+    /// The text of the agent's file, when an active one can be read.
+    fn persona(&self, agent: &Value) -> Result<Option<String>> {
+        let found = match self.call(
+            "search_documents",
+            json!({"parent": {"kind": "agent", "id": agent}, "slot": "agent_file", "status": "active"}),
+        ) {
+            Ok(v) => v,
+            Err(Error::Missing | Error::Refused) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let first = found.as_array().ok_or(Error::Unavailable)?.first();
+        Ok(first.and_then(|d| d["body"].as_str()).map(str::to_owned))
+    }
+
     fn task(&self, me: &Value, view: &Value) -> Result<Option<Value>> {
         let task = &view["task"];
         let thread = match task["threadId"].as_str().filter(|id| !id.is_empty()) {
@@ -224,29 +238,14 @@ impl Door<'_> {
                 Err(e) => return Err(e),
             };
         }
-        let identity = match self.call(
-            "search_documents",
-            json!({"parent": {"kind": "agent", "id": me["id"]}, "slot": "agent_file", "status": "active"}),
-        ) {
-            Ok(v) => Some(v),
-            Err(Error::Missing | Error::Refused) => None,
-            Err(e) => return Err(e),
-        };
-        let persona = match identity.as_ref() {
-            Some(v) => v
-                .as_array()
-                .ok_or(Error::Unavailable)?
-                .first()
-                .and_then(|d| d["body"].as_str()),
-            None => None,
-        };
+        let persona = self.persona(&me["id"])?;
         let mut request = bake::task(
             me,
             view,
             docs.as_array().ok_or(Error::Unavailable)?,
             ended[0]["handoverNotes"].as_str(),
         );
-        request["agentConfig"] = bake::config(me, persona);
+        request["agentConfig"] = bake::config(me, persona.as_deref());
         Ok(Some(request))
     }
 }

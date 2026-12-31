@@ -2,11 +2,11 @@
 //! themselves.
 
 use super::*;
-use crate::design::content::js_space;
 use crate::design::controls::FieldBinding;
 use crate::design::{compose, icons, page};
 use crate::field::{self, Field};
 use crate::spelling::marked;
+use hyperidle_domain::js_space;
 use hyperidle_editor::Active;
 use rune::TextEdit;
 use std::borrow::Cow;

@@ -27,6 +27,30 @@ pub const PERSON_REASONS: [&str; 4] = [
     "followed.changed",
 ];
 
+/// What JavaScript's `\s` and `trim()` call white space: it takes the BOM and leaves NEL.
+pub fn js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
+/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
+/// starting right now still has a copy of it, and the lock with it.
+pub struct Lock(pub std::fs::File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// A stored name or address: something, with no space around it and no control characters.
+pub fn valid_field(s: &str) -> bool {
+    !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
+}
+
+/// An API key: printable ASCII with no spaces.
+pub fn valid_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// Unknown versions are allowed so development builds can connect.
 pub fn version_fits(client: &str, server: &str) -> bool {
     fn major(version: &str) -> Option<&str> {
@@ -53,6 +77,16 @@ pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn white_space_is_javascripts() {
+        let trim = |text: &'static str| text.trim_matches(js_space);
+        assert_eq!(trim("\u{feff}\u{1680}\u{2029}text\u{202f}\u{2007}"), "text");
+        assert_eq!(
+            trim(" \u{85}\u{180e}text\u{200b} "),
+            "\u{85}\u{180e}text\u{200b}"
+        );
+        assert_eq!(trim("\t\r\n\u{b}\u{c}"), "");
+    }
     #[test]
     fn only_the_same_bytes_are_the_same() {
         let hash: [u8; 32] = std::array::from_fn(|i| i as u8);

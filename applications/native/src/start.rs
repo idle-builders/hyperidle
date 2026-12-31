@@ -3,6 +3,7 @@ use crate::design::controls::FieldBinding;
 use crate::design::controls::{Css, accent};
 use crate::design::first;
 use crate::{State, app::Command};
+use hyperidle_domain::js_space;
 use rune::{El, Tx, row};
 
 const NAMES: &str = "Your name and your company's, please.";
@@ -19,7 +20,7 @@ pub struct Start {
 }
 
 pub(crate) fn trimmed(value: &str) -> &str {
-    value.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+    value.trim_matches(js_space)
 }
 
 impl State {

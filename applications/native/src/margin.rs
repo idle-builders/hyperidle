@@ -50,6 +50,15 @@ impl Request for Call {
 }
 
 /// A comment's message, with its thread made first when the document has none.
+/// The save that left with a write has not landed, so the write must not go.
+fn unsaved(save: &mut Option<Pending<Answer>>) -> bool {
+    save.is_some()
+        && !matches!(
+            Pending::poll(save, navigation::UNSENT),
+            Some(Ok(Some(Ok(_))))
+        )
+}
+
 struct Send {
     save: Option<Pending<Answer>>,
     thread: Option<String>,
@@ -73,12 +82,7 @@ impl Request for Send {
     fn run(mut self, client: &Client, session: &Session) -> navigation::Result<Self::Output> {
         // On leaving, the screen can no longer poll the save. The worker runs
         // these writes in order, so its answer is ready when the reply runs.
-        if self.save.is_some()
-            && !matches!(
-                Pending::poll(&mut self.save, navigation::UNSENT),
-                Some(Ok(Some(Ok(_))))
-            )
-        {
+        if unsaved(&mut self.save) {
             return Err(navigation::UNSENT);
         }
         let refused = |why: Option<String>, or: &str| why.unwrap_or_else(|| or.to_owned());
@@ -1206,7 +1210,11 @@ impl State {
         let Some(m) = margin(self) else {
             return;
         };
-        let words = m.say.text.trim_matches(content::js_space).to_owned();
+        let words = m
+            .say
+            .text
+            .trim_matches(hyperidle_domain::js_space)
+            .to_owned();
         let to = m.replacement().map(str::to_owned);
         let empty = words.is_empty() && to.is_none();
         let waiting = m.busy() || m.waits_for_save();

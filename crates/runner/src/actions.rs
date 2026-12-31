@@ -151,9 +151,7 @@ impl Actions {
             ));
         }
         let args = if args.is_null() { json!({}) } else { args };
-        let ask = name == "send_message"
-            && (args.get("review").is_some_and(|v| !v.is_null())
-                || args.get("questionnaire").is_some_and(|v| !v.is_null()));
+        let ask = crate::returns::asks(name, &args);
         let path = format!("actions/{name}");
         let request = ClientRequest::action(&self.addr.0, &path, &key, &args)
             .header("X-HyperIdle-Run", self.context.to_string());

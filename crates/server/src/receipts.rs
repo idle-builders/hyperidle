@@ -2,6 +2,7 @@
 //! the transaction that makes the change, so the second one answers without writing.
 use crate::Failure;
 use hyperidle_domain::sha::Sha256;
+use hyperidle_domain::uuid::is_uuid;
 use hyperidle_http::Headers;
 use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
@@ -16,21 +17,13 @@ fn refused(code: &str, message: &str) -> Failure {
     )
 }
 
-fn uuid(key: &str) -> bool {
-    key.len() == 36
-        && key.bytes().enumerate().all(|(i, b)| match i {
-            8 | 13 | 18 | 23 => b == b'-',
-            _ => b.is_ascii_hexdigit(),
-        })
-}
-
 pub fn key(headers: &Headers) -> Result<Option<String>, Failure> {
     let mut values = headers.all("x-hyperidle-write");
     let Some(value) = values.next() else {
         return Ok(None);
     };
     match crate::visible(value) {
-        Some(key) if uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
+        Some(key) if is_uuid(key) && values.next().is_none() => Ok(Some(key.to_owned())),
         _ => Err(refused(
             "invalid_write_key",
             "The write key must be a UUID.",

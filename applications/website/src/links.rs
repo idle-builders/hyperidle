@@ -1,3 +1,5 @@
+use hyperidle_domain::js_space;
+
 pub const SECTIONS: &[&str] = &[
     "docs/product",
     "docs/guides/user",
@@ -6,8 +8,7 @@ pub const SECTIONS: &[&str] = &[
 ];
 
 pub fn base(raw: &str) -> Result<String, String> {
-    let trimmed =
-        raw.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    let trimmed = raw.trim_matches(js_space);
     if trimmed.is_empty() {
         return Err("HYPERIDLE_SITE_BASE must not be empty — use \"/\" for a domain root.".into());
     }

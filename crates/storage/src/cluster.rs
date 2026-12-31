@@ -1,6 +1,7 @@
 //! One private server per profile. Only the background host owns this handle.
 mod recovery;
 use crate::backup::Backups;
+use hyperidle_domain::Lock;
 use hyperidle_domain::temp::TempDir;
 use hyperidle_pg::blocking::{Client, Config, error::SqlState};
 use std::{
@@ -43,15 +44,6 @@ impl Default for Timeouts {
             fast_shutdown: FAST_SHUTDOWN_TIMEOUT,
             immediate_shutdown: IMMEDIATE_SHUTDOWN_TIMEOUT,
         }
-    }
-}
-
-/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
-/// starting right now still has a copy of it, and the lock with it.
-struct Lock(File);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 

@@ -3,6 +3,7 @@ mod idna;
 
 use hyperidle_domain::base64;
 use hyperidle_domain::sha::Sha256;
+use hyperidle_domain::valid_key;
 use hyperidle_http::{
     Address, Client, ClientRequest, ClientResponse, Config, Head, Response, form_decode,
     form_encode,
@@ -132,11 +133,7 @@ fn non_empty<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
 fn valid_field<'a>(data: &'a Value, key: &str) -> Option<&'a str> {
     data[key]
         .as_str()
-        .filter(|v| !v.is_empty() && *v == v.trim() && !v.chars().any(char::is_control))
-}
-
-fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
+        .filter(|v| hyperidle_domain::valid_field(v))
 }
 
 fn required<'a>(data: &'a Value, key: &str) -> Result<&'a str, Error> {

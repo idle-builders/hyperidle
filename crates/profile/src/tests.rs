@@ -1,4 +1,5 @@
 use super::*;
+use hyperidle_domain::Lock;
 use std::{
     cell::RefCell,
     collections::HashMap,

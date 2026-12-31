@@ -1,25 +1,11 @@
+use hyperidle_domain::js_space;
+
 const AROUND: usize = 60;
 const SPACE: u16 = b' ' as u16;
 
-fn is_js_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'..='\u{000d}'
-            | ' '
-            | '\u{00a0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200a}'
-            | '\u{2028}'..='\u{2029}'
-            | '\u{202f}'
-            | '\u{205f}'
-            | '\u{3000}'
-            | '\u{feff}'
-    )
-}
-
 /// Removes ECMAScript whitespace and line terminators from both ends.
 pub fn trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
+    text.trim_matches(js_space)
 }
 
 /// Returns plain text around the first case-insensitive literal match.
@@ -29,7 +15,7 @@ pub fn excerpt(text: &str, query: &str) -> Option<String> {
         .chars()
         .filter(|ch| !matches!(ch, '#' | '*' | '`' | '>'))
     {
-        if is_js_whitespace(ch) {
+        if js_space(ch) {
             if !stripped.is_empty() && !stripped.ends_with(' ') {
                 stripped.push(' ');
             }
@@ -130,15 +116,5 @@ mod tests {
 
         let text = format!("{}HIT", "İ".repeat(65));
         assert_eq!(excerpt(&text, "hit").as_deref(), Some("…"));
-    }
-
-    #[test]
-    fn trims_ecmascript_whitespace() {
-        assert_eq!(trim("\u{feff}\u{1680}\u{2029}text\u{202f}\u{2007}"), "text");
-        assert_eq!(
-            trim(" \u{85}\u{180e}text\u{200b} "),
-            "\u{85}\u{180e}text\u{200b}"
-        );
-        assert_eq!(trim("\t\r\n\u{b}\u{c}"), "");
     }
 }

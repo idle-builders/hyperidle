@@ -5,7 +5,7 @@
 use super::page::About;
 use super::words::{self, Pair};
 use crate::design::controls::FieldBinding;
-use crate::design::{content::js_space, controls, page, surfaces, theme};
+use crate::design::{controls, page, surfaces, theme};
 use crate::load::{Answer, Call, Load};
 use crate::route::{Page, Route};
 use crate::workflows::words::{Choice, Often, WEEK, cron_of, cron_words, offered};
@@ -14,6 +14,7 @@ use crate::{
     navigation::{self, Pending},
     reader::{object, string},
 };
+use hyperidle_domain::js_space;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
 

@@ -1,9 +1,9 @@
 //! ReviewPart.tsx `quote`, `textPositions` and `Image`: what pointing at a part stores, byte for
 //! byte as the old page sends it.
 
-use crate::design::content::js_space;
 use crate::design::doc;
 use crate::reader::object;
+use hyperidle_domain::js_space;
 use serde_json::Value;
 use std::ops::Range;
 use std::rc::Rc;

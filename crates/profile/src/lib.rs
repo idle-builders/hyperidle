@@ -1,6 +1,7 @@
 //! A joined profile has one permanent workspace and person, independent of key rotation.
 use hyperidle_domain::temp::TempFile;
 use hyperidle_domain::uuid;
+use hyperidle_domain::{Lock, valid_field, valid_key};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -108,12 +109,6 @@ pub fn normalize_path(path: &Path) -> io::Result<PathBuf> {
     }
     Ok(normalized)
 }
-pub fn valid_field(s: &str) -> bool {
-    !s.is_empty() && s == s.trim() && !s.chars().any(char::is_control)
-}
-pub fn valid_key(key: &str) -> bool {
-    !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic())
-}
 /// Whether anything is there, a link that leads nowhere included.
 pub fn exists(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {
@@ -162,15 +157,6 @@ pub fn host_socket(profile: &Path) -> io::Result<UnixStream> {
     }
     UnixStream::connect(path)
 }
-/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
-/// starting right now still has a copy of it, and the lock with it.
-pub struct Lock(pub File);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
-
 fn private(path: &Path, create: bool) -> io::Result<File> {
     let file = File::options()
         .read(true)

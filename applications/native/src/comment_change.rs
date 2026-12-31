@@ -149,12 +149,7 @@ impl Request for Settle {
     }
     fn run(mut self, client: &Client, session: &Session) -> navigation::Result<Settled> {
         // As with a comment: on leaving, the save that is still out goes first.
-        if self.save.is_some()
-            && !matches!(
-                Pending::poll(&mut self.save, navigation::UNSENT),
-                Some(Ok(Some(Ok(_))))
-            )
-        {
+        if unsaved(&mut self.save) {
             return Err(navigation::UNSENT);
         }
         let mut done = Settled {

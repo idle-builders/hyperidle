@@ -1,3 +1,4 @@
+use hyperidle_domain::js_space;
 use std::fmt;
 
 use hyperidle_domain::dates;
@@ -21,23 +22,6 @@ impl fmt::Display for CronError {
 }
 
 impl std::error::Error for CronError {}
-
-fn cron_whitespace(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0009}'..='\u{000D}'
-            | ' '
-            | '\u{00A0}'
-            | '\u{1680}'
-            | '\u{2000}'..='\u{200A}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{202F}'
-            | '\u{205F}'
-            | '\u{3000}'
-            | '\u{FEFF}'
-    )
-}
 
 // Match parseInt's decimal prefix. Values above u64 only matter here as
 // out-of-range values, empty ranges, or steps larger than the entire field.
@@ -101,8 +85,8 @@ fn parse_field(field: &str, min: u64, max: u64) -> Result<u64, CronError> {
 
 pub(crate) fn parse(expression: &str) -> Result<[u64; 5], CronError> {
     let fields: Vec<_> = expression
-        .trim_matches(cron_whitespace)
-        .split(cron_whitespace)
+        .trim_matches(js_space)
+        .split(js_space)
         .filter(|field| !field.is_empty())
         .collect();
     let [minute, hour, day, month, weekday] = fields.as_slice() else {
