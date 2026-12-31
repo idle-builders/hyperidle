@@ -1,5 +1,6 @@
 //! What the keys and buttons do, as the old editor does it.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use crate::commands::{Chord, Cmd};
@@ -1139,23 +1140,26 @@ impl Editor {
 
     /// Ticks or unticks the `n`th box of the document.
     pub fn check(&mut self, n: usize) {
-        let mut boxes = Vec::new();
-        for (i, block) in self.blocks.iter().enumerate() {
-            for pair in block.path.windows(2) {
-                if let [
+        // A box stands where its item first shows.
+        let mut seen = HashSet::new();
+        let found = self
+            .blocks
+            .iter()
+            .enumerate()
+            .flat_map(|(i, block)| block.path.windows(2).map(move |pair| (i, pair)))
+            .filter_map(|(i, pair)| match pair {
+                [
                     Frame::List {
                         kind: ListKind::Task,
                         ..
                     },
                     item @ Frame::Item { .. },
-                ] = pair
-                    && !boxes.iter().any(|(_, b)| b == item)
-                {
-                    boxes.push((i, *item));
-                }
-            }
-        }
-        let Some(&(first, item)) = boxes.get(n) else {
+                ] => Some((i, *item)),
+                _ => None,
+            })
+            .filter(|(_, item)| seen.insert(*item))
+            .nth(n);
+        let Some((first, item)) = found else {
             return;
         };
         let depth = self.blocks[first].path.iter().position(|f| *f == item);

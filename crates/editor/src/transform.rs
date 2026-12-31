@@ -638,14 +638,14 @@ fn close_fragment(
     if depth > new_open
         && let Some(parent) = parent
     {
-        out = close_ends(parent.ty, out, true, true);
+        out = close_ends(parent.ty, out, true);
     }
     out
 }
 
 /// Fills a node's content so that it stands on its own at the start and, with `end`, at the end.
-fn close_ends(ty: Ty, mut content: Vec<Node>, start: bool, end: bool) -> Vec<Node> {
-    if start && let Some(mut fill) = ty.fill(0, &content, false) {
+fn close_ends(ty: Ty, mut content: Vec<Node>, end: bool) -> Vec<Node> {
+    if let Some(mut fill) = ty.fill(0, &content, false) {
         fill.append(&mut content);
         content = fill;
     }
@@ -771,7 +771,7 @@ fn close_node_start(node: &Node, open_start: usize, open_end: isize) -> Node {
         let inner = if kids.len() == 1 { open_end - 1 } else { 0 };
         kids[0] = close_node_start(first, open_start - 1, inner);
     }
-    node.copy(close_ends(node.ty, kids, true, open_end <= 0))
+    node.copy(close_ends(node.ty, kids, open_end <= 0))
 }
 
 impl<'a> Fitter<'a> {

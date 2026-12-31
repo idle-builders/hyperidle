@@ -241,7 +241,7 @@ impl Cmd {
         let d = at.depth();
         if d > 1 && at.after(d) != at.end(d - 1) {
             let before = at.before(d);
-            if can_split(self.doc(), before, 1, &[]) {
+            if can_split(self.doc(), before, 1, None) {
                 self.tr.split(before, 1, &[]);
                 return true;
             }
@@ -260,12 +260,8 @@ impl Cmd {
         }
         let d = f.depth();
         let at_end = t.parent_offset() == size(&t.parent().kids);
-        let paragraph = Some(Node::new(Ty::Paragraph));
-        let mut types = if at_end && d > 0 {
-            vec![paragraph.clone()]
-        } else {
-            Vec::new()
-        };
+        // What the later half becomes, when it does not stay what it was.
+        let mut after = (at_end && d > 0).then_some(Ty::Paragraph);
         // The document with the selection gone, where there is one.
         let scratch = (from < to).then(|| {
             let mut scratch = Tr::new(self.tr.doc.clone());
@@ -276,13 +272,10 @@ impl Cmd {
         let left = scratch.as_ref().map_or(&self.tr.doc, |s| &s.doc);
         // The block the words began in turns into a paragraph.
         let retype = !at_end && f.parent_offset() == 0 && f.parent().ty != Ty::Paragraph;
-        let mut can = can_split(left, split_at, 1, &types);
-        if types.is_empty()
-            && !can
-            && can_split(left, split_at, 1, std::slice::from_ref(&paragraph))
-        {
+        let mut can = can_split(left, split_at, 1, after);
+        if after.is_none() && !can && can_split(left, split_at, 1, Some(Ty::Paragraph)) {
             can = true;
-            types = vec![paragraph];
+            after = Some(Ty::Paragraph);
         }
         if !can {
             return false;
@@ -302,7 +295,7 @@ impl Cmd {
         }
         let map = |tr: &Tr, p| tr.steps[first..].iter().fold(p, |p, s| s.map(p, true));
         let pos = map(&self.tr, from);
-        self.tr.split(pos, 1, &types);
+        self.tr.split(pos, 1, &[after.map(Node::new)]);
         if let Some((start, holder)) = above {
             let before = map(&self.tr, start);
             let index = self.at(before).index(self.at(before).depth());

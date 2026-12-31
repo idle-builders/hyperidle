@@ -323,47 +323,35 @@ pub(crate) fn convert(block: &mut Node) {
     block.kids = kids;
 }
 
-pub(crate) fn can_split(doc: &Node, pos: usize, depth: usize, types: &[Option<Node>]) -> bool {
+/// Whether the `depth` nodes around `pos` can be split, the later half becoming a `kind` when
+/// one is given, which is only for a split of one.
+pub(crate) fn can_split(doc: &Node, pos: usize, depth: usize, kind: Option<Ty>) -> bool {
     let at = Resolved::new(doc, pos);
     let Some(base) = at.depth().checked_sub(depth) else {
         return false;
     };
     let parent = at.parent();
     let index = at.index(at.depth());
-    let inner = types.last().and_then(Option::as_ref).unwrap_or(parent);
-    let rest = crate::tree::cut(&parent.kids, at.parent_offset(), size(&parent.kids));
+    // What goes on into the later half; a text cut in two is a text on both sides.
     if parent.ty.isolating()
         || !can_replace(parent, index, parent.kids.len(), &[])
-        || !valid(inner.ty, &rest)
+        || !valid(kind.unwrap_or(parent.ty), &parent.kids[index..])
     {
         return false;
     }
-    let mut d = at.depth();
-    let mut i = depth as isize - 2;
-    while d > base + 1 {
-        d -= 1;
+    for d in (base + 1..at.depth()).rev() {
         let node = at.node(d);
         let index = at.index(d);
-        if node.ty.isolating() {
+        if node.ty.isolating()
+            || !can_replace(node, index + 1, node.kids.len(), &[])
+            || !valid(node.ty, &node.kids[index..])
+        {
             return false;
         }
-        let mut rest = node.kids[index..].to_vec();
-        let over = |i: isize| usize::try_from(i).ok().and_then(|i| types.get(i)?.clone());
-        if let Some(first) = over(i + 1) {
-            rest[0] = first;
-        }
-        let after = over(i).map_or(node.ty, |n| n.ty);
-        if !can_replace(node, index + 1, node.kids.len(), &[]) || !valid(after, &rest) {
-            return false;
-        }
-        i -= 1;
     }
     let index = at.index_after(base);
-    let ty = types
-        .first()
-        .and_then(Option::as_ref)
-        .map_or_else(|| at.node(base + 1).ty, |n| n.ty);
-    can_replace_with(at.node(base), index, index, ty)
+    let kind = kind.unwrap_or_else(|| at.node(base + 1).ty);
+    can_replace_with(at.node(base), index, index, kind)
 }
 
 fn joinable(before: Option<&Node>, after: Option<&Node>) -> bool {
@@ -380,8 +368,8 @@ pub(crate) fn can_join(doc: &Node, pos: usize) -> bool {
         && can_replace(at.parent(), index, index + 1, &[])
 }
 
-/// The nearest place at or around `pos`, towards `dir`, where two nodes can be joined.
-pub(crate) fn join_point(doc: &Node, pos: usize, dir: isize) -> Option<usize> {
+/// The nearest place at or after `pos` where two nodes can be joined.
+pub(crate) fn join_point(doc: &Node, pos: usize) -> Option<usize> {
     let at = Resolved::new(doc, pos);
     let mut pos = pos;
     let mut d = at.depth();
@@ -389,15 +377,12 @@ pub(crate) fn join_point(doc: &Node, pos: usize, dir: isize) -> Option<usize> {
         let mut index = at.index(d);
         let (before, after) = if d == at.depth() {
             (at.node_before(), at.node_after())
-        } else if dir > 0 {
+        } else {
             index += 1;
             (
                 Some(at.node(d + 1).clone()),
                 at.node(d).kids.get(index).cloned(),
             )
-        } else {
-            let before = index.checked_sub(1).and_then(|i| at.node(d).kids.get(i));
-            (before.cloned(), Some(at.node(d + 1).clone()))
         };
         if before.as_ref().is_some_and(|b| !b.ty.textblock())
             && joinable(before.as_ref(), after.as_ref())
@@ -408,7 +393,7 @@ pub(crate) fn join_point(doc: &Node, pos: usize, dir: isize) -> Option<usize> {
         if d == 0 {
             return None;
         }
-        pos = if dir < 0 { at.before(d) } else { at.after(d) };
+        pos = at.after(d);
         d -= 1;
     }
 }

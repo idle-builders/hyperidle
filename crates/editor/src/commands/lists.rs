@@ -56,7 +56,7 @@ impl Cmd {
         let mut trailing = Node::new(item);
         trailing.checked = checked;
         let types = [Some(trailing), next];
-        if !can_split(self.doc(), from, 2, &[]) {
+        if !can_split(self.doc(), from, 2, None) {
             return false;
         }
         self.tr.split(from, 2, &types);
@@ -290,7 +290,7 @@ impl Cmd {
             .iter()
             .enumerate()
         {
-            if i > 0 && can_split(self.doc(), split_at, split_depth, &[]) {
+            if i > 0 && can_split(self.doc(), split_at, split_depth, None) {
                 self.tr.split(split_at, split_depth, &[]);
                 split_at += 2 * split_depth;
             }
@@ -444,7 +444,7 @@ impl Cmd {
             let forward = self.join_forward();
             return self.join_backward() && forward;
         }
-        let Some(point) = join_point(self.doc(), from, 1) else {
+        let Some(point) = join_point(self.doc(), from) else {
             return false;
         };
         let at = self.at(point);
