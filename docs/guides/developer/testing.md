@@ -33,6 +33,16 @@ tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
 
 Some ignored tests drive a signed-in Claude Code or Codex against a real model. Run them by name on your own Mac; each test's ignore note says what it needs. CI does not run them.
 
+## Two Macs
+
+Both on one tailnet, each with a checkout. On the first, `tools/two-macs/office.py <folder>` runs a throwaway company server: two copies, its own database, a sign-in service that knows each Mac by name. It needs `target/PostgreSQL runtime`, a release build of `hyperidle-server` and HTTPS in Tailscale; every device of the tailnet can sign in while it runs. Its commands replace, kill or cut off the server while the others work:
+
+| On both Macs | What it proves |
+| --- | --- |
+| `person.py <address> <other Mac> 240` | Both write into one conversation and one document at once: every message and line is there once and in its writer's order |
+| `caller.py <address> <other Mac> 120` | A call through the app's own call page, with tones instead of microphones |
+| `hyperidle join <folder> <address>` of the built app | Sign-in, live updates, agents on both Macs. `client.py` acts as this Mac's person, `holds.py` asks who runs an agent |
+
 ## Where each lane runs
 
 CI ([ci.yml](../../../.github/workflows/ci.yml)) runs on pull requests and pushes to `main` and `rust`.

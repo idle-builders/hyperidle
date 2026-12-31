@@ -1109,7 +1109,7 @@ fn verify_offers_wait_for_the_microphone() {
 }
 
 /// The window every call here sits in, as in the app's. Nobody at the Mac sees it, and it takes no focus.
-fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
+pub(crate) fn window(mtm: MainThreadMarker) -> Retained<NSWindow> {
     let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(200., 100.));
     let window = unsafe {
         let window = NSWindow::initWithContentRect_styleMask_backing_defer(

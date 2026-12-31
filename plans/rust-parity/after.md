@@ -36,7 +36,7 @@ What the comparison left behind: faults of the old app that were copied on purpo
 
 ## Only hands can test
 
-- A huddle between two Macs; sign-in with a real Auth0 or Zitadel, and the saved passwords.
+- A huddle between two Macs with real microphones and on two networks. Since macOS 15 the system asks an app before it may reach devices on the local network; look at what it asks for ours. Sign-in with a real Auth0 or Zitadel, and the saved passwords.
 - A press on a Mac notice of the signed app (NO15), a double click on the menu bar icon (MC9), logging out, shutting down, start at login.
 - The pointer over a live review page (RV44), VoiceOver, Japanese and dead keys, trackpad and ⇧ wheel, the speed of a drag and its picture (SH79), pasting from and into other Mac apps.
 - Workflows on a schedule or an event and plugins, from the packaged app, with real agents.
@@ -50,3 +50,15 @@ What the comparison left behind: faults of the old app that were copied on purpo
 4. **Two Macs** with Apple silicon: install, join the same workspace, one agent on each. Then a day of ordinary work: messages and tasks both ways, a review, a document edited on both, a huddle, one Mac asleep or without network for an hour, an agent moved to the other Mac, the server restarted.
 5. With a server of two copies: update it during a huddle between two Macs, first on one network, then on two.
 6. Look at the memory of window, server and runner in the morning and in the evening, and at `logs/server.log`.
+
+### Done without hands, 2026-12-31
+
+Two Macs (macOS 15.7 and 26.5) on one network, unsigned builds, a server of two copies on the first ([how](../../docs/guides/developer/testing.md#two-macs)):
+
+- **Writing at once**, 4 minutes with two rolling updates, two copies killed and 20 s without a line: 782 messages and 391 document lines, all there once and in order. Seen on the other Mac after under 0.1 s; live again 0.3 s after an update.
+- **The app** joined in 2 s on each Mac and came back by itself after every cut and a full restart of the server.
+- **Agents** (real Claude Code): one per Mac, each ran on its owner's Mac and answered once, also with a rolling update, a killed copy and 15 s without a line during the run. A team's agent moved to the other Mac with the default runner, kept the conversation, and answered a message sent while that Mac was off 8 s after its start.
+- **One person on both Macs**: only one runs the agent; **Move here** works both ways. A run cut off by the move ends as stopped and is not started again on the new Mac, as in the old app.
+- **A call** with tones, 2 minutes: connected in 1 to 4 s, no measured gap over 1.5 s during an update, a killed copy and 6 s without a line.
+
+Still open from the list above: the signed app, a real sign-in service, two networks, real microphones, the windows side by side, an hour asleep, a whole day.

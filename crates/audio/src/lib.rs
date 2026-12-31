@@ -505,10 +505,16 @@ fn test_page(fake: &str) -> String {
 pub use mac::Call;
 
 #[cfg(all(test, target_os = "macos"))]
+mod pipe;
+#[cfg(all(test, target_os = "macos"))]
 mod probe;
 
 #[cfg(test)]
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Ok(hz) = std::env::var("HYPERIDLE_TEST_CALL_PIPE") {
+        return pipe::run(&hz);
+    }
     #[cfg(target_os = "macos")]
     if std::env::var_os("HYPERIDLE_TEST_WEBKIT").is_some() {
         probe::verify();
