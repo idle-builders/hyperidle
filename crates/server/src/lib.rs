@@ -77,8 +77,6 @@ use std::{fmt, future::Future, hash::BuildHasher, net::IpAddr, sync::Arc};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
-type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
-
 // What a server on the open internet holds at most. No person, and no runner with many agents,
 // comes near any of these.
 /// Open connections in all; each costs a few kilobytes.
@@ -105,7 +103,6 @@ struct Workspace {
     inbox: Inbox,
     deployment: SecretHash,
     version: String,
-    log: LogSink,
     bundles: Option<BundledPlugins>,
 }
 
@@ -233,12 +230,11 @@ impl Workspace {
     }
 
     fn log_db_unavailable(&self, method: &str, path: &str) {
-        (self.log)(&format_auth_log(
-            &now(),
+        auth_log(
             "ERROR",
             "workspace database unavailable",
             json!({"method":method, "path":log_path(path)}),
-        ));
+        );
     }
 }
 
@@ -300,30 +296,22 @@ pub fn shared_router(
     issuer: &str,
     client: &str,
 ) -> Result<App, &'static str> {
-    router_with_log(
+    new_router(
         inbox,
         deployment,
         version,
         Some(join::SignIn::new(issuer, client)?),
-        Arc::new(|line| log::write(line.to_owned())),
     )
 }
 pub fn router(inbox: Inbox, deployment: &str, version: &str) -> Result<App, &'static str> {
-    router_with_log(
-        inbox,
-        deployment,
-        version,
-        None,
-        Arc::new(|line| log::write(line.to_owned())),
-    )
+    new_router(inbox, deployment, version, None)
 }
 
-fn router_with_log(
+fn new_router(
     inbox: Inbox,
     deployment: &str,
     version: &str,
     sign_in: Option<join::SignIn>,
-    log: LogSink,
 ) -> Result<App, &'static str> {
     if deployment.trim().is_empty() {
         return Err("missing deployment key");
@@ -338,7 +326,6 @@ fn router_with_log(
         inbox,
         deployment: SecretHash(Sha256::digest(deployment)),
         version,
-        log,
         bundles: None,
     };
     Ok(App {
@@ -593,12 +580,11 @@ impl App {
         let (ws, head) = (&self.ws, &request.head);
         let (method, path) = (head.method.as_str(), head.path());
         let rejected = || {
-            (ws.log)(&format_auth_log(
-                &now(),
+            auth_log(
                 "WARN",
                 "rejected request: invalid or missing API key",
                 json!({"method": method, "path": log_path(path), "sourceIp": source_ip(&head.headers, self.trust_proxy)}),
-            ));
+            );
             unauthorized()
         };
         // Fetch joins repeated header fields before Hono looks up the key.
@@ -655,6 +641,16 @@ fn source_ip(headers: &Headers, trust_proxy: bool) -> Option<IpAddr> {
     // Some proxies add the port.
     let with_port = || last.parse::<std::net::SocketAddr>().map(|a| a.ip());
     last.parse().or_else(|_| with_port()).ok()
+}
+
+#[cfg(test)]
+thread_local!(static LOGGED: std::cell::RefCell<Vec<String>> = Default::default());
+
+fn auth_log(level: &str, message: &str, fields: Value) {
+    let line = format_auth_log(&now(), level, message, fields);
+    #[cfg(test)]
+    LOGGED.with_borrow_mut(|lines| lines.push(line.clone()));
+    log::write(line);
 }
 
 /// Enough of a path for the log, which a stranger must not fill.
@@ -740,7 +736,6 @@ mod limit_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpStream},
@@ -814,14 +809,10 @@ mod tests {
         .await
         .unwrap();
 
-        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
-        let captured = logs.clone();
-        let app = router_with_log(
+        let app = router(
             Inbox::new(Arc::new(tokio::sync::RwLock::new(db))),
             "deployment-top-secret",
             "1.2.3",
-            None,
-            Arc::new(move |line| captured.lock().unwrap().push(line.to_owned())),
         )
         .unwrap();
 
@@ -852,7 +843,7 @@ mod tests {
             hit(addr, "/api/health/auth", Some("one\r\nX-API-Key: two")).await,
             200
         );
-        assert!(logs.lock().unwrap().is_empty());
+        assert!(LOGGED.with_borrow(Vec::is_empty));
 
         // Missing key and wrong key (with query-string secret) emit WARN without leaking secrets.
         assert_eq!(
@@ -877,7 +868,7 @@ mod tests {
             500
         );
 
-        let lines = logs.lock().unwrap().clone();
+        let lines = LOGGED.take();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].contains("WARN [server.auth]"));
         assert!(lines[0].contains("\"/api/health/auth\""));
