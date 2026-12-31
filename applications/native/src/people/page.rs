@@ -922,10 +922,10 @@ fn section(title: &str, items: &[Job], none: &str) -> impl Iterator<Item = El> {
 }
 
 /// People.tsx `Section`: a part of the box, with its rows and what may be added to it.
-fn box_section(title: &str, sub: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
+fn box_section(title: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
     let none = rows.is_empty().then(|| none.map(page::none)).flatten();
     page::tbox_sec(
-        std::iter::once(page::tbox_title(title, sub))
+        std::iter::once(page::tbox_title(title, ""))
             .chain(none)
             .chain(rows)
             .chain(add),
@@ -1145,7 +1145,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
     let runner = device
         .runner
         .filter(|_| m.takes)
-        .and_then(|(held, moved)| words::runner_button(true, held, moved));
+        .and_then(|(held, moved)| words::runner_button(held, moved));
     if runner.is_some() {
         acts.push(
             controls::btn(Kind::Plain, Size::Small, "person-move", "Move here")
@@ -1183,7 +1183,6 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
         });
         parts.push(box_section(
             "Starts working when",
-            "",
             rows.collect(),
             Some("Only when someone hands it a task or names it in a thread."),
             add,
@@ -1214,7 +1213,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
             },
         )
     });
-    parts.push(box_section(title, "", about.collect(), none, add));
+    parts.push(box_section(title, about.collect(), none, add));
     if m.agent {
         parts.push(folders(page::tbox_title("Folders", ""), device, m.mine));
     }

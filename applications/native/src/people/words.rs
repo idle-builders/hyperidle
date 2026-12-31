@@ -653,11 +653,11 @@ pub enum RunnerButton {
 }
 
 /// Which button an agent's page shows for where it runs.
-pub fn runner_button(has_runner: bool, held: bool, moved_away: bool) -> Option<RunnerButton> {
-    match (has_runner && !held, moved_away) {
-        (false, _) => None,
-        (true, true) => Some(RunnerButton::MovedAway),
-        (true, false) => Some(RunnerButton::MoveHere),
+pub fn runner_button(held: bool, moved_away: bool) -> Option<RunnerButton> {
+    match (held, moved_away) {
+        (true, _) => None,
+        (false, true) => Some(RunnerButton::MovedAway),
+        (false, false) => Some(RunnerButton::MoveHere),
     }
 }
 

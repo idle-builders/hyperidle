@@ -354,12 +354,12 @@ fn answer(name: &str, input: &Value) -> Value {
             ),
         ]),
         "viewerMayTake" => viewer_may_take(at("agent"), text("viewer"), many("teams")).into(),
-        "runnerButtonState" => maybe(
-            runner_button(flag("hasRunner"), flag("held"), flag("movedAway")).map(|b| match b {
+        "runnerButtonState" => maybe(runner_button(flag("held"), flag("movedAway")).map(
+            |b| match b {
                 RunnerButton::MoveHere => "move-here",
                 RunnerButton::MovedAway => "moved-away",
-            }),
-        ),
+            },
+        )),
         "applyMoveHere" => maybe(move_here_problem(
             input.get("held").and_then(Value::as_bool),
             text("name"),
@@ -705,16 +705,9 @@ fn what_an_agent_does_now() {
 
 #[test]
 fn the_move_here_button_and_its_refusal() {
-    assert_eq!(runner_button(false, false, false), None);
-    assert_eq!(
-        runner_button(true, false, false),
-        Some(RunnerButton::MoveHere)
-    );
-    assert_eq!(
-        runner_button(true, false, true),
-        Some(RunnerButton::MovedAway)
-    );
-    assert_eq!(runner_button(true, true, false), None);
+    assert_eq!(runner_button(false, false), Some(RunnerButton::MoveHere));
+    assert_eq!(runner_button(false, true), Some(RunnerButton::MovedAway));
+    assert_eq!(runner_button(true, false), None);
     let problem = Some("Could not move Claude here. Try again.".to_owned());
     assert_eq!(move_here_problem(None, "Claude"), problem);
     assert_eq!(move_here_problem(Some(false), "Claude"), problem);
