@@ -424,16 +424,22 @@ impl State {
             if open.view.poll() {
                 (changed, answered) = (true, true);
             }
+            let thread = open.picked.as_ref().map(|p| &raw const p.thread);
+            let mut said = false;
             for load in open.loads().skip(1) {
                 load.reconnect(&session.link);
-                changed |= load.poll();
+                if load.poll() {
+                    changed = true;
+                    said |= thread.is_some_and(|t| std::ptr::eq(t, load));
+                }
             }
             if changed {
                 open.rev = next_rev();
-                if let Some(picked) = &mut open.picked {
-                    let sent = picked.thread.data().and_then(|d| d.get("messages"));
-                    picked.messages = crate::timeline::messages(rows(sent));
-                }
+            }
+            // The messages are copied out only when their own read has answered.
+            if said && let Some(picked) = &mut open.picked {
+                let sent = picked.thread.data().and_then(|d| d.get("messages"));
+                picked.messages = crate::timeline::messages(rows(sent));
             }
         }
         if answered
