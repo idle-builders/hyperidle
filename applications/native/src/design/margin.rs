@@ -15,15 +15,6 @@ pub const APART: f32 = 8.;
 /// app.css `.mg`.
 pub const WIDTH: f32 = 272.;
 
-/// app.css `.mg`: where a card stands, `top` down the right of the page.
-fn slot(key: impl Into<String>, top: f32) -> El {
-    col()
-        .instant_changes()
-        .key(key.into())
-        .pin(None, Some(top), Some(0.), None)
-        .w(WIDTH)
-}
-
 /// Keep cards in flow so the page can scroll to a growing reply on the first frame.
 pub fn column(cards: Vec<El>) -> El {
     col()
@@ -287,7 +278,11 @@ const KNOB: f32 = 6.;
 /// app.css `.cm-receipt` as `.mg-receipt`: beside the top of the text once a comment is resolved.
 pub fn receipt(top: f32, undo: El) -> El {
     let t = theme();
-    slot("comment-receipt", top)
+    col()
+        .instant_changes()
+        .key("comment-receipt")
+        .pin(None, Some(top), Some(0.), None)
+        .w(WIDTH)
         .mt(t.sp_1)
         .child(
             words(

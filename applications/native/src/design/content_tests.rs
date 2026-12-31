@@ -12,8 +12,8 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Tx, col};
 use serde_json::Value;
 use std::time::Instant;
 
-fn text(s: &str) -> Inline {
-    Inline::Text(s.to_owned())
+fn text(s: &str) -> Inline<'_> {
+    Inline::Text(s)
 }
 
 #[test]
@@ -30,11 +30,11 @@ fn bold_italic_code_and_a_link_inside_a_line() {
             text(", "),
             Inline::Italic(vec![text("for now")]),
             text(", see "),
-            Inline::Code("proration.ts".into()),
+            Inline::Code("proration.ts"),
             text(" and "),
             Inline::Link {
-                text: "the page".into(),
-                href: "https://x.co/p".into()
+                text: "the page",
+                href: "https://x.co/p"
             },
         ])]
     );
@@ -51,8 +51,8 @@ fn a_link_to_a_page_inside_the_app() {
         [Block::Para(vec![
             text("Sign in under "),
             Inline::Link {
-                text: "Agent programs".into(),
-                href: "/people/me".into()
+                text: "Agent programs",
+                href: "/people/me"
             },
             text(", then retry"),
         ])]
@@ -68,9 +68,9 @@ fn only_a_mention_the_server_resolved_is_one_the_longest_name_winning() {
     assert_eq!(
         found,
         [Block::Para(vec![
-            Inline::Mention("@Maya Chen".into()),
+            Inline::Mention("@Maya Chen"),
             text(" and "),
-            Inline::Mention("@Maya".into()),
+            Inline::Mention("@Maya"),
             text(", not @nobody or me@maya.co"),
         ])]
     );
@@ -98,7 +98,8 @@ fn addresses_that_leave_the_app_are_not_in_app_links() {
         r"/a\b",
         "javascript:alert(1)",
     ] {
-        let found = content::parse_rich(&format!("[x]({href})"), &[]);
+        let typed = format!("[x]({href})");
+        let found = content::parse_rich(&typed, &[]);
         let [Block::Para(of)] = &found[..] else {
             panic!("{found:?}");
         };
@@ -376,7 +377,7 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
             content::opt("opt-b", "Yearly", true, true, Some("you")).on_press(say("b")),
         ])]))
         .child(content::reasons(Place::Task, &items))
-        .child(content::closes(Place::Review, "How this closes", &closes))
+        .child(content::closes(Place::Review, &closes))
         .child(content::app_card("app", "<title>Calc</title>", true).on_press(say("app")))
         .child(content::app_pane(
             "",

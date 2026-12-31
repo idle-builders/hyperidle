@@ -618,7 +618,8 @@ impl Layer<'_, '_> {
                 open_at = Some((at, None));
             }
             layer.push(
-                pin_face(row().key("pin-draft"), marks::Pin::Mine, "+")
+                pin_face(marks::Pin::Mine, "+")
+                    .key("pin-draft")
                     .box_shadow(t.sh_1[0])
                     .absolute(at.left, at.top),
             );
@@ -841,7 +842,7 @@ pub(super) fn questions(round: &str, rev: u64, pins: &[Pin], names: &Names) -> O
                     .border_sides([0., 0., if last { 0. } else { t.line_w }, 0.], t.line)
                     .border_layout()
                     .hover_fill(t.sunk)
-                    .child(row().w(26.).child(pin_face(row(), kind(pin), &pin.mark))) // app.css .qa-row
+                    .child(row().w(26.).child(pin_face(kind(pin), &pin.mark))) // app.css .qa-row
                     .child(about)
                     .child(text(state).font(t.t_label).color(color).nowrap())
                     .on_press(move |s: &mut State, tx: &mut Tx| s.open_pin(&pin_id, tx))

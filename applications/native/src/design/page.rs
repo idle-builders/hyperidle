@@ -17,19 +17,19 @@ pub const DOC: &str = "doc-page";
 /// app.css `@container (max-width: 760px)`: one column.
 const STACK_AT: f32 = 760.;
 /// app.css `@container (max-width: 480px)`: the workflow rows collapse.
-pub const NARROW_AT: f32 = 480.;
+const NARROW_AT: f32 = 480.;
 /// app.css `.tk-main > *`.
 pub const MEASURE: f32 = 720.;
 /// app.css `.wf-page`.
 const WF_WIDTH: f32 = 760.;
 
-/// Whether the part of the page that scrolls is `limit` wide or narrower inside its padding,
+/// Whether the part of the page that scrolls is [`NARROW_AT`] wide or narrower inside its padding,
 /// as a container query: the window's width does not matter, an app open beside the page narrows
-/// the pane. [`page`] needs no measuring; the workflow rows ask with [`NARROW_AT`].
-pub fn pane_at_most<S>(cx: &Cx<S>, limit: f32) -> bool {
+/// the pane. [`page`] needs no measuring; the workflow rows ask this.
+pub fn pane_narrow<S>(cx: &Cx<S>) -> bool {
     let pad = 2. * theme().sp_6; // app.css .detail-scroll
     cx.layout_size(SCROLL)
-        .is_some_and(|[width, _]| width - pad <= limit)
+        .is_some_and(|[width, _]| width - pad <= NARROW_AT)
 }
 
 /// app.css `.detail`: the header stays, the rest scrolls under it.
@@ -372,7 +372,7 @@ pub fn wf_crumb(key: impl Into<String>, name: &str) -> El {
 }
 
 /// app.css `.wf-crumb`: a [`wf_crumb`] and what follows it.
-pub fn wf_crumb_line(crumb: El, after: &str) -> El {
+pub fn wf_crumb_line(crumb: El) -> El {
     let t = theme();
     let space = rune::text::measure(" ", &[], t.t_meta, None).0;
     row()
@@ -380,7 +380,7 @@ pub fn wf_crumb_line(crumb: El, after: &str) -> El {
         .items_baseline()
         .gaps(0., space)
         .child(crumb)
-        .child(words(after, t.t_meta, t.ink_3))
+        .child(words("· Workflows", t.t_meta, t.ink_3))
 }
 
 /// app.css `.wf-h` and `.wf-list h3`: the small capitals over the rows.
@@ -971,7 +971,7 @@ pub fn att<S: 'static>(
     let ink = if quiet { t.ink_2 } else { t.ink };
     let mut font = t.t_body;
     font.line_height = font.size * 1.35; // app.css .att-title
-    let title = hover_underlined(title, font, ink, t.line_strong, t.ink_3);
+    let underlined = hover_underlined(title, font, ink);
     let why = match on {
         None => words(why, t.t_meta, t.ink_3),
         // A button in running text: it moves to the next line whole and wraps inside it. The
@@ -1023,13 +1023,13 @@ pub fn att<S: 'static>(
                 .shrink()
                 .min_w(0.)
                 .child(
-                    pressable(format!("att-open-{key}"), &title.0)
+                    pressable(format!("att-open-{key}"), title)
                         .self_start()
                         .justify_start()
                         .max_w_full()
                         .radius(t.r_sm)
                         .hover_group_pointer()
-                        .child(title.1)
+                        .child(underlined)
                         .on_press(open),
                 )
                 .child(why.mt(1.)), // app.css .att-why
@@ -1037,14 +1037,9 @@ pub fn att<S: 'static>(
 }
 
 /// Underlined words whose underline alone changes under the pointer: two of the words, one for
-/// each. Answers with what they are called.
-fn hover_underlined(
-    said: &str,
-    font: rune::TextStyle,
-    ink: rune::Color,
-    line: rune::Color,
-    hover: rune::Color,
-) -> (String, El) {
+/// each.
+fn hover_underlined(said: &str, font: rune::TextStyle, ink: rune::Color) -> El {
+    let t = theme();
     let of = |color| {
         words(said, font, ink).text_decoration(
             TextDecoration::underline(0..said.len())
@@ -1053,23 +1048,22 @@ fn hover_underlined(
         )
     };
     let instant = rune::Anim::INSTANT;
-    let both = col()
+    col()
         .min_w(0.)
         .shrink()
         .child(
-            of(line)
+            of(t.line_strong)
                 .group_opacity(1., 0.)
                 .group_motion(instant, instant),
         )
         .child(
-            of(hover)
+            of(t.ink_3)
                 .a11y_hidden()
                 .absolute(0., 0.)
                 .w_full()
                 .group_opacity(0., 1.)
                 .group_motion(instant, instant),
-        );
-    (said.to_owned(), both)
+        )
 }
 
 /// app.css `.tbox-sec`: a part of the box under its own line.
@@ -1254,7 +1248,7 @@ pub fn pair_go(key: impl Into<String>, what: &str, why: Option<&str>) -> El {
     };
     let mut font = t.t_body;
     font.line_height = 20.25; // app.css .pair-what
-    let (_, words_of_it) = hover_underlined(what, font, t.ink, t.line_strong, t.ink_3);
+    let words_of_it = hover_underlined(what, font, t.ink);
     pressable(key, &label)
         .justify_start()
         .radius(t.r_sm)
@@ -1292,8 +1286,8 @@ pub fn receipt_button(key: impl Into<String>, label: &str) -> El {
 /// app.css `.doc-link`: a field's way to a document.
 pub fn doc_link(key: impl Into<String>, said: &str) -> El {
     let t = theme();
-    let (label, words_of_it) = hover_underlined(said, t.t_body, t.ink, t.line_strong, t.ink_3);
-    pressable(key, &label)
+    let words_of_it = hover_underlined(said, t.t_body, t.ink);
+    pressable(key, said)
         .self_start()
         .justify_start()
         .radius(t.r_sm)

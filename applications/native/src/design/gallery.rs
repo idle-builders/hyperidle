@@ -399,12 +399,12 @@ fn content_states(t: Theme) -> El {
         shown(
             "c-loop-closes",
             760.,
-            vec![content::closes(Place::Task, "Done when", &done)],
+            vec![content::closes(Place::Task, &done)],
         ),
         shown(
             "c-loop-review",
             340.,
-            vec![content::closes(Place::Review, "How this closes", &done)],
+            vec![content::closes(Place::Review, &done)],
         ),
         shown("c-made", 640., made),
         shown("c-made-narrow", 280., made_narrow),
@@ -684,7 +684,7 @@ fn mark_states(t: Theme) -> El {
             ("m-pin-agent", marks::Pin::Agent, "A"),
             ("m-pin-done", marks::Pin::Done, "2"),
         ]
-        .map(|(key, kind, mark)| keyed(key, marks::pin_face(row(), kind, mark))),
+        .map(|(key, kind, mark)| keyed(key, marks::pin_face(kind, mark))),
     );
     let nodes = [
         (

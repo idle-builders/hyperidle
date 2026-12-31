@@ -18,21 +18,21 @@ use serde_json::Value;
 
 /// A piece of a line, rich-text.ts `Inline`.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Inline {
-    Text(String),
-    Bold(Vec<Inline>),
-    Italic(Vec<Inline>),
-    Code(String),
-    Mention(String),
-    Link { text: String, href: String },
+pub enum Inline<'a> {
+    Text(&'a str),
+    Bold(Vec<Inline<'a>>),
+    Italic(Vec<Inline<'a>>),
+    Code(&'a str),
+    Mention(&'a str),
+    Link { text: &'a str, href: &'a str },
 }
 
 /// rich-text.ts `Block`.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Block {
-    Para(Vec<Inline>),
-    Quote(Vec<Inline>),
-    List(Vec<Vec<Inline>>),
+pub enum Block<'a> {
+    Para(Vec<Inline<'a>>),
+    Quote(Vec<Inline<'a>>),
+    List(Vec<Vec<Inline<'a>>>),
 }
 
 /// What JavaScript's `\s` and `trim()` call white space.
@@ -95,14 +95,19 @@ fn address(s: &str, open: usize) -> Option<(usize, usize)> {
 }
 
 /// One step of the old pattern at `at`: what starts there and where it ends.
-fn mark(s: &str, at: usize, names: &[&str], marks: &mut Marks) -> Option<(Inline, usize)> {
+fn mark<'a>(
+    s: &'a str,
+    at: usize,
+    names: &[&str],
+    marks: &mut Marks,
+) -> Option<(Inline<'a>, usize)> {
     let rest = &s[at..];
     let spaced = |c: char| c == '*' || js_space(c);
     if rest.starts_with('`')
         && let Some(end) = marks.tick.at(s, at + 1, |s| s.find('`'))
         && end > at + 1
     {
-        return Some((Inline::Code(s[at + 1..end].to_owned()), end + 1));
+        return Some((Inline::Code(&s[at + 1..end]), end + 1));
     }
     if let Some(after) = rest.strip_prefix("**")
         && let Some(first) = after.chars().next()
@@ -136,8 +141,8 @@ fn mark(s: &str, at: usize, names: &[&str], marks: &mut Marks) -> Option<(Inline
         marks.tail = Some((close, tail));
         if let Some((from, to)) = tail {
             let link = Inline::Link {
-                text: s[at + 1..close].to_owned(),
-                href: s[from..to].to_owned(),
+                text: &s[at + 1..close],
+                href: &s[from..to],
             };
             return Some((link, to + 1));
         }
@@ -147,20 +152,21 @@ fn mark(s: &str, at: usize, names: &[&str], marks: &mut Marks) -> Option<(Inline
             rest.strip_prefix(**name)
                 .is_some_and(|after| !after.starts_with(word))
         })?;
-        return Some((Inline::Mention((*name).to_owned()), at + name.len()));
+        let end = at + name.len();
+        return Some((Inline::Mention(&s[at..end]), end));
     }
     None
 }
 
 /// `names` is sorted, longest first.
-fn inline(s: &str, names: &[&str]) -> Vec<Inline> {
+fn inline<'a>(s: &'a str, names: &[&str]) -> Vec<Inline<'a>> {
     let mut out = Vec::new();
     let mut marks = Marks::default();
     let (mut plain, mut at) = (0, 0);
     while let Some(c) = s[at..].chars().next() {
         if let Some((found, end)) = mark(s, at, names, &mut marks) {
             if at > plain {
-                out.push(Inline::Text(s[plain..at].to_owned()));
+                out.push(Inline::Text(&s[plain..at]));
             }
             out.push(found);
             (plain, at) = (end, end);
@@ -169,13 +175,13 @@ fn inline(s: &str, names: &[&str]) -> Vec<Inline> {
         }
     }
     if plain < s.len() {
-        out.push(Inline::Text(s[plain..].to_owned()));
+        out.push(Inline::Text(&s[plain..]));
     }
     out
 }
 
 /// rich-text.ts `parseRich`. `mentions` are the `@Name` texts the server resolved.
-pub fn parse_rich(text: &str, mentions: &[&str]) -> Vec<Block> {
+pub fn parse_rich<'a>(text: &'a str, mentions: &[&str]) -> Vec<Block<'a>> {
     let mut names: Vec<&str> = mentions.iter().copied().filter(|n| !n.is_empty()).collect();
     names.sort_by_key(|name| std::cmp::Reverse(name.encode_utf16().count()));
     let mut blocks = Vec::new();
@@ -322,7 +328,7 @@ impl Line {
                 Inline::Text(words) | Inline::Link { text: words, .. } => (words, emphasis),
             };
             let href = match piece {
-                Inline::Link { href, .. } => Some(href.as_str()),
+                Inline::Link { href, .. } => Some(*href),
                 _ => None,
             };
             self.words(words, emphasis.bold, emphasis.italic, href, t);
@@ -1075,16 +1081,8 @@ pub enum Place {
     Review,
 }
 
-/// A mark, what it marks, and a line about it that starts with a bold word.
-struct Row {
-    mark: El,
-    what: String,
-    strong: &'static str,
-    rest: String,
-}
-
 /// The heading with its tally, and app.css `.loop` under it.
-fn looped(place: Place, title: &str, tally: Vec<String>, rows: Vec<Row>) -> El {
+fn looped(place: Place, title: &str, tally: Vec<String>, rows: impl Iterator<Item = El>) -> El {
     let t = theme();
     let mut font = t.t_strong;
     font.weight = 600.; // app.css .tk-main h3
@@ -1115,43 +1113,6 @@ fn looped(place: Place, title: &str, tally: Vec<String>, rows: Vec<Row>) -> El {
         .gap(gap)
         .child(title_words)
         .children(tally);
-    let rows = rows.into_iter().map(|r| {
-        let strong = r.strong.len();
-        let why = collapse_space(&format!("{} {}", r.strong, r.rest));
-        row()
-            .items_start()
-            .gap(t.sp_2)
-            .child(
-                row()
-                    .w(22.) // app.css .loop-row
-                    .h(t.t_label.size * 1.6) // app.css .loop-mark
-                    .items_center()
-                    .justify_center()
-                    .a11y_hidden()
-                    .child(r.mark),
-            )
-            .child(
-                col()
-                    .grow(1.)
-                    .shrink()
-                    .min_w(0.)
-                    .child(
-                        text(collapse_space(&r.what))
-                            .font(t.t_body)
-                            .color(t.ink)
-                            .wrap()
-                            .select_text(),
-                    )
-                    .child(
-                        text(why)
-                            .font(t.t_meta)
-                            .color(t.ink_3)
-                            .spans(vec![Span::new(0, strong).bold().color(t.ink_2)])
-                            .wrap()
-                            .select_text(),
-                    ),
-            )
-    });
     let list = col().w_full().gap(t.sp_2).children(rows);
     let block = col().w_full().gap(t.sp_3);
     let block = match place {
@@ -1159,6 +1120,45 @@ fn looped(place: Place, title: &str, tally: Vec<String>, rows: Vec<Row>) -> El {
         Place::Review => block,
     };
     block.child(heading).child(list)
+}
+
+/// app.css `.loop-row`: a mark, what it marks, and a line about it that starts with a bold word.
+fn loop_row(mark: El, what: &str, strong: &str, rest: &str) -> El {
+    let t = theme();
+    let why = collapse_space(&format!("{strong} {rest}"));
+    row()
+        .items_start()
+        .gap(t.sp_2)
+        .child(
+            row()
+                .w(22.) // app.css .loop-row
+                .h(t.t_label.size * 1.6) // app.css .loop-mark
+                .items_center()
+                .justify_center()
+                .a11y_hidden()
+                .child(mark),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .shrink()
+                .min_w(0.)
+                .child(
+                    text(collapse_space(what))
+                        .font(t.t_body)
+                        .color(t.ink)
+                        .wrap()
+                        .select_text(),
+                )
+                .child(
+                    text(why)
+                        .font(t.t_meta)
+                        .color(t.ink_3)
+                        .spans(vec![Span::new(0, strong.len()).bold().color(t.ink_2)])
+                        .wrap()
+                        .select_text(),
+                ),
+        )
 }
 
 fn glyph(mark: &'static str) -> El {
@@ -1189,49 +1189,41 @@ pub fn reasons(place: Place, items: &[Reason]) -> El {
     .into_iter()
     .flatten()
     .collect();
-    let rows = items
-        .iter()
-        .map(|x| {
-            let mark = if x.waits {
-                marks::need(Need::Input, NeedBox::Loop)
-            } else {
-                glyph(match x.state {
-                    _ if x.kind == ReasonKind::Decision => "◆",
-                    Held::Held => "✓",
-                    Held::Open => "○",
-                    Held::Broke => "✗",
-                    Held::Made => "◆",
-                })
-            };
-            let (strong, assumed) = match x.kind {
-                ReasonKind::Decision => ("Decision", false),
-                ReasonKind::Assumption => ("Assumption", true),
-            };
-            let state = if x.waits {
-                "· waits for an answer"
-            } else if assumed {
-                match x.state {
-                    Held::Held => "· held",
-                    Held::Open => "· not checked yet",
-                    Held::Broke => "· did not hold",
-                    Held::Made => "· ",
-                }
-            } else {
-                ""
-            };
-            Row {
-                mark,
-                what: x.what.clone(),
-                strong,
-                rest: format!("{state} · {}", x.why),
+    let rows = items.iter().map(|x| {
+        let mark = if x.waits {
+            marks::need(Need::Input, NeedBox::Loop)
+        } else {
+            glyph(match x.state {
+                _ if x.kind == ReasonKind::Decision => "◆",
+                Held::Held => "✓",
+                Held::Open => "○",
+                Held::Broke => "✗",
+                Held::Made => "◆",
+            })
+        };
+        let (strong, assumed) = match x.kind {
+            ReasonKind::Decision => ("Decision", false),
+            ReasonKind::Assumption => ("Assumption", true),
+        };
+        let state = if x.waits {
+            "· waits for an answer"
+        } else if assumed {
+            match x.state {
+                Held::Held => "· held",
+                Held::Open => "· not checked yet",
+                Held::Broke => "· did not hold",
+                Held::Made => "· ",
             }
-        })
-        .collect();
+        } else {
+            ""
+        };
+        loop_row(mark, &x.what, strong, &format!("{state} · {}", x.why))
+    });
     looped(place, "Decisions and assumptions", tally, rows)
 }
 
-/// Loop.tsx `Closes`: how a task closes. `title` is "Done when" on the task.
-pub fn closes(place: Place, title: &str, items: &[Close]) -> El {
+/// Loop.tsx `Closes`: how a task closes.
+pub fn closes(place: Place, items: &[Close]) -> El {
     let checks = items.iter().filter(|x| x.by == By::Check).count();
     let reviews = items.len() - checks;
     let count = |n: usize, one: &str, many: &str| {
@@ -1244,23 +1236,23 @@ pub fn closes(place: Place, title: &str, items: &[Close]) -> El {
     .into_iter()
     .flatten()
     .collect();
-    let rows = items
-        .iter()
-        .map(|x| Row {
-            mark: match x.state {
-                Closed::Open if x.by == By::Review => marks::need(Need::Review, NeedBox::Loop),
-                Closed::Met => glyph("✓"),
-                Closed::Failed => glyph("✗"),
-                Closed::Open => glyph("○"),
-            },
-            what: x.what.clone(),
-            strong: match x.by {
-                By::Check => "Checks itself",
-                By::Review => "A person reviews",
-            },
-            rest: format!("· {}", x.how),
-        })
-        .collect();
+    let rows = items.iter().map(|x| {
+        let mark = match x.state {
+            Closed::Open if x.by == By::Review => marks::need(Need::Review, NeedBox::Loop),
+            Closed::Met => glyph("✓"),
+            Closed::Failed => glyph("✗"),
+            Closed::Open => glyph("○"),
+        };
+        let strong = match x.by {
+            By::Check => "Checks itself",
+            By::Review => "A person reviews",
+        };
+        loop_row(mark, &x.what, strong, &format!("· {}", x.how))
+    });
+    let title = match place {
+        Place::Task => "Done when",
+        Place::Review => "How this closes",
+    };
     looped(place, title, tally, rows)
 }
 

@@ -265,7 +265,7 @@ pub struct MessageBox {
     pub record: Option<El>,
     pub send: El,
     /// What goes over the box: the mention picker.
-    pub above: Vec<El>,
+    pub above: Option<El>,
     /// What went wrong, under the box: [`problem`]s.
     pub problem: Vec<El>,
 }

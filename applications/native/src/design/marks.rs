@@ -527,7 +527,7 @@ pub enum Pin {
 }
 
 /// app.css `.pin` and `.qa-mark`: the round badge with a pin's number or letter.
-pub fn pin_face(badge: El, kind: Pin, mark: &str) -> El {
+pub fn pin_face(kind: Pin, mark: &str) -> El {
     let t = theme();
     let (edge, ink) = match kind {
         Pin::Mine => (t.accent, t.accent),
@@ -536,7 +536,7 @@ pub fn pin_face(badge: El, kind: Pin, mark: &str) -> El {
     };
     let mut font = t.t_label;
     font.weight = 700.; // app.css .pin
-    badge
+    row()
         .size(22., 22.) // app.css .pin
         .items_center()
         .justify_center()
@@ -552,7 +552,7 @@ pub fn pin_button(key: String, label: &str, kind: Pin, mark: &str) -> El {
         .radius(11.) // app.css .pin
         .hover_group_pointer()
         .child(
-            pin_face(row(), kind, mark)
+            pin_face(kind, mark)
                 .box_shadow(theme().sh_1[0])
                 .group_scale(1.12), // app.css .pin:hover
         )
