@@ -122,7 +122,6 @@ struct Lost {
     until: SystemTime,
     /// The connection is back, so the server can be asked.
     ask: Option<Instant>,
-    _cancel: std::sync::mpsc::Sender<()>,
 }
 
 impl Call {
@@ -467,23 +466,10 @@ impl State {
             lost.ask = None;
             return;
         }
-        let until = SystemTime::now() + LOST_AFTER;
-        let (cancel, stop) = std::sync::mpsc::channel();
         call.lost = Some(Lost {
-            until,
+            until: SystemTime::now() + LOST_AFTER,
             ask: None,
-            _cancel: cancel,
         });
-        if let Some(wake) = self.wake.clone() {
-            std::thread::spawn(move || {
-                use std::sync::mpsc::RecvTimeoutError::Timeout;
-                while let Ok(left) = until.duration_since(SystemTime::now())
-                    && stop.recv_timeout(left.min(ASK_AGAIN)) == Err(Timeout)
-                {
-                    wake();
-                }
-            });
-        }
     }
 
     pub(crate) fn huddle_again(&mut self) {
@@ -506,7 +492,7 @@ impl State {
     }
 
     /// Ends a call that could not be confirmed, and asks again until then.
-    fn poll_lost(&mut self) -> bool {
+    fn poll_lost(&mut self, tx: &mut rune::Tx) -> bool {
         let Some(call) = &mut self.huddle.call else {
             return false;
         };
@@ -514,11 +500,14 @@ impl State {
             return false;
         };
         let now = Instant::now();
-        if SystemTime::now() >= lost.until {
+        let left = lost.until.duration_since(SystemTime::now());
+        let Some(left) = left.ok().filter(|left| !left.is_zero()) else {
             self.huddle.call = None;
             self.call_problem(DROPPED.into());
             return true;
-        }
+        };
+        // Nothing else need happen while the call waits: not to be asked again, nor to end.
+        tx.wake_after(left.min(ASK_AGAIN));
         if call.roster.is_none() && lost.ask.is_some_and(|ask| now >= ask) {
             lost.ask = Some(now + ASK_AGAIN);
             self.read_roster();
@@ -582,7 +571,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster(tx)
+        changed | self.poll_lost(tx) | self.poll_sound() | self.poll_said() | self.poll_roster(tx)
     }
 
     fn poll_sound(&mut self) -> bool {
