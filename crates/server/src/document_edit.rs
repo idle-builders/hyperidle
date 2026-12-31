@@ -41,20 +41,25 @@ async fn check_parent(
     scope: &str,
 ) -> Result<(), Error> {
     let exists = match kind {
-        "document" => match lookup(tx, actor, parent).await? {
-            None => false,
-            Some((_, false)) => {
-                return Err(problem(
-                    json!({"code":"forbidden_parent","message":"You cannot see the document you named as a parent.","path":"parent"}),
-                ));
-            }
-            Some(_) => {
-                if let Some(p) = tree::check(tx, id, parent, scope).await? {
-                    return Err(problem(p));
+        "document" => {
+            let sql = format!(
+                "SELECT coalesce({VISIBLE},false) FROM documents d WHERE d.id=$2 FOR UPDATE"
+            );
+            match tx.query_opt(&sql, &[&actor, &parent]).await? {
+                None => false,
+                Some(row) => {
+                    if !row.try_get::<_, bool>(0)? {
+                        return Err(problem(
+                            json!({"code":"forbidden_parent","message":"You cannot see the document you named as a parent.","path":"parent"}),
+                        ));
+                    }
+                    if let Some(p) = tree::check(tx, id, parent, scope).await? {
+                        return Err(problem(p));
+                    }
+                    true
                 }
-                true
             }
-        },
+        }
         "thread" => crate::visibility::threads(tx, actor, &[parent.into()])
             .await?
             .contains(parent),
