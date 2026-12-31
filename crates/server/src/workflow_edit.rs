@@ -92,10 +92,10 @@ impl Edit<'_> {
                 };
                 json!({"title":title,"body":body,"format":"markdown","status":"active","slot":"prompt","parent":{"kind":"workflow","id":id},"scopeKind":"team","scopeId":team})
             };
-            let saved =
+            let (_, events) =
                 crate::document_edit::save(tx, self.actor, &request, &Value::Null, &self.now, true)
                     .await?;
-            self.effects.events.extend(saved.events);
+            self.effects.events.extend(events);
         }
         Ok(())
     }

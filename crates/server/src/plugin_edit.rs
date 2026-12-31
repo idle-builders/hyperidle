@@ -29,10 +29,10 @@ impl Edit<'_, '_> {
             .ok_or_else(|| crate::changes::unavailable("edit_plugin: saved plugin missing"))
     }
     async fn save_document(&mut self, input: Value) -> Result<(), Error> {
-        let saved =
+        let (_, events) =
             crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, &self.now, true)
                 .await?;
-        self.events.extend(saved.events);
+        self.events.extend(events);
         Ok(())
     }
     async fn document(&mut self, input: Value) -> Result<(), Error> {

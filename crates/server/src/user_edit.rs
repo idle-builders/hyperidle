@@ -281,14 +281,14 @@ impl Edit<'_> {
     }
 
     async fn document(&mut self, input: Value) -> Result<(), Error> {
-        let saved =
+        let (_, events) =
             crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, self.now, true)
                 .await
                 .map_err(|error| match error {
                     crate::changes::Error::Unavailable => Error::Unavailable,
                     crate::changes::Error::Problems(p) => Error::Problems(p),
                 })?;
-        self.events.extend(saved.events);
+        self.events.extend(events);
         Ok(())
     }
 }

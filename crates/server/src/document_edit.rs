@@ -110,8 +110,11 @@ pub async fn write(
     run: &Value,
     now: &str,
 ) -> Result<Saved, Error> {
-    save(tx, actor, v, run, now, false).await
+    let (doc, events) = save(tx, actor, v, run, now, false).await?;
+    let view = crate::documents::view(tx, actor, doc).await?;
+    Ok(Saved { view, events })
 }
+/// The saved document and what there is to tell of it, without the page around it.
 pub async fn save(
     tx: &Transaction<'_>,
     actor: &str,
@@ -119,7 +122,7 @@ pub async fn save(
     run: &Value,
     now: &str,
     internal: bool,
-) -> Result<Saved, Error> {
+) -> Result<(Value, Vec<crate::changes::Event>), Error> {
     // Serialize tree changes across hosts so two simultaneous moves cannot create a cycle.
     tx.query_one(
         "SELECT pg_advisory_xact_lock(104730,hashtext(current_schema()))",
@@ -282,8 +285,5 @@ pub async fn save(
     if create || old["body"] != body {
         tx.execute("UPDATE plugin_contributions SET detached_at=$2, detached_by=$3 WHERE kind='document' AND entity_id=$1",&[&id,&now,&actor]).await?;
     }
-    Ok(Saved {
-        view: crate::documents::view(tx, actor, doc).await?,
-        events,
-    })
+    Ok((doc, events))
 }
