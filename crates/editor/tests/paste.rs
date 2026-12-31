@@ -189,3 +189,12 @@ fn empty_tables_can_replace_a_quote_or_land_inside_a_cell() {
         editor.cut();
     }
 }
+
+#[test]
+fn an_unusual_roman_marker_is_pasted_as_words() {
+    for text in ["iiiiiiiiiiix. a", "mmmm. a"] {
+        let mut editor = Editor::load("");
+        editor.paste(text);
+        assert_eq!(editor.save(), text);
+    }
+}

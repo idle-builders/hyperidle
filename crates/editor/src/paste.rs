@@ -472,11 +472,29 @@ fn from_roman(marker: &str) -> Option<u64> {
     if lower.len() > 15 || !lower.bytes().all(|c| b"ivxlcdm".contains(&c)) {
         return None;
     }
-    let upper = marker.to_ascii_uppercase();
-    (1..4000).find(|&n| {
-        let r = roman(n);
-        (marker == lower && r == lower) || (marker == upper && r.to_ascii_uppercase() == upper)
-    })
+    if marker != lower && marker != marker.to_ascii_uppercase() {
+        return None;
+    }
+    // From the right, a numeral smaller than one already seen is taken away.
+    let (n, _) = lower.bytes().rev().fold((0, 0), |(sum, high), c| {
+        let value: i64 = match c {
+            b'i' => 1,
+            b'v' => 5,
+            b'x' => 10,
+            b'l' => 50,
+            b'c' => 100,
+            b'd' => 500,
+            _ => 1000,
+        };
+        if value < high {
+            (sum - value, high)
+        } else {
+            (sum + value, value)
+        }
+    });
+    // Only the usual spelling of a number counts.
+    let n = u64::try_from(n).ok()?;
+    ((1..4000).contains(&n) && roman(n) == lower).then_some(n)
 }
 
 fn marker_start(marker: &str) -> Option<u64> {
@@ -1090,16 +1108,23 @@ impl Editor {
         let (doc, from, to) = self.selected();
         let context = Resolved::new(&doc, from);
         let marks = self.marks_at(self.sel.start());
-        let parsed = parse(clip, &context, marks);
+        let in_code = context.parent().ty == Ty::Code;
+        let text = clip.text;
+        // VS Code's own clipboard becomes a code block, whatever else it holds.
+        let language = clip
+            .vscode
+            .and_then(vscode_language)
+            .filter(|_| !in_code && !text.is_empty());
+        let parsed = match language {
+            Some(_) => None,
+            None => parse(clip, &context, marks),
+        };
         let own = parsed.as_ref().map(|p| p.own);
         let slice = parsed.map(|p| p.slice).unwrap_or_default();
-        let in_code = context.parent().ty == Ty::Code;
         let mut tr = Tr::new(doc.clone());
         let mut select = None;
         let caret;
         let mut rules = false;
-        let text = clip.text;
-        let language = clip.vscode.and_then(vscode_language);
         let empty = from == to;
         // Over code, which takes no link, the address is pasted like any words.
         let linked = (!empty && takes_link(&cut(&doc.kids, from, to))).then(|| {
@@ -1110,10 +1135,8 @@ impl Editor {
                 .filter(|(a, b, _)| *a == 0 && *b == words.len() && links::auto(&words))
                 .map(|(_, _, href)| href)
         });
-        let numbers = (clip.html.is_none_or(|h| h.trim().is_empty()) && !text.is_empty())
-            .then(|| numbered(text))
-            .flatten();
-        if let Some(language) = language.filter(|_| !in_code && !text.is_empty()) {
+        let plain_text = clip.html.is_none_or(|h| h.trim().is_empty()) && !text.is_empty();
+        if let Some(language) = language {
             let mut code = Node::new(Ty::Code);
             code.lang = language;
             add(
@@ -1144,7 +1167,7 @@ impl Editor {
                 crate::parse::merge(&mut block.runs);
             }
             return;
-        } else if let Some(list) = numbers {
+        } else if let Some(list) = plain_text.then(|| numbered(text)).flatten() {
             caret = replace_with(&mut tr, from, to, list);
         } else if let Some(cells) = cell_depth(&context).and_then(|_| pasted_cells(&slice)) {
             let Some((a, b)) = insert_cells(&mut tr.doc, from, cells) else {
@@ -1242,7 +1265,7 @@ impl Editor {
                 Some((r, c))
             })
         });
-        let mut tr = Tr::new(doc.clone());
+        let mut tr = Tr::new(doc);
         if insert_cells(&mut tr.doc, start, cells).is_none() {
             return;
         }
