@@ -83,10 +83,12 @@ fn docs(base: &str, current: &str, article: Option<&str>) -> String {
         menu += &format!(
             r#"<div class="docs-menu-section"><p class="docs-menu-h">{title}</p><ul>{items}</ul></div>"#
         );
-        hub += &format!(
-            r#"<section class="docs-hub-section" aria-labelledby="hub-{slug}"><h2 id="hub-{slug}">{title}</h2><p class="docs-hub-blurb">{}</p><ul>{items}</ul></section>"#,
-            escape(group.about)
-        );
+        if article.is_none() {
+            hub += &format!(
+                r#"<section class="docs-hub-section" aria-labelledby="hub-{slug}"><h2 id="hub-{slug}">{title}</h2><p class="docs-hub-blurb">{}</p><ul>{items}</ul></section>"#,
+                escape(group.about)
+            );
+        }
     }
     let content = match article {
         Some(html) => {
