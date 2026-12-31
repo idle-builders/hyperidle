@@ -139,7 +139,7 @@ impl Thumbs {
             url.get(..scheme.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
         });
-        let shot = match inline_page::page("preview", url) {
+        let shot = match inline_page::page(url) {
             Some(html) => Shot::Sealed(html),
             None if web => Shot::Address {
                 url: url.clone(),

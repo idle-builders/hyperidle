@@ -400,7 +400,7 @@ fn picture(running: &Running, size: (f64, f64)) {
         }
     };
     if running.sealed {
-        if let Some(html) = crate::inline_page::page("preview", &running.url) {
+        if let Some(html) = crate::inline_page::page(&running.url) {
             hyperidle_viewer::still(html, size, size.1, done);
         }
     } else {
