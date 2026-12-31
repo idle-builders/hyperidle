@@ -251,7 +251,6 @@ struct Context {
     open_left: bool,
     content: Vec<Node>,
     space: Space,
-    marks: Marks,
 }
 
 impl Context {
@@ -263,7 +262,6 @@ impl Context {
             open_left,
             content: Vec::new(),
             space,
-            marks: Marks::default(),
         }
     }
 
@@ -303,12 +301,7 @@ impl Context {
             self.content.append(&mut fill);
         }
         match self.node {
-            Some(node) => {
-                let marks = self.marks;
-                let mut node = node.copy(self.content);
-                node.marks = marks;
-                (Some(node), Vec::new())
-            }
+            Some(node) => (Some(node.copy(self.content)), Vec::new()),
             None => (None, self.content),
         }
     }
@@ -407,8 +400,7 @@ impl Parser {
         match rule {
             Rule::Ignore => {
                 if e.tag == "br" && self.top().node.as_ref().is_none_or(|n| !n.ty.textblock()) {
-                    let marks = marks.clone();
-                    self.find_place(Ty::Text, &marks, true);
+                    self.find_place(Ty::Text, true);
                 }
             }
             Rule::Skip => {
@@ -454,12 +446,9 @@ impl Parser {
             }
             Rule::Block(node) => {
                 let marks = styled(e, marks);
-                let preserve = (node.ty == Ty::Code).then_some(Space::Full);
-                let entered = self.find_place(node.ty, &marks, false);
-                let mut inner = marks;
                 let mut started = None;
-                if let Some(marks) = entered {
-                    inner = self.enter(node, marks, true, preserve);
+                if self.find_place(node.ty, false) {
+                    self.enter(node, true);
                     started = Some(self.open);
                 }
                 let content = match e.tag.as_str() {
@@ -473,7 +462,7 @@ impl Parser {
                         .unwrap_or(e),
                     _ => e,
                 };
-                self.all(content, &inner);
+                self.all(content, &marks);
                 if let Some(at) = started
                     && self.sync(at)
                 {
@@ -488,24 +477,25 @@ impl Parser {
         let list = |t: &str| matches!(t, "ul" | "ol");
         // Lists written straight inside lists belong to the item above (`normalizeList`).
         let mut moved: Vec<(usize, &Element)> = Vec::new();
-        let mut kids: Vec<&Dom> = parent.kids.iter().collect();
-        if list(&parent.tag) {
-            let mut item: Option<usize> = None;
-            let mut out: Vec<&Dom> = Vec::new();
-            for kid in kids {
+        let mut kids: Vec<&Dom> = Vec::with_capacity(parent.kids.len());
+        let in_list = list(&parent.tag);
+        let mut item: Option<usize> = None;
+        for kid in &parent.kids {
+            if in_list {
                 match kid {
                     Dom::Element(e) if list(&e.tag) && item.is_some() => {
                         moved.push((item.expect("an item"), e));
                         continue;
                     }
-                    Dom::Element(e) if e.tag == "li" => item = Some(out.len()),
+                    Dom::Element(e) if e.tag == "li" => item = Some(kids.len()),
                     Dom::Element(_) => item = None,
                     Dom::Text(_) => {}
                 }
-                out.push(kid);
             }
-            kids = out;
+            kids.push(kid);
         }
+        // Those of each item stand together, in the order of the items.
+        let mut moved = &moved[..];
         let count = kids.len();
         for (i, kid) in kids.iter().enumerate() {
             match kid {
@@ -518,12 +508,13 @@ impl Parser {
                     },
                 ),
                 Dom::Element(e) => {
-                    let after: Vec<&Element> =
-                        moved.iter().filter(|m| m.0 == i).map(|m| m.1).collect();
+                    let (after, rest) =
+                        moved.split_at(moved.iter().take_while(|m| m.0 == i).count());
+                    moved = rest;
                     if after.is_empty() {
                         self.element(e, marks, i + 1 == count, &parent.tag);
                     } else {
-                        let joined = join(e, &after);
+                        let joined = join(e, after);
                         self.element(&joined, marks, i + 1 == count, &parent.tag);
                     }
                 }
@@ -532,7 +523,7 @@ impl Parser {
     }
 
     /// Makes room for a node of this type, leaving and opening wrappers as needed.
-    fn find_place(&mut self, ty: Ty, marks: &Marks, cautious: bool) -> Option<Marks> {
+    fn find_place(&mut self, ty: Ty, cautious: bool) -> bool {
         let mut route: Option<(Vec<Ty>, usize)> = None;
         let mut penalty = 0;
         for depth in (0..=self.open).rev() {
@@ -554,23 +545,23 @@ impl Parser {
                 penalty += 2;
             }
         }
-        let (route, at) = route?;
+        let Some((route, at)) = route else {
+            return false;
+        };
         self.sync(at);
-        let mut marks = marks.clone();
         for ty in route {
-            marks = self.enter(Node::new(ty), marks, false, None);
+            self.enter(Node::new(ty), false);
         }
-        Some(marks)
+        true
     }
 
     fn insert(&mut self, mut node: Node, marks: &Marks, cautious: bool) -> bool {
-        let mut marks = marks.clone();
         if node.ty.inline() && self.needs_block && self.top().node.is_none() {
-            marks = self.enter(Node::new(Ty::Paragraph), marks, false, None);
+            self.enter(Node::new(Ty::Paragraph), false);
         }
-        let Some(marks) = self.find_place(node.ty, &marks, cautious) else {
+        if !self.find_place(node.ty, cautious) {
             return false;
-        };
+        }
         self.close_extra(false);
         let top = self.top();
         if let Some(n) = top.matched.as_mut() {
@@ -578,29 +569,28 @@ impl Parser {
         }
         let code = top.node.as_ref().is_some_and(|n| n.ty == Ty::Code);
         if node.ty.inline() && !code {
-            node.marks = marks;
+            node.marks = marks.clone();
         }
         add(&mut top.content, node);
         true
     }
 
-    fn enter(&mut self, node: Node, marks: Marks, solid: bool, preserve: Option<Space>) -> Marks {
+    fn enter(&mut self, node: Node, solid: bool) {
         self.close_extra(false);
         let ty = node.ty;
         let top = self.top();
         if let Some(n) = top.matched.as_mut() {
             *n += 1;
         }
-        let space = preserve.unwrap_or(match ty {
+        let space = match ty {
             Ty::Code => Space::Full,
             _ => top.space,
-        });
+        };
         // Marks on a block in inline context do not apply; they go to the text inside.
         let open_left = top.open_left && top.content.is_empty();
         self.nodes
             .push(Context::new(Some(node), solid, space, open_left));
         self.open += 1;
-        marks
     }
 
     fn close_extra(&mut self, open_end: bool) {
@@ -630,7 +620,7 @@ impl Parser {
     }
 }
 
-fn join(item: &Element, lists: &[&Element]) -> Element {
+fn join(item: &Element, lists: &[(usize, &Element)]) -> Element {
     fn copy(e: &Element) -> Element {
         Element {
             tag: e.tag.clone(),
@@ -646,7 +636,8 @@ fn join(item: &Element, lists: &[&Element]) -> Element {
         }
     }
     let mut out = copy(item);
-    out.kids.extend(lists.iter().map(|l| Dom::Element(copy(l))));
+    out.kids
+        .extend(lists.iter().map(|l| Dom::Element(copy(l.1))));
     out
 }
 

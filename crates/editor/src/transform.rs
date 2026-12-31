@@ -131,14 +131,24 @@ impl<'a> Resolved<'a> {
         }
         0
     }
+    /// The child after the position: what is left of it, inside a text.
     pub fn node_after(&self) -> Option<Node> {
-        let kids = &self.parent().kids;
-        cut(kids, self.parent_offset(), size(kids))
-            .into_iter()
-            .next()
+        let node = self.parent().kids.get(self.index(self.depth()))?;
+        Some(match self.text_offset() {
+            0 => node.clone(),
+            at => Node::text(&node.text[at..], node.marks.clone()),
+        })
     }
+    /// The child before the position: what of it comes first, inside a text.
     pub fn node_before(&self) -> Option<Node> {
-        cut(&self.parent().kids, 0, self.parent_offset()).pop()
+        let (kids, index) = (&self.parent().kids, self.index(self.depth()));
+        match self.text_offset() {
+            0 => kids.get(index.checked_sub(1)?).cloned(),
+            at => Some(Node::text(
+                &kids[index].text[..at],
+                kids[index].marks.clone(),
+            )),
+        }
     }
 }
 
@@ -628,14 +638,14 @@ fn close_fragment(
     if depth > new_open
         && let Some(parent) = parent
     {
-        out = close_ends(parent.ty, out, true, true);
+        out = close_ends(parent.ty, out, true);
     }
     out
 }
 
 /// Fills a node's content so that it stands on its own at the start and, with `end`, at the end.
-fn close_ends(ty: Ty, mut content: Vec<Node>, start: bool, end: bool) -> Vec<Node> {
-    if start && let Some(mut fill) = ty.fill(0, &content, false) {
+fn close_ends(ty: Ty, mut content: Vec<Node>, end: bool) -> Vec<Node> {
+    if let Some(mut fill) = ty.fill(0, &content, false) {
         fill.append(&mut content);
         content = fill;
     }
@@ -761,7 +771,7 @@ fn close_node_start(node: &Node, open_start: usize, open_end: isize) -> Node {
         let inner = if kids.len() == 1 { open_end - 1 } else { 0 };
         kids[0] = close_node_start(first, open_start - 1, inner);
     }
-    node.copy(close_ends(node.ty, kids, true, open_end <= 0))
+    node.copy(close_ends(node.ty, kids, open_end <= 0))
 }
 
 impl<'a> Fitter<'a> {
