@@ -171,23 +171,12 @@ fn js_text(value: &Value) -> String {
         Value::Array(items) => items.iter().map(js_text).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".to_owned(),
         Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => {
-            if let Some(int) = number.as_i64() {
-                int.to_string()
-            } else if let Some(uint) = number.as_u64() {
-                uint.to_string()
-            } else if let Some(float) = number.as_f64() {
-                if float == 0.0 {
-                    "0".to_owned()
-                } else if float.fract() == 0.0 && float.abs() < 1e21 {
-                    format!("{float:.0}")
-                } else {
-                    float.to_string()
-                }
-            } else {
-                number.to_string()
-            }
-        }
+        Value::Number(number) => match number.as_f64().filter(|_| number.is_f64()) {
+            None => number.to_string(),
+            Some(0.0) => "0".to_owned(),
+            Some(float) if float.fract() == 0.0 && float.abs() < 1e21 => format!("{float:.0}"),
+            Some(float) => float.to_string(),
+        },
     }
 }
 
