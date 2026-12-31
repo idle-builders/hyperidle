@@ -51,7 +51,7 @@ pub async fn from_message(
         events: vec![],
         nudges: vec![],
     };
-    let Some((id, finished)) = follows(tx, Box::pin(graph.edit(input, true))).await? else {
+    let Some((id, finished, _)) = follows(tx, Box::pin(graph.edit(input, true))).await? else {
         return Ok(None);
     };
     events.append(&mut graph.events);
@@ -463,12 +463,9 @@ impl Graph<'_> {
         } else {
             json!({"host":{"kind":"team","id":next["teamId"]},"members":owner.into_iter().collect::<Vec<_>>()})
         };
-        let saved = crate::adjust::write(self.tx, self.actor, &request, self.now).await?;
-        self.events.extend(saved.events);
-        Ok(saved.view["thread"]["id"]
-            .as_str()
-            .ok_or_else(|| crate::changes::unavailable("task thread view missing id"))?
-            .into())
+        let (id, events) = crate::adjust::write(self.tx, self.actor, &request, self.now).await?;
+        self.events.extend(events);
+        Ok(id)
     }
     async fn persist(
         &mut self,
@@ -596,7 +593,12 @@ impl Graph<'_> {
 
     /// Makes one edit and what it causes. Returns the task, and whether the edit
     /// moved it to done or stopped.
-    async fn edit(&mut self, input: &Value, internal: bool) -> Result<(String, bool), Error> {
+    /// Returns the task, whether it just finished, and its thread.
+    async fn edit(
+        &mut self,
+        input: &Value,
+        internal: bool,
+    ) -> Result<(String, bool, String), Error> {
         if !internal
             && ["workflowId", "workflowStepId", "reviewMessageId"]
                 .iter()
@@ -750,7 +752,8 @@ impl Graph<'_> {
                 .push(crate::changes::Event::agent(&agent, self.now));
             next["ownerAgentId"] = json!(agent);
         }
-        next["threadId"] = json!(self.thread(&prev, &input, &next).await?);
+        let thread = self.thread(&prev, &input, &next).await?;
+        next["threadId"] = json!(thread);
         let event = self.persist(&input, &prev, &mut next).await?;
         let change = event.data["id"].clone();
         self.events.push(event);
@@ -830,7 +833,7 @@ impl Graph<'_> {
         if finished && state == "done" {
             self.dependents(&id, false).await?;
         }
-        Ok((id, finished && matches!(state, "done" | "killed")))
+        Ok((id, finished && matches!(state, "done" | "killed"), thread))
     }
 }
 
@@ -840,24 +843,7 @@ pub async fn write(
     input: &Value,
     now: &str,
 ) -> Result<(Value, Effects), Error> {
-    stage(tx, actor, input, now, false).await
-}
-pub async fn stage(
-    tx: &Transaction<'_>,
-    actor: &str,
-    input: &Value,
-    now: &str,
-    internal: bool,
-) -> Result<(Value, Effects), Error> {
-    lock_graph(tx).await?;
-    let mut graph = Graph {
-        tx,
-        actor,
-        now,
-        events: vec![],
-        nudges: vec![],
-    };
-    let (id, finished) = graph.edit(input, internal).await?;
+    let (mut graph, id, finished, _) = stage(tx, actor, input, now, false).await?;
     let view = crate::task_view::open(tx.client(), actor, &id)
         .await?
         .ok_or_else(|| crate::changes::unavailable("edit_task: saved task missing from view"))?;
@@ -870,6 +856,38 @@ pub async fn stage(
         nudges: graph.nudges,
     };
     Ok((view, effects))
+}
+/// A workflow's new task, which finishes nothing above it. Returns only the task's thread.
+pub async fn launch(
+    tx: &Transaction<'_>,
+    actor: &str,
+    input: &Value,
+    now: &str,
+) -> Result<(String, Effects), Error> {
+    let (graph, _, _, thread) = stage(tx, actor, input, now, true).await?;
+    let effects = Effects {
+        events: graph.events,
+        nudges: graph.nudges,
+    };
+    Ok((thread, effects))
+}
+async fn stage<'a>(
+    tx: &'a Transaction<'a>,
+    actor: &'a str,
+    input: &Value,
+    now: &'a str,
+    internal: bool,
+) -> Result<(Graph<'a>, String, bool, String), Error> {
+    lock_graph(tx).await?;
+    let mut graph = Graph {
+        tx,
+        actor,
+        now,
+        events: vec![],
+        nudges: vec![],
+    };
+    let (id, finished, thread) = graph.edit(input, internal).await?;
+    Ok((graph, id, finished, thread))
 }
 
 #[cfg(test)]

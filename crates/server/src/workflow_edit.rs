@@ -162,7 +162,7 @@ pub async fn fire(
             ));
         }
     }
-    let (view, mut effects) = crate::task_edit::stage(tx, SYSTEM, &args, now, true).await?;
+    let (thread, mut effects) = crate::task_edit::launch(tx, SYSTEM, &args, now).await?;
     if let Some(person) = who["userId"].as_str().filter(|_| who["type"] == "person") {
         if let Some(user) = tx
             .query_opt("SELECT name FROM users WHERE id=$1", &[&person])
@@ -170,7 +170,7 @@ pub async fn fire(
         {
             let name: &str = user.try_get(0)?;
             let mention = format!("@{name}");
-            let message = json!({"threadId":view["task"]["threadId"],"text":format!("{mention} this step is yours."),"refs":[{"kind":"mention","identityId":person,"displayName":name,"sourceText":mention}]});
+            let message = json!({"threadId":thread,"text":format!("{mention} this step is yours."),"refs":[{"kind":"mention","identityId":person,"displayName":name,"sourceText":mention}]});
             match crate::send::write(tx, SYSTEM, &message, &Value::Null, now).await {
                 Ok((_, sent)) => {
                     effects.events.extend(sent.events);

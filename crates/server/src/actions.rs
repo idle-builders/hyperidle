@@ -732,8 +732,11 @@ pub(super) async fn adjust_thread(
     }
     let receipt = Receipt::new(key, "adjust_thread", &input);
     let data = write(ws, &actor, receipt, async |tx| {
-        let saved = crate::adjust::write(tx, &actor, &input, &now()).await?;
-        Ok(saved.answer())
+        let (id, events) = crate::adjust::write(tx, &actor, &input, &now()).await?;
+        let view = crate::conversations::after_write(tx, &actor, &id)
+            .await
+            .map_err(crate::changes::Error::from)?;
+        Ok(crate::changes::Saved { view, events }.answer())
     })
     .await?;
     Ok(json!({"ok":true,"data":data}))
