@@ -499,28 +499,6 @@ fn pasted_lines_become_paragraphs_and_marks_typed_in_them_count() {
 }
 
 #[test]
-fn a_highlight_stays_on_its_words() {
-    let mut editor = Editor::load("say hello world\n\nnext");
-    editor.mark(Pos::new(0, 4), Pos::new(0, 9));
-    let words = |e: &Editor| {
-        let (from, to) = e.marked()[0];
-        e.blocks()[from.block].text()[from.offset..to.offset].to_owned()
-    };
-    editor.select(Pos::new(0, 0), Pos::new(0, 0));
-    editor.type_text("I ");
-    editor.enter();
-    assert_eq!(words(&editor), "hello");
-    editor.select(Pos::new(1, 6), Pos::new(1, 6));
-    editor.type_text("--");
-    assert_eq!(words(&editor), "he--llo");
-    editor.select(Pos::new(0, 1), Pos::new(1, 0));
-    editor.backspace();
-    assert_eq!(words(&editor), "he--llo");
-    editor.undo();
-    assert_eq!(words(&editor), "he--llo");
-}
-
-#[test]
 fn one_backspace_takes_a_whole_emoji() {
     let mut editor = Editor::load("a👩‍👩‍👧");
     let end = Pos::new(0, editor.blocks()[0].len());

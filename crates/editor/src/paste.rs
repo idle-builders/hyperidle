@@ -1087,8 +1087,7 @@ impl Editor {
         if self.sel.hold == Hold::Cells {
             return self.paste_cells(clip);
         }
-        let whole = self.all_selected;
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         let context = Resolved::new(&doc, from);
         let marks = self.marks_at(self.sel.start());
         let parsed = parse(clip, &context, marks);
@@ -1207,7 +1206,7 @@ impl Editor {
         for (at, n) in padded {
             tr.note_insert(at, n);
         }
-        self.take_tree(tr, &spots, whole, select);
+        self.take_tree(tr, select);
     }
 
     /// prosemirror-tables' `handlePaste` over picked cells: the pasted ones, or anything else
@@ -1218,8 +1217,7 @@ impl Editor {
         };
         let (rows, columns) = (picked.len(), picked[0].len());
         let doc = from_blocks(&self.blocks);
-        let spots = places(&doc, true);
-        let start = spots[picked[0][0]].0;
+        let start = places(&doc, true)[picked[0][0]].0;
         let context = Resolved::new(&doc, start);
         let Some(parsed) = parse(clip, &context, Marks::default()) else {
             return;
@@ -1251,7 +1249,7 @@ impl Editor {
         tr.note_delete(0, 0);
         fix_tables(&mut tr.doc, 0, &mut Vec::new());
         let first = picked[0][0];
-        self.take_tree(tr, &spots, false, (start, start));
+        self.take_tree(tr, (start, start));
         let Some(grid) = self.grid(first) else {
             return;
         };
@@ -1267,35 +1265,15 @@ impl Editor {
     }
 
     /// The tree becomes the document as one step to undo.
-    pub(crate) fn take_tree(
-        &mut self,
-        tr: Tr,
-        spots: &[(usize, usize)],
-        whole: bool,
-        select: (usize, usize),
-    ) {
+    pub(crate) fn take_tree(&mut self, tr: Tr, select: (usize, usize)) {
         self.record();
-        self.adopt(&tr, spots, whole, select);
+        self.adopt(&tr, select);
         self.clear_emptied();
         self.pending = None;
     }
 
-    /// Puts the changed tree in place of the document, highlights kept on their words.
-    pub(crate) fn adopt(
-        &mut self,
-        tr: &Tr,
-        spots: &[(usize, usize)],
-        whole: bool,
-        select: (usize, usize),
-    ) {
-        let marked: Vec<(usize, usize)> = self
-            .marked
-            .iter()
-            .map(|&(a, b)| {
-                let a = tr.map(spots[a.block].0 + a.offset, true);
-                (a, tr.map(spots[b.block].0 + b.offset, false).max(a))
-            })
-            .collect();
+    /// Puts the changed tree in place of the document.
+    pub(crate) fn adopt(&mut self, tr: &Tr, select: (usize, usize)) {
         let mut next = self.next_id;
         let mut blocks = to_blocks(&tr.doc, &mut next);
         self.next_id = next;
@@ -1316,14 +1294,6 @@ impl Editor {
             self.pending = None;
         }
         let after = places(&tr.doc, true);
-        self.marked = if whole {
-            Vec::new()
-        } else {
-            marked
-                .into_iter()
-                .map(|(a, b)| (to_pos(&after, a), to_pos(&after, b)))
-                .collect()
-        };
         self.sel = Selection {
             anchor: to_pos(&after, select.0),
             head: to_pos(&after, select.1),
@@ -1340,7 +1310,7 @@ impl Editor {
         }
         if self.sel.hold != Hold::Text {
             // The picked node alone, with nothing of what it is in.
-            let (doc, _, from, to) = self.selected();
+            let (doc, from, to) = self.selected();
             let mut alone = Node::new(Ty::Doc);
             alone.kids = cut_node(&doc, from, to)?;
             let end = size(&alone.kids);
@@ -1365,12 +1335,11 @@ impl Editor {
             self.delete_cells(Chord::Other);
             return copied;
         }
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         if from >= to {
             return None;
         }
         let copied = serialize(&doc, from, to);
-        let whole = self.all_selected;
 
         // TipTap clears the containers too when all of the text went.
         let texts_before = places(&doc, false);
@@ -1390,12 +1359,12 @@ impl Editor {
             caret += if caret >= at { n } else { 0 };
             tr.note_insert(at, n);
         }
-        self.take_tree(tr, &spots, whole, (caret, caret));
+        self.take_tree(tr, (caret, caret));
         Some(copied)
     }
 
     /// The document as a tree, and the selection's ends in it.
-    pub(crate) fn selected(&self) -> (Node, Vec<(usize, usize)>, usize, usize) {
+    pub(crate) fn selected(&self) -> (Node, usize, usize) {
         let doc = from_blocks(&self.blocks);
         let spots = places(&doc, true);
         let tree = |p: Pos| spots[p.block].0 + p.offset;
@@ -1406,7 +1375,7 @@ impl Editor {
         } else {
             in_cell(&doc, tree(self.sel.start()), tree(self.sel.end()))
         };
-        (doc, spots, from, to)
+        (doc, from, to)
     }
 }
 
@@ -1438,7 +1407,7 @@ impl Editor {
     /// Takes the picked piece away (ProseMirror's `deleteSelection`); the next one, or the line
     /// after it, is selected.
     pub(crate) fn delete_held(&mut self) {
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         let mut tr = Tr::new(doc);
         tr.replace_range(from, to, &Slice::default());
         let at = tr.map(from, false);
@@ -1446,7 +1415,7 @@ impl Editor {
         // A rule that follows is picked in turn.
         let rule = after.iter().position(|p| p.0 >= at);
         let caret = near(&tr.doc, at, false);
-        self.take_tree(tr, &spots, false, (caret, caret));
+        self.take_tree(tr, (caret, caret));
         if let Some(i) = rule.filter(|&i| self.blocks[i].kind == Kind::Rule) {
             self.pick(i);
         }
@@ -1455,27 +1424,27 @@ impl Editor {
     /// Text typed at a picked piece or at the gap takes its place (ProseMirror's
     /// `replaceSelectionWith`).
     pub(crate) fn type_held(&mut self, text: &str, marks: Marks) {
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         let mut tr = Tr::new(doc);
         let node = Node::text(text, marks);
         let caret = replace_with(&mut tr, from, to, node);
-        self.take_tree(tr, &spots, false, (caret, caret));
+        self.take_tree(tr, (caret, caret));
         self.shortcut(text);
         self.finish();
     }
 
     /// ⇧↵ there: a line that holds a break.
     pub(crate) fn break_held(&mut self) {
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         let mut tr = Tr::new(doc);
         let caret = replace_with(&mut tr, from, to, Node::new(Ty::Break));
-        self.take_tree(tr, &spots, false, (caret, caret));
+        self.take_tree(tr, (caret, caret));
     }
 
     /// Enter there: an empty line after the piece, or before it when it comes first
     /// (ProseMirror's `createParagraphNear`).
     pub(crate) fn open_line(&mut self) {
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
         let (start, end) = (Resolved::new(&doc, from), Resolved::new(&doc, to));
         let first =
             start.parent_offset() == 0 && end.index_after(end.depth()) < end.parent().kids.len();
@@ -1491,7 +1460,7 @@ impl Editor {
             side,
             &Slice::new(vec![Node::new(Ty::Paragraph)], 0, 0),
         );
-        self.take_tree(tr, &spots, false, (side + 1, side + 1));
+        self.take_tree(tr, (side + 1, side + 1));
     }
 }
 

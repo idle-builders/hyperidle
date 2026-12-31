@@ -189,26 +189,3 @@ fn empty_tables_can_replace_a_quote_or_land_inside_a_cell() {
         editor.cut();
     }
 }
-
-#[test]
-fn paste_and_undo_keep_the_comment_on_its_words() {
-    let mut editor = Editor::load("comment here");
-    editor.mark(Pos::new(0, 8), Pos::new(0, 12));
-    editor.paste_clip(Clip {
-        html: Some("<p>one</p><p><b>two</b></p>"),
-        ..Clip::default()
-    });
-    for step in 0..3 {
-        let (from, to) = editor.marked()[0];
-        assert_eq!(from.block, to.block);
-        assert_eq!(
-            &editor.blocks()[from.block].text()[from.offset..to.offset],
-            "here"
-        );
-        if step == 0 {
-            editor.undo();
-        } else {
-            editor.redo();
-        }
-    }
-}

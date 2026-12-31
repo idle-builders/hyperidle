@@ -489,12 +489,12 @@ fn textblock_at(node: &Node, start: bool, only: bool) -> bool {
 
 impl Editor {
     /// The document as a tree to change, with the selection in it.
-    pub(crate) fn command(&self) -> (Cmd, Vec<(usize, usize)>) {
-        let (doc, spots, from, to) = self.selected();
+    pub(crate) fn command(&self) -> Cmd {
+        let (doc, from, to) = self.selected();
         let backward = self.sel.head < self.sel.anchor;
         let (anchor, head) = if backward { (to, from) } else { (from, to) };
         let mut cmd = Cmd::new(doc, anchor, head);
         cmd.picked = matches!(self.sel.hold, Hold::Node(_));
-        (cmd, spots)
+        cmd
     }
 }

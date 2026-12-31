@@ -209,7 +209,8 @@ impl Editor {
         {
             return;
         }
-        let (doc, spots, from, to) = self.selected();
+        let (doc, from, to) = self.selected();
+        let spots = places(&doc, true);
         let Some(spot) = spots.get(block) else { return };
         let at = Resolved::new(&doc, spot.0);
         let mut depth = at.depth();
@@ -238,7 +239,7 @@ impl Editor {
         let pos = tr.map(pos, false);
         tr.replace(pos, pos, &Slice::new(vec![Node::new(Ty::Rule)], 0, 0));
         let landed = places(&tr.doc, true).partition_point(|s| s.0 < pos);
-        self.take_tree(tr, &spots, false, (pos, pos));
+        self.take_tree(tr, (pos, pos));
         self.hold_block(landed.min(self.blocks.len() - 1));
     }
 
