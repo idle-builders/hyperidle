@@ -316,14 +316,7 @@ impl<'a> Settlement<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stop {
-    Running { request: String, session: String },
-    Cancelled,
-    AlreadyEnded,
-}
-
-pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Result<Stop, Error> {
+pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Result<(), Error> {
     if agent.is_empty() || server_session.is_empty() {
         return Err(Error::Invalid);
     }
@@ -331,9 +324,9 @@ pub fn stop(db: &mut Client, agent: &str, server_session: &str, at: &str) -> Res
     let at = normalize(at)?;
     lock_server_session(&mut tx, server_session)?;
 
-    let result = stop_locked(&mut tx, agent, server_session, &at)?;
+    stop_locked(&mut tx, agent, server_session, &at)?;
     tx.commit()?;
-    Ok(result)
+    Ok(())
 }
 
 pub(crate) fn stop_locked(
@@ -341,10 +334,11 @@ pub(crate) fn stop_locked(
     agent: &str,
     server_session: &str,
     at: &str,
-) -> Result<Stop, Error> {
+) -> Result<(), Error> {
     let cancelled = cancel_queued_for_server_session(tx, agent, server_session, &at)?;
 
-    if let Some(row) = tx.query_opt(
+    // A run still going is only marked: its settlement reports the end.
+    let marked = tx.execute(
         "UPDATE agent_session_requests
          SET termination_reason = 'user_done',
              termination_requested_at = $3,
@@ -352,34 +346,22 @@ pub(crate) fn stop_locked(
          WHERE agent_id = $1
            AND (server_session_id = $2 OR session_id = $2)
            AND status = 'running'
-           AND termination_reason IS NULL
-         RETURNING id, session_id",
+           AND termination_reason IS NULL",
         &[&agent, &server_session, &at],
-    )? {
-        let result = Stop::Running {
-            request: row.try_get(0)?,
-            session: row.try_get(1)?,
-        };
-
-        return Ok(result);
-    }
-
-    if let Some(row) = tx.query_opt(
-        "SELECT id, session_id
-         FROM agent_session_requests
-         WHERE agent_id = $1
-           AND (server_session_id = $2 OR session_id = $2)
-           AND status = 'running'
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1",
-        &[&agent, &server_session],
-    )? {
-        let result = Stop::Running {
-            request: row.try_get(0)?,
-            session: row.try_get(1)?,
-        };
-
-        return Ok(result);
+    )?;
+    if marked > 0
+        || tx
+            .query_opt(
+                "SELECT FROM agent_session_requests
+                 WHERE agent_id = $1
+                   AND (server_session_id = $2 OR session_id = $2)
+                   AND status = 'running'
+                 LIMIT 1",
+                &[&agent, &server_session],
+            )?
+            .is_some()
+    {
+        return Ok(());
     }
 
     let cancelled_row = cancelled
@@ -394,11 +376,8 @@ pub(crate) fn stop_locked(
             &at,
             false,
         )?;
-
-        return Ok(Stop::Cancelled);
     }
-
-    Ok(Stop::AlreadyEnded)
+    Ok(())
 }
 
 pub fn settle(

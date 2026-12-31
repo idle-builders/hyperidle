@@ -534,7 +534,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
         .unwrap()
     );
     // Wrong agent cannot stop bot's session.
-    assert_eq!(stop(&mut db, "other", &s1, at).unwrap(), Stop::AlreadyEnded);
+    stop(&mut db, "other", &s1, at).unwrap();
 
     // Fault on pending_session_reports rolls back cancellation (no partial state).
     db.batch_execute(
@@ -553,11 +553,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     db.batch_execute("ALTER TABLE pending_session_reports DROP CONSTRAINT fault")
         .unwrap();
 
-    assert_eq!(stop(&mut db, "bot", &s1, at).unwrap(), Stop::Cancelled);
-    assert_eq!(
-        stop(&mut db, "bot", &s1, later).unwrap(),
-        Stop::AlreadyEnded
-    );
+    stop(&mut db, "bot", &s1, at).unwrap();
+    // A second stop finds nothing left and reports nothing more.
+    stop(&mut db, "bot", &s1, later).unwrap();
     assert!(
         queue::claim(&mut db, "worker", later, 10_000, &[], &[])
             .unwrap()
@@ -603,7 +601,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l2_retry = queue::claim(&mut db, "worker", later, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(stop(&mut db, "bot", &s2, later).unwrap(), Stop::Cancelled);
+    stop(&mut db, "bot", &s2, later).unwrap();
     assert!(
         admit(&mut db, &l2_retry, "workhorse", &l2_retry.stream, later)
             .unwrap()
@@ -651,13 +649,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
         .unwrap();
     assert_ne!(s3_local, s3);
 
-    let expected = Stop::Running {
-        request: l3_retry.id.clone(),
-        session: s3_local.clone(),
-    };
-    assert_eq!(stop(&mut db, "bot", &s3, later).unwrap(), expected);
+    stop(&mut db, "bot", &s3, later).unwrap();
     // Repeat stop is idempotent and does not emit premature ended report.
-    assert_eq!(stop(&mut db, "bot", &s3, even_later).unwrap(), expected);
+    stop(&mut db, "bot", &s3, even_later).unwrap();
     let before_settle: Vec<Value> = load_pending_reports(&mut db)
         .unwrap()
         .into_iter()
@@ -754,8 +748,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
             stop(&mut c, "bot", &s_b, later).unwrap()
         });
         assert!(t1.join().unwrap());
-        let stop_res = t2.join().unwrap();
-        assert!(matches!(stop_res, Stop::Running { .. } | Stop::Cancelled));
+        t2.join().unwrap();
 
         assert!(
             queue::claim(&mut db, "worker", later, 10_000, &[], &[])
@@ -822,30 +815,25 @@ fn concurrent_stop_races_with_retry_and_admit() {
             stop(&mut c, "bot", &s1_b, later).unwrap()
         });
         let admitted = t1.join().unwrap();
-        let stop_res = t2.join().unwrap();
-        match (admitted, stop_res) {
-            (None, Stop::Cancelled) => {}
-            (Some(local_s2), Stop::Running { request, session }) => {
-                assert_eq!(request, l2_id);
-                assert_eq!(session, local_s2);
-                assert!(
-                    settle(
-                        &mut db,
-                        &request,
-                        &session,
-                        ResultOfTurn::Retry {
-                            after: later,
-                            error: "after stop",
-                            remember: false,
-                            tokens: None,
-                        },
-                        None,
-                        later,
-                    )
-                    .unwrap()
-                );
-            }
-            other => panic!("iteration {i}: unexpected race outcome {other:?}"),
+        t2.join().unwrap();
+        // Admitted before the stop: the run is only marked, and may not come back.
+        if let Some(local_s2) = admitted {
+            assert!(
+                settle(
+                    &mut db,
+                    &l2_id,
+                    &local_s2,
+                    ResultOfTurn::Retry {
+                        after: later,
+                        error: "after stop",
+                        remember: false,
+                        tokens: None,
+                    },
+                    None,
+                    later,
+                )
+                .unwrap()
+            );
         }
         assert!(
             queue::claim(&mut db, "worker", later, 10_000, &[], &[])
