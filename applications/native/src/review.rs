@@ -904,7 +904,7 @@ pub(crate) fn wide(state: &State, cx: &Cx<State>) -> Option<El> {
         .border_sides([0., 0., t.line_w, 0.], t.line)
         .border_layout()
         .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
-        .child(line(&parts::title(part), t.t_meta, t.ink_3));
+        .child(line(&open.shown.title(index, part), t.t_meta, t.ink_3));
     #[cfg(target_os = "macos")]
     {
         // The desktop window's own buttons are in this corner, and the bar moves the window.
