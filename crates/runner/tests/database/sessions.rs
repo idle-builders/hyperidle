@@ -71,7 +71,10 @@ fn interrupted_turn() {
         .unwrap()
         .unwrap();
     assert_eq!(second.previous_error.as_deref(), Some("timeout"));
-    assert_eq!(second.server_session.as_ref(), Some(&id));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &second.id).as_ref(),
+        Some(&id)
+    );
     let second_id = admit(&mut db, &second, "model", &second.stream, later)
         .unwrap()
         .unwrap();
@@ -956,7 +959,10 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let l2 = queue::claim(&mut db, "worker", t2, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(l2.server_session.as_deref(), Some(s1.as_str()));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &l2.id).as_deref(),
+        Some(s1.as_str())
+    );
     assert_eq!(l2.attempt, 1);
     let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, t2)
         .unwrap()
@@ -981,7 +987,10 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let l3 = queue::claim(&mut db, "worker", t3, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(l3.server_session.as_deref(), Some(s1.as_str()));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &l3.id).as_deref(),
+        Some(s1.as_str())
+    );
     assert_eq!(l3.attempt, 2);
     assert_eq!(l3.previous_error.as_deref(), Some("err2"));
     let s3 = admit(&mut db, &l3, "workhorse", &l3.stream, t3)

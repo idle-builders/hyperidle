@@ -16,7 +16,6 @@ fn lease(payload: Value) -> crate::queue::Lease {
         correlation: "{}".into(),
         payload,
         attempt: 0,
-        server_session: None,
         previous_error: None,
     }
 }

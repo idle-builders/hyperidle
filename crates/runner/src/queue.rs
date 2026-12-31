@@ -90,7 +90,6 @@ pub struct Lease {
     pub correlation: String,
     pub payload: Value,
     pub attempt: i32,
-    pub server_session: Option<String>,
     pub previous_error: Option<String>,
 }
 /// Takes the oldest request that is due, passing over those that must wait for now. Without a
@@ -114,7 +113,9 @@ pub fn claim<'a>(
     loop {
         let row = tx.query_opt(
             "WITH ts AS MATERIALIZED (SELECT coalesce($1::text::timestamptz, clock_timestamp()) AS at)
- SELECT q.*, to_char(ts.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
+ SELECT q.id,q.agent_id,q.stream_id,q.task_id,q.team_id,q.source_kind,q.source_id,
+ q.source_correlation_json,q.payload_json,q.attempt_count,q.previous_error,
+ to_char(ts.at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS now
  FROM agent_session_requests q, ts
  WHERE (q.status='pending' OR (q.status='claimed' AND q.claim_expires_at::timestamptz<ts.at))
  AND (q.retry_after IS NULL OR q.retry_after::timestamptz<=ts.at)
@@ -164,7 +165,6 @@ pub fn claim<'a>(
             correlation: r.try_get("source_correlation_json")?,
             payload,
             attempt: r.try_get("attempt_count")?,
-            server_session: r.try_get("server_session_id")?,
             previous_error: r.try_get("previous_error")?,
         };
         tx.commit()?;

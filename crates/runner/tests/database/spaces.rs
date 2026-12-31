@@ -17,7 +17,6 @@ fn lease(agent: &str, task: Option<&str>, payload: Value) -> queue::Lease {
         task: task.map(str::to_owned),
         payload,
         attempt: 0,
-        server_session: None,
         previous_error: None,
     }
 }

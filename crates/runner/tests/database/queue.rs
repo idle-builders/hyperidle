@@ -4,6 +4,12 @@ use hyperidle_runner::queue::*;
 use hyperidle_storage::Store;
 use serde_json::json;
 
+/// The server's id for the run a request was first started as.
+pub(crate) fn server_session(db: &mut Client, request: &str) -> Option<String> {
+    let sql = "SELECT server_session_id FROM agent_session_requests WHERE id=$1";
+    db.query_one(sql, &[&request]).unwrap().get(0)
+}
+
 /// Queues the request and says which row it is.
 pub(crate) fn queued(
     db: &mut Client,
@@ -420,6 +426,9 @@ fn timestamps_expiry_boundary_and_column_cleanup() {
         .unwrap();
     assert_eq!(retry_lease.id, "retry-1");
     assert_eq!(retry_lease.attempt, 2);
-    assert_eq!(retry_lease.server_session.as_deref(), Some("srv-1"));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &retry_lease.id).as_deref(),
+        Some("srv-1")
+    );
     assert_eq!(retry_lease.previous_error.as_deref(), Some("rate limit"));
 }
