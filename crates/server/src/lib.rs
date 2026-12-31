@@ -509,7 +509,11 @@ impl App {
             ("GET", "/ws") => return live::upgrade(ws, request, who, sender),
             ("POST", "/runner/claim") => actions::claim_agent(ws, who, sent(request).await).await,
             ("POST", "/reads/read_message") => {
-                actions::read_message(ws, who, sent(request).await).await
+                match actions::read_message(ws, who, sent(request).await).await {
+                    // Already text: it was measured against the size limit.
+                    Ok(body) => return Response::new(200).body("application/json", body),
+                    Err(failure) => Err(failure),
+                }
             }
             ("POST", "/reads/list_requests") => {
                 actions::list_requests(ws, who, sent(request).await).await
