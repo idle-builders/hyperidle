@@ -428,9 +428,12 @@ fn names_and_titles_sort_as_the_browser_sorts_them() {
 }
 
 #[test]
-fn letters_are_cut_where_the_old_app_cuts_them() {
+fn initials_never_cut_a_letter_as_seen() {
     assert_eq!(marks::initials("😀😃"), "😀");
-    assert_eq!(marks::initials("🚀 Launch"), "\u{fffd}L");
+    assert_eq!(marks::initials("a😀"), "A😀");
+    assert_eq!(marks::initials("👨‍👩‍👧"), "👨‍👩‍👧");
+    assert_eq!(marks::initials("🇨🇭 👍🏽"), "🇨🇭👍🏽");
+    assert_eq!(marks::initials("🚀 Launch"), "🚀L");
     assert_eq!(marks::initials("ß"), "SS");
     assert_eq!(program_name("CODEX"), "Codex");
 }

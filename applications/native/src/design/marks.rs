@@ -5,6 +5,7 @@ use super::controls::pressable;
 pub use super::icons::Need;
 use super::{icons, theme};
 use hyperidle_domain::js_space;
+use rune::edit::next_char;
 use rune::{Align, Anim, El, TextDecoration, col, el, row, text};
 use std::collections::HashMap;
 
@@ -105,15 +106,12 @@ pub fn sender_looks<'a>(
 pub fn initials(name: &str) -> String {
     let mut words = name.split(js_space).filter(|word| !word.is_empty());
     let first = words.next().unwrap_or("");
-    let mut others = words.peekable();
-    if others.peek().is_none() {
-        two_letters(first.encode_utf16())
-    } else {
-        two_letters(
-            std::iter::once(first)
-                .chain(others)
-                .filter_map(|word| word.encode_utf16().next()),
-        )
+    match words.next() {
+        None => two_letters(first),
+        Some(second) => [first, second]
+            .map(|word| &word[..next_char(word, 0)])
+            .concat()
+            .to_uppercase(),
     }
 }
 
@@ -122,13 +120,17 @@ pub fn program_mark(program: &str) -> String {
     match program {
         "claude" => "CL".to_owned(),
         "codex" => "CX".to_owned(),
-        other => two_letters(other.encode_utf16()),
+        other => two_letters(other),
     }
 }
 
-/// The old app cuts in UTF-16 units, so half an emoji reads as the replacement character.
-fn two_letters(units: impl Iterator<Item = u16>) -> String {
-    String::from_utf16_lossy(&units.take(2).collect::<Vec<_>>()).to_uppercase()
+/// The first two letters as seen, but one that fills two UTF-16 units, as an emoji does, is enough.
+fn two_letters(word: &str) -> String {
+    let mut end = next_char(word, 0);
+    if word[..end].encode_utf16().count() == 1 {
+        end = next_char(word, end);
+    }
+    word[..end].to_uppercase()
 }
 
 /// Text in a row, shrinking as far as the old flex item did (`min-width: auto`): to its longest

@@ -4,25 +4,31 @@
 use crate::design::doc;
 use crate::reader::object;
 use hyperidle_domain::js_space;
+use rune::edit::next_char;
 use serde_json::Value;
 use std::ops::Range;
 use std::rc::Rc;
 
-/// A few words for what was pointed at, in quotes. The old page counts and cuts in UTF-16 units.
+/// A few words for what was pointed at, in quotes: at most 40 UTF-16 units, cut between letters
+/// as seen.
 pub fn quote(words: &str) -> String {
-    // One unit past the limit says that there is more: the rest is never read.
-    let units: Vec<u16> = words
+    let said = words
         .split(js_space)
         .filter(|w| !w.is_empty())
-        .enumerate()
-        .flat_map(|(n, word)| (n > 0).then_some(" ").into_iter().chain([word]))
-        .flat_map(str::encode_utf16)
-        .take(41)
-        .collect();
-    if units.len() > 40 {
-        format!("“{}…”", String::from_utf16_lossy(&units[..39]))
-    } else {
-        format!("“{}”", String::from_utf16_lossy(&units))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if units(&said) <= 40 {
+        return format!("“{said}”");
+    }
+    let mut end = 0;
+    let mut kept = 0;
+    loop {
+        let next = next_char(&said, end);
+        kept += units(&said[end..next]);
+        if kept > 39 {
+            return format!("“{}…”", &said[..end]);
+        }
+        end = next;
     }
 }
 
