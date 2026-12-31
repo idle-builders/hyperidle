@@ -174,7 +174,7 @@ fn available(m: &Value, path: &Path) -> Value {
     for server in plugin_manifest::mcp(path) {
         add(
             "mcp_server",
-            &server["name"],
+            &json!(server),
             None,
             &Value::Null,
             &Value::Null,

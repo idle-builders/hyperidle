@@ -94,8 +94,8 @@ pub fn parse(root: &Path) -> Result<Value, String> {
     }))
 }
 
-/// Read MCP server declarations as data, preserving their declaration order.
-pub fn mcp(root: &Path) -> Vec<Value> {
+/// The names of the declared MCP servers, in their declaration order.
+pub fn mcp(root: &Path) -> Vec<String> {
     let Some(raw) = read_contained(root, &root.join("mcp.json"))
         .and_then(|text| OrderedJson::parse(&text).ok())
     else {
@@ -105,17 +105,13 @@ pub fn mcp(root: &Path) -> Vec<Value> {
         .unwrap_or_default()
         .iter()
         .filter(|(_, config)| config.object().is_some())
-        .map(|(name, config)| json!({"name": name, "config": config.value()}))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 
-/// The names of `mcp`, as an install stores them.
+/// `mcp`, as an install stores it.
 pub fn mcp_names(root: &Path) -> String {
-    let names: Vec<_> = mcp(root)
-        .into_iter()
-        .map(|mut server| server["name"].take())
-        .collect();
-    Value::from(names).to_string()
+    Value::from(mcp(root)).to_string()
 }
 
 fn valid_name(name: &str) -> bool {
@@ -414,19 +410,6 @@ impl OrderedJson {
         }
     }
 
-    fn value(&self) -> Value {
-        match self {
-            Self::Object(entries) => Value::Object(
-                entries
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.value()))
-                    .collect(),
-            ),
-            Self::Array(items) => Value::Array(items.iter().map(Self::value).collect()),
-            Self::Scalar(value) => value.clone(),
-        }
-    }
-
     fn compact(&self) -> String {
         match self {
             Self::Object(entries) => format!(
@@ -575,14 +558,7 @@ mod tests {
             "mcp.json",
             r#"{"z":{"args":["${PLUGIN_ROOT}"]},"junk":[],"a":{},"2":{}}"#,
         );
-        assert_eq!(
-            mcp(&fixture.0),
-            vec![
-                json!({"name":"2","config":{}}),
-                json!({"name":"z","config":{"args":["${PLUGIN_ROOT}"]}}),
-                json!({"name":"a","config":{}}),
-            ]
-        );
+        assert_eq!(mcp(&fixture.0), ["2", "z", "a"]);
     }
 
     #[cfg(unix)]
