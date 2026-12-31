@@ -591,9 +591,8 @@ impl Graph<'_> {
         .await
     }
 
-    /// Makes one edit and what it causes. Returns the task, and whether the edit
-    /// moved it to done or stopped.
-    /// Returns the task, whether it just finished, and its thread.
+    /// Makes one edit and what it causes. Returns the task, whether the edit
+    /// moved it to done or stopped, and its thread.
     async fn edit(
         &mut self,
         input: &Value,
