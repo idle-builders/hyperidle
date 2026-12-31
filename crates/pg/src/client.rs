@@ -110,70 +110,34 @@ impl Deref for Client {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum IsolationLevel {
-    ReadCommitted,
-    RepeatableRead,
-}
-
-pub(crate) fn begin(isolation: Option<IsolationLevel>, read_only: bool) -> String {
-    let level = match isolation {
-        None => "",
-        Some(IsolationLevel::ReadCommitted) => " ISOLATION LEVEL READ COMMITTED",
-        Some(IsolationLevel::RepeatableRead) => " ISOLATION LEVEL REPEATABLE READ",
-    };
-    let access = match (isolation, read_only) {
-        (_, false) => "",
-        (None, true) => " READ ONLY",
-        (Some(_), true) => ", READ ONLY",
-    };
-    format!("START TRANSACTION{level}{access}")
-}
-
 impl Client {
     pub(crate) fn new(handle: Handle) -> Self {
         Self(Queries(handle))
     }
 
     pub async fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
-        self.build_transaction().start().await
+        self.start("START TRANSACTION").await
     }
 
-    pub fn build_transaction(&mut self) -> TransactionBuilder<'_> {
-        TransactionBuilder {
-            client: self,
-            isolation: None,
-            read_only: false,
-        }
-    }
-}
-
-pub struct TransactionBuilder<'a> {
-    client: &'a mut Client,
-    isolation: Option<IsolationLevel>,
-    read_only: bool,
-}
-
-impl<'a> TransactionBuilder<'a> {
-    pub fn isolation_level(mut self, level: IsolationLevel) -> Self {
-        self.isolation = Some(level);
-        self
+    /// Read committed whatever the database's default is.
+    pub async fn read_committed(&mut self) -> Result<Transaction<'_>, Error> {
+        self.start("START TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .await
     }
 
-    pub fn read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
-        self
+    /// Reads that all see one moment, and writes nothing.
+    pub async fn snapshot(&mut self) -> Result<Transaction<'_>, Error> {
+        self.start("START TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
     }
 
-    pub async fn start(self) -> Result<Transaction<'a>, Error> {
+    async fn start(&mut self, begin: &str) -> Result<Transaction<'_>, Error> {
         // Made first: a caller that gives up while BEGIN is under way still rolls it back.
         let transaction = Transaction {
-            client: self.client,
+            client: self,
             open: true,
         };
-        transaction
-            .batch(&begin(self.isolation, self.read_only))
-            .await?;
+        transaction.batch(begin).await?;
         Ok(transaction)
     }
 }
@@ -233,8 +197,3 @@ impl Drop for Transaction<'_> {
         }
     }
 }
-
-/// A client or a transaction.
-pub trait GenericClient: Deref<Target = Queries> + Sync {}
-impl GenericClient for Client {}
-impl GenericClient for Transaction<'_> {}

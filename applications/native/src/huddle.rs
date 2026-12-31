@@ -122,7 +122,6 @@ struct Lost {
     until: SystemTime,
     /// The connection is back, so the server can be asked.
     ask: Option<Instant>,
-    _cancel: std::sync::mpsc::Sender<()>,
 }
 
 impl Call {
@@ -231,13 +230,11 @@ impl Huddle {
     }
 
     /// The huddle this person's call is in, with whether the microphone is open and muted.
-    pub(crate) fn call(&self, session: &app::Session) -> Option<(&str, bool, bool)> {
+    pub(crate) fn call(&self, status: &app::Status) -> Option<(&str, bool, bool)> {
         let call = self.call.as_ref()?;
-        call.session.is_person_of(&Ok(session.clone())).then_some((
-            call.id.as_str(),
-            call.mic_open,
-            call.muted,
-        ))
+        call.session
+            .is_person_of(status)
+            .then_some((call.id.as_str(), call.mic_open, call.muted))
     }
 
     fn open(&self) -> Option<Box<dyn Sound>> {
@@ -405,13 +402,12 @@ impl State {
     }
 
     /// A peer's signal, off the live connection.
-    pub(crate) fn huddle_signal(&mut self, huddle: &str, from: &str, data: &str) {
+    pub(crate) fn huddle_signal(&mut self, huddle: &str, from: &str, data: &Json) {
         if let Some(call) = &self.huddle.call
             && call.id == huddle
             && call.session.user != from
-            && let Ok(data) = serde_json::from_str::<Json>(data)
         {
-            call.sound.receive(from, &data);
+            call.sound.receive(from, data);
         }
     }
 
@@ -470,23 +466,10 @@ impl State {
             lost.ask = None;
             return;
         }
-        let until = SystemTime::now() + LOST_AFTER;
-        let (cancel, stop) = std::sync::mpsc::channel();
         call.lost = Some(Lost {
-            until,
+            until: SystemTime::now() + LOST_AFTER,
             ask: None,
-            _cancel: cancel,
         });
-        if let Some(wake) = self.wake.clone() {
-            std::thread::spawn(move || {
-                use std::sync::mpsc::RecvTimeoutError::Timeout;
-                while let Ok(left) = until.duration_since(SystemTime::now())
-                    && stop.recv_timeout(left.min(ASK_AGAIN)) == Err(Timeout)
-                {
-                    wake();
-                }
-            });
-        }
     }
 
     pub(crate) fn huddle_again(&mut self) {
@@ -509,7 +492,7 @@ impl State {
     }
 
     /// Ends a call that could not be confirmed, and asks again until then.
-    fn poll_lost(&mut self) -> bool {
+    fn poll_lost(&mut self, tx: &mut rune::Tx) -> bool {
         let Some(call) = &mut self.huddle.call else {
             return false;
         };
@@ -517,11 +500,14 @@ impl State {
             return false;
         };
         let now = Instant::now();
-        if SystemTime::now() >= lost.until {
+        let left = lost.until.duration_since(SystemTime::now());
+        let Some(left) = left.ok().filter(|left| !left.is_zero()) else {
             self.huddle.call = None;
             self.call_problem(DROPPED.into());
             return true;
-        }
+        };
+        // Nothing else need happen while the call waits: not to be asked again, nor to end.
+        tx.wake_after(left.min(ASK_AGAIN));
         if call.roster.is_none() && lost.ask.is_some_and(|ask| now >= ask) {
             lost.ask = Some(now + ASK_AGAIN);
             self.read_roster();
@@ -585,7 +571,7 @@ impl State {
                 self.huddle.leaving.push((thread, pending));
             }
         }
-        changed | self.poll_lost() | self.poll_sound() | self.poll_said() | self.poll_roster(tx)
+        changed | self.poll_lost(tx) | self.poll_sound() | self.poll_said() | self.poll_roster(tx)
     }
 
     fn poll_sound(&mut self) -> bool {

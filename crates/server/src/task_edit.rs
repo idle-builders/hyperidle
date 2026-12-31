@@ -1,5 +1,4 @@
 use crate::changes::{Effects, Error, alone, problem, record_change};
-use hyperidle_domain::dependencies::parse_task_dependencies;
 use hyperidle_pg::Transaction;
 use serde_json::{Value, json};
 use std::time::SystemTime;
@@ -8,6 +7,19 @@ mod parents;
 
 /// Who makes the edits that follow from somebody else's.
 const SYSTEM: &str = "system:propagation";
+
+/// The stored dependency ids, in their order. Anything but a JSON array of them has none.
+fn dependency_ids(stored: Option<&str>) -> Vec<String> {
+    stored
+        .and_then(|stored| serde_json::from_str::<Vec<Value>>(stored).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(|id| match id {
+            Value::String(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
 
 fn issue(code: &str, message: impl AsRef<str>, path: &str) -> Value {
     json!({"code":code,"message":message.as_ref(),"path":path})
@@ -292,7 +304,7 @@ impl Graph<'_> {
         };
         for r in rows {
             let task: &str = r.try_get(0)?;
-            let mut deps = parse_task_dependencies(r.try_get(2)?).unwrap_or_default();
+            let mut deps = dependency_ids(r.try_get(2)?);
             let patch = if killed {
                 deps.retain(|dep| dep != id);
                 let mut patch = json!({"id":task,"dependencies":if deps.is_empty(){Value::Null}else{json!(deps)}});
@@ -327,7 +339,7 @@ impl Graph<'_> {
             )
             .await?;
         for r in rows {
-            let deps = parse_task_dependencies(r.try_get(1)?).unwrap_or_default();
+            let deps = dependency_ids(r.try_get(1)?);
             if !deps.is_empty() && !self.waits(&deps).await? {
                 let input = json!({"id":r.try_get::<_,&str>(0)?,"state":"accepted"});
                 self.follow(self.actor, input, self.now).await?;
@@ -689,7 +701,7 @@ impl Graph<'_> {
                 .flatten()
                 .filter_map(|d| d.as_str().map(str::to_owned))
                 .collect(),
-            None => parse_task_dependencies(prev["dependencies"].as_str()).unwrap_or_default(),
+            None => dependency_ids(prev["dependencies"].as_str()),
         };
         let waiting = self.waits(&deps).await?;
         if waiting
@@ -969,4 +981,15 @@ fn dispatch_attempts_follow_the_previous_state_and_share_the_edit_transaction() 
                 .is_empty()
         );
     });
+}
+
+#[test]
+fn only_the_ids_of_a_stored_array_are_dependencies() {
+    assert_eq!(
+        dependency_ids(Some(r#"["b",5,null,["x"],{},"a","b"]"#)),
+        ["b", "a", "b"]
+    );
+    for stored in [None, Some(""), Some("{}"), Some(r#""a""#), Some("[1,]")] {
+        assert!(dependency_ids(stored).is_empty());
+    }
 }

@@ -1,8 +1,8 @@
 //! The same, for callers without a runtime. It must not be used on a runtime's own threads.
 use crate::Row;
-pub use crate::{Error, IsolationLevel, error};
+pub use crate::{Error, error};
 use crate::{
-    client::{at_most_one, begin, one},
+    client::{at_most_one, one},
     connection::Answer,
     types::{Reply, ToSql},
 };
@@ -122,14 +122,21 @@ impl Client {
     }
 
     pub fn transaction(&mut self) -> Result<Transaction<'_>, Error> {
-        self.build_transaction().start()
+        self.start("START TRANSACTION")
     }
 
-    pub fn build_transaction(&mut self) -> TransactionBuilder<'_> {
-        TransactionBuilder {
+    /// Read committed whatever the database's default is.
+    pub fn read_committed(&mut self) -> Result<Transaction<'_>, Error> {
+        self.start("START TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    }
+
+    fn start(&mut self, begin: &str) -> Result<Transaction<'_>, Error> {
+        let mut transaction = Transaction {
             client: self,
-            isolation: None,
-        }
+            open: true,
+        };
+        transaction.execute(begin, &[])?;
+        Ok(transaction)
     }
 }
 
@@ -143,27 +150,6 @@ impl Deref for Client {
 impl DerefMut for Client {
     fn deref_mut(&mut self) -> &mut Queries {
         &mut self.0
-    }
-}
-
-pub struct TransactionBuilder<'a> {
-    client: &'a mut Client,
-    isolation: Option<IsolationLevel>,
-}
-
-impl<'a> TransactionBuilder<'a> {
-    pub fn isolation_level(mut self, level: IsolationLevel) -> Self {
-        self.isolation = Some(level);
-        self
-    }
-
-    pub fn start(self) -> Result<Transaction<'a>, Error> {
-        let mut transaction = Transaction {
-            client: self.client,
-            open: true,
-        };
-        transaction.execute(&begin(self.isolation, false), &[])?;
-        Ok(transaction)
     }
 }
 
@@ -205,8 +191,3 @@ impl Drop for Transaction<'_> {
         }
     }
 }
-
-/// A client or a transaction.
-pub trait GenericClient: DerefMut<Target = Queries> {}
-impl GenericClient for Client {}
-impl GenericClient for Transaction<'_> {}

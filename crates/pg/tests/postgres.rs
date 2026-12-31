@@ -1,5 +1,5 @@
 //! Against a real server, named by `HYPERIDLE_TEST_PG`. Each test makes its own temporary tables.
-use hyperidle_pg::{Client, Config, IsolationLevel, SqlState, blocking, connect};
+use hyperidle_pg::{Client, Config, SqlState, blocking, connect};
 use std::{
     future::Future,
     io::{Read, Write},
@@ -255,19 +255,14 @@ async fn a_caller_that_gives_up_at_any_step_leaves_nothing_behind() {
         give_up_after(polls, db.batch_execute("SELECT 1; SELECT pg_sleep(0.002)")).await;
         give_up_after(polls, db.transaction()).await;
         give_up_after(polls, async {
-            let tx = db.build_transaction().start().await.unwrap();
+            let tx = db.transaction().await.unwrap();
             tx.execute("INSERT INTO g VALUES(-1)", &[]).await.unwrap();
             tx.query("SELECT pg_sleep(0.002)", &[]).await.unwrap();
             tx.rollback().await.unwrap();
         })
         .await;
         let committed = give_up_after(polls, async {
-            let tx = db
-                .build_transaction()
-                .isolation_level(IsolationLevel::RepeatableRead)
-                .start()
-                .await
-                .unwrap();
+            let tx = db.read_committed().await.unwrap();
             tx.execute("INSERT INTO g VALUES($1)", &[&(polls as i64)])
                 .await
                 .unwrap();

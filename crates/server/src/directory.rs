@@ -1,17 +1,13 @@
 use std::collections::HashMap;
 
 use hyperidle_domain::sort;
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 
 /// The public directory rows, in the order of their names, at most `limit` of them: 500 unless
 /// asked for runs, which are all given. `online` says of each whether
 /// they are connected, or an agent its owner's runner runs.
-pub async fn rows(
-    db: &impl GenericClient,
-    input: &Value,
-    online: bool,
-) -> Result<Vec<Value>, Error> {
+pub async fn rows(db: &Queries, input: &Value, online: bool) -> Result<Vec<Value>, Error> {
     let ids = input["ids"].as_array().map(|ids| {
         ids.iter()
             .map(|id| id.as_str().expect("validated user ID"))
@@ -115,7 +111,7 @@ pub async fn rows(
 }
 
 async fn teams_by_user(
-    db: &impl GenericClient,
+    db: &Queries,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let mut teams = HashMap::<String, Vec<Value>>::new();
@@ -147,7 +143,7 @@ async fn teams_by_user(
 }
 
 async fn edges_by_user(
-    db: &impl GenericClient,
+    db: &Queries,
     user_ids: &[&str],
 ) -> Result<HashMap<String, Vec<Value>>, Error> {
     let edge_rows = db

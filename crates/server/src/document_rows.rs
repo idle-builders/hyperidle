@@ -1,7 +1,7 @@
 pub const VISIBLE: &str = "(d.parent_kind IN ('task', 'thread') OR d.scope_kind <> 'user'
                 OR d.slot <> 'ordinary' OR d.scope_id = $1
                 OR EXISTS (SELECT FROM users u WHERE u.id = d.scope_id AND u.owner_user_id = $1))";
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::Value;
 
 macro_rules! document_as {
@@ -51,16 +51,12 @@ fn integer(value: &Value) -> Option<i64> {
 }
 
 /// Search documents for an authenticated actor using validated search filters.
-pub async fn rows(
-    db: &impl GenericClient,
-    actor: &str,
-    input: &Value,
-) -> Result<Vec<Value>, Error> {
+pub async fn rows(db: &Queries, actor: &str, input: &Value) -> Result<Vec<Value>, Error> {
     search(db, actor, input, PROJECTION).await
 }
 
 pub async fn search(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     input: &Value,
     projection: &str,

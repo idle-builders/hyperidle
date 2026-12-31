@@ -294,7 +294,7 @@ fn the_call_goes_on_while_the_person_is_elsewhere() {
     assert!(app.rt.state.huddle.active() && app.rt.state.topics().contains("thread:t"));
     app.rt
         .state
-        .huddle_signal("h1", "maya", r#"{"type":"answer"}"#);
+        .huddle_signal("h1", "maya", &json!({"type":"answer"}));
     assert!(told().iter().any(|t| t.starts_with("1 receive maya")));
     assert!(!told().contains(&"1 closed".into()));
     app.answer(
@@ -312,13 +312,12 @@ fn the_call_goes_on_while_the_person_is_elsewhere() {
 fn signals_reach_the_page_only_for_this_huddle_and_from_others_and_its_own_go_out() {
     let mut app = open(&[huddle("h1", false, &[("maya", false)])]);
     join(&mut app);
-    app.rt.state.huddle_signal("other", "maya", "{}");
-    app.rt.state.huddle_signal("h1", "u", "{}");
-    app.rt.state.huddle_signal("h1", "maya", "not json");
+    app.rt.state.huddle_signal("other", "maya", &json!({}));
+    app.rt.state.huddle_signal("h1", "u", &json!({}));
     assert!(told().is_empty());
     app.rt
         .state
-        .huddle_signal("h1", "maya", r#"{"type":"offer"}"#);
+        .huddle_signal("h1", "maya", &json!({"type":"offer"}));
     page_says(json!({"type":"ready"}));
     app.poll();
     // Incoming offer arrived while asking and is passed to the page BEFORE the post-ready offer.

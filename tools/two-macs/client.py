@@ -41,7 +41,7 @@ def sign_in(server):
 class Live:
     """The live connection the app holds."""
 
-    def __init__(self, server, key, topics, wait=60):
+    def __init__(self, server, key, topics):
         to = urllib.parse.urlsplit(server)
         self.line = ssl.create_default_context().wrap_socket(
             socket.create_connection((to.hostname, to.port or 443), 10), server_hostname=to.hostname)
@@ -55,7 +55,7 @@ class Live:
             pass
         for topic in topics:
             self.send({"type": "subscribe", "topic": topic})
-        self.line.settimeout(wait)
+        self.line.settimeout(60)
 
     def frame(self, op, data):
         mask, size = secrets.token_bytes(4), len(data)

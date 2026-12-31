@@ -382,7 +382,7 @@ pub(super) async fn open_user(
     // First start uses the unbound deployment key to discover that no profile exists.
     let (target, unread) = profile_input(action_body(headers, body)?)?;
     let Some(data) = crate::profile::open(
-        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+        &*ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
         &actor,
         target.as_deref(),
@@ -434,7 +434,7 @@ pub(super) async fn search_users(
 ) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| checked(USER_SEARCH, v))?;
     let rows = crate::directory::rows(
-        &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+        &*ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
         &input,
         true,
@@ -652,12 +652,7 @@ pub(super) async fn search_documents(
     }
     let data = if let Some(session) = input.get("forSession") {
         let mut db = ws.inbox.db.write().await;
-        let tx = db
-            .build_transaction()
-            .isolation_level(hyperidle_pg::IsolationLevel::ReadCommitted)
-            .start()
-            .await
-            .map_err(crate::internal)?;
+        let tx = db.read_committed().await.map_err(crate::internal)?;
         let result = crate::documents::session(&tx, &actor, session).await;
         match result {
             Ok(data) => {
@@ -671,7 +666,7 @@ pub(super) async fn search_documents(
         }
     } else {
         crate::document_rows::search(
-            &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
+            &*ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
                 .await?,
             &actor,
             &input,

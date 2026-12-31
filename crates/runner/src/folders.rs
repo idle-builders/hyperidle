@@ -152,10 +152,7 @@ fn add_with(
     if fs::symlink_metadata(&destination).is_ok() {
         return Ok(failure("CONFLICT"));
     }
-    #[cfg(unix)]
     std::os::unix::fs::symlink(source, destination)?;
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(source, destination)?;
     Ok(json!({"ok": true}))
 }
 
@@ -174,14 +171,6 @@ pub(crate) fn remove(space: &Path, name: &str) -> io::Result<Value> {
     };
     if !metadata.is_symlink() {
         return Ok(failure("NOT_A_SYMLINK"));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileTypeExt;
-        if metadata.file_type().is_symlink_dir() {
-            fs::remove_dir(entry)?;
-            return Ok(json!({"ok": true}));
-        }
     }
     fs::remove_file(entry)?;
     Ok(json!({"ok": true}))

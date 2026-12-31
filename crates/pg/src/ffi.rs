@@ -122,25 +122,20 @@ fn open() -> Result<Libpq, String> {
     } else {
         "libpq.so.5"
     };
-    let mut places = Vec::new();
-    if cfg!(target_os = "macos") {
+    let place = if cfg!(target_os = "macos") {
         let bundled = std::env::current_exe()
             .ok()
             .and_then(|program| bundled_path(&program, name));
-        match bundled {
-            Some(bundled) => places.push(bundled),
-            None => places.extend(
-                std::env::var_os("HYPERIDLE_PG_BIN")
-                    .map(|bin| std::path::Path::new(&bin).join("../lib").join(name)),
-            ),
-        }
+        bundled.or_else(|| {
+            std::env::var_os("HYPERIDLE_PG_BIN")
+                .map(|bin| std::path::Path::new(&bin).join("../lib").join(name))
+        })
     } else {
-        places.push(name.into());
-    }
-    for place in places {
-        let Ok(path) = CString::new(place.into_os_string().into_encoded_bytes()) else {
-            continue;
-        };
+        Some(name.into())
+    };
+    if let Some(path) =
+        place.and_then(|place| CString::new(place.into_os_string().into_encoded_bytes()).ok())
+    {
         let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW) };
         if !library.is_null() {
             return load(library);

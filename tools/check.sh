@@ -129,7 +129,7 @@ affected() {
 	done <<END
 $changed
 END
-	for crate in $crates; do
+	for crate in $(printf '%s\n' $crates | awk '!seen[$0]++'); do
 		perl -e 'alarm 120; exec @ARGV' cargo tree --locked --workspace -i "$crate" --prefix none --format '{p}' 2>>"$log" || echo --workspace
 	done | awk -v root="($root/" '$1 == "--workspace" { all = 1 } index($0, root) && !seen[$1]++ { list = list (list ? " " : "") $1 }
 		END { if (!all) print list }'

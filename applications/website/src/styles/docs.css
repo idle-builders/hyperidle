@@ -333,11 +333,6 @@
 .prose tr:last-child td {
 	border-bottom: 0;
 }
-.prose img {
-	max-width: 100%;
-	border: var(--border);
-	box-shadow: var(--sh-card);
-}
 
 /* ---------- responsive ---------- */
 @media (max-width: 1024px) {

@@ -1,6 +1,6 @@
 //! Runner-owned persistence for agent keys.
 
-use hyperidle_pg::blocking::{Error, GenericClient};
+use hyperidle_pg::blocking::{Error, Queries};
 use std::fmt;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -20,7 +20,7 @@ impl fmt::Debug for AgentRunnerKeyRow {
 
 /// Store a taken key and clear moved-away on reclaim.
 pub fn persist_agent_runner_key(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent_id: &str,
     agent_key: &str,
     now: &str,
@@ -37,7 +37,7 @@ pub fn persist_agent_runner_key(
 
 /// Mark a key as moved away until an explicit reclaim.
 pub fn mark_agent_runner_key_moved_away(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent_id: &str,
     failed_key: &str,
     now: &str,
@@ -50,7 +50,7 @@ pub fn mark_agent_runner_key_moved_away(
 
 /// Release a retired key only if it still matches the stored key and no pending reports remain.
 pub fn release_agent_runner_key(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     agent_id: &str,
     agent_key: &str,
 ) -> Result<bool, Error> {
@@ -68,9 +68,7 @@ pub fn release_agent_runner_key(
     )? > 0)
 }
 
-pub fn load_held_agent_runner_keys(
-    db: &mut impl GenericClient,
-) -> Result<Vec<AgentRunnerKeyRow>, Error> {
+pub fn load_held_agent_runner_keys(db: &mut Queries) -> Result<Vec<AgentRunnerKeyRow>, Error> {
     db.query(
         "SELECT agent_id, agent_key FROM agent_runner_keys WHERE moved_away = 0 ORDER BY agent_id",
         &[],
@@ -85,7 +83,7 @@ pub fn load_held_agent_runner_keys(
     .collect()
 }
 
-pub fn moved_away(db: &mut impl GenericClient, agent_id: &str) -> Result<bool, Error> {
+pub fn moved_away(db: &mut Queries, agent_id: &str) -> Result<bool, Error> {
     db.query_one(
         "SELECT EXISTS(SELECT FROM agent_runner_keys WHERE agent_id = $1 AND moved_away = 1)",
         &[&agent_id],

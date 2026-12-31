@@ -269,7 +269,7 @@ fn an_apps_card_reads_its_page_without_running_it() {
         let mut expected = vec![title.to_owned(), "App".into()];
         expected.extend(line.map(str::to_owned));
         expected.push("Open beside →".into());
-        assert_eq!(words(content::app_card("made", page, true)), expected);
+        assert_eq!(words(content::app_card("made", page)), expected);
     }
 }
 
@@ -377,7 +377,7 @@ fn view(s: &S, cx: &mut Cx<S>) -> El {
         ])]))
         .child(content::reasons(Place::Task, &items))
         .child(content::closes(Place::Review, "How this closes", &closes))
-        .child(content::app_card("app", "<title>Calc</title>", true).on_press(say("app")))
+        .child(content::app_card("app", "<title>Calc</title>").on_press(say("app")))
         .child(content::app_pane(
             "",
             [],

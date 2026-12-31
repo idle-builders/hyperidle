@@ -31,7 +31,8 @@ const LOOKS = [
 // Any other window, as <width>x<height>, to see what folds where.
 const sized = /^(\d+)x(\d+)$/.exec(only ?? "");
 if (sized) LOOKS.push({ look: only, width: Number(sized[1]), height: Number(sized[2]), scheme: "light" });
-const screens = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "screens.json"), "utf-8"))
+const allScreens = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "screens.json"), "utf-8"));
+const screens = allScreens
 	.filter((s) => (prefix.includes(",") ? prefix.split(",").includes(s.name) : s.name.startsWith(prefix)));
 if (!screens.length || !LOOKS.length) throw new Error(`No screen "${prefix}" or look "${only}"`);
 const hasNative = (screen) => Array.isArray(screen.native);
@@ -434,9 +435,6 @@ async function oldPicture(browser, address, screen, { look, width, height, schem
 }
 
 /** Resolves a screen's optional `"setup"` (a list of `[action, body]` calls, or another screen's name). */
-const allScreens = JSON.parse(
-	fs.readFileSync(path.join(import.meta.dirname, "screens.json"), "utf-8"),
-);
 function setupOf(screen) {
 	if (!screen.setup) return null;
 	if (Array.isArray(screen.setup)) return screen.setup;
@@ -561,7 +559,7 @@ async function host(dir) {
 }
 
 /** The steps as Rune's `--script`: each waits, on the real clock, for the element it needs. */
-function script(steps, look, dt = 0.1) {
+function script(steps, look, dt) {
 	let t = 0;
 	const next = () => (t = Number((t + dt).toFixed(3)));
 	return steps.flatMap((step) => {
@@ -803,17 +801,15 @@ try {
 			for (const side of ["old", "native", ""]) fs.rmSync(picture(screen, side, look), { force: true });
 		}
 	}
-	const browser = await launch(old, {
-		// Drawn on the processor with one raster thread: the graphics card rounds corners and
-		// blurs a little differently from run to run.
-		args: [
-			"--disable-gpu",
-			"--num-raster-threads=1",
-			"--disable-partial-raster",
-			// A sandboxed frame in a process of its own is pictured at half its size.
-			"--disable-features=IsolateSandboxedIframes",
-		],
-	});
+	// Drawn on the processor with one raster thread: the graphics card rounds corners and blurs
+	// a little differently from run to run.
+	const browser = await launch(old, [
+		"--disable-gpu",
+		"--num-raster-threads=1",
+		"--disable-partial-raster",
+		// A sandboxed frame in a process of its own is pictured at half its size.
+		"--disable-features=IsolateSandboxedIframes",
+	]);
 	closers.push(() => browser.close());
 	await site();
 	await profile("full", false);

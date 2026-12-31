@@ -12,7 +12,6 @@ use crate::{
     State,
     local::{Connection, json},
     navigation::{self, Pending},
-    reader::Failure,
     route::{AppRef, Route},
 };
 use rune::{El, Key, KeyEvent, TextEdit, Tx};
@@ -97,7 +96,7 @@ fn parse(data: &Value) -> Option<Vec<Hit>> {
     Some(hits)
 }
 
-pub fn load(client: &Client, link: &Connection, query: &str) -> Result<Vec<Hit>, Failure> {
+pub fn load(client: &Client, link: &Connection, query: &str) -> Option<Vec<Hit>> {
     let url = format!(
         "{}/api/search?q={}",
         link.endpoint,
@@ -105,19 +104,12 @@ pub fn load(client: &Client, link: &Connection, query: &str) -> Result<Vec<Hit>,
     );
     let response = client
         .send(&Request::get(url).header("X-API-Key", &link.key))
-        .map_err(|_| Failure::Other)?;
+        .ok()?;
     if response.status() != 200 {
-        return Err(Failure::Other);
+        return None;
     }
-    let bytes = response
-        .read_to_end_limited(8 * 1024 * 1024)
-        .map_err(|_| Failure::Other)?;
-    std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(json)
-        .as_ref()
-        .and_then(parse)
-        .ok_or(Failure::Other)
+    let bytes = response.read_to_end_limited(8 * 1024 * 1024).ok()?;
+    parse(&json(std::str::from_utf8(&bytes).ok()?)?)
 }
 
 /// The bytes of `text` the first match of `query` covers, ignoring case; empty without one.
@@ -259,7 +251,7 @@ impl State {
             let query = self.find.asked.clone();
             // A slow search must not hold up newer words or the workspace worker.
             self.find.pending = Some(navigation::apart(self.wake.clone(), move || {
-                load(&crate::transport::client(), &link, &query).ok()
+                load(&crate::transport::client(), &link, &query)
             }));
         }
         let Some(Ok(Some(hits))) = Pending::poll(&mut self.find.pending, crate::load::NO_REASON)

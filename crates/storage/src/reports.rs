@@ -1,4 +1,4 @@
-use hyperidle_pg::blocking::{Error, GenericClient};
+use hyperidle_pg::blocking::{Error, Queries};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSessionReport {
@@ -13,7 +13,7 @@ pub struct PendingSessionReport {
 }
 
 pub fn persist_pending_report(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     session_id: &str,
     agent_id: &str,
     payload_json: &str,
@@ -28,9 +28,7 @@ pub fn persist_pending_report(
     Ok(())
 }
 
-pub fn load_pending_reports(
-    db: &mut impl GenericClient,
-) -> Result<Vec<PendingSessionReport>, Error> {
+pub fn load_pending_reports(db: &mut Queries) -> Result<Vec<PendingSessionReport>, Error> {
     db.query(
         "SELECT sequence, report_id::text AS report_id, session_id, agent_id,
                 payload_json, created_at, next_retry_at, attempt_count
@@ -53,7 +51,7 @@ pub fn load_pending_reports(
     .collect()
 }
 
-pub fn delete_pending_report(db: &mut impl GenericClient, sequence: i32) -> Result<(), Error> {
+pub fn delete_pending_report(db: &mut Queries, sequence: i32) -> Result<(), Error> {
     db.execute(
         "DELETE FROM pending_session_reports WHERE sequence = $1",
         &[&sequence],
@@ -62,7 +60,7 @@ pub fn delete_pending_report(db: &mut impl GenericClient, sequence: i32) -> Resu
 }
 
 pub fn record_pending_report_failure(
-    db: &mut impl GenericClient,
+    db: &mut Queries,
     sequence: i32,
     attempt_count: i32,
     now: &str,

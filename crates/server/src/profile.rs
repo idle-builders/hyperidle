@@ -1,9 +1,9 @@
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 
 /// Returns None only when an explicit profile ID was not found.
 pub async fn open(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     target: Option<&str>,
     unread: bool,

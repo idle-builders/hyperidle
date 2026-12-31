@@ -1,8 +1,8 @@
-use hyperidle_pg::{Error, GenericClient};
+use hyperidle_pg::{Error, Queries};
 use serde_json::Value;
 
 pub async fn candidates(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     query: &str,
     after: Option<&Value>,
@@ -41,7 +41,7 @@ const MESSAGE_DISPLAY: &str = r#"
 "#;
 
 pub async fn page(
-    db: &impl GenericClient,
+    db: &Queries,
     actor: &str,
     query: &str,
     after: Option<&Value>,

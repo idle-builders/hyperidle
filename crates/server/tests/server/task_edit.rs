@@ -562,9 +562,18 @@ fn dispatch_handoff_order_and_run_lifecycle() {
             edit(json!({"id":task_id,"ownerAgentId":"agent"})).await.0,
             200
         );
-        let ordinals:Vec<i32>=db.read().await.query_one(
-            "SELECT array_agg(ordinal ORDER BY ordinal) FROM task_dispatch_attempts WHERE task_id=$1",
-            &[&task_id]).await.unwrap().get(0);
+        let ordinals: Vec<i32> = db
+            .read()
+            .await
+            .query(
+                "SELECT ordinal FROM task_dispatch_attempts WHERE task_id=$1 ORDER BY ordinal",
+                &[&task_id],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
         assert_eq!(ordinals, [2, 3, 9]);
 
         // startRun handoff on a private thread unions the new run without removing existing members,

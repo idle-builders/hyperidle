@@ -15,7 +15,8 @@ fn valid_charset(value: &str) -> bool {
     matches!(unquoted, "utf-8" | "utf8" | "us-ascii" | "ascii")
 }
 
-pub fn page(kind: &str, url: &str) -> Option<String> {
+/// The HTML an inline `data:text/html` address carries.
+pub fn page(url: &str) -> Option<String> {
     let (scheme, data) = url.split_once(':')?;
     if !scheme.eq_ignore_ascii_case("data") {
         return None;
@@ -23,25 +24,8 @@ pub fn page(kind: &str, url: &str) -> Option<String> {
     let (metadata, payload) = data.split_once(',')?;
     let metadata = metadata.to_ascii_lowercase();
     let mut fields = metadata.split(';');
-    let media_type = fields.next()?;
-    match kind {
-        "preview" if media_type == "text/html" => {}
-        "image"
-            if matches!(
-                media_type,
-                "image/png"
-                    | "image/gif"
-                    | "image/jpeg"
-                    | "image/webp"
-                    | "image/svg+xml"
-                    | "image/avif"
-                    | "image/bmp"
-                    | "image/x-icon"
-                    | "image/vnd.microsoft.icon"
-                    | "image/apng"
-                    | "image/tiff"
-            ) => {}
-        _ => return None,
+    if fields.next()? != "text/html" {
+        return None;
     }
 
     let mut fields = fields.peekable();
@@ -81,27 +65,7 @@ pub fn page(kind: &str, url: &str) -> Option<String> {
     } else {
         decoded
     };
-    if kind == "preview" {
-        return String::from_utf8(bytes).ok();
-    }
-    if bytes.is_empty() || (media_type == "image/svg+xml" && std::str::from_utf8(&bytes).is_err()) {
-        return None;
-    }
-
-    let mut source = String::with_capacity(url.len());
-    for ch in url.chars() {
-        match ch {
-            '&' => source.push_str("&amp;"),
-            '"' => source.push_str("&quot;"),
-            '\'' => source.push_str("&#39;"),
-            '<' => source.push_str("&lt;"),
-            '>' => source.push_str("&gt;"),
-            _ => source.push(ch),
-        }
-    }
-    Some(format!(
-        r#"<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{{margin:0;display:grid;place-items:center;min-height:100vh}}img{{max-width:100%;max-height:100vh;object-fit:contain}}</style><img src="{source}" alt="">"#
-    ))
+    String::from_utf8(bytes).ok()
 }
 
 #[cfg(test)]
@@ -117,64 +81,38 @@ mod tests {
             "data:text/html; charset=utf-8; base64,PGI+\nY2Fmw6kr\r\nPC9iPg==",
             "data:text/html;base64,PGI+%0AY2Fmw6kr%0APC9iPg==",
         ] {
-            assert_eq!(
-                page("preview", url).as_deref(),
-                Some("<b>café+</b>"),
-                "{url}"
-            );
+            assert_eq!(page(url).as_deref(), Some("<b>café+</b>"), "{url}");
         }
         assert_eq!(
-            page("preview", "data:text/html;charset=us-ascii,<b>ok</b>").as_deref(),
+            page("data:text/html;charset=us-ascii,<b>ok</b>").as_deref(),
             Some("<b>ok</b>")
         );
     }
 
     #[test]
-    fn wraps_images() {
-        let html = page("image", "data:image/svg+xml,<svg title=\"a&b'\"/>").unwrap();
-        assert!(
-            html.contains("src=\"data:image/svg+xml,&lt;svg title=&quot;a&amp;b&#39;&quot;/&gt;\"")
-        );
-        assert!(html.contains("max-width:100%"));
-        for format in ["png", "gif", "jpeg", "webp", "avif"] {
-            let url = format!("data:image/{format};base64,AA==");
-            assert!(page("image", &url).unwrap().contains(&url));
-        }
-        let wrapped = "data:image/png;base64,iVBORw0K\nGgo=";
-        assert!(page("image", wrapped).unwrap().contains(wrapped));
-    }
-
-    #[test]
     fn rejects_invalid_inputs() {
-        for (kind, url) in [
-            ("other", "data:text/html,hi"),
-            ("preview", "https://example.com"),
-            ("preview", "data:text/plain,hi"),
-            ("preview", "data:text/html"),
-            ("preview", "data:text/html,%GG"),
-            ("preview", "data:text/html,%FF"),
-            ("preview", "data:text/html,%ED%A0%80"),
-            ("preview", "data:text/html;base64,???="),
-            ("preview", "data:text/html;base64,/w=="),
-            ("preview", "data:text/html;base64,7aCA"),
-            ("preview", "data:text/html;base64;charset=utf-8,PGI+"),
-            ("preview", "data:text/html;charset=iso-8859-1,<b>hi</b>"),
-            ("preview", "data:text/html;charset=utf-16,hello"),
-            ("preview", "data:text/html; charset=latin1,caf%C3%A9"),
-            ("preview", "data:text/html;charset=\"iso-8859-1\",hi"),
-            ("preview", "data:text/html;charset=\"utf-8,hi"),
-            ("preview", "data:text/html;charset=utf-8;charset=latin1,hi"),
-            ("image", "data:text/html,hi"),
-            ("image", "data:image/unknown,hi"),
-            ("image", "data:image/png,%0"),
-            ("image", "data:image/png;base64,"),
-            ("image", "data:image/png;base64, \n\t"),
-            ("image", "data:image/png;base64,a"),
-            ("image", "data:image/svg+xml,%FF"),
-            ("image", "data:image/svg+xml;base64,/w=="),
-            ("image", "data:image/svg+xml;charset=iso-8859-1,<svg/>"),
+        for url in [
+            "https://example.com",
+            "data:text/plain,hi",
+            "data:text/html",
+            "data:text/html,%GG",
+            "data:text/html,%FF",
+            "data:text/html,%ED%A0%80",
+            "data:text/html;base64,???=",
+            "data:text/html;base64,/w==",
+            "data:text/html;base64,7aCA",
+            "data:text/html;base64;charset=utf-8,PGI+",
+            "data:text/html;charset=iso-8859-1,<b>hi</b>",
+            "data:text/html;charset=utf-16,hello",
+            "data:text/html; charset=latin1,caf%C3%A9",
+            "data:text/html;charset=\"iso-8859-1\",hi",
+            "data:text/html;charset=\"utf-8,hi",
+            "data:text/html;charset=utf-8;charset=latin1,hi",
+            "data:image/png,hi",
+            "data:text/html,%0",
+            "data:text/html;base64,a",
         ] {
-            assert_eq!(page(kind, url), None, "{kind} {url}");
+            assert_eq!(page(url), None, "{url}");
         }
     }
 }
