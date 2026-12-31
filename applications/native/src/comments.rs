@@ -9,6 +9,7 @@ use hyperidle_editor::{Block, Pos};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// One message of a comment.
 #[derive(Clone, Debug, PartialEq)]
@@ -308,12 +309,12 @@ struct Segment {
 pub(crate) struct Segments(Vec<Segment>);
 
 impl Segments {
-    pub(crate) fn of<B: std::borrow::Borrow<Block>>(blocks: &[B], md: &str) -> Self {
+    pub(crate) fn of(blocks: &[Rc<Block>], md: &str) -> Self {
         let mut out = Vec::new();
         let mut from = 0;
         for (block, b) in blocks.iter().enumerate() {
             let mut offset = 0;
-            for run in &b.borrow().runs {
+            for run in &b.runs {
                 let text = run.text.as_str();
                 if !text.is_empty()
                     && text != "\n"

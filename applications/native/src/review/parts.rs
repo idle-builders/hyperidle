@@ -21,8 +21,9 @@ use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
+    rc::Rc,
     sync::{
-        Arc, Once,
+        Once,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -137,7 +138,7 @@ pub(super) struct Shown {
     pub(super) wake: Waker,
     images: ImageCache,
     pictures: HashMap<(String, String), Picture>,
-    texts: Vec<Option<Arc<[doc::Block]>>>,
+    texts: Vec<Option<Rc<[Rc<doc::Block>]>>>,
     /// Where each word of a text stands in its source.
     words: Vec<Vec<spots::Word>>,
     codes: Vec<Option<Code>>,
@@ -1011,7 +1012,7 @@ fn label(words: String, font: rune::TextStyle, color: rune::Color) -> El {
 
 #[test]
 fn a_new_review_round_releases_the_previous_images() {
-    let mut shown = Shown::new(Arc::new(|| {}));
+    let mut shown = Shown::new(std::sync::Arc::new(|| {}));
     for i in 0..10 {
         shown.read(&[crate::local::json(&format!(
             r#"{{"kind":"image","id":"chart","url":"data:image/svg+xml,{i}"}}"#

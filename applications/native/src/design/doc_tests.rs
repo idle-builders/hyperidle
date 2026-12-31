@@ -72,7 +72,7 @@ fn link_underline_turns_ink_under_selection() {
 }
 
 fn read_page(_: &(), _: &mut rune::Cx<()>) -> El {
-    let blocks: Arc<[Block]> = parse("## Head\n\n- **one**\n- two\n\n```\n\tx\n```").into();
+    let blocks: Rc<[Rc<Block>]> = parse("## Head\n\n- **one**\n- two\n\n```\n\tx\n```").into();
     let marks = Marks {
         prefix: "read".into(),
         at: Vec::new(),
@@ -158,9 +158,9 @@ fn height(markdown: &str, width: f32) -> f32 {
     tall(parse(markdown), width)
 }
 
-fn tall(blocks: Vec<Block>, width: f32) -> f32 {
+fn tall(blocks: Vec<Rc<Block>>, width: f32) -> f32 {
     use rune::{App, AppSpec, Env};
-    struct Page(Vec<Block>, f32);
+    struct Page(Vec<Rc<Block>>, f32);
     fn view(page: &Page, _: &mut rune::Cx<Page>) -> El {
         col().child(
             col()
@@ -208,7 +208,7 @@ fn a_space_at_a_lines_end_takes_room_but_not_in_code() {
 fn a_run_of_spaces_wraps() {
     let mut blocks = parse("ab");
     // Markdown keeps one space of a run; typing keeps them all.
-    blocks[0].runs[0].text = format!("a{}b", " ".repeat(100));
+    Rc::make_mut(&mut blocks[0]).runs[0].text = format!("a{}b", " ".repeat(100));
     let (one, line) = (height("x", 800.), crate::design::theme().t_lead.line_height);
     assert!(tall(blocks, 100.) >= one + 2. * line);
 }

@@ -17,9 +17,11 @@ use crate::{
     reader::{object, string},
 };
 use hyperidle_domain::sort;
+use hyperidle_editor::Editor;
 use rune::{El, Tx, col, el, row, text};
 use serde_json::Value;
 use std::{
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -35,7 +37,6 @@ const STALE: &str = "Someone else saved this document while you were writing. Yo
 const NOT_SAVED: &str = "That did not save.";
 
 /// A document as `open_document` answers it.
-#[derive(Debug, PartialEq)]
 pub struct DocumentView {
     pub(crate) id: String,
     pub(crate) title: String,
@@ -47,13 +48,41 @@ pub struct DocumentView {
     pub(crate) status: Option<String>,
     icon: Option<String>,
     followers: u64,
-    blocks: Arc<[doc::Block]>,
+    /// Kept while the Markdown stays the same.
+    text: Rc<Text>,
+}
+
+/// A body as the editor reads it; empty for an app's page.
+struct Text {
+    editor: Editor,
+    blocks: Rc<[Rc<doc::Block>]>,
     /// New whenever `blocks` are.
     rev: u64,
 }
 
+impl Text {
+    fn read(body: &str, app: bool) -> Rc<Self> {
+        let editor = Editor::load(if app { "" } else { body });
+        let blocks = if app {
+            Rc::default()
+        } else {
+            editor.blocks().into()
+        };
+        Rc::new(Self {
+            editor,
+            blocks,
+            rev: crate::work::next_rev(),
+        })
+    }
+}
+
 impl DocumentView {
-    pub(crate) fn parse(data: &Value, expected_id: &str) -> navigation::Result<Self> {
+    /// `None` when `had` is a newer version of the same document.
+    pub(crate) fn parse(
+        data: &Value,
+        expected_id: &str,
+        had: Option<&Self>,
+    ) -> navigation::Result<Option<Self>> {
         let doc = data.get("document").ok_or(UNEXPECTED)?;
         let id = string(doc, "id")
             .filter(|id| *id == expected_id)
@@ -64,12 +93,20 @@ impl DocumentView {
             .get("version")
             .and_then(Value::as_u64)
             .ok_or(UNEXPECTED)?;
+        let had = had.filter(|had| had.id == id);
+        if had.is_some_and(|had| had.version > version) {
+            return Ok(None);
+        }
+        let text = match had {
+            Some(had) if !app && !had.app && had.body == body => Rc::clone(&had.text),
+            _ => Text::read(body, app),
+        };
         let word = |key| {
             string(doc, key)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned)
         };
-        Ok(Self {
+        Ok(Some(Self {
             id: id.to_owned(),
             title: string(doc, "title").unwrap_or_default().to_owned(),
             body: body.to_owned(),
@@ -79,13 +116,8 @@ impl DocumentView {
             status: word("status"),
             icon: word("icon"),
             followers: data.get("followers").and_then(Value::as_u64).unwrap_or(0),
-            blocks: if app {
-                Arc::default()
-            } else {
-                doc::parse(body).into()
-            },
-            rev: crate::work::next_rev(),
-        })
+            text,
+        }))
     }
 
     fn published(&self) -> bool {
@@ -504,23 +536,10 @@ impl Panel {
                 }
                 self.opened = None;
             } else if let Some(data) = open.view.data()
-                && let Ok(mut doc) = DocumentView::parse(data, &open.id)
+                && let Ok(doc) = DocumentView::parse(data, &open.id, self.opened.as_ref())
             {
                 open.tried = false;
-                let older = self
-                    .opened
-                    .as_ref()
-                    .is_some_and(|had| had.id == doc.id && had.version > doc.version);
-                if !older {
-                    if let Some(had) = &self.opened
-                        && had.id == doc.id
-                        && !doc.app
-                        && !had.app
-                        && had.body == doc.body
-                    {
-                        doc.blocks = Arc::clone(&had.blocks);
-                        doc.rev = had.rev;
-                    }
+                if let Some(doc) = doc {
                     open.read(&doc);
                     self.opened = Some(doc);
                 }
@@ -576,8 +595,7 @@ impl DocumentView {
         if let Some(body) = body {
             self.body = body.to_owned();
             if !self.app {
-                self.blocks = doc::parse(body).into();
-                self.rev = crate::work::next_rev();
+                self.text = Text::read(body, false);
             }
         }
         // A change of the header alone shows once the page is read again.
@@ -737,7 +755,7 @@ impl State {
         }
         match &open.editor {
             Some(editor) => open.margin.follow_written(&editor.text),
-            None => open.margin.follow_read(&doc.body, doc.rev, &doc.blocks),
+            None => open.margin.follow_read(&doc.text),
         }
         margin::measure(self, tx);
     }
@@ -1240,8 +1258,8 @@ fn detail(state: &State, id: &str) -> El {
             margin::body(doc::copies(
                 doc::commented(
                     &format!("document-body-{}", doc.id),
-                    doc.rev,
-                    &doc.blocks,
+                    doc.text.rev,
+                    &doc.text.blocks,
                     open_link,
                     &doc::Picks {
                         comments: &marks,
@@ -1249,7 +1267,7 @@ fn detail(state: &State, id: &str) -> El {
                         over: <State as crate::field::Writes>::block,
                     },
                 ),
-                &doc.blocks,
+                &doc.text.blocks,
             )),
         ]
     };

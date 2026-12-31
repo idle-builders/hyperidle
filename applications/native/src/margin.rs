@@ -17,10 +17,9 @@ use crate::route::Route;
 use crate::sidebar_data::task_state;
 use crate::sidebar_lists::state_words;
 use crate::{app::Session, design::content, timeline};
-use hyperidle_editor::{Block, Editor, Pos};
+use hyperidle_editor::{Block, Pos};
 use rune::col;
 use rune::{PointerEvent, TextEdit};
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -529,7 +528,7 @@ impl Margin {
     }
 
     /// Finds every comment's words in `blocks`, whose Markdown is `self.spelled`.
-    fn find<B: Borrow<Block>>(&mut self, blocks: &[B]) {
+    fn find(&mut self, blocks: &[Rc<Block>]) {
         let segments = Segments::of(blocks, &self.spelled);
         let spelled = &self.spelled;
         self.places = comments::locate(spelled, &self.comments)
@@ -558,23 +557,23 @@ impl Margin {
         self.find(field.blocks());
     }
 
-    pub(super) fn follow_read(&mut self, body: &str, rev: u64, blocks: &[doc::Block]) {
+    pub(super) fn follow_read(&mut self, text: &Text) {
         if !self.placing() {
             self.segments = None;
             return;
         }
-        if self.spelled_rev != Some(rev) {
-            self.spell_read(body, rev);
+        if self.spelled_rev != Some(text.rev) {
+            self.spell_read(text);
         }
-        self.pieces = doc::piece_ranges(blocks);
-        self.find(blocks);
+        self.pieces = doc::piece_ranges(&text.blocks);
+        self.find(&text.blocks);
     }
 
     /// The old page points at the editor's own spelling of the Markdown.
-    fn spell_read(&mut self, body: &str, rev: u64) {
+    fn spell_read(&mut self, text: &Text) {
         self.segments = None;
-        self.spelled = Editor::load(body).save();
-        self.spelled_rev = Some(rev);
+        self.spelled = text.editor.save();
+        self.spelled_rev = Some(text.rev);
     }
 
     /// The editor's spelling of the text the places are in.
@@ -741,10 +740,10 @@ fn mark_key(id: &str, block: usize) -> String {
 }
 
 /// The drawn bytes of each block between `from` and `to`.
-fn words_between<B: Borrow<Block>>(blocks: &[B], from: Pos, to: Pos) -> Vec<Words> {
+fn words_between(blocks: &[Rc<Block>], from: Pos, to: Pos) -> Vec<Words> {
     (from.block..=to.block)
         .filter_map(|i| {
-            let block: &Block = blocks[i].borrow();
+            let block: &Block = &blocks[i];
             let start = if i == from.block { from.offset } else { 0 };
             let end = if i == to.block {
                 to.offset
