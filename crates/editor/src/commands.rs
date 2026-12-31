@@ -241,7 +241,7 @@ impl Cmd {
         let d = at.depth();
         if d > 1 && at.after(d) != at.end(d - 1) {
             let before = at.before(d);
-            if can_split(self.doc(), before, 1, &[]) {
+            if can_split(self.doc(), before, 1, None) {
                 self.tr.split(before, 1, &[]);
                 return true;
             }
@@ -254,56 +254,53 @@ impl Cmd {
 
     fn split_block(&mut self) -> bool {
         let (from, to) = (self.from(), self.to());
-        let doc = self.tr.doc.clone();
-        let (f, t) = (Resolved::new(&doc, from), Resolved::new(&doc, to));
+        let (f, t) = (self.at(from), self.at(to));
         if !f.parent().ty.textblock() {
             return false;
         }
         let d = f.depth();
         let at_end = t.parent_offset() == size(&t.parent().kids);
-        let paragraph = Some(Node::new(Ty::Paragraph));
-        let mut types = if at_end && d > 0 {
-            vec![paragraph.clone()]
-        } else {
-            Vec::new()
-        };
-        let mut scratch = Tr::new(doc.clone());
-        if from < to {
+        // What the later half becomes, when it does not stay what it was.
+        let mut after = (at_end && d > 0).then_some(Ty::Paragraph);
+        // The document with the selection gone, where there is one.
+        let scratch = (from < to).then(|| {
+            let mut scratch = Tr::new(self.tr.doc.clone());
             scratch.delete_range(from, to);
-        }
-        let split_at = scratch.map(from, true);
+            scratch
+        });
+        let split_at = scratch.as_ref().map_or(from, |s| s.map(from, true));
+        let left = scratch.as_ref().map_or(&self.tr.doc, |s| &s.doc);
         // The block the words began in turns into a paragraph.
         let retype = !at_end && f.parent_offset() == 0 && f.parent().ty != Ty::Paragraph;
-        let mut can = can_split(&scratch.doc, split_at, 1, &types);
-        if types.is_empty()
-            && !can
-            && can_split(&scratch.doc, split_at, 1, std::slice::from_ref(&paragraph))
-        {
+        let mut can = can_split(left, split_at, 1, after);
+        if after.is_none() && !can && can_split(left, split_at, 1, Some(Ty::Paragraph)) {
             can = true;
-            types = vec![paragraph];
+            after = Some(Ty::Paragraph);
         }
         if !can {
             return false;
         }
         // Where that block went with the words, the old command fails on what stands there.
-        if retype && from < to {
+        if retype && let Some(scratch) = &scratch {
             let before = scratch.map(f.before(d), true);
             if node_at(&scratch.doc, before).is_some_and(|n| !n.ty.textblock()) {
                 return false;
             }
         }
+        // Kept as they stand before the change, for the block the words began in.
+        let above = retype.then(|| (f.before(d), f.node(d - 1).clone()));
         let first = self.tr.steps.len();
         if from < to {
             self.tr.delete_range(from, to);
         }
         let map = |tr: &Tr, p| tr.steps[first..].iter().fold(p, |p, s| s.map(p, true));
         let pos = map(&self.tr, from);
-        self.tr.split(pos, 1, &types);
-        if retype {
-            let before = map(&self.tr, f.before(d));
+        self.tr.split(pos, 1, &[after.map(Node::new)]);
+        if let Some((start, holder)) = above {
+            let before = map(&self.tr, start);
             let index = self.at(before).index(self.at(before).depth());
-            if can_replace_with(f.node(d - 1), index, index + 1, Ty::Paragraph) {
-                let before = map(&self.tr, f.before(d));
+            if can_replace_with(&holder, index, index + 1, Ty::Paragraph) {
+                let before = map(&self.tr, start);
                 self.tr.set_markup(before, &Node::new(Ty::Paragraph));
             }
         }
@@ -489,12 +486,12 @@ fn textblock_at(node: &Node, start: bool, only: bool) -> bool {
 
 impl Editor {
     /// The document as a tree to change, with the selection in it.
-    pub(crate) fn command(&self) -> (Cmd, Vec<(usize, usize)>) {
-        let (doc, spots, from, to) = self.selected();
+    pub(crate) fn command(&self) -> Cmd {
+        let (doc, from, to) = self.selected();
         let backward = self.sel.head < self.sel.anchor;
         let (anchor, head) = if backward { (to, from) } else { (from, to) };
         let mut cmd = Cmd::new(doc, anchor, head);
         cmd.picked = matches!(self.sel.hold, Hold::Node(_));
-        (cmd, spots)
+        cmd
     }
 }

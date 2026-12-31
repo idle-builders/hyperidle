@@ -574,7 +574,6 @@ struct PendingCall {
 }
 
 fn drain_control(channel: &UnixDatagram) -> io::Result<()> {
-    channel.set_nonblocking(true)?;
     let mut discard = [0u8; 8192];
     loop {
         match channel.recv(&mut discard) {
@@ -729,7 +728,12 @@ fn accept_control(
     Ok(false)
 }
 
-fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Result<()> {
+/// `buf` is the serve loop's room for one reply, made on the first wait.
+fn poll_calls(
+    pending: &mut Vec<PendingCall>,
+    runner: &mut Service,
+    buf: &mut Vec<u8>,
+) -> io::Result<()> {
     if pending.is_empty() {
         return Ok(());
     }
@@ -741,10 +745,9 @@ fn poll_calls(pending: &mut Vec<PendingCall>, runner: &mut Service) -> io::Resul
         pending.clear();
         return Ok(());
     };
-    channel.set_nonblocking(true)?;
-    let mut buf = vec![0; CONTROL_REPLY];
+    buf.resize(CONTROL_REPLY, 0);
     while !pending.is_empty() {
-        let n = match channel.recv(&mut buf) {
+        let n = match channel.recv(buf) {
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::WouldBlock => break,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -1069,7 +1072,7 @@ fn run_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
     if stopping() {
         return Ok(());
     }
-    let mode = if let Some(remote) = &profile.remote {
+    if let Some(remote) = &profile.remote {
         let ver = version()?;
         let checked = wait_for_login(async {
             Ok(patiently(SERVER_TIMEOUT, || {
@@ -1088,17 +1091,13 @@ fn run_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()> {
             return Err("Signed out. Sign in again.".into());
         }
         checked.map_err(|e| remote_failure(e, &remote.address))?;
-        Mode::Joined
-    } else {
-        Mode::Local
-    };
-    keep(profile, mode, &bin, &assets, &pg, Restarts::default())
+    }
+    keep(profile, &bin, &assets, &pg, Restarts::default())
 }
 
 /// Serves the profile until a stop, bringing lost services back once.
 fn keep(
     profile: Profile,
-    mode: Mode,
     bin: &Path,
     assets: &Path,
     pg: &Path,
@@ -1108,7 +1107,7 @@ fn keep(
     // When the runner is next due. It lasts across restarts of the services.
     let mut next = Some(Instant::now());
     loop {
-        match serve(&profile, mode, bin, assets, pg, &mut restarts, &mut next)? {
+        match serve(&profile, bin, assets, pg, &mut restarts, &mut next)? {
             End::Stopped => return Ok(()),
             End::Revoked => return retire_profile(profile),
             End::Lost if last_restart.is_some_and(|t| t.elapsed() < RESTART_WINDOW) => {
@@ -1173,19 +1172,18 @@ fn again(restarts: &mut Restarts, ran: Duration, logs: &Path) -> Option<Instant>
 
 fn serve(
     profile: &Profile,
-    mode: Mode,
     bin: &Path,
     assets: &Path,
     pg: &Path,
     restarts: &mut Restarts,
     next: &mut Option<Instant>,
 ) -> Result<End> {
-    let root = if profile.remote.is_some() {
+    let (root, mode) = if profile.remote.is_some() {
         let root = profile.path.join("runner");
         ensure_private_dir(&root)?;
-        root
+        (root, Mode::Joined)
     } else {
-        profile.path.clone()
+        (profile.path.clone(), Mode::Local)
     };
     let mut cluster = match Cluster::start(pg, &root, mode) {
         Ok(cluster) => cluster,
@@ -1315,6 +1313,7 @@ fn serve(
     // The workspace does not wait for it. What is asked meanwhile waits in its socket.
     let mut runner: Option<Service> = None;
     let mut pending: Vec<PendingCall> = Vec::new();
+    let mut reply = Vec::new();
     let boot = uuid::v4()?;
     if !stopping() {
         profile.publish(addr, &boot)?;
@@ -1375,7 +1374,7 @@ fn serve(
             }
         }
         if let Some(worker) = &mut runner {
-            let _ = poll_calls(&mut pending, worker);
+            let _ = poll_calls(&mut pending, worker, &mut reply);
         } else {
             pending.clear();
         }
@@ -1393,7 +1392,7 @@ fn serve(
             }
         }
         if let Some(worker) = &mut runner {
-            let _ = poll_calls(&mut pending, worker);
+            let _ = poll_calls(&mut pending, worker, &mut reply);
         }
         if stopping() {
             break;
@@ -1584,11 +1583,11 @@ mod tests {
         boot: &str,
         mut runner: Option<&mut Service>,
     ) -> io::Result<bool> {
-        let mut pending = Vec::new();
+        let (mut pending, mut reply) = (Vec::new(), Vec::new());
         let stop = accept_control(client, boot, runner.as_deref_mut(), &mut pending)?;
         if let Some(worker) = runner {
             while !pending.is_empty() && !stopping() {
-                poll_calls(&mut pending, worker)?;
+                poll_calls(&mut pending, worker, &mut reply)?;
                 if !pending.is_empty() {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -1610,6 +1609,7 @@ mod tests {
         host_end
             .set_write_timeout(Some(Duration::from_millis(250)))
             .unwrap();
+        host_end.set_nonblocking(true).unwrap();
         runner_end
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -1719,6 +1719,7 @@ mod tests {
         host_end
             .set_write_timeout(Some(Duration::from_millis(250)))
             .unwrap();
+        host_end.set_nonblocking(true).unwrap();
         svc.control = Some(host_end);
 
         let boot = "5da661a5-412b-4ce3-b486-d8ca0bfba719";
@@ -1852,7 +1853,7 @@ mod tests {
         let bin = env_path("HI_KEEP_BIN").unwrap();
         let pg = env_path("HYPERIDLE_PG_BIN").unwrap();
         let profile = Profile::open(path).unwrap();
-        keep(profile, Mode::Local, &bin, &assets(), &pg, restarts).unwrap();
+        keep(profile, &bin, &assets(), &pg, restarts).unwrap();
     }
 
     #[test]
@@ -1947,7 +1948,6 @@ mod tests {
         );
         let end = serve(
             &profile,
-            Mode::Joined,
             &bin,
             &assets(),
             &env_path("HYPERIDLE_PG_BIN").expect("HYPERIDLE_PG_BIN"),

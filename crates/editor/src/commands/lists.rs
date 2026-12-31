@@ -5,8 +5,7 @@ use super::*;
 impl Cmd {
     pub(super) fn split_list_item(&mut self, item: Ty) -> bool {
         let (from, to) = (self.from(), self.to());
-        let doc = self.tr.doc.clone();
-        let (f, t) = (Resolved::new(&doc, from), Resolved::new(&doc, to));
+        let (f, t) = (self.at(from), self.at(to));
         let d = f.depth();
         if d < 2 || f.start(d) != t.start(t.depth()) || f.node(d - 1).ty != item {
             return false;
@@ -50,13 +49,14 @@ impl Cmd {
         let next = (to == f.end(d)).then(|| Node::new(Ty::Paragraph));
         let at_start = f.parent_offset() == 0 && f.index(d - 1) == 0;
         let item_start = f.before(d - 1);
+        let checked = at_start && f.node(d - 1).checked;
         if from < to {
             self.tr.delete(from, to);
         }
         let mut trailing = Node::new(item);
-        trailing.checked = at_start && f.node(d - 1).checked;
+        trailing.checked = checked;
         let types = [Some(trailing), next];
-        if !can_split(self.doc(), from, 2, &[]) {
+        if !can_split(self.doc(), from, 2, None) {
             return false;
         }
         self.tr.split(from, 2, &types);
@@ -290,7 +290,7 @@ impl Cmd {
             .iter()
             .enumerate()
         {
-            if i > 0 && can_split(self.doc(), split_at, split_depth, &[]) {
+            if i > 0 && can_split(self.doc(), split_at, split_depth, None) {
                 self.tr.split(split_at, split_depth, &[]);
                 split_at += 2 * split_depth;
             }
@@ -444,7 +444,7 @@ impl Cmd {
             let forward = self.join_forward();
             return self.join_backward() && forward;
         }
-        let Some(point) = join_point(self.doc(), from, 1) else {
+        let Some(point) = join_point(self.doc(), from) else {
             return false;
         };
         let at = self.at(point);

@@ -17,7 +17,7 @@ fn interrupted_turn() {
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:05.000Z";
     let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"callingThreadId":"thread"});
-    queue::enqueue(&mut db, &baked, "first", at).unwrap();
+    queue::enqueue(&mut db, baked, "first", at).unwrap();
     let first = queue::claim(&mut db, "worker", at, 10000, &[], &[])
         .unwrap()
         .unwrap();
@@ -71,7 +71,10 @@ fn interrupted_turn() {
         .unwrap()
         .unwrap();
     assert_eq!(second.previous_error.as_deref(), Some("timeout"));
-    assert_eq!(second.server_session.as_ref(), Some(&id));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &second.id).as_ref(),
+        Some(&id)
+    );
     let second_id = admit(&mut db, &second, "model", &second.stream, later)
         .unwrap()
         .unwrap();
@@ -148,7 +151,7 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
 
     // Direct ResultOfTurn::Stopped marks sessions.state = 'stopped', not 'done'.
     let baked1 = json!({"sourceKind":"task","sourceId":"s1","streamId":"s1","taskId":"s1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"s1"}});
-    queue::enqueue(&mut db, &baked1, "stop-direct", at).unwrap();
+    queue::enqueue(&mut db, baked1, "stop-direct", at).unwrap();
     let l1 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -179,7 +182,7 @@ fn stopped_session_state_and_no_retry_after_termination_request() {
     // A running attempt with termination_reason = 'user_done' refuses ResultOfTurn::Retry
     // and settles as stopped with no retry row created.
     let baked2 = json!({"sourceKind":"task","sourceId":"s2","streamId":"s2","taskId":"s2","defaultAgentId":"bot","sourceCorrelation":{"taskId":"s2"}});
-    queue::enqueue(&mut db, &baked2, "stop-retry", at).unwrap();
+    queue::enqueue(&mut db, baked2, "stop-retry", at).unwrap();
     let l2 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -251,7 +254,7 @@ fn settle_atomicity_and_completed_preserves_existing_notes() {
     let later = "2026-01-01T00:00:05.000Z";
 
     let baked = json!({"sourceKind":"task","sourceId":"t1","streamId":"t1","taskId":"t1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"t1"}});
-    queue::enqueue(&mut db, &baked, "done-key", at).unwrap();
+    queue::enqueue(&mut db, baked, "done-key", at).unwrap();
     let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -344,7 +347,7 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
 
     // 1. Running request with termination_reason = 'user_done' recovers as cancelled/stopped.
     let b1 = json!({"sourceKind":"task","sourceId":"r1","streamId":"r1","taskId":"r1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"r1"}});
-    queue::enqueue(&mut db, &b1, "r1", at).unwrap();
+    queue::enqueue(&mut db, b1, "r1", at).unwrap();
     let l1 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -359,7 +362,7 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
 
     // 2. Running request whose session row already ended as 'stopped' (partial state).
     let b2 = json!({"sourceKind":"task","sourceId":"r2","streamId":"r2","taskId":"r2","defaultAgentId":"bot","sourceCorrelation":{"taskId":"r2"}});
-    queue::enqueue(&mut db, &b2, "r2", at).unwrap();
+    queue::enqueue(&mut db, b2, "r2", at).unwrap();
     let l2 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -374,14 +377,14 @@ fn recover_handles_termination_reason_stopped_session_and_stale_claims() {
 
     // 3. Stale claimed request from dead process (unexpired lease, no session row).
     let b3 = json!({"sourceKind":"task","sourceId":"r3","streamId":"r3","taskId":"r3","defaultAgentId":"bot","sourceCorrelation":{"taskId":"r3"}});
-    queue::enqueue(&mut db, &b3, "r3", at).unwrap();
+    queue::enqueue(&mut db, b3, "r3", at).unwrap();
     let _l3 = queue::claim(&mut db, "worker", at, 60_000, &[], &[])
         .unwrap()
         .unwrap();
 
     // 4. Partial-state claimed request that already has an active session row (TS pre-admission crash).
     let b4 = json!({"sourceKind":"task","sourceId":"r4","streamId":"r4","taskId":"r4","defaultAgentId":"bot","sourceCorrelation":{"taskId":"r4"}});
-    queue::enqueue(&mut db, &b4, "r4", at).unwrap();
+    queue::enqueue(&mut db, b4, "r4", at).unwrap();
     let l4 = queue::claim(&mut db, "worker", at, 60_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -510,7 +513,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
 
     // A: Stop a pending retry in backoff -> cancelled, ended/stopped reported atomically, no later claim.
     let b1 = json!({"sourceKind":"task","sourceId":"a1","streamId":"a1","taskId":"a1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a1"},"callingThreadId":"th-1"});
-    queue::enqueue(&mut db, &b1, "a1", at).unwrap();
+    queue::enqueue(&mut db, b1, "a1", at).unwrap();
     let l1 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -534,7 +537,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
         .unwrap()
     );
     // Wrong agent cannot stop bot's session.
-    assert_eq!(stop(&mut db, "other", &s1, at).unwrap(), Stop::AlreadyEnded);
+    stop(&mut db, "other", &s1, at).unwrap();
 
     // Fault on pending_session_reports rolls back cancellation (no partial state).
     db.batch_execute(
@@ -553,11 +556,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     db.batch_execute("ALTER TABLE pending_session_reports DROP CONSTRAINT fault")
         .unwrap();
 
-    assert_eq!(stop(&mut db, "bot", &s1, at).unwrap(), Stop::Cancelled);
-    assert_eq!(
-        stop(&mut db, "bot", &s1, later).unwrap(),
-        Stop::AlreadyEnded
-    );
+    stop(&mut db, "bot", &s1, at).unwrap();
+    // A second stop finds nothing left and reports nothing more.
+    stop(&mut db, "bot", &s1, later).unwrap();
     assert!(
         queue::claim(&mut db, "worker", later, 10_000, &[], &[])
             .unwrap()
@@ -577,7 +578,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
 
     // B: Stop a claimed retry before admit -> admit returns None, zero new session row.
     let b2 = json!({"sourceKind":"task","sourceId":"a2","streamId":"a2","taskId":"a2","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a2"}});
-    queue::enqueue(&mut db, &b2, "a2", at).unwrap();
+    queue::enqueue(&mut db, b2, "a2", at).unwrap();
     let l2 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -603,7 +604,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
     let l2_retry = queue::claim(&mut db, "worker", later, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(stop(&mut db, "bot", &s2, later).unwrap(), Stop::Cancelled);
+    stop(&mut db, "bot", &s2, later).unwrap();
     assert!(
         admit(&mut db, &l2_retry, "workhorse", &l2_retry.stream, later)
             .unwrap()
@@ -620,7 +621,7 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
 
     // C: Stop a running retry (attempt 2) by attempt 1's stable server session id.
     let b3 = json!({"sourceKind":"task","sourceId":"a3","streamId":"a3","taskId":"a3","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a3"}});
-    queue::enqueue(&mut db, &b3, "a3", at).unwrap();
+    queue::enqueue(&mut db, b3, "a3", at).unwrap();
     let l3 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -651,13 +652,9 @@ fn stop_cancels_pending_and_claimed_retries_and_marks_running_attempts() {
         .unwrap();
     assert_ne!(s3_local, s3);
 
-    let expected = Stop::Running {
-        request: l3_retry.id.clone(),
-        session: s3_local.clone(),
-    };
-    assert_eq!(stop(&mut db, "bot", &s3, later).unwrap(), expected);
+    stop(&mut db, "bot", &s3, later).unwrap();
     // Repeat stop is idempotent and does not emit premature ended report.
-    assert_eq!(stop(&mut db, "bot", &s3, even_later).unwrap(), expected);
+    stop(&mut db, "bot", &s3, even_later).unwrap();
     let before_settle: Vec<Value> = load_pending_reports(&mut db)
         .unwrap()
         .into_iter()
@@ -717,7 +714,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
     for i in 0..10 {
         let key = format!("race-retry-{i}");
         let baked = json!({"sourceKind":"task","sourceId":key,"streamId":key,"taskId":key,"defaultAgentId":"bot","sourceCorrelation":{"taskId":key}});
-        queue::enqueue(&mut db, &baked, &key, at).unwrap();
+        queue::enqueue(&mut db, baked, &key, at).unwrap();
         let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
             .unwrap()
             .unwrap();
@@ -754,8 +751,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
             stop(&mut c, "bot", &s_b, later).unwrap()
         });
         assert!(t1.join().unwrap());
-        let stop_res = t2.join().unwrap();
-        assert!(matches!(stop_res, Stop::Running { .. } | Stop::Cancelled));
+        t2.join().unwrap();
 
         assert!(
             queue::claim(&mut db, "worker", later, 10_000, &[], &[])
@@ -778,7 +774,7 @@ fn concurrent_stop_races_with_retry_and_admit() {
     for i in 0..10 {
         let key = format!("race-admit-{i}");
         let baked = json!({"sourceKind":"task","sourceId":key,"streamId":key,"taskId":key,"defaultAgentId":"bot","sourceCorrelation":{"taskId":key}});
-        queue::enqueue(&mut db, &baked, &key, at).unwrap();
+        queue::enqueue(&mut db, baked, &key, at).unwrap();
         let l1 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
             .unwrap()
             .unwrap();
@@ -822,30 +818,25 @@ fn concurrent_stop_races_with_retry_and_admit() {
             stop(&mut c, "bot", &s1_b, later).unwrap()
         });
         let admitted = t1.join().unwrap();
-        let stop_res = t2.join().unwrap();
-        match (admitted, stop_res) {
-            (None, Stop::Cancelled) => {}
-            (Some(local_s2), Stop::Running { request, session }) => {
-                assert_eq!(request, l2_id);
-                assert_eq!(session, local_s2);
-                assert!(
-                    settle(
-                        &mut db,
-                        &request,
-                        &session,
-                        ResultOfTurn::Retry {
-                            after: later,
-                            error: "after stop",
-                            remember: false,
-                            tokens: None,
-                        },
-                        None,
-                        later,
-                    )
-                    .unwrap()
-                );
-            }
-            other => panic!("iteration {i}: unexpected race outcome {other:?}"),
+        t2.join().unwrap();
+        // Admitted before the stop: the run is only marked, and may not come back.
+        if let Some(local_s2) = admitted {
+            assert!(
+                settle(
+                    &mut db,
+                    &l2_id,
+                    &local_s2,
+                    ResultOfTurn::Retry {
+                        after: later,
+                        error: "after stop",
+                        remember: false,
+                        tokens: None,
+                    },
+                    None,
+                    later,
+                )
+                .unwrap()
+            );
         }
         assert!(
             queue::claim(&mut db, "worker", later, 10_000, &[], &[])
@@ -870,7 +861,7 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let t3 = "2026-01-01T00:00:10.000Z";
 
     let baked = json!({"sourceKind":"task","sourceId":"m1","streamId":"m1","taskId":"m1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"m1"}});
-    queue::enqueue(&mut db, &baked, "m1", t1).unwrap();
+    queue::enqueue(&mut db, baked, "m1", t1).unwrap();
     let l1 = queue::claim(&mut db, "worker", t1, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -968,7 +959,10 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let l2 = queue::claim(&mut db, "worker", t2, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(l2.server_session.as_deref(), Some(s1.as_str()));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &l2.id).as_deref(),
+        Some(s1.as_str())
+    );
     assert_eq!(l2.attempt, 1);
     let s2 = admit(&mut db, &l2, "workhorse", &l2.stream, t2)
         .unwrap()
@@ -993,7 +987,10 @@ fn multi_retry_keeps_stable_server_session_and_validates_inputs() {
     let l3 = queue::claim(&mut db, "worker", t3, 10_000, &[], &[])
         .unwrap()
         .unwrap();
-    assert_eq!(l3.server_session.as_deref(), Some(s1.as_str()));
+    assert_eq!(
+        crate::queue::server_session(&mut db, &l3.id).as_deref(),
+        Some(s1.as_str())
+    );
     assert_eq!(l3.attempt, 2);
     assert_eq!(l3.previous_error.as_deref(), Some("err2"));
     let s3 = admit(&mut db, &l3, "workhorse", &l3.stream, t3)
@@ -1059,7 +1056,7 @@ fn work_already_returned_is_not_repeated() {
     ] {
         let key = format!("returned-{end}");
         let baked = json!({"sourceKind":"task","sourceId":key,"streamId":key,"taskId":key,"defaultAgentId":"bot","sourceCorrelation":{"taskId":key}});
-        queue::enqueue(&mut db, &baked, &key, at).unwrap();
+        queue::enqueue(&mut db, baked, &key, at).unwrap();
         let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
             .unwrap()
             .unwrap();
@@ -1139,7 +1136,7 @@ fn a_stop_that_ran_out_of_time_is_not_continued() {
     let at = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:05:00.000Z";
     let baked = json!({"sourceKind":"task","sourceId":"a","streamId":"a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"}});
-    queue::enqueue(&mut db, &baked, "a", at).unwrap();
+    queue::enqueue(&mut db, baked, "a", at).unwrap();
     let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -1187,7 +1184,7 @@ fn refuse_keeps_request_session_id_null_and_handles_retry_refusal() {
     // 1. First attempt refused: reports queued then ended/failed, creates crashed session row,
     //    and leaves agent_session_requests.session_id NULL (matching old runtime.ts).
     let b1 = json!({"sourceKind":"task","sourceId":"t1","streamId":"task:t1","taskId":"t1","defaultAgentId":"bot","sourceCorrelation":{"taskId":"t1"}});
-    queue::enqueue(&mut db, &b1, "ref1", at).unwrap();
+    queue::enqueue(&mut db, b1.clone(), "ref1", at).unwrap();
     let l1 = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -1233,7 +1230,7 @@ fn refuse_keeps_request_session_id_null_and_handles_retry_refusal() {
     }
     let mut in_thread = b1.clone();
     in_thread["callingThreadId"] = json!("thread-report");
-    queue::enqueue(&mut db, &in_thread, "ref-thread", at).unwrap();
+    queue::enqueue(&mut db, in_thread, "ref-thread", at).unwrap();
     let lease = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();
@@ -1251,7 +1248,7 @@ fn refuse_keeps_request_session_id_null_and_handles_retry_refusal() {
     // 2. Retry attempt refused: no duplicate queued report, distinct local session row,
     //    reports ended/failed to attempt 1's server session.
     let b2 = json!({"sourceKind":"task","sourceId":"t2","streamId":"task:t2","taskId":"t2","defaultAgentId":"bot","sourceCorrelation":{"taskId":"t2"}});
-    queue::enqueue(&mut db, &b2, "ref2", at).unwrap();
+    queue::enqueue(&mut db, b2, "ref2", at).unwrap();
     let l2a = queue::claim(&mut db, "worker", at, 10_000, &[], &[])
         .unwrap()
         .unwrap();

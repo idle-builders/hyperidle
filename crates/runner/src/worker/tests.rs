@@ -34,7 +34,23 @@ fn enqueue(
     }
     config["kind"] = "ai".into();
     config["status"] = "active".into();
-    queue::enqueue(db, &baked, key, at)
+    queued(db, baked, key, at)
+}
+
+/// Queues the request as it is and says which row it is.
+fn queued(
+    db: &mut Client,
+    baked: serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<String, queue::Error> {
+    let source = baked["sourceId"].as_str().unwrap_or_default().to_owned();
+    queue::enqueue(db, baked, key, at)?;
+    let row = db.query_one(
+        "SELECT id FROM agent_session_requests WHERE source_id=$1 AND idempotency_key=$2",
+        &[&source, &key],
+    )?;
+    Ok(row.get(0))
 }
 
 struct Harness {
@@ -697,12 +713,12 @@ fn prompt_contains_task_context() {
                 .unwrap();
                 prompts.lock().unwrap().push(req.prompt);
                 Ok(Turn {
-                    usage: Some(json!({
-                        "input": 120,
-                        "output": 45,
-                        "cachedInput": 30,
-                        "cacheCreationInput": 15
-                    })),
+                    usage: Some(crate::Usage {
+                        input: 120,
+                        output: 45,
+                        cached_input: 30,
+                        cache_creation_input: 15,
+                    }),
                     id: "prog-sess-1".into(),
                     text: "Completed export".into(),
                 })
@@ -1297,7 +1313,12 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
                     )
                     .unwrap();
                     return Ok(Turn {
-                        usage: Some(json!({"input": 50, "output": 10, "cachedInput": 20})),
+                        usage: Some(crate::Usage {
+                            input: 50,
+                            output: 10,
+                            cached_input: 20,
+                            cache_creation_input: 0,
+                        }),
                         id: "handoff-prog-id".into(),
                         text: "Handoff summary notes".into(),
                     });
@@ -1729,12 +1750,9 @@ fn the_agents_run_settings_reach_the_program() {
     let seen = seen.lock().unwrap();
     let (folder, agent) = &seen[0];
     assert!(folder.starts_with(&space) && folder != &space);
-    assert_eq!(agent.space.as_deref(), Some(space.as_path()));
+    assert_eq!(agent.space, space);
     assert!(agent.own_login);
-    assert_eq!(
-        (agent.model.as_str(), agent.model_provider.as_str()),
-        ("opus", "anthropic")
-    );
+    assert_eq!(agent.model, "opus");
     assert_eq!(agent.options.as_deref(), Some(r#"{"effort":"low"}"#));
     // As in the old app: a verdict resume keeps the model and takes no options.
     assert_eq!(seen[1].1.model, "opus");
@@ -2448,34 +2466,6 @@ fn handover_notes_across_retries_stop_and_handoff() {
     worker.shutdown().unwrap();
 }
 #[test]
-fn worker_usage_tokens_filters_invalid_and_serializes_counts() {
-    assert_eq!(super::usage_tokens(None), None);
-    for bad in [
-        json!(null),
-        json!({}),
-        json!("bad"),
-        json!([1, 2]),
-        json!({"input": 0, "output": 0}),
-        json!({"input": "10", "output": 2}),
-        json!({"input": -1, "output": 2}),
-        json!({"input": true, "output": 2}),
-    ] {
-        assert_eq!(
-            super::usage_tokens(Some(&bad)),
-            None,
-            "malformed or empty usage {bad} must not be serialized into session report tokensJson"
-        );
-    }
-
-    let valid = json!({"input": 10, "output": 2, "cachedInput": 4, "cacheCreationInput": 1});
-    let encoded = super::usage_tokens(Some(&valid)).expect("valid usage must serialize");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
-        valid
-    );
-}
-
-#[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn live_inbox_wakes_and_releases_presence() {
     let h = Harness::new("wakeup");
@@ -2595,7 +2585,6 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_a_stalled_openin
     let keys = vec![AgentRunnerKeyRow {
         agent_id: "bot".into(),
         agent_key: "bot-key".into(),
-        moved_away: false,
     }];
     let mut live = super::live::Live::default();
     live.sync(&rt, addr, "person-key", &keys);
@@ -3034,8 +3023,7 @@ async fn return_requires_success_and_durable_ask_link() {
     })
     .await;
     let db = std::sync::Arc::new(db);
-    let actions =
-        crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None).unwrap();
+    let actions = crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None);
     assert!(
         actions
             .call("edit_task", json!({"id":"t","state":"done"}))
@@ -3332,8 +3320,7 @@ fn all_runner_paths_honor_same_base_path() {
         "s-base",
         Some("task-1"),
         Some("th"),
-    )
-    .unwrap();
+    );
     let tasks = rt
         .block_on(actions.call("search_tasks", json!({"ids":["task-1"]})))
         .unwrap();
@@ -3854,8 +3841,7 @@ fn server_refuses_unknown_tool_fields() {
         "s-1",
         Some("task-1"),
         Some("th"),
-    )
-    .unwrap();
+    );
     for (tool, args) in [
         ("open_task", json!({"id": "task-1", "bogus": true})),
         ("search_tasks", json!({"bogus": 1})),
@@ -3879,7 +3865,7 @@ struct Limits {
     h: Harness,
     release: Arc<AtomicBool>,
     say: Arc<Mutex<String>>,
-    usage: Arc<Mutex<Option<serde_json::Value>>>,
+    usage: Arc<Mutex<Option<crate::Usage>>>,
     clock: Mutex<Instant>,
 }
 
@@ -3970,7 +3956,7 @@ impl Limits {
         *self.say.lock().unwrap() = what.into();
     }
 
-    fn set_usage(&self, usage: Option<serde_json::Value>) {
+    fn set_usage(&self, usage: Option<crate::Usage>) {
         *self.usage.lock().unwrap() = usage;
     }
 
@@ -4373,9 +4359,9 @@ fn probe_stopped_refused_or_not_returned_behaves_like_old_app() {
 
     // A. Probe refused before start (deactivated agent) releases probe, keeps scope paused.
     let mut db = l.h.local();
-    let bad_probe = queue::enqueue(
+    let bad_probe = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"d","taskId":"d","defaultAgentId":"bot",
             "streamId":"task:d","sourceCorrelation":{"taskId":"d"},
             "agentConfig":{"kind":"ai","status":"retired"}
@@ -4470,7 +4456,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
     let mut worker = l.worker();
 
     // 1. Context too large: 0 retries, fails at once, reports tokens onto task.
-    l.set_usage(Some(json!({"input": 100, "output": 20})));
+    l.set_usage(Some(crate::Usage {
+        input: 100,
+        output: 20,
+        ..Default::default()
+    }));
     l.say("prompt is too long: context_length_exceeded");
     let ctx = l.add("bot", "a", 1);
     l.tick(&mut worker);
@@ -4489,7 +4479,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
 
     // 2. not_returned: retries once after 30s, gives up on attempt 1 with exact message,
     //    local error_message is NULL, tokens accumulate across both attempts.
-    l.set_usage(Some(json!({"input": 50, "output": 10})));
+    l.set_usage(Some(crate::Usage {
+        input: 50,
+        output: 10,
+        ..Default::default()
+    }));
     l.say("not_returned");
     let nr0 = l.add("bot", "b", 2);
     l.tick(&mut worker);
@@ -4533,7 +4527,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
 
     // 3. Different server 500 errors: 3 tries total (attempt 0 -> 1 -> 2 give up),
     //    tokens accumulate from all 3 failed attempts.
-    l.set_usage(Some(json!({"input": 10, "output": 5})));
+    l.set_usage(Some(crate::Usage {
+        input: 10,
+        output: 5,
+        ..Default::default()
+    }));
     l.say("server error 500 attempt 0");
     let e0 = l.add("bot", "c", 3);
     l.tick(&mut worker);
@@ -4606,9 +4604,9 @@ fn all_pre_start_refusals_match_old_app() {
     let mut db = l.h.local();
 
     // 1. Deactivated agent -> failed, TargetAgentNotRunnableError, session_id NULL, server ended/failed.
-    let deact = queue::enqueue(
+    let deact = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"a","taskId":"a","defaultAgentId":"bot",
             "streamId":"task:a","sourceCorrelation":{"taskId":"a"},
             "agentConfig":{"kind":"ai","status":"retired"}
@@ -4619,9 +4617,9 @@ fn all_pre_start_refusals_match_old_app() {
     .unwrap();
 
     // Work that carries no settings for its agent is refused the same way.
-    let unbaked = queue::enqueue(
+    let unbaked = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"e","taskId":"e","defaultAgentId":"bot",
             "streamId":"task:e","sourceCorrelation":{"taskId":"e"}
         }),
@@ -4725,9 +4723,9 @@ fn all_pre_start_refusals_match_old_app() {
     l.h.ws()
         .execute("UPDATE users SET status='retired' WHERE id='bot'", &[])
         .unwrap();
-    let baked_active = queue::enqueue(
+    let baked_active = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"f","taskId":"f","defaultAgentId":"bot",
             "streamId":"task:f","sourceCorrelation":{"taskId":"f"},
             "agentConfig":{"kind":"ai","status":"active"}
@@ -4899,7 +4897,6 @@ fn a_held_agent_given_a_new_key_is_listened_for_with_it() {
         vec![AgentRunnerKeyRow {
             agent_id: "bot".into(),
             agent_key: key.into(),
-            moved_away: false,
         }]
     };
     let rt = tokio::runtime::Runtime::new().unwrap();

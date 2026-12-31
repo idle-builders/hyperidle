@@ -192,7 +192,7 @@ pub(crate) fn correlation(stored: &str) -> String {
 }
 
 /// `AGENTS.md` and `CLAUDE.md`, but for the people a run works with.
-pub(crate) fn instructions(lease: &crate::queue::Lease, tools: &Value) -> String {
+pub(crate) fn instructions(lease: &crate::queue::Lease) -> String {
     let data = &lease.payload;
     let task = lease.task.as_deref();
     let agent = &lease.agent;
@@ -226,8 +226,10 @@ pub(crate) fn instructions(lease: &crate::queue::Lease, tools: &Value) -> String
     } else {
         ""
     };
-    let lines: Vec<_> = list(tools)
+    // Every run has `return_status`, and what the agent reads never listed it.
+    let lines: Vec<_> = crate::actions::CATALOG
         .iter()
+        .filter(|tool| tool["name"] != "return_status")
         .map(|tool| format!("- {}: {}", text(&tool["name"]), text(&tool["description"])))
         .collect();
     let tools = format!("\n\n## Tools\n{}", lines.join("\n"));

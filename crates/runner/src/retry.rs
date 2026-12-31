@@ -9,7 +9,6 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug)]
 pub struct FailureInput<'a> {
     pub outcome: Outcome,
-    pub error_name: Option<&'a str>,
     pub error_message: Option<&'a str>,
 }
 
@@ -33,14 +32,14 @@ pub enum NetworkSubkind {
 pub struct RetryInput<'a> {
     pub failure: FailureInput<'a>,
     pub agent_id: &'a str,
-    pub harness_type: Option<&'a str>,
+    pub harness_type: &'a str,
     pub attempt_count: i64,
     pub previous_error: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PauseScope<'a> {
-    Account(Option<&'a str>),
+    Account(&'a str),
     NetworkRunner,
     NetworkProvider(&'a str),
     Agent(&'a str),
@@ -74,11 +73,7 @@ pub fn classify(input: FailureInput<'_>) -> FailureKind {
     }
 
     let message = input.error_message.unwrap_or_default().to_lowercase();
-    if matches!(
-        input.error_name,
-        Some("NoAvailableHarnessError" | "NoEligibleHarnessError" | "TargetAgentNotRunnableError")
-    ) || message.contains("is not supported when using codex")
-    {
+    if message.contains("is not supported when using codex") {
         return FailureKind::Agent;
     }
 
@@ -157,11 +152,9 @@ pub fn decide(input: RetryInput<'_>) -> RetryDecision<'_> {
             notice: (kind == FailureKind::Account).then_some(Notice::Account),
         },
         FailureKind::Network(subkind) => RetryDecision::Pause {
-            scope: match (subkind, input.harness_type) {
-                (NetworkSubkind::Provider, Some(harness)) if !harness.is_empty() => {
-                    PauseScope::NetworkProvider(harness)
-                }
-                _ => PauseScope::NetworkRunner,
+            scope: match subkind {
+                NetworkSubkind::Provider => PauseScope::NetworkProvider(input.harness_type),
+                NetworkSubkind::Runner => PauseScope::NetworkRunner,
             },
             backoff_ms: backoff([30_000, 60_000, 120_000, 300_000], attempt),
             notice: None,
@@ -209,20 +202,16 @@ fn backoff<const N: usize>(ladder: [u64; N], attempt: i64) -> u64 {
 mod tests {
     use super::*;
 
-    fn crashed<'a>(
-        error_name: Option<&'a str>,
-        error_message: Option<&'a str>,
-    ) -> FailureInput<'a> {
+    fn crashed(error_message: Option<&str>) -> FailureInput<'_> {
         FailureInput {
             outcome: Outcome::Crashed,
-            error_name,
             error_message,
         }
     }
 
     fn retry_input<'a>(
         failure: FailureInput<'a>,
-        harness_type: Option<&'a str>,
+        harness_type: &'a str,
         attempt_count: i64,
         previous_error: Option<&'a str>,
     ) -> RetryInput<'a> {
@@ -236,57 +225,25 @@ mod tests {
     }
 
     #[test]
-    fn classify_not_returned_overrides_error_name_and_message() {
-        assert_eq!(
-            classify(FailureInput {
-                outcome: Outcome::NotReturned,
-                error_name: None,
-                error_message: None,
-            }),
-            FailureKind::NotReturned
-        );
-        assert_eq!(
-            classify(FailureInput {
-                outcome: Outcome::NotReturned,
-                error_name: Some("NoAvailableHarnessError"),
-                error_message: Some("Not logged in · Please run /login"),
-            }),
-            FailureKind::NotReturned
-        );
+    fn classify_not_returned_overrides_the_message() {
+        for error_message in [None, Some("Not logged in · Please run /login")] {
+            assert_eq!(
+                classify(FailureInput {
+                    outcome: Outcome::NotReturned,
+                    error_message,
+                }),
+                FailureKind::NotReturned
+            );
+        }
     }
 
     #[test]
-    fn classify_agent_errors_and_case_sensitivity() {
-        for name in [
-            "NoAvailableHarnessError",
-            "NoEligibleHarnessError",
-            "TargetAgentNotRunnableError",
-        ] {
-            assert_eq!(
-                classify(crashed(Some(name), None)),
-                FailureKind::Agent,
-                "{name}"
-            );
-        }
-
-        // error_name matching is exact and case-sensitive, matching TS === checks.
-        assert_eq!(
-            classify(crashed(Some("noavailableharnesserror"), None)),
-            FailureKind::Run
-        );
-        assert_eq!(
-            classify(crashed(Some("NoAvailableHarnessError: extra"), None)),
-            FailureKind::Run
-        );
-
+    fn classify_an_unsupported_model_as_the_agents_fault() {
         // Real codex capture (case-insensitive substring match).
         assert_eq!(
-            classify(crashed(
-                None,
-                Some(
-                    "The 'gpt-nonexistent-model-x' model is not supported when using Codex with a ChatGPT account."
-                )
-            )),
+            classify(crashed(Some(
+                "The 'gpt-nonexistent-model-x' model is not supported when using Codex with a ChatGPT account."
+            ))),
             FailureKind::Agent
         );
     }
@@ -302,7 +259,7 @@ mod tests {
             "Account is out of credits",
         ] {
             assert_eq!(
-                classify(crashed(None, Some(message))),
+                classify(crashed(Some(message))),
                 FailureKind::Account,
                 "{message}"
             );
@@ -320,7 +277,7 @@ mod tests {
             "HTTP 429: TOO MANY REQUESTS",
         ] {
             assert_eq!(
-                classify(crashed(None, Some(message))),
+                classify(crashed(Some(message))),
                 FailureKind::RateLimit,
                 "{message}"
             );
@@ -330,10 +287,9 @@ mod tests {
     #[test]
     fn classify_network_provider_and_runner_patterns() {
         assert_eq!(
-            classify(crashed(
-                None,
-                Some("FAILED TO CONNECT to Responses WebSocket stage=Unknown")
-            )),
+            classify(crashed(Some(
+                "FAILED TO CONNECT to Responses WebSocket stage=Unknown"
+            ))),
             FailureKind::Network(NetworkSubkind::Provider)
         );
 
@@ -350,7 +306,7 @@ mod tests {
             "Error: Socket Hang Up",
         ] {
             assert_eq!(
-                classify(crashed(None, Some(message))),
+                classify(crashed(Some(message))),
                 FailureKind::Network(NetworkSubkind::Runner),
                 "{message}"
             );
@@ -359,17 +315,13 @@ mod tests {
 
     #[test]
     fn classify_run_fallbacks_including_context_too_large() {
-        assert_eq!(classify(crashed(None, None)), FailureKind::Run);
-        assert_eq!(classify(crashed(Some("ENOENT"), None)), FailureKind::Run);
+        assert_eq!(classify(crashed(None)), FailureKind::Run);
         assert_eq!(
-            classify(crashed(None, Some("server error 500"))),
+            classify(crashed(Some("server error 500"))),
             FailureKind::Run
         );
         assert_eq!(
-            classify(crashed(
-                None,
-                Some("prompt is too long: context_length_exceeded")
-            )),
+            classify(crashed(Some("prompt is too long: context_length_exceeded"))),
             FailureKind::Run
         );
     }
@@ -378,43 +330,31 @@ mod tests {
     fn classify_precedence_matches_ts_order() {
         // Agent beats Account, RateLimit, Network.
         assert_eq!(
-            classify(crashed(
-                Some("NoAvailableHarnessError"),
-                Some("401 Unauthorized\nrate_limit_error\nfailed to connect\nECONNREFUSED")
-            )),
-            FailureKind::Agent
-        );
-        assert_eq!(
-            classify(crashed(
-                None,
-                Some("model is not supported when using Codex\n401 Unauthorized")
-            )),
+            classify(crashed(Some(
+                "model is not supported when using Codex\n401 Unauthorized"
+            ))),
             FailureKind::Agent
         );
 
         // Account beats RateLimit and Network (including codex ws-fail \n 401 capture).
         assert_eq!(
-            classify(crashed(
-                None,
-                Some(
-                    "failed to connect to Responses WebSocket stage=Unknown\nunexpected status 401 Unauthorized\nrate limit"
-                )
-            )),
+            classify(crashed(Some(
+                "failed to connect to Responses WebSocket stage=Unknown\nunexpected status 401 Unauthorized\nrate limit"
+            ))),
             FailureKind::Account
         );
 
         // RateLimit beats Network(Provider) and Network(Runner).
         assert_eq!(
-            classify(crashed(
-                None,
-                Some("failed to connect: HTTP 429 too many requests (ECONNRESET)")
-            )),
+            classify(crashed(Some(
+                "failed to connect: HTTP 429 too many requests (ECONNRESET)"
+            ))),
             FailureKind::RateLimit
         );
 
         // Network(Provider) beats Network(Runner).
         assert_eq!(
-            classify(crashed(None, Some("failed to connect: ECONNREFUSED"))),
+            classify(crashed(Some("failed to connect: ECONNREFUSED"))),
             FailureKind::Network(NetworkSubkind::Provider)
         );
     }
@@ -438,7 +378,6 @@ mod tests {
     fn account_precedes_provider_and_context_errors() {
         let failure = FailureInput {
             outcome: Outcome::Crashed,
-            error_name: None,
             error_message: Some("Failed to connect\n401 Unauthorized\ninput too large"),
         };
         assert_eq!(classify(failure), FailureKind::Account);
@@ -446,12 +385,12 @@ mod tests {
             decide(RetryInput {
                 failure,
                 agent_id: "agent-1",
-                harness_type: Some("codex"),
+                harness_type: "codex",
                 attempt_count: 8,
                 previous_error: failure.error_message,
             }),
             RetryDecision::Pause {
-                scope: PauseScope::Account(Some("codex")),
+                scope: PauseScope::Account("codex"),
                 backoff_ms: 300_000,
                 notice: Some(Notice::Account),
             }
@@ -463,95 +402,55 @@ mod tests {
         let cases = [
             (
                 "not logged in",
-                Some("claude"),
+                "claude",
                 2,
-                PauseScope::Account(Some("claude")),
+                PauseScope::Account("claude"),
                 300_000,
                 Some(Notice::Account),
             ),
             (
-                "rate limit",
-                None,
-                99,
-                PauseScope::Account(None),
-                300_000,
-                None,
-            ),
-            (
                 "not logged in",
-                Some("claude"),
+                "claude",
                 0,
-                PauseScope::Account(Some("claude")),
+                PauseScope::Account("claude"),
                 30_000,
                 Some(Notice::Account),
             ),
             (
                 "not logged in",
-                None,
-                1,
-                PauseScope::Account(None),
-                120_000,
-                Some(Notice::Account),
-            ),
-            (
-                "not logged in",
-                Some(""),
-                2,
-                PauseScope::Account(Some("")),
-                300_000,
-                Some(Notice::Account),
-            ),
-            (
-                "not logged in",
-                Some("claude"),
+                "claude",
                 -1,
-                PauseScope::Account(Some("claude")),
+                PauseScope::Account("claude"),
                 300_000,
                 Some(Notice::Account),
             ),
             (
                 "rate limit",
-                None,
+                "claude",
                 0,
-                PauseScope::Account(None),
+                PauseScope::Account("claude"),
                 30_000,
                 None,
             ),
             (
                 "rate limit",
-                Some("codex"),
+                "codex",
                 99,
-                PauseScope::Account(Some("codex")),
+                PauseScope::Account("codex"),
                 300_000,
                 None,
             ),
             (
                 "failed to connect",
-                Some("codex"),
+                "codex",
                 0,
                 PauseScope::NetworkProvider("codex"),
                 30_000,
                 None,
             ),
             (
-                "failed to connect",
-                None,
-                1,
-                PauseScope::NetworkRunner,
-                60_000,
-                None,
-            ),
-            (
-                "failed to connect",
-                Some(""),
-                1,
-                PauseScope::NetworkRunner,
-                60_000,
-                None,
-            ),
-            (
                 "ECONNREFUSED",
-                Some("codex"),
+                "codex",
                 2,
                 PauseScope::NetworkRunner,
                 120_000,
@@ -559,7 +458,7 @@ mod tests {
             ),
             (
                 "ECONNREFUSED",
-                Some("codex"),
+                "codex",
                 3,
                 PauseScope::NetworkRunner,
                 300_000,
@@ -567,7 +466,7 @@ mod tests {
             ),
             (
                 "ECONNREFUSED",
-                Some("codex"),
+                "codex",
                 99,
                 PauseScope::NetworkRunner,
                 300_000,
@@ -575,7 +474,7 @@ mod tests {
             ),
             (
                 "ECONNREFUSED",
-                Some("codex"),
+                "codex",
                 i64::MIN,
                 PauseScope::NetworkRunner,
                 300_000,
@@ -583,7 +482,7 @@ mod tests {
             ),
             (
                 "ECONNREFUSED",
-                Some("codex"),
+                "codex",
                 i64::MAX,
                 PauseScope::NetworkRunner,
                 300_000,
@@ -591,7 +490,7 @@ mod tests {
             ),
             (
                 "model is not supported when using codex",
-                Some("codex"),
+                "codex",
                 99,
                 PauseScope::Agent("worker"),
                 3_600_000,
@@ -602,7 +501,7 @@ mod tests {
         for (error_message, harness_type, attempt_count, scope, backoff_ms, notice) in cases {
             assert_eq!(
                 decide(retry_input(
-                    crashed(None, Some(error_message)),
+                    crashed(Some(error_message)),
                     harness_type,
                     attempt_count,
                     None
@@ -612,7 +511,7 @@ mod tests {
                     backoff_ms,
                     notice,
                 },
-                "msg={error_message} harness={harness_type:?} attempt={attempt_count}"
+                "msg={error_message} harness={harness_type} attempt={attempt_count}"
             );
         }
     }
@@ -621,7 +520,7 @@ mod tests {
     fn decide_run_requeue_and_give_up_edge_cases() {
         // Attempt 0 with no message does not treat None == None as same error twice.
         assert_eq!(
-            decide(retry_input(crashed(None, None), None, 0, None)),
+            decide(retry_input(crashed(None), "claude", 0, None)),
             RetryDecision::Requeue {
                 backoff_ms: 30_000,
                 previous_error: None,
@@ -631,8 +530,8 @@ mod tests {
         // Attempt 1 with a different error requeues with second ladder step.
         assert_eq!(
             decide(retry_input(
-                crashed(None, Some("new crash")),
-                None,
+                crashed(Some("new crash")),
+                "claude",
                 1,
                 Some("old crash")
             )),
@@ -645,8 +544,8 @@ mod tests {
         // Same error comparison is case-sensitive (matches TS ===).
         assert_eq!(
             decide(retry_input(
-                crashed(None, Some("Crash")),
-                None,
+                crashed(Some("Crash")),
+                "claude",
                 1,
                 Some("crash")
             )),
@@ -660,8 +559,8 @@ mod tests {
         for (attempt, msg) in [(1, "same crash"), (0, "same crash"), (0, "")] {
             assert_eq!(
                 decide(retry_input(
-                    crashed(None, Some(msg)),
-                    None,
+                    crashed(Some(msg)),
+                    "claude",
                     attempt,
                     Some(msg)
                 )),
@@ -674,7 +573,7 @@ mod tests {
 
         // Attempt >= 2 gives up.
         assert_eq!(
-            decide(retry_input(crashed(None, Some("new crash")), None, 2, None)),
+            decide(retry_input(crashed(Some("new crash")), "claude", 2, None)),
             RetryDecision::GiveUp {
                 failure_reason: None,
             }
@@ -687,7 +586,7 @@ mod tests {
             "Input Too Large",
         ] {
             assert_eq!(
-                decide(retry_input(crashed(None, Some(msg)), None, 0, None)),
+                decide(retry_input(crashed(Some(msg)), "claude", 0, None)),
                 RetryDecision::GiveUp {
                     failure_reason: None,
                 },
@@ -697,7 +596,7 @@ mod tests {
 
         // Negative attempt matches TS backoff(RUN_BACKOFF_MS, -1) -> ladder.at(-1) == 600_000.
         assert_eq!(
-            decide(retry_input(crashed(None, Some("crash")), None, -1, None)),
+            decide(retry_input(crashed(Some("crash")), "claude", -1, None)),
             RetryDecision::Requeue {
                 backoff_ms: 600_000,
                 previous_error: Some("crash"),
@@ -709,7 +608,6 @@ mod tests {
     fn decide_not_returned_requeue_once_then_give_up() {
         let failure = FailureInput {
             outcome: Outcome::NotReturned,
-            error_name: Some("NoAvailableHarnessError"),
             error_message: Some("not logged in"),
         };
 
@@ -717,7 +615,7 @@ mod tests {
             assert_eq!(
                 decide(retry_input(
                     failure,
-                    Some("claude"),
+                    "claude",
                     attempt,
                     Some("not logged in")
                 )),
@@ -731,7 +629,7 @@ mod tests {
 
         for attempt in [1, 2] {
             assert_eq!(
-                decide(retry_input(failure, Some("claude"), attempt, None)),
+                decide(retry_input(failure, "claude", attempt, None)),
                 RetryDecision::GiveUp {
                     failure_reason: Some("It ran but did not finish. I stopped retrying."),
                 },

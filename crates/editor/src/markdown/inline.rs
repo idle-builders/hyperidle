@@ -770,7 +770,7 @@ impl State<'_> {
 /// Gives each opener its closer.
 fn match_up(delimiters: &mut [Delimiter]) {
     // Per marker, kind of closer and length, the place no opener is found before.
-    let mut bottom: HashMap<(u8, usize), isize> = HashMap::new();
+    let mut bottom = [[-1_isize; 6]; 3];
     // How far back each delimiter may jump over those already settled.
     let mut jumps: Vec<usize> = Vec::with_capacity(delimiters.len());
     // The first delimiter of the closer's run.
@@ -789,11 +789,12 @@ fn match_up(delimiters: &mut [Delimiter]) {
         if !delimiters[closer].close {
             continue;
         }
-        let key = (
-            marker,
-            usize::from(delimiters[closer].open) * 3 + length % 3,
-        );
-        let lowest = bottom.get(&key).copied().unwrap_or(-1);
+        let row = match marker {
+            b'*' => 0,
+            b'_' => 1,
+            _ => 2,
+        };
+        let lowest = bottom[row][usize::from(delimiters[closer].open) * 3 + length % 3];
         let mut opener = header as isize - jumps[header] as isize - 1;
         let mut lowest_here = Some(opener);
         while opener > lowest {
@@ -827,7 +828,7 @@ fn match_up(delimiters: &mut [Delimiter]) {
         }
         if let Some(lowest) = lowest_here {
             let open = delimiters[closer].open;
-            bottom.insert((marker, usize::from(open) * 3 + length % 3), lowest);
+            bottom[row][usize::from(open) * 3 + length % 3] = lowest;
         }
     }
 }

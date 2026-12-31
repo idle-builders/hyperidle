@@ -45,7 +45,7 @@ async fn exercise(program: Program) {
         program,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &crate::live_settings::plain(dir.path()),
     };
     let mut previous = None;
     for i in 0..2 {
@@ -57,7 +57,7 @@ async fn exercise(program: Program) {
         }
         assert!(!result.id.is_empty());
         let usage = result.usage.unwrap();
-        assert!(usage["input"].as_u64().unwrap() > 0 && usage["output"].as_u64().unwrap() > 0);
+        assert!(usage.input > 0 && usage.output > 0);
         previous = Some(result.id);
     }
     let interrupted=tokio::time::timeout(Duration::from_secs(100),run.turn("Call hyperidle workspace_check exactly once. Do not access files or use any other tools.",previous.as_deref(),cancel)).await.unwrap();
@@ -107,7 +107,7 @@ async fn the_key_is_not_seen(program: Program) {
         program,
         space: dir.path(),
         bridge: &bridge,
-        agent: &Default::default(),
+        agent: &crate::live_settings::plain(dir.path()),
     };
     let ask = "Call the hyperidle workspace_check MCP tool exactly once. Then run this shell command exactly: env > env.txt. Then answer DONE.";
     let turn = run.turn(ask, None, CancellationToken::new());

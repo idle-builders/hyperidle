@@ -171,9 +171,9 @@ fn trusted_tls_keeps_workspace_prefix_and_rejects_untrusted_peer() {
         .unwrap();
         stream.flush().unwrap();
     });
-    assert!(crate::api::request(&client(), &link, None).is_err());
+    assert!(crate::api::health(&client(), &link).is_err());
     let trusted = client_with_root(ca);
-    assert_eq!(crate::api::request(&trusted, &link, None).unwrap(), "ada");
+    assert_eq!(crate::api::health(&trusted, &link).unwrap(), "ada");
     task.join().unwrap();
 }
 

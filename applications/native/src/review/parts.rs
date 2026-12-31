@@ -48,11 +48,18 @@ enum DiffOp {
     Del,
 }
 
+/// A code part as read: its lines, and how many of them came and went.
+struct Code {
+    rows: Vec<CodeRow>,
+    added: usize,
+    removed: usize,
+}
+
 enum CodeRow {
-    File(String),
+    File(Arc<str>),
     Line {
-        /// The file it is a line of.
-        file: String,
+        /// The file it is a line of, one copy for all its lines.
+        file: Arc<str>,
         /// Its number as the review gives it (if present), and as it reads in the gutter.
         at: Option<Value>,
         number: String,
@@ -133,7 +140,7 @@ pub(super) struct Shown {
     texts: Vec<Option<Arc<[doc::Block]>>>,
     /// Where each word of a text stands in its source.
     words: Vec<Vec<spots::Word>>,
-    codes: Vec<Option<Vec<CodeRow>>>,
+    codes: Vec<Option<Code>>,
     /// Counts the readings of `parts` and finished image decodes.
     version: u64,
     /// The pages running in preview parts, by slot.
@@ -198,8 +205,22 @@ impl Shown {
         }
     }
 
+    fn rows(&self, part: usize) -> Option<&[CodeRow]> {
+        Some(&self.codes.get(part)?.as_ref()?.rows)
+    }
+
     fn code_row(&self, part: usize, row: usize) -> Option<&CodeRow> {
-        self.codes.get(part)?.as_deref()?.get(row)
+        self.rows(part)?.get(row)
+    }
+
+    /// The words in the bar of part `index`, after its kind: its title, and for code how much
+    /// changed.
+    pub(super) fn title(&self, index: usize, part: &Value) -> String {
+        let title = string(part, "title").unwrap_or_default();
+        match self.codes.get(index).and_then(Option::as_ref) {
+            Some(code) => format!("{title} · +{} −{}", code.added, code.removed),
+            None => title.to_owned(),
+        }
     }
 
     /// The first line of part `index` that is line `line` of `file`, the removed one or not.
@@ -214,7 +235,7 @@ impl Shown {
         let mut top = 0.;
         // What it reads settles nearly every row; a missing number and a null one read the same.
         let (reads, wanted) = (line_number(line), js_line(line));
-        for (row, entry) in self.codes.get(index)?.as_deref()?.iter().enumerate() {
+        for (row, entry) in self.rows(index)?.iter().enumerate() {
             match entry {
                 CodeRow::Line {
                     file: of,
@@ -225,7 +246,7 @@ impl Shown {
                 } => {
                     if *number == reads
                         && matches!(op, DiffOp::Del) == removed
-                        && of == file
+                        && **of == *file
                         && js_line(at.as_ref()) == wanted
                     {
                         return Some(Line { row, top, height });
@@ -395,7 +416,7 @@ impl Shown {
             .clip_corners([t.r, t.r, 0., 0.])
             .child(text(of("label").to_owned()).font(t.t_label).color(t.ink_3))
             .child({
-                let title = title(part);
+                let title = self.title(index, part);
                 marks::flex_words(text(title.clone()).font(t.t_meta), &title, t.t_meta)
                     .color(t.ink_3)
                     .select_text()
@@ -460,9 +481,7 @@ impl Shown {
             }
         };
         let virtual_code = self
-            .codes
-            .get(index)
-            .and_then(Option::as_deref)
+            .rows(index)
             .is_some_and(|rows| rows.len() > VIRTUAL_CODE_LINES);
         // A page changes with every word from its web view.
         let content = if virtual_code || kind == "preview" {
@@ -601,7 +620,7 @@ impl Shown {
 
     /// app.css `.code-line`, file by file. Large diffs mount only the lines in view.
     fn code(&self, slot: &str, index: usize, look: u32) -> Vec<El> {
-        let Some(rows) = self.codes.get(index).and_then(Option::as_deref) else {
+        let Some(rows) = self.rows(index) else {
             return Vec::new();
         };
         if rows.len() <= VIRTUAL_CODE_LINES {
@@ -738,23 +757,6 @@ pub(super) fn soft_breaks(body: &str) -> String {
     out
 }
 
-/// The words in the part's bar, after its kind: its title, and for code how much changed.
-pub(super) fn title(part: &Value) -> String {
-    let title = string(part, "title").unwrap_or_default();
-    if string(part, "kind") != Some("code") {
-        return title.to_owned();
-    }
-    let count = |op| {
-        list(part, "files")
-            .iter()
-            .flat_map(|f| list(f, "hunks"))
-            .flat_map(|h| list(h, "lines"))
-            .filter(|l| string(l, "op") == Some(op))
-            .count()
-    };
-    format!("{title} · +{} −{}", count("add"), count("del"))
-}
-
 fn is_http_url(url: &str) -> bool {
     url.get(..7)
         .is_some_and(|s| s.eq_ignore_ascii_case("http://"))
@@ -811,24 +813,30 @@ fn button_name(parts: &[&str]) -> String {
         .join(" ")
 }
 
-fn read_code(part: &Value) -> Vec<CodeRow> {
+fn read_code(part: &Value) -> Code {
     let files = list(part, "files");
     let mut rows = Vec::new();
+    let (mut added, mut removed) = (0, 0);
     for file in files {
+        let path: Arc<str> = string(file, "path").unwrap_or_default().into();
         if files.len() > 1 {
-            rows.push(CodeRow::File(
-                string(file, "path").unwrap_or_default().to_owned(),
-            ));
+            rows.push(CodeRow::File(path.clone()));
         }
         for hunk in list(file, "hunks") {
             for changed in list(hunk, "lines") {
                 let op = match string(changed, "op") {
-                    Some("add") => DiffOp::Add,
-                    Some("del") => DiffOp::Del,
+                    Some("add") => {
+                        added += 1;
+                        DiffOp::Add
+                    }
+                    Some("del") => {
+                        removed += 1;
+                        DiffOp::Del
+                    }
                     _ => DiffOp::Same,
                 };
                 rows.push(CodeRow::Line {
-                    file: string(file, "path").unwrap_or_default().to_owned(),
+                    file: path.clone(),
                     at: changed.get("n").cloned(),
                     number: line_number(changed.get("n")),
                     op,
@@ -837,7 +845,11 @@ fn read_code(part: &Value) -> Vec<CodeRow> {
             }
         }
     }
-    rows
+    Code {
+        rows,
+        added,
+        removed,
+    }
 }
 
 fn code_row_view(slot: &str, part: usize, index: usize, entry: &CodeRow) -> El {
@@ -850,7 +862,7 @@ fn code_row_view(slot: &str, part: usize, index: usize, entry: &CodeRow) -> El {
             .py(t.sp_2)
             .border_sides([0., 0., t.line_w, 0.], t.line)
             .border_layout()
-            .child(words(path.as_str(), t.t_meta, t.ink_3)),
+            .child(words(&**path, t.t_meta, t.ink_3)),
         CodeRow::Line {
             number, op, text, ..
         } => {

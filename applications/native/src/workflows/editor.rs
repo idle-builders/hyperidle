@@ -285,13 +285,23 @@ impl Editor {
         }
     }
 
-    /// The step as it would be saved; `None` while nobody or no trigger is picked.
-    pub(super) fn draft(&self, wf: &Value, users: &[Value], names: &Names) -> Option<Value> {
+    /// Whom the open step can name.
+    pub(super) fn choices(
+        &self,
+        wf: &Value,
+        users: &[Value],
+        names: &Names,
+    ) -> Vec<(String, String, Value)> {
         let step = list(wf, "steps").get(self.index);
         let team = string(wf, "teamId").unwrap_or_default();
-        let (_, _, who) = choices(users, team, step, names)
-            .into_iter()
-            .find(|c| c.0 == self.who)?;
+        choices(users, team, step, names)
+    }
+
+    /// The step as it would be saved, naming one of `choices`; `None` while nobody or no
+    /// trigger is picked.
+    pub(super) fn draft(&self, wf: &Value, choices: &[(String, String, Value)]) -> Option<Value> {
+        let step = list(wf, "steps").get(self.index);
+        let who = choices.iter().find(|c| c.0 == self.who)?.2.clone();
         let mut fields: Vec<(String, Value)> = step
             .and_then(|s| s.get("id"))
             .map(|id| ("id".to_owned(), id.clone()))
@@ -525,7 +535,6 @@ pub(super) fn view(
     let t = theme();
     let steps = list(wf, "steps");
     let step = steps.get(open.index);
-    let team = string(wf, "teamId").unwrap_or_default();
     let has_sources = !sources(steps, step).is_empty();
 
     let ways = [
@@ -547,14 +556,13 @@ pub(super) fn view(
         starts_line(open, wf, saving).map(|content| line("", content, narrow).key("wf-trigger")),
     );
 
-    let who = choices(users, team, step, names)
-        .into_iter()
-        .enumerate()
-        .map(|(i, (key, name, _))| {
-            controls::chip(format!("wf-who-{i}"), &name, open.who == key)
-                .disabled(saving)
-                .on_press(move |s: &mut State| change(s, |e| e.who = key.clone()))
-        });
+    let choices = open.choices(wf, users, names);
+    let who = choices.iter().enumerate().map(|(i, (key, name, _))| {
+        let key = key.clone();
+        controls::chip(format!("wf-who-{i}"), name, open.who == key)
+            .disabled(saving)
+            .on_press(move |s: &mut State| change(s, |e| e.who = key.clone()))
+    });
     form.push(line("Who", controls::chips().children(who), narrow));
 
     let area = controls::area(&open.prompt, "wf-prompt", "Prompt", HINT, open.height)
@@ -570,7 +578,7 @@ pub(super) fn view(
     );
     form.push(line("Prompt", area, narrow));
 
-    let draft = open.draft(wf, users, names);
+    let draft = open.draft(wf, &choices);
     let changed = step
         .zip(draft.as_ref())
         .is_some_and(|(step, draft)| *draft != as_input(step));

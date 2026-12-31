@@ -17,7 +17,6 @@ fn lease(agent: &str, task: Option<&str>, payload: Value) -> queue::Lease {
         task: task.map(str::to_owned),
         payload,
         attempt: 0,
-        server_session: None,
         previous_error: None,
     }
 }
@@ -40,7 +39,7 @@ fn persistent_working_folders() {
     let root = hyperidle_domain::temp::TempDir::new().unwrap();
     let at = "2026-01-01T00:00:00.000Z";
     let mut request = json!({"defaultAgentId":"bot","taskId":"abc","sourceId":"abc","sourceKind":"task","sourceCorrelation":{"taskId":"abc"},"streamId":"task:abc","agentConfig":{"name":"Eve / Test"}});
-    queue::enqueue(&mut db, &request, "test", at).unwrap();
+    queue::enqueue(&mut db, request.clone(), "test", at).unwrap();
     let mut lease = queue::claim(&mut db, "runner", at, 5000, &[], &[])
         .unwrap()
         .unwrap();

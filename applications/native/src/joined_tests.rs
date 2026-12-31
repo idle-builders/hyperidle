@@ -63,7 +63,7 @@ fn colliding_ids_use_distinct_credentials() {
             )
             .unwrap();
         });
-        assert_eq!(api::request(&client, &link, None).unwrap(), "ada");
+        assert_eq!(api::health(&client, &link).unwrap(), "ada");
         server.join().unwrap();
         fs::write(root.join("connection.json"), ready.replace(label, "other")).unwrap();
         assert!(connection(&root).is_err());

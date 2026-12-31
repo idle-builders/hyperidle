@@ -287,38 +287,29 @@ impl Reader {
     /// a list with any such item is split into runs of tasks and runs of plain items, and gets
     /// one empty item in front when it does not begin with a task (or was numbered).
     fn tasks(&mut self, from: usize, depth: usize) {
-        let mut tasks: HashMap<u32, bool> = HashMap::new();
-        let mut items: Vec<u32> = Vec::new();
-        for block in &self.out[from..] {
-            let Some(&Frame::Item { id, .. }) = block.path.get(depth + 1) else {
-                continue;
-            };
-            // An item's blocks stand together.
-            if items.last() == Some(&id) {
-                continue;
-            }
-            items.push(id);
-            if let Some(&checked) = self.task_items.get(&id) {
-                tasks.insert(id, checked);
-            }
-        }
-        if tasks.is_empty() {
+        let mut items = self.out[from..]
+            .iter()
+            .filter_map(|b| match b.path.get(depth + 1) {
+                Some(&Frame::Item { id, .. }) => Some(id),
+                _ => None,
+            });
+        let Some(first) = items.next() else { return };
+        let first_is_task = self.task_items.contains_key(&first);
+        if !first_is_task && !items.any(|id| self.task_items.contains_key(&id)) {
             return;
         }
         let list = self.out[from..].iter().find_map(|b| b.path.get(depth));
         let Some(&Frame::List { kind, .. }) = list else {
             return;
         };
-        let task_of = |id| tasks.get(&id).copied();
-        let prefix =
-            items.first().is_some_and(|&i| task_of(i).is_none()) || kind != ListKind::Bullet;
+        let prefix = !first_is_task || kind != ListKind::Bullet;
         let mut id = 0;
         let mut was = None;
         for i in from..self.out.len() {
             let Some(&Frame::Item { id: item, .. }) = self.out[i].path.get(depth + 1) else {
                 continue;
             };
-            let checked = task_of(item);
+            let checked = self.task_items.get(&item).copied();
             if was != Some(checked.is_some()) {
                 was = Some(checked.is_some());
                 id = self.id();
@@ -415,34 +406,30 @@ impl Reader {
 }
 
 /// Runs of spaces and line ends become one space, and none stays at an end of a line.
-fn collapse(runs: &mut Vec<Run>) {
+fn collapse(runs: &mut [Run]) {
     let mut space = true;
-    let mut chars: Vec<(char, usize)> = Vec::new();
-    for (i, run) in runs.iter().enumerate() {
-        for c in run.text.chars() {
-            // Only a hard break arrives as a run that is exactly a line end.
-            if c == '\n' && run.text == "\n" {
-                chars.push(('\n', i));
-                space = false;
-            } else if matches!(c, ' ' | '\t' | '\n' | '\u{c}') {
-                if !space {
-                    chars.push((' ', i));
-                }
-                space = true;
-            } else {
-                chars.push((c, i));
-                space = false;
-            }
-        }
-    }
-    if chars.last().is_some_and(|c| c.0 == ' ') {
-        chars.pop();
-    }
     for run in runs.iter_mut() {
-        run.text.clear();
+        // Only a hard break arrives as a run that is exactly a line end.
+        if run.text == "\n" {
+            space = false;
+            continue;
+        }
+        let mut out = String::with_capacity(run.text.len());
+        for c in run.text.chars() {
+            let white = matches!(c, ' ' | '\t' | '\n' | '\u{c}');
+            if !white {
+                out.push(c);
+            } else if !space {
+                out.push(' ');
+            }
+            space = white;
+        }
+        run.text = out;
     }
-    for (c, i) in chars {
-        runs[i].text.push(c);
+    if let Some(last) = runs.iter_mut().rfind(|r| !r.text.is_empty())
+        && last.text.ends_with(' ')
+    {
+        last.text.pop();
     }
 }
 

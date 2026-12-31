@@ -416,7 +416,7 @@ fn schedule(
         }
         StreamState::Ready => {}
     }
-    queue::enqueue(&mut tx, &baked, key, now).map_err(queue_error)?;
+    queue::enqueue(&mut tx, baked, key, now).map_err(queue_error)?;
     tx.commit()?;
     Ok(true)
 }

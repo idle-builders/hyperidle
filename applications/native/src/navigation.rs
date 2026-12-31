@@ -25,17 +25,6 @@ pub trait Request: Send + 'static {
         false
     }
     fn run(self, client: &Client, session: &Session) -> Result<Self::Output>;
-    fn run_verified(
-        self,
-        client: &Client,
-        session: &Session,
-        _verified: &dyn Fn() -> bool,
-    ) -> Result<Self::Output>
-    where
-        Self: Sized,
-    {
-        self.run(client, session)
-    }
 }
 
 // Dropping Pending cancels a queued read before it touches the network
@@ -97,7 +86,7 @@ pub fn dispatch<R: Request>(
                     crate::transport::begin_write();
                 }
                 let result = if verified() {
-                    let result = request.run_verified(client, session, verified);
+                    let result = request.run(client, session);
                     if token.strong_count() == 0 {
                         return true;
                     }
@@ -238,12 +227,7 @@ impl State {
         self.navigation.reset();
     }
 
-    pub(crate) fn open_destination(
-        &mut self,
-        destination: Destination,
-        focus: impl Into<Option<&'static str>>,
-        tx: &mut Tx,
-    ) -> bool {
+    pub(crate) fn open_destination(&mut self, destination: Destination, tx: &mut Tx) -> bool {
         let Ok(session) = &self.status else {
             return false;
         };
@@ -257,9 +241,6 @@ impl State {
         self.navigation.destination = destination;
         self.navigation.owner = Some(owner);
         tx.clear_text_selection();
-        if let Some(focus) = focus.into() {
-            tx.focus(focus, false);
-        }
         true
     }
 
@@ -283,32 +264,18 @@ impl State {
     }
 
     /// Readies the history for a move away from what is on screen.
-    fn leaving(&mut self, target: Option<&Route>) -> bool {
+    fn leaving(&mut self) -> bool {
         // A screen read for another person is dropped, not left.
         if !self.navigation.is_home() && !self.navigation.same_session(&self.status) {
             self.suspend_screens();
             return false;
         }
-        if !self.adopt_history() {
-            return false;
-        }
-        // The same page with another app beside it, or the same document, is not left when it is
-        // what is shown.
-        let current = self.navigation.places.history.current();
-        if !self.overlaid()
-            && target.is_some_and(|t| match (&t.page, &current.page) {
-                (Page::Document { id, .. }, Page::Document { id: open, .. }) => id == open,
-                (page, open) => page == open && t.app != current.app,
-            })
-        {
-            return true;
-        }
-        true
+        self.adopt_history()
     }
 
     /// A new history entry without changing the screen: its own code does that.
     pub(crate) fn record(&mut self, route: Route) -> bool {
-        if !self.leaving(Some(&route)) {
+        if !self.leaving() {
             return false;
         }
         self.navigation.places.history.push(route);
@@ -333,7 +300,7 @@ impl State {
 
     /// `navigate(to, { replace: true })`.
     pub(crate) fn replace_with(&mut self, route: Route, tx: &mut Tx) {
-        if self.leaving(Some(&route)) {
+        if self.leaving() {
             self.navigation.places.history.replace(route);
             self.show(tx);
         }
@@ -351,7 +318,7 @@ impl State {
 
     /// Goes there unless the address already is that.
     pub(crate) fn go_new(&mut self, route: Route, tx: &mut Tx) {
-        if !self.leaving(Some(&route)) {
+        if !self.leaving() {
             return;
         }
         let before = self.navigation.places.history.current().clone();
@@ -366,7 +333,7 @@ impl State {
     /// A link in the app: following one to where you are replaces the entry.
     pub(crate) fn follow(&mut self, href: &str, tx: &mut Tx) {
         let route = Route::parse(href);
-        if !self.leaving(Some(&route)) {
+        if !self.leaving() {
             return;
         }
         let before = self.navigation.places.history.current().clone();
@@ -388,11 +355,9 @@ impl State {
             self.uncover(tx);
             return true;
         }
-        let target = self.navigation.places.history.previous().cloned();
+        let can = self.navigation.places.history.previous().is_some();
         let before = self.navigation.places.history.current().clone();
-        let moved = target.is_some()
-            && self.leaving(target.as_ref())
-            && self.navigation.places.history.back();
+        let moved = can && self.leaving() && self.navigation.places.history.back();
         if moved && !self.turned_beside(&before) {
             self.uncover(tx);
         }
@@ -400,11 +365,9 @@ impl State {
     }
 
     pub(crate) fn forward(&mut self, tx: &mut Tx) -> bool {
-        let target = self.navigation.places.history.next().cloned();
+        let can = self.navigation.places.history.next().is_some();
         let before = self.navigation.places.history.current().clone();
-        let moved = target.is_some()
-            && self.leaving(target.as_ref())
-            && self.navigation.places.history.forward();
+        let moved = can && self.leaving() && self.navigation.places.history.forward();
         if moved && !self.turned_beside(&before) {
             self.uncover(tx);
         }
@@ -533,8 +496,7 @@ impl State {
             Page::Person { id, .. } => self.open_person(id, tx),
             Page::Team { name } => self.open_team(name, tx),
             Page::Task { id, part } => {
-                if left != Destination::Work && !self.open_destination(Destination::Work, None, tx)
-                {
+                if left != Destination::Work && !self.open_destination(Destination::Work, tx) {
                     return;
                 }
                 self.open_work_task(id, part, tx);
@@ -543,12 +505,12 @@ impl State {
                 if left == Destination::Knowledge {
                     self.close_knowledge_panel(tx);
                 } else {
-                    self.open_destination(Destination::Knowledge, None, tx);
+                    self.open_destination(Destination::Knowledge, tx);
                 }
             }
             Page::Document { id, .. } => {
                 if left != Destination::Knowledge
-                    && !self.open_destination(Destination::Knowledge, None, tx)
+                    && !self.open_destination(Destination::Knowledge, tx)
                 {
                     return;
                 }
@@ -890,7 +852,7 @@ mod walk_tests {
 
         // Back first lifts a screen that has no address of its own.
         live.rt.update(|s, tx| {
-            s.open_destination(Destination::Plugin, None, tx);
+            s.open_destination(Destination::Plugin, tx);
             assert!(s.back(tx));
         });
         assert_eq!(at(&live), ("/work/t1".into(), Work));
@@ -982,7 +944,7 @@ mod walk_tests {
         // Lifting an overlay over a page with an app beside it keeps both.
         live.rt.update(|s, tx| {
             s.follow("/conversations/th?app=task%3At1", tx);
-            s.open_destination(Destination::Workflow, None, tx);
+            s.open_destination(Destination::Workflow, tx);
             assert!(s.back(tx));
         });
         assert_eq!(

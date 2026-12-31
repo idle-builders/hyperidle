@@ -2,7 +2,15 @@ use crate::{Server, Tools};
 use hyperidle_http::{Client as HttpClient, ClientRequest};
 use hyperidle_pg::Client;
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
+
+/// What a run can call. Part of this program: the tests read every entry.
+pub(crate) static CATALOG: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("actions.json")).expect("actions.json is a list of tools")
+});
 
 #[derive(Clone)]
 pub struct Actions {
@@ -11,7 +19,6 @@ pub struct Actions {
     addr: Server,
     agent: String,
     pub(crate) context: Value,
-    catalog: Arc<Vec<Value>>,
     http: HttpClient,
 }
 
@@ -99,10 +106,9 @@ impl Actions {
         session: &str,
         task: Option<&str>,
         thread: Option<&str>,
-    ) -> Result<Self, serde_json::Error> {
-        let catalog = Arc::new(serde_json::from_str(include_str!("actions.json"))?);
+    ) -> Self {
         let http = HttpClient::new(crate::server::config(Duration::from_secs(30)));
-        Ok(Self {
+        Self {
             gate: crate::returns::Gate::new(task, thread.is_some_and(|s| !s.is_empty()), agent),
             local,
             addr: addr.into(),
@@ -112,15 +118,14 @@ impl Actions {
                 "taskId": task.filter(|s| !s.is_empty()),
                 "threadId": thread.filter(|s| !s.is_empty()),
             }),
-            catalog,
             http,
-        })
+        }
     }
     pub fn tools(&self) -> &[Value] {
-        &self.catalog
+        &CATALOG
     }
     pub async fn call(&self, name: &str, args: Value) -> Result<Value, Value> {
-        if !self.catalog.iter().any(|t| t["name"] == name) {
+        if !CATALOG.iter().any(|t| t["name"] == name) {
             return Err(error("NOT_FOUND", format!("Unknown tool: {name}")));
         }
         if name == "return_status" {

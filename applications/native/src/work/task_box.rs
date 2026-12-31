@@ -130,7 +130,6 @@ struct Thing<'a> {
     title: &'a str,
     why: String,
     on: Option<&'a str>,
-    waits: bool,
     open: Box<dyn Fn(&mut State, &mut Tx)>,
 }
 
@@ -399,7 +398,6 @@ impl<'a> Part<'a, '_> {
                         .unwrap_or_default(),
                     why: format!("{verb} by {} {at}", self.name(of("senderId"))),
                     on: (task != self.id()).then_some(task.as_str()),
-                    waits: true,
                     open: Box::new(move |s: &mut State, tx: &mut Tx| {
                         if question {
                             s.ask_on_page(&root, &task_id, &id, tx);
@@ -446,7 +444,6 @@ impl<'a> Part<'a, '_> {
             title: of("title"),
             why,
             on: string(row, "parentId").filter(|&parent| parent != self.id()),
-            waits: false,
             open: Box::new(move |s: &mut State, tx: &mut Tx| {
                 if app {
                     s.open_app(AppRef::Document(id.clone()), tx);
@@ -482,28 +479,30 @@ impl<'a> Part<'a, '_> {
     fn attached(&self) -> Vec<El> {
         let below = self.below();
         let id = self.id();
-        let mut documents: Vec<&Value> = self.open.around.documents.iter().collect();
-        documents.sort_by(|a, b| string(b, "updatedAt").cmp(&string(a, "updatedAt")));
-        let own: Vec<_> = documents
-            .iter()
-            .filter(|d| string(d, "parentId") == Some(id))
+        let newest = |keep: &dyn Fn(&str) -> bool| {
+            let mut kept: Vec<&Value> = (self.open.around.documents.iter())
+                .filter(|d| string(d, "parentId").is_some_and(keep))
+                .collect();
+            kept.sort_by(|a, b| string(b, "updatedAt").cmp(&string(a, "updatedAt")));
+            kept
+        };
+        let own: Vec<_> = newest(&|p| p == id)
+            .into_iter()
             .map(|d| self.document(d))
             .collect();
-        let made_below: Vec<_> = documents
-            .iter()
-            .filter(|d| string(d, "parentId").is_some_and(|p| p != id && below.contains(p)))
-            .map(|d| self.document(d))
-            .collect();
+        // Folded away, they are only counted: no row is made of them.
+        let made_below = newest(&|p| p != id && below.contains(p));
         let more = self.picked().is_some_and(|p| p.more);
+        let questions = self.asks(&below, "questionnaire");
+        let reviews = self.asks(&below, "review");
         [
-            ("Questions", self.asks(&below, "questionnaire"), Vec::new()),
-            ("Reviews", self.asks(&below, "review"), Vec::new()),
-            ("Documents", own, made_below),
+            ("Questions", questions.len(), questions, Vec::new()),
+            ("Reviews", reviews.len(), reviews, Vec::new()),
+            ("Documents", 0, own, made_below),
         ]
         .into_iter()
-        .filter(|(_, items, rest)| !items.is_empty() || !rest.is_empty())
-        .map(|(title, items, rest)| {
-            let waiting = items.iter().filter(|x| x.waits).count();
+        .filter(|(_, _, items, rest)| !items.is_empty() || !rest.is_empty())
+        .map(|(title, waiting, items, rest)| {
             let open = if waiting > 0 {
                 format!("{waiting} open")
             } else {
@@ -526,7 +525,8 @@ impl<'a> Part<'a, '_> {
                     },
                 ));
                 if more {
-                    section.extend(rest.into_iter().map(|x| self.row(x, true)));
+                    let rows = rest.into_iter().map(|d| self.row(self.document(d), true));
+                    section.extend(rows);
                 }
             }
             page::tbox_sec(section).key(format!("task-{title}"))

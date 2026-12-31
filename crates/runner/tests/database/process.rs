@@ -555,7 +555,7 @@ fn lost_services_count_as_a_crash_and_a_closed_pipe_as_a_stop() {
             .unwrap();
         hyperidle_runner::queue::enqueue(
             &mut db,
-            &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
+            serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
             &format!("lost-{lost}"),
             "2026-01-01T00:00:00.000Z",
         )
@@ -680,7 +680,7 @@ fn an_outdated_runner_ends_before_any_work() {
         .unwrap();
         hyperidle_runner::queue::enqueue(
             &mut db,
-            &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
+            serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
             &format!("outdated-{case}"),
             "2026-01-01T00:00:00.000Z",
         )
@@ -833,7 +833,7 @@ fn version_check_holds_work_answers_control_and_ticks_at_once() {
     .unwrap();
     hyperidle_runner::queue::enqueue(
         &mut db,
-        &serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
+        serde_json::json!({"sourceKind":"task","sourceId":"a","streamId":"task:a","taskId":"a","defaultAgentId":"bot","sourceCorrelation":{"taskId":"a"},"agentConfig":{"kind":"ai","status":"active"}}),
         "vcheck-work",
         "2026-01-01T00:00:00.000Z",
     )

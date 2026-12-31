@@ -141,7 +141,6 @@ fn an_agent_reads_what_it_read_in_the_old_app() {
                 correlation: text("sourceCorrelationJson").unwrap(),
                 payload: request["payload"].clone(),
                 attempt: 0,
-                server_session: None,
                 previous_error: None,
             };
             check(name, step, &folder, &lease, &mut wrong);

@@ -223,7 +223,7 @@ impl Editor {
         } else {
             tr.map(start, false) + 1
         };
-        self.adopt(&tr, &spots, false, (caret, caret));
+        self.adopt(&tr, (caret, caret));
     }
 
     /// Text typed over picked cells empties them and goes into the head's.

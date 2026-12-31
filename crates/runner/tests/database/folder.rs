@@ -21,7 +21,7 @@ fn one_active_session_per_agent_and_folder() {
         ("c", "bot", "/root/c", true),
         ("d", "other", "/root/a", true),
     ] {
-        let request = enqueue(&mut db,&json!({"sourceKind":"task","sourceId":id,"taskId":id,"streamId":id,"defaultAgentId":agent,"sourceCorrelation":{}}),id,now).unwrap();
+        let request = crate::queue::queued(&mut db,json!({"sourceKind":"task","sourceId":id,"taskId":id,"streamId":id,"defaultAgentId":agent,"sourceCorrelation":{}}),id,now).unwrap();
         // The busy one is passed over for the rest of the pass.
         let lease = claim(&mut db, "runner", now, 1000, &[], &busy)
             .unwrap()
@@ -70,7 +70,7 @@ fn two_workers_admitting_the_same_working_folder_never_run_together() {
             let key = format!("{i}-{k}");
             enqueue(
                 &mut db,
-                &json!({"sourceKind":"task","sourceId":key,"taskId":key,"streamId":key,"defaultAgentId":"bot","sourceCorrelation":{}}),
+                json!({"sourceKind":"task","sourceId":key,"taskId":key,"streamId":key,"defaultAgentId":"bot","sourceCorrelation":{}}),
                 &key,
                 now,
             )

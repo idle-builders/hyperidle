@@ -103,8 +103,8 @@ fn requirement_of(app: &Path) -> Result<String> {
         .ok_or_else(|| "The app has no designated requirement".into())
 }
 
-/// The processes whose program lies in the app, apart from this one.
-fn running_from(app: &Path) -> Vec<i32> {
+/// A process whose program lies in the app, apart from this one.
+fn running_from(app: &Path) -> Option<i32> {
     let mut pids = vec![0 as libc::pid_t; 512];
     loop {
         let bytes = std::mem::size_of_val(&pids[..]) as libc::c_int;
@@ -118,14 +118,13 @@ fn running_from(app: &Path) -> Vec<i32> {
     }
     let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     let own = std::process::id() as i32;
-    pids.retain(|&pid| {
+    pids.into_iter().find(|&pid| {
         // SAFETY: the buffer is writable and its size is given.
         let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
         pid != own
             && len > 0
             && Path::new(OsStr::from_bytes(&path[..len as usize])).starts_with(app)
-    });
-    pids
+    })
 }
 
 /// Sleeps until the process ends.
@@ -352,20 +351,26 @@ impl<'a> Updater<'a> {
     }
 
     fn latest(&self, prerelease: bool) -> Result<Release> {
+        let path = if prerelease {
+            "releases?per_page=100"
+        } else {
+            "releases/latest"
+        };
+        let answer = self.answer(&format!("{}/{path}", self.releases))?;
         let release = if prerelease {
-            let all = self.answer(&format!("{}/releases?per_page=100", self.releases))?;
-            all.as_array()
+            answer
+                .as_array()
                 .into_iter()
                 .flatten()
                 .filter(|release| release["draft"] != true)
                 .filter_map(|release| Some((tagged(release)?, release)))
                 .find(|(version, _)| kind(version) == kind(&self.version))
-                .map(|(_, release)| release.clone())
+                .map(|(_, release)| release)
                 .ok_or("No published versions on GitHub")?
         } else {
-            self.answer(&format!("{}/releases/latest", self.releases))?
+            &answer
         };
-        let feed = self.answer(asset(&release, FEED)?)?;
+        let feed = self.answer(asset(release, FEED)?)?;
         let text = |key: &str| {
             feed[key]
                 .as_str()
@@ -373,7 +378,7 @@ impl<'a> Updater<'a> {
         };
         Ok(Release {
             version: Version::parse(text("version")?).map_err(|e| e.to_string())?,
-            url: asset(&release, text("zipName")?)?.to_owned(),
+            url: asset(release, text("zipName")?)?.to_owned(),
             size: feed["size"]
                 .as_u64()
                 .filter(|&size| (1..=MAX_DOWNLOAD).contains(&size))
@@ -516,7 +521,7 @@ impl<'a> Updater<'a> {
             }
         }
         while let Some((staged, version, _)) = self.staged() {
-            if let Some(&pid) = running_from(&self.app).first() {
+            if let Some(pid) = running_from(&self.app) {
                 (self.wait)(pid);
                 continue;
             }
@@ -567,7 +572,7 @@ impl<'a> Updater<'a> {
             self.forget();
             return Err(why);
         }
-        if !running_from(&self.app).is_empty() {
+        if running_from(&self.app).is_some() {
             return Ok(false);
         }
         if inode(&beside)? != copy || inode(&self.app)? != self.inode {

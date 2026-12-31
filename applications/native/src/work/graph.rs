@@ -272,9 +272,9 @@ impl<'a, 'r> Index<'a, 'r> {
             words = format!("{words} · {extra}");
         }
         let inside = if head && paused.is_none() {
-            [(Need::Input, Icon::Input), (Need::Review, Icon::Review)]
+            [Icon::Input, Icon::Review]
                 .into_iter()
-                .map(|(need, icon)| (icon, tree.needs_below(task, need)))
+                .zip(tree.needs_below(task))
                 .filter(|(_, count)| *count > 0)
                 .collect()
         } else {
