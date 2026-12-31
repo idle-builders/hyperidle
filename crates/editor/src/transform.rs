@@ -131,14 +131,24 @@ impl<'a> Resolved<'a> {
         }
         0
     }
+    /// The child after the position: what is left of it, inside a text.
     pub fn node_after(&self) -> Option<Node> {
-        let kids = &self.parent().kids;
-        cut(kids, self.parent_offset(), size(kids))
-            .into_iter()
-            .next()
+        let node = self.parent().kids.get(self.index(self.depth()))?;
+        Some(match self.text_offset() {
+            0 => node.clone(),
+            at => Node::text(&node.text[at..], node.marks.clone()),
+        })
     }
+    /// The child before the position: what of it comes first, inside a text.
     pub fn node_before(&self) -> Option<Node> {
-        cut(&self.parent().kids, 0, self.parent_offset()).pop()
+        let (kids, index) = (&self.parent().kids, self.index(self.depth()));
+        match self.text_offset() {
+            0 => kids.get(index.checked_sub(1)?).cloned(),
+            at => Some(Node::text(
+                &kids[index].text[..at],
+                kids[index].marks.clone(),
+            )),
+        }
     }
 }
 
