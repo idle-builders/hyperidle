@@ -724,3 +724,16 @@ fn yank_replaces_a_rule_inside_its_quote_or_list_item() {
         assert_eq!(e.save(), after);
     }
 }
+
+#[test]
+fn dropping_a_rule_on_itself_keeps_it_picked() {
+    let text = "a\n\n---\n\nb";
+    let mut editor = Editor::load(text);
+    editor.pick(1);
+    let picked = editor.selection();
+    for after in [false, true] {
+        editor.move_rule(1, after);
+        assert_eq!(editor.save(), text);
+        assert_eq!(editor.selection(), picked);
+    }
+}

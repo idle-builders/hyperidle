@@ -214,6 +214,9 @@ impl Editor {
         let Some(spot) = spots.get(block) else { return };
         let at = Resolved::new(&doc, spot.0);
         let mut depth = at.depth();
+        if depth == 0 {
+            return;
+        }
         let pos = loop {
             let pos = if after {
                 at.after(depth)
