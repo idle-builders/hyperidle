@@ -6,9 +6,14 @@ use tokio::sync::{mpsc, oneshot};
 async fn tick(
     db: &mut Client,
     now: SystemTime,
-    fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), hyperidle_pg::Error>,
-) -> Result<usize, hyperidle_pg::Error> {
-    super::tick(db, now, fire, |()| Default::default()).await
+    mut fire: impl AsyncFnMut(&Transaction<'_>, String) -> Result<(), hyperidle_pg::Error>,
+) -> Result<usize, ()> {
+    super::tick(db, now, async |tx, step| {
+        fire(tx, step).await?;
+        Ok(Default::default())
+    })
+    .await
+    .map_err(drop)
 }
 
 async fn connect() -> Client {
