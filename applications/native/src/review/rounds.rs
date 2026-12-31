@@ -190,7 +190,7 @@ pub fn first_sentence(words: &str) -> String {
             && words[at + 1..]
                 .chars()
                 .next()
-                .is_none_or(crate::design::content::js_space)
+                .is_none_or(hyperidle_domain::js_space)
     });
     match end {
         Some((at, _)) if at + 1 < words.len() => format!("{}…", &words[..at]),

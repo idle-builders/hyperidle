@@ -1,6 +1,7 @@
 //! What the menu bar icon decides, apart from AppKit. A workspace runs while its host holds
 //! `host.lock`, and the icon lives exactly as long as one does.
 #![cfg(target_os = "macos")]
+use hyperidle_domain::Lock;
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
@@ -197,15 +198,6 @@ pub fn log(root: &Path, line: &str) {
         .open(folder.join("server.log"));
     if let Ok(mut file) = file {
         let _ = file.write_all(format!("{line}\n").as_bytes());
-    }
-}
-
-/// A locked file, unlocked when dropped. Closing it is not enough: a program another thread is
-/// starting right now still has a copy of it, and the lock with it.
-struct Lock(File);
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 

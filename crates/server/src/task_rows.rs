@@ -1,3 +1,4 @@
+use crate::like_literal;
 use hyperidle_pg::{Client, Error, types::ToSql};
 use serde_json::Value;
 
@@ -53,13 +54,7 @@ pub async fn rows(db: &Client, input: &Value) -> Result<Vec<Value>, Error> {
         )
         .await?
     } else if let Some(text) = input["text"].as_str() {
-        let mut escaped = String::with_capacity(text.len());
-        for character in text.chars() {
-            if matches!(character, '\\' | '%' | '_') {
-                escaped.push('\\');
-            }
-            escaped.push(character);
-        }
+        let escaped = like_literal(text);
 
         db.query(
             &format!(

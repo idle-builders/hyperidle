@@ -1,4 +1,5 @@
 //! Whether a run has handed its work in, waits for an answer, or has to be reminded.
+use hyperidle_domain::js_space;
 use serde_json::{Value, json};
 use std::{
     io,
@@ -35,13 +36,19 @@ pub(crate) struct Gate {
     thread: bool,
 }
 
+/// A send that asks a person for a review or an answer.
+pub(crate) fn asks(name: &str, args: &Value) -> bool {
+    name == "send_message"
+        && (args.get("review").is_some_and(|v| !v.is_null())
+            || args.get("questionnaire").is_some_and(|v| !v.is_null()))
+}
+
 fn mentions(text: &str) -> bool {
-    text.split(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-        .any(|w| {
-            w.strip_prefix('@')
-                .and_then(|s| s.chars().next())
-                .is_some_and(char::is_alphanumeric)
-        })
+    text.split(js_space).any(|w| {
+        w.strip_prefix('@')
+            .and_then(|s| s.chars().next())
+            .is_some_and(char::is_alphanumeric)
+    })
 }
 
 impl Gate {
@@ -76,10 +83,7 @@ impl Gate {
     pub(crate) fn observe(&self, name: &str, args: &Value) {
         let mut state = self.state.lock().unwrap();
         let send = name == "send_message";
-        if send
-            && (args.get("review").is_some_and(|v| !v.is_null())
-                || args.get("questionnaire").is_some_and(|v| !v.is_null()))
-        {
+        if asks(name, args) {
             state.waiting = Some(Wait::Ask);
         } else if self.returns(name, args) {
             state.returned = true;

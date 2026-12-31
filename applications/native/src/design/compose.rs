@@ -4,8 +4,9 @@
 use super::controls::{Css, pressable, tap};
 use super::icons::{self, Format};
 use super::surfaces::glass;
-use super::{content::js_space, theme};
+use super::theme;
 use crate::spelling::marked;
+use hyperidle_domain::js_space;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 /// FormatBar.tsx `DOC_FORMATS`.

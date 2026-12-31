@@ -1,6 +1,7 @@
 use super::*;
 use crate::changes::Said;
 use crate::login_token::Token;
+use hyperidle_domain::js_space;
 use hyperidle_http::{Address, Client, ClientRequest, Config, Headers, form_decode};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OnceCell};
@@ -74,8 +75,7 @@ fn needs_team() -> Failure {
 }
 
 fn is_blank(text: &str) -> bool {
-    text.chars()
-        .all(|c| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
+    text.chars().all(js_space)
 }
 
 fn bearer_token(headers: &Headers) -> Option<&str> {

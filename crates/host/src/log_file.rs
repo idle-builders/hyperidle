@@ -45,7 +45,7 @@ impl LogFile {
             .mode(0o700)
             .create(&self.dir)?;
         // The window has a log process of its own: one rotates and writes at a time.
-        let turn = hyperidle_profile::Lock(File::open(&self.dir)?);
+        let turn = hyperidle_domain::Lock(File::open(&self.dir)?);
         turn.0.lock()?;
         let path = self.dir.join(NAME);
         let size = fs::symlink_metadata(&path).map_or(0, |meta| meta.len());

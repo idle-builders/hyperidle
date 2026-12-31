@@ -7,9 +7,10 @@ use super::controls::{Css, pressable};
 use super::marks::{self, AvatarSize, Chip, Face, Need, NeedBox};
 use super::{Theme, theme};
 use hyperidle_domain::app_page;
+use hyperidle_domain::js_space;
 use rune::{
-    Align, Color, Cursor, Curve, Easing, El, Link, LinkPaint, Span, SpanBox, TextDecoration,
-    TextStyle, Tx, col, el, row, text,
+    Align, Color, Cursor, El, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, Tx, col,
+    el, row, text,
 };
 use serde_json::Value;
 
@@ -33,12 +34,6 @@ pub enum Block<'a> {
     Para(Vec<Inline<'a>>),
     Quote(Vec<Inline<'a>>),
     List(Vec<Vec<Inline<'a>>>),
-}
-
-/// What JavaScript's `\s` and `trim()` call white space.
-pub(crate) fn js_space(c: char) -> bool {
-    matches!(c, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-        | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
 }
 
 /// JavaScript's `\w`.
@@ -643,8 +638,7 @@ pub fn opt(key: impl Into<String>, label: &str, pressed: bool, off: bool, by: Op
     };
     let mut strong = t.t_strong;
     strong.weight = 600.; // app.css .opt b
-    let [a, b, c, d] = t.ease;
-    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    let tap = super::controls::tap(t);
     let (edge, fill) = if pressed {
         (t.accent, t.accent_soft)
     } else {
@@ -683,8 +677,7 @@ pub fn work_item(
     let owns = format!("{owner} owns this");
     let mut label = t.t_label;
     label.weight = 600.; // app.css .workitem-state
-    let [a, b, c, d] = t.ease;
-    let tap = Curve::tween(t.dur_tap, Easing::cubic(a, b, c, d));
+    let tap = super::controls::tap(t);
     pressable(key, &format!("{title} {owns} {words} Open ›"))
         .w_full()
         .max_w(t.measure(t.t_body))

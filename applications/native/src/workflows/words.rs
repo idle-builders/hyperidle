@@ -1,19 +1,10 @@
 //! What the workflow pages and every "when does it start" say (workflow-page.ts, and the schedule
 //! and event words of people-page.ts). Rows are the server's JSON; nothing here reads a clock.
 
-use crate::design::content::js_space;
-use crate::reader::{object, string};
+use crate::reader::{list, object, string};
 use crate::sidebar_lists::{Names, program_name};
+use hyperidle_domain::js_space;
 use serde_json::Value;
-
-/// The rows of a list field; none when it is missing.
-pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value
-        .get(field)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-}
 
 /// A text field that says something: JavaScript reads an empty one as none.
 pub(crate) fn filled<'a>(value: &'a Value, field: &str) -> Option<&'a str> {

@@ -1,3 +1,5 @@
+use hyperidle_domain::js_space;
+
 pub async fn create(
     tx: &hyperidle_pg::Transaction<'_>,
     actor: &str,
@@ -29,7 +31,7 @@ pub async fn create(
             Some(owner.get::<_, &str>("id")),
             owner
                 .get::<_, &str>("name")
-                .split(js_whitespace)
+                .split(js_space)
                 .find(|part| !part.is_empty()),
             "individual",
         ),
@@ -105,10 +107,6 @@ pub async fn retire(
         )
         .await?;
     rows.into_iter().map(|row| row.try_get("id")).collect()
-}
-
-fn js_whitespace(c: char) -> bool {
-    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
 
 #[cfg(test)]

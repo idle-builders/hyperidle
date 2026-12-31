@@ -1,4 +1,6 @@
-use serde_json::{Value, json};
+use crate::changes::issue as problem;
+use hyperidle_domain::js_space;
+use serde_json::Value;
 
 /// Returns the pure edit_user invariant problems for an already parsed input.
 pub fn problems(input: &Value) -> Vec<Value> {
@@ -10,10 +12,6 @@ pub fn problems(input: &Value) -> Vec<Value> {
     }
     follow_problems(input, &mut problems);
     problems
-}
-
-fn problem(code: &str, message: &str, path: &str) -> Value {
-    json!({ "code": code, "message": message, "path": path })
 }
 
 fn name_required() -> Value {
@@ -30,8 +28,7 @@ fn belonging_required() -> Value {
 
 fn is_blank(name: &str) -> bool {
     // ECMAScript trim includes the BOM and excludes NEXT LINE.
-    name.chars()
-        .all(|c| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    name.chars().all(js_space)
 }
 
 fn create_problems(input: &Value, problems: &mut Vec<Value>) {

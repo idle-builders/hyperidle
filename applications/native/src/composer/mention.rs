@@ -1,12 +1,10 @@
 //! Who can be @mentioned (mentionables.ts): agents and people in one list, what the box's
 //! picker offers for what is being typed, and who a message names.
 
-use crate::design::{
-    content::js_space,
-    marks::{Face, initials, program_mark},
-};
+use crate::design::marks::{Face, initials, program_mark};
 use crate::reader::string;
 use crate::sidebar_lists::program_name;
+use hyperidle_domain::js_space;
 use serde_json::Value;
 use std::collections::HashMap;
 

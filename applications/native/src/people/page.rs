@@ -13,7 +13,7 @@ use crate::{
     State,
     app::Session,
     navigation::{self, Destination, Pending},
-    reader::{object, string},
+    reader::{list, object, string},
 };
 use rune::{El, Tx, col, el, text};
 use serde_json::Value;
@@ -173,10 +173,7 @@ impl Panel {
         let id = string(user, "id")?;
         let reads = open.reads.as_ref();
         let named = rows(reads.map(|r| &r.users));
-        let file = list(open.view.data()?, "documentIds")
-            .iter()
-            .find(|d| string(d, "slot") == Some("agent_file"))
-            .and_then(|d| string(d, "id"));
+        let file = agent_file(open.view.data()?);
         let file = file.and_then(|file| {
             rows(reads.map(|r| &r.files))
                 .iter()
@@ -254,16 +251,16 @@ pub(super) struct Reasons {
     pub workflows: Vec<String>,
 }
 
-pub(crate) fn rows(load: Option<&Load>) -> &[Value] {
-    load.and_then(Load::data)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+/// The id of the agent file among a person's documents.
+fn agent_file(view: &Value) -> Option<&str> {
+    list(view, "documentIds")
+        .iter()
+        .find(|d| string(d, "slot") == Some("agent_file"))
+        .and_then(|d| string(d, "id"))
 }
 
-pub(crate) fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
-    value
-        .get(field)
+pub(crate) fn rows(load: Option<&Load>) -> &[Value] {
+    load.and_then(Load::data)
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
@@ -335,10 +332,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
     let workflows = read(|r| r.workflows.as_ref());
     let listed = |id: &str| named.iter().find(|u| string(u, "id") == Some(id));
 
-    let file = list(view, "documentIds")
-        .iter()
-        .find(|d| string(d, "slot") == Some("agent_file"))
-        .and_then(|d| string(d, "id"));
+    let file = agent_file(view);
     let file_doc = file.and_then(|file| {
         read(|r| Some(&r.files))
             .iter()
@@ -356,7 +350,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
     let unwritten = own.unwritten();
     let empty = file_doc
         .and_then(|d| string(d, "body"))
-        .is_none_or(|b| b.trim_matches(crate::design::content::js_space).is_empty());
+        .is_none_or(|b| b.trim_matches(hyperidle_domain::js_space).is_empty());
 
     let (first, second, stand) = if agent {
         let jobs = words::agent_jobs(tasks, id, clock);
@@ -701,17 +695,13 @@ impl State {
                             .get("thread")
                             .and_then(|t| string(t, "id"))
                             .map(Route::conversation),
-                        Write::File => list(&data, "documentIds")
-                            .iter()
-                            .find(|d| string(d, "slot") == Some("agent_file"))
-                            .and_then(|d| string(d, "id"))
-                            .map(|id| {
-                                Page::Document {
-                                    id: id.into(),
-                                    edit: true,
-                                }
-                                .into()
-                            }),
+                        Write::File => agent_file(&data).map(|id| {
+                            Page::Document {
+                                id: id.into(),
+                                edit: true,
+                            }
+                            .into()
+                        }),
                     };
                     match made {
                         Some(route) => {

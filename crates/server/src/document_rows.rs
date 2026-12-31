@@ -1,6 +1,7 @@
 pub const VISIBLE: &str = "(d.parent_kind IN ('task', 'thread') OR d.scope_kind <> 'user'
                 OR d.slot <> 'ordinary' OR d.scope_id = $1
                 OR EXISTS (SELECT FROM users u WHERE u.id = d.scope_id AND u.owner_user_id = $1))";
+use crate::like_literal;
 use hyperidle_pg::{Error, Queries};
 use serde_json::Value;
 
@@ -67,17 +68,9 @@ pub async fn search(
     let parent_id = parent["id"].as_str();
     let parent_ids = ids(&parent["ids"]);
     let document_ids = ids(&input["ids"]);
-    let pattern = input["text"].as_str().map(|text| {
-        let mut pattern = String::from("%");
-        for ch in text.chars() {
-            if matches!(ch, '\\' | '%' | '_') {
-                pattern.push('\\');
-            }
-            pattern.push(ch);
-        }
-        pattern.push('%');
-        pattern
-    });
+    let pattern = input["text"]
+        .as_str()
+        .map(|text| format!("%{}%", like_literal(text)));
     let limit = integer(&input["limit"]).unwrap_or(200);
     let offset = integer(&input["offset"]).unwrap_or(0);
     let order = match input["sort"].as_str() {

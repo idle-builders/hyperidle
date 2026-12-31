@@ -16,7 +16,6 @@ use crate::{
     navigation::{self, Destination, Pending, Request},
     reader::{object, string},
 };
-use hyperidle_domain::sort;
 use hyperidle_editor::Editor;
 use rune::{El, Tx, col, el, row, text};
 use serde_json::Value;
@@ -297,26 +296,11 @@ impl Open {
 
     /// doc-page.ts `disciplinesOf`: everyone's and every document's, once each, in order.
     fn disciplines(&self) -> Vec<String> {
-        let rows = |load: &Load| {
-            load.data()
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|row| string(row, "discipline"))
-                .filter(|d| !d.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        };
-        let mut by_key: Vec<(String, String)> = Vec::new();
-        for name in rows(&self.users).into_iter().chain(rows(&self.tree)) {
-            let key = name.to_lowercase();
-            if !by_key.iter().any(|(k, _)| *k == key) {
-                by_key.push((key, name));
-            }
-        }
-        by_key.sort_by(|a, b| sort::names(&a.0, &b.0));
-        by_key.into_iter().map(|(_, name)| name).collect()
+        let rows = [&self.users, &self.tree]
+            .into_iter()
+            .filter_map(|load| load.data()?.as_array())
+            .flatten();
+        crate::people::words::disciplines_of(rows)
     }
 }
 

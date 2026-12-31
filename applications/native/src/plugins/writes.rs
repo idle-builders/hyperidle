@@ -33,7 +33,7 @@ pub(crate) fn edit(session: &Session, wake: Option<rune::Waker>, input: &Value) 
 fn answer(reason: &str, bytes: &[u8]) -> Answer {
     let body = json(std::str::from_utf8(bytes).ok()?)?;
     if body.get("ok").and_then(Value::as_bool) != Some(false) {
-        return load::read(reason, bytes);
+        return load::decoded(reason, body);
     }
     let problems = body.get("problems")?.as_array()?;
     let said: Vec<&str> = problems

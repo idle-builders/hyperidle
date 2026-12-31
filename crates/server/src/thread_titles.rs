@@ -1,3 +1,4 @@
+use hyperidle_domain::js_space;
 use hyperidle_pg::{Error, Queries};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -9,10 +10,7 @@ struct Identity {
 }
 
 fn has_title(title: &str) -> bool {
-    // JavaScript's trim includes BOM and excludes NEXT LINE.
-    title
-        .chars()
-        .any(|c| c != '\u{feff}' && (!c.is_whitespace() || c == '\u{85}'))
+    !title.chars().all(js_space)
 }
 
 /// Gives each thread its `computedTitle`. The caller has checked them in this snapshot.

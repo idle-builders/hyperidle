@@ -49,7 +49,7 @@ impl Bridge {
         let mut bytes = [0u8; 32];
         hyperidle_domain::random::fill(&mut bytes)
             .map_err(|_| io::Error::other("session randomness unavailable"))?;
-        let token = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let token = hyperidle_domain::sha::hex(bytes);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("http://{}{MCP_PATH}", listener.local_addr()?);
         let cancel = CancellationToken::new();

@@ -1,7 +1,6 @@
 pub mod mention;
 mod speech;
 use crate::design::compose::{self, CHAT_FORMATS, MessageBox};
-use crate::design::content::js_space;
 use crate::design::controls::FieldBinding;
 use crate::design::controls::{Css, Kind, Size, btn, button};
 use crate::design::marks::{AvatarSize, avatar};
@@ -12,6 +11,7 @@ use crate::{
     draft::{Record, Scope, new_key},
     send::Receipt,
 };
+use hyperidle_domain::js_space;
 use mention::Mentionable;
 use rune::{El, InputCause, Key, KeyEvent, TextEdit, Tx, col, row, text};
 #[cfg(target_os = "macos")]

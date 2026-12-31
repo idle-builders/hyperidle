@@ -1,7 +1,6 @@
 use hyperidle_domain::uuid::is_uuid;
-use hyperidle_profile::{
-    CONNECTION, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, read_private, valid_key,
-};
+use hyperidle_domain::valid_key;
+use hyperidle_profile::{CONNECTION, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, read_private};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions, TryLockError},

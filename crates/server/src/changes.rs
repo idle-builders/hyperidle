@@ -93,6 +93,10 @@ impl From<hyperidle_pg::Error> for Error {
         Self::Unavailable
     }
 }
+/// One refusal as an action answers it.
+pub fn issue(code: &str, message: impl AsRef<str>, path: impl AsRef<str>) -> Value {
+    json!({"code": code, "message": message.as_ref(), "path": path.as_ref()})
+}
 pub fn problem(p: Value) -> Error {
     Error::Problems(vec![p])
 }

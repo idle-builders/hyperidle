@@ -1,9 +1,8 @@
 use super::*;
+use hyperidle_domain::js_space;
 
 pub(super) fn field(body: &Value, key: &str) -> Option<String> {
-    let text = body[key]
-        .as_str()?
-        .trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+    let text = body[key].as_str()?.trim_matches(js_space);
     (1..=80)
         .contains(&text.chars().count())
         .then(|| text.to_owned())

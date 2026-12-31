@@ -10,6 +10,7 @@ mod task_box;
 #[cfg(test)]
 mod task_box_tests;
 mod task_page;
+use crate::design::marks::Sender;
 use crate::design::{
     self, content,
     graph::{Arrow, Branch},
@@ -696,7 +697,7 @@ fn summary(task: &Value, owner: &str, now_ms: i64) -> [El; 2] {
     let lines: Vec<&str> = written
         .unwrap_or_default()
         .split('\n')
-        .filter(|l| !l.chars().all(content::js_space))
+        .filter(|l| !l.chars().all(hyperidle_domain::js_space))
         .collect();
     if lines.is_empty() {
         let started = !matches!(
@@ -943,11 +944,7 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let running = task_page::running_task_ids(
         &tree,
         rows(open.running.as_ref().and_then(Load::data)),
-        |id| {
-            people
-                .get(id)
-                .is_some_and(|p| p.run && p.status != Some("retired"))
-        },
+        |id| people.get(id).is_some_and(Sender::runs_tasks),
     );
     let now = state.clock().now_ms;
     let stands = |t| {

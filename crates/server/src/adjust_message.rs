@@ -1,3 +1,4 @@
+use crate::changes::issue as problem;
 use serde_json::{Value, json};
 
 /// Compute a message update from the decoded payload and validated nested input.
@@ -135,10 +136,6 @@ fn nonempty_string(value: &Value) -> bool {
 
 fn nullable_string(value: Option<&Value>) -> bool {
     value.is_some_and(|value| value.is_null() || value.is_string())
-}
-
-fn problem(code: &str, message: &str, path: &str) -> Value {
-    json!({"code": code, "message": message, "path": path})
 }
 
 #[cfg(test)]

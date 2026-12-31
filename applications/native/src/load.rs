@@ -232,8 +232,11 @@ fn call(request: &Request) -> Answer {
 }
 
 /// An action's answer as `api.ts` reads it. A refusal may come without a reason.
-pub fn read(reason: &str, bytes: &[u8]) -> Option<Result<Value, Option<String>>> {
-    let mut body = json(std::str::from_utf8(bytes).ok()?)?;
+pub fn read(reason: &str, bytes: &[u8]) -> Answer {
+    decoded(reason, json(std::str::from_utf8(bytes).ok()?)?)
+}
+
+pub(crate) fn decoded(reason: &str, mut body: Value) -> Answer {
     match body.get("ok").map(|ok| ok.as_bool() == Some(true)) {
         Some(true) => Some(Ok(body
             .get_mut("data")

@@ -367,23 +367,7 @@ pub(super) fn handle(
         }
     }
 
-    let identity = match door.call(
-        "search_documents",
-        json!({"parent":{"kind":"agent","id":agent},"slot":"agent_file","status":"active"}),
-    ) {
-        Ok(v) => Some(v),
-        Err(Error::Missing | Error::Refused) => None,
-        Err(e) => return Err(e),
-    };
-    let persona = match identity.as_ref() {
-        Some(v) => v
-            .as_array()
-            .ok_or(Error::Unavailable)?
-            .first()
-            .and_then(|d| d["body"].as_str()),
-        None => None,
-    };
-    let config = bake::config(me, persona);
+    let config = door.agent_config(me)?;
     let mut request = json!({
         "sourceKind": "assistant",
         "sourceId": mid,

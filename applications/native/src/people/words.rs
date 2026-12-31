@@ -4,12 +4,13 @@
 
 use crate::design::icons::Need;
 use crate::local::Endpoint;
+use crate::reader::list;
 use crate::reader::{parse_iso_ms, string};
 use crate::route::{self, Page, Route};
 use crate::sidebar_lists::{
     Clock, Names, Paused, age, month_and_day, need_words, pause_words, short_name,
 };
-use crate::workflows::words::{agent_trigger, event_words, filled, first_cased, list};
+use crate::workflows::words::{agent_trigger, event_words, filled, first_cased};
 use hyperidle_domain::sort;
 use hyperidle_domain::{PERSON_REASONS, needs};
 use serde_json::Value;
@@ -538,12 +539,17 @@ pub fn agent_stand(doing: &Doing, now_ms: i64) -> String {
     }
 }
 
+/// Whether a task or thread waits for somebody's answer.
+pub(super) fn asks(row: &Value) -> bool {
+    matches!(string(row, "need"), Some("input" | "stuck"))
+}
+
 /// How many of an agent's tasks wait for an answer.
 pub fn asking(tasks: &[Value], agent: &str) -> usize {
     tasks
         .iter()
         .filter(|t| string(t, "ownerAgentId") == Some(agent))
-        .filter(|t| matches!(string(t, "need"), Some("input" | "stuck")))
+        .filter(|t| asks(t))
         .count()
 }
 
@@ -936,10 +942,7 @@ impl Own<'_> {
             && self
                 .file_doc
                 .and_then(|d| string(d, "body"))
-                .is_none_or(|body| {
-                    body.trim_matches(crate::design::content::js_space)
-                        .is_empty()
-                })
+                .is_none_or(|body| body.trim_matches(hyperidle_domain::js_space).is_empty())
     }
 
     pub fn rows(&self, clock: Clock) -> Vec<SelfRow> {

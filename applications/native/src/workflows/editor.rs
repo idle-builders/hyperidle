@@ -2,12 +2,13 @@
 //! here; the step, the people and the workflow are read from the page each time it is drawn.
 
 use super::words::{
-    EVENT_CHOICES, Often, WEEK, cron_of, filled, list, starts_words, state_end, who_name,
+    EVENT_CHOICES, Often, WEEK, cron_of, filled, starts_words, state_end, who_name,
 };
 use crate::State;
 use crate::design::controls::FieldBinding;
 use crate::design::{Theme, controls, controls::Css, controls::Kind, controls::Size};
 use crate::design::{surfaces, theme};
+use crate::reader::list;
 use crate::reader::{object, string};
 use crate::sidebar_lists::{Names, program_name};
 use rune::{El, TextEdit, Tx, col, el, row, text};

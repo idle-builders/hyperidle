@@ -3,6 +3,7 @@
 //! rows. A button here is returned without its `.on_press`, but for [`att`]'s two.
 
 use super::controls::{Css, pressable, underline_words};
+use super::margin;
 use super::{Theme, icons, theme};
 use rune::{
     Align, Current, Cursor, Cx, DragAutoScroll, El, GridTrack, ScrollSpec, Span, SpanStyle,
@@ -797,7 +798,7 @@ pub fn doc_page(parts: impl IntoIterator<Item = El>) -> El {
     let page = col()
         .w_full()
         .pt(t.sp_5)
-        .pr(272. + t.sp_6) // app.css .page
+        .pr(margin::WIDTH + t.sp_6) // app.css .page
         .pb(t.sp_9)
         .pl(t.sp_7)
         .gap(t.sp_2)
@@ -835,7 +836,7 @@ pub fn doc_beside(
         el().pin(
             Some(-t.sp_7),
             Some(-t.sp_5),
-            Some(-(272. + t.sp_6)), // app.css .page
+            Some(-(margin::WIDTH + t.sp_6)), // app.css .page
             None,
         )
         .children(children)

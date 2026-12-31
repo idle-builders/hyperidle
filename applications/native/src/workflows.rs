@@ -10,6 +10,7 @@ use crate::design::{controls, controls::Css, controls::Kind, controls::Size, mar
 use crate::design::{surfaces, theme};
 use crate::load::{Answer, Call, Load};
 use crate::people::page::{rows, start};
+use crate::reader::list;
 use crate::reader::{object, string};
 use crate::route::{Page, Route};
 use crate::sidebar_lists::Names;
@@ -20,7 +21,7 @@ use crate::{
 };
 use rune::{Cx, El, TextEdit, Tx, col, row};
 use serde_json::Value;
-use words::{filled, full_names, list, loop_words, starts_words, who_name, workflow_row};
+use words::{filled, full_names, loop_words, starts_words, who_name, workflow_row};
 
 const ADD_FAILED: &str = "Could not add the workflow.";
 const UPDATE_FAILED: &str = "Could not update the workflow.";
@@ -418,10 +419,7 @@ impl State {
         let Some(open) = &panel.open else {
             return;
         };
-        let name = panel
-            .name
-            .text
-            .trim_matches(crate::design::content::js_space);
+        let name = panel.name.text.trim_matches(hyperidle_domain::js_space);
         let Some(id) = open.workflow().and_then(|wf| string(wf, "id")) else {
             return;
         };

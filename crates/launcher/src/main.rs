@@ -1,8 +1,9 @@
 //! Local profile commands. The host owns all services independently of the window.
 use hyperidle_domain::{startup::StartFailure, uuid::is_uuid};
+use hyperidle_domain::{valid_field, valid_key};
 use hyperidle_profile::{
     CONNECTION, HOST_LOCK, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, euid, exists, is_private,
-    open_private, valid_field, valid_key,
+    open_private,
 };
 use serde_json::Value;
 use std::{
