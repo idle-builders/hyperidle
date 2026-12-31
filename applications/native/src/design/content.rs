@@ -1332,18 +1332,11 @@ fn made(
 }
 
 /// Apps.tsx `AppCard`: what an app says about itself, read from its page without running it.
-pub fn app_card(key: impl Into<String>, page: &str, inline: bool) -> El {
+pub fn app_card(key: impl Into<String>, page: &str) -> El {
     let (title, summary) = app_page::about(page);
     let title = title.as_deref().unwrap_or("An app");
     let line = summary.filter(|line| line != title);
-    made(
-        key,
-        inline,
-        title,
-        (Chip::App, "App"),
-        line,
-        "Open beside →",
-    )
+    made(key, true, title, (Chip::App, "App"), line, "Open beside →")
 }
 
 /// Apps.tsx `MadeCard`: a document something made. An app (`format` "html") opens beside it.

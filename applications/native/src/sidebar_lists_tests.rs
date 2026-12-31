@@ -191,27 +191,28 @@ fn a_document_says_in_the_tree_that_it_is_an_app_or_a_draft() {
             id: "growth".into(),
             name: "Growth".into(),
         }];
-        assert_eq!(knowledge_tree(&[doc], &teams)[0].children[0].note, note);
-    }
-}
-
-fn node(id: &str, space: bool, children: Vec<Doc>) -> Doc {
-    Doc {
-        id: id.into(),
-        space,
-        children,
-        ..Default::default()
+        assert_eq!(knowledge_tree(&[doc], &teams)[1].doc.note, note);
     }
 }
 
 #[test]
 fn knowledge_opens_on_the_first_document_in_the_tree_skipping_empty_team_spaces() {
-    let tree = [
-        node("growth", true, vec![]),
-        node("support", true, vec![node("refunds", false, vec![])]),
-    ];
-    assert_eq!(first_doc(&tree), Some("refunds"));
-    assert_eq!(first_doc(&[node("growth", true, vec![])]), None);
+    let team = |id: &str| Team {
+        id: id.into(),
+        name: id.into(),
+    };
+    let teams = [team("growth"), team("support")];
+    let refunds = DocRow {
+        id: "refunds",
+        title: "Refunds",
+        scope_id: Some("support"),
+        ..Default::default()
+    };
+    assert_eq!(
+        first_doc(&knowledge_tree(&[refunds], &teams)),
+        Some("refunds")
+    );
+    assert_eq!(first_doc(&knowledge_tree(&[], &teams)), None);
 }
 
 #[test]
@@ -229,18 +230,18 @@ fn a_mention_waits_on_you_until_you_have_read_it() {
             mentions_you: true,
             ..Default::default()
         };
-        let inbox = notifications_of(&[InboxRow {
+        let inbox = [Notification {
             id: "ib-1",
             read,
-            change: Some(Change {
+            change: Change {
                 object: "thread",
                 object_id: "th",
                 kind: "message",
                 actor: "maya",
                 at: NINE,
                 ..Default::default()
-            }),
-        }]);
+            },
+        }];
         let items = conversation_items(
             &[thread],
             "finn",
@@ -450,33 +451,23 @@ fn drafts_of_others_come_first_then_what_was_edited() {
         page("theirs", true, "maya"),
         page("live", false, "maya"),
     ];
-    let edited = |read, object_id| InboxRow {
+    let edited = |read, object_id| Notification {
         id: object_id,
         read,
-        change: Some(Change {
+        change: Change {
             object: "document",
             object_id,
             kind: "changed",
             actor: "gone",
             at: "2026-10-21T11:00:00.000Z",
             ..Default::default()
-        }),
+        },
     };
-    let about_nothing = InboxRow {
-        id: "bare",
-        read: false,
-        change: None,
-    };
-    let inbox = notifications_of(&[
-        about_nothing,
+    let inbox = [
         edited(false, "theirs"),
         edited(false, "live"),
         edited(false, "deleted"),
-    ]);
-    assert_eq!(
-        inbox.iter().map(|n| n.id).collect::<Vec<_>>(),
-        ["theirs", "live", "deleted"]
-    );
+    ];
     let teams = [Team {
         id: "growth".into(),
         name: "Growth".into(),

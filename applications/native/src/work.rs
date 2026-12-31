@@ -667,7 +667,7 @@ fn description(task: &Value) -> Vec<El> {
     let id = string(task, "id").unwrap_or_default().to_owned();
     if string(task, "descriptionFormat") == Some("html") {
         return vec![
-            content::app_card(format!("task-app-{id}"), words, true)
+            content::app_card(format!("task-app-{id}"), words)
                 .self_stretch() // app.css .tk-main
                 .max_w(t.measure(t.t_lead)) // app.css .made in .tk-main (font: --t-lead)
                 .on_press(move |s: &mut State, tx: &mut Tx| {

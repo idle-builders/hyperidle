@@ -7,8 +7,7 @@ use crate::{
     local::Connection,
     reader::string,
     sidebar_lists::{
-        Change, DocRow, InboxRow, Names, Notification, Paused, TaskRow, Team, ThreadRow, names_of,
-        notifications_of, teams_of,
+        Change, DocRow, Names, Notification, Paused, TaskRow, Team, ThreadRow, names_of, teams_of,
     },
 };
 use hyperidle_domain::{needs::Need, transitions::TaskState};
@@ -113,11 +112,15 @@ fn doc(d: &Value) -> Option<DocRow<'_>> {
     })
 }
 
-fn inbox_row(row: &Value) -> Option<InboxRow<'_>> {
-    let change = row.get("change").and_then(|c| {
-        let after = c.get("after");
-        let after_field = |field| after.and_then(|a| string(a, field));
-        Some(Change {
+/// Every one of a person's rows is about a change: one without is left out.
+fn notification(row: &Value) -> Option<Notification<'_>> {
+    let c = row.get("change")?;
+    let after = c.get("after");
+    let after_field = |field| after.and_then(|a| string(a, field));
+    Some(Notification {
+        id: string(row, "id")?,
+        read: string(row, "readAt").is_some(),
+        change: Change {
             object: string(c, "object")?,
             object_id: string(c, "objectId")?,
             kind: string(c, "kind")?,
@@ -127,12 +130,7 @@ fn inbox_row(row: &Value) -> Option<InboxRow<'_>> {
             status: after_field("status"),
             message_type: after_field("type"),
             refs: after.and_then(|a| a.get("payload")?.get("refs")),
-        })
-    });
-    Some(InboxRow {
-        id: string(row, "id")?,
-        read: string(row, "readAt").is_some(),
-        change,
+        },
     })
 }
 
@@ -148,10 +146,13 @@ impl SidebarData {
             users: load("search_users", r#"{"runs":true}"#, &["users", "tasks"]),
             threads: load("search_threads", "{}", &["conversations", "tasks", "users"]),
             tasks: load("search_tasks", "{}", &["tasks"]),
-            docs: load(
+            docs: Load::viewing(
+                Some("list"),
+                &session.link,
                 "search_documents",
                 r#"{"inTree":true,"scopeKind":"team","slot":"ordinary"}"#,
                 &["documents"],
+                wake.clone(),
             ),
             revision: 0,
             docs_reads: 0,
@@ -296,7 +297,7 @@ impl SidebarData {
 
     pub fn inbox(&self) -> Vec<Notification<'_>> {
         let inbox = self.me.data().and_then(|d| d.get("inbox"));
-        notifications_of(&rows(inbox).filter_map(inbox_row).collect::<Vec<_>>())
+        rows(inbox).filter_map(notification).collect()
     }
 
     /// `None` until the first answer, as for tasks and documents.
@@ -319,6 +320,7 @@ impl SidebarData {
     }
 
     /// The bell's number.
+    #[cfg(test)]
     pub fn unread(&self) -> usize {
         self.inbox().iter().filter(|n| !n.read).count()
     }

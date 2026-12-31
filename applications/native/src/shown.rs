@@ -18,38 +18,37 @@ enum Part {
 }
 
 impl State {
-    /// Each part on screen with the topics that change it.
-    fn parts(&self) -> Vec<(Part, Vec<String>)> {
+    /// The part on screen with the topics that change it.
+    fn part(&self) -> Option<(Part, Vec<String>)> {
         let Ok(session) = &self.status else {
-            return Vec::new();
+            return None;
         };
         if session.user.is_empty() {
-            return Vec::new();
+            return None;
         }
         let named = |topics: &[&str]| topics.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        match self.navigation.destination {
+        Some(match self.navigation.destination {
             Destination::Home if let Some(review) = &self.navigation.review => {
-                vec![(Part::Review, review.topics())]
+                (Part::Review, review.topics())
             }
             Destination::Home => {
                 let mut topics = named(&["tasks", "users"]);
                 topics.extend(self.reader.topics());
-                vec![(Part::Reader, topics)]
+                (Part::Reader, topics)
             }
-            Destination::Work => vec![(Part::Work, self.navigation.work.topics())],
-            Destination::Team => vec![(Part::Team, self.navigation.team.topics())],
-            Destination::Person => {
-                vec![(Part::Person, self.navigation.person.topics(&session.user))]
-            }
-            Destination::Plugin => vec![(Part::Plugin, named(&["users"]))],
-            Destination::Workflow => vec![(Part::Workflow, named(&["users"]))],
-            Destination::Knowledge => vec![(Part::Document, self.navigation.knowledge.topics())],
-        }
+            Destination::Work => (Part::Work, self.navigation.work.topics()),
+            Destination::Team => (Part::Team, self.navigation.team.topics()),
+            Destination::Person => (Part::Person, self.navigation.person.topics(&session.user)),
+            Destination::Plugin => (Part::Plugin, named(&["users"])),
+            Destination::Workflow => (Part::Workflow, named(&["users"])),
+            Destination::Knowledge => (Part::Document, self.navigation.knowledge.topics()),
+        })
     }
 
     /// The open screen's and, beside it, the sidebar's and the app pane's.
     pub(crate) fn topics(&self) -> BTreeSet<String> {
-        let mut topics: BTreeSet<String> = self.parts().into_iter().flat_map(|(_, t)| t).collect();
+        let shown = self.part().into_iter().flat_map(|(_, t)| t);
+        let mut topics: BTreeSet<String> = shown.collect();
         if let Some(sidebar) = &self.sidebar {
             topics.extend(sidebar.data.topics());
         }
@@ -94,21 +93,22 @@ impl State {
         self.asked_changed(topic);
         #[cfg(target_os = "macos")]
         self.huddle_changed(topic);
-        for (part, topics) in self.parts() {
-            if topics.iter().any(|t| t == topic) {
-                match part {
-                    // Each of its reads has topics of its own.
-                    Part::Reader => self.reader.changed(topic),
-                    Part::Work => self.navigation.work.changed(topic),
-                    Part::Person => self.navigation.person.changed(topic),
-                    Part::Plugin => self.navigation.plugins.changed(topic),
-                    Part::Workflow => self.workflow_changed(topic),
-                    Part::Team => self.navigation.team.changed(topic),
-                    Part::Document => self.navigation.knowledge.changed(topic),
-                    Part::Review => {
-                        if let Some(review) = &mut self.navigation.review {
-                            review.changed(topic);
-                        }
+        let shown = self
+            .part()
+            .filter(|(_, topics)| topics.iter().any(|t| t == topic));
+        if let Some((part, _)) = shown {
+            match part {
+                // Each of its reads has topics of its own.
+                Part::Reader => self.reader.changed(topic),
+                Part::Work => self.navigation.work.changed(topic),
+                Part::Person => self.navigation.person.changed(topic),
+                Part::Plugin => self.navigation.plugins.changed(topic),
+                Part::Workflow => self.workflow_changed(topic),
+                Part::Team => self.navigation.team.changed(topic),
+                Part::Document => self.navigation.knowledge.changed(topic),
+                Part::Review => {
+                    if let Some(review) = &mut self.navigation.review {
+                        review.changed(topic);
                     }
                 }
             }
@@ -157,7 +157,7 @@ impl State {
         self.asked_reread();
         #[cfg(target_os = "macos")]
         self.huddle_again();
-        for (part, _) in self.parts() {
+        if let Some((part, _)) = self.part() {
             self.reread_part(part);
         }
     }

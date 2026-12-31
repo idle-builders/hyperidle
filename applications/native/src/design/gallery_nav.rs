@@ -287,23 +287,18 @@ fn doc(id: &str, title: &str) -> Doc {
 }
 
 fn tree_parts() -> Vec<El> {
-    let row = |doc: &Doc, open, current| {
-        nav::tree_row(doc, doc.children.len(), open, current, |_, button| {
-            button.on_press(none)
-        })
+    let row = |doc: &Doc, kids, open, current| {
+        nav::tree_row(doc, kids, open, current, |_, button| button.on_press(none))
     };
     let mut space = doc("sp", "Design");
     space.space = true;
-    space.children = vec![doc("a", "x")];
     let mut plans = doc("plans", "Plan names");
     plans.icon = Some("📦".to_owned());
     let mut draft = doc("draft", "Pricing calculator");
     draft.note = Some("app · draft");
-    let mut folded = doc("folded", "Handbook");
-    folded.children = vec![doc("h1", "x"), doc("h2", "y")];
+    let folded = doc("folded", "Handbook");
     let mut open = doc("open", "Launch");
     open.note = Some("draft");
-    open.children = vec![doc("note", "Launch note")];
     let long = doc(
         "long",
         "A document with a very long title that has to be cut",
@@ -311,16 +306,16 @@ fn tree_parts() -> Vec<El> {
     let mut closed = doc("sp2", "Product");
     closed.space = true;
     vec![
-        row(&space, true, false),
+        row(&space, 1, true, false),
         nav::tree_kids([
-            row(&plans, false, true),
-            row(&draft, false, false),
-            row(&folded, false, false),
-            row(&open, true, false),
-            nav::tree_kids([row(&doc("note", "Launch note"), false, false)]),
-            row(&long, false, false),
+            row(&plans, 0, false, true),
+            row(&draft, 0, false, false),
+            row(&folded, 2, false, false),
+            row(&open, 1, true, false),
+            nav::tree_kids([row(&doc("note", "Launch note"), 0, false, false)]),
+            row(&long, 0, false, false),
         ]),
-        row(&closed, false, false),
+        row(&closed, 0, false, false),
     ]
 }
 

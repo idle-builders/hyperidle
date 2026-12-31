@@ -113,6 +113,11 @@ impl Load {
         self.data.as_ref()
     }
 
+    /// The last good answer, for a reader that takes rows out of it instead of copying them.
+    pub fn data_mut(&mut self) -> Option<&mut Value> {
+        self.data.as_mut()
+    }
+
     /// Why the last read was refused, in the server's words.
     pub fn problem(&self) -> Option<&str> {
         self.problem

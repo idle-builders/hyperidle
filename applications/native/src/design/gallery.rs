@@ -350,8 +350,8 @@ fn content_states(t: Theme) -> El {
     .map(|json| content::to_close(&row(json)));
     let app = r#"<title>Trial calculator</title><meta name="description" content="Seats and plan to a monthly price">"#;
     let made = vec![
-        content::app_card("c-app", app, true).on_press(none),
-        content::app_card("c-app-bare", "<p>hi</p>", true).on_press(none),
+        content::app_card("c-app", app).on_press(none),
+        content::app_card("c-app-bare", "<p>hi</p>").on_press(none),
         content::made_card("c-made-app", "Price calculator", true, app).on_press(none),
         content::made_card(
             "c-made-doc",

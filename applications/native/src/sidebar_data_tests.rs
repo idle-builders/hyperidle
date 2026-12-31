@@ -3,7 +3,7 @@ use crate::work::tests::serve;
 use crate::{
     local::Endpoint,
     sidebar_lists::{
-        Clock, Doc, Item, Mark, conversation_items, knowledge_items, knowledge_tree, note_what,
+        Clock, Item, Mark, Node, conversation_items, knowledge_items, knowledge_tree, note_what,
         work_items,
     },
 };
@@ -54,11 +54,11 @@ fn format_item(spine: &str, i: &Item) -> String {
     )
 }
 
-fn format_tree(nodes: &[Doc], depth: usize, out: &mut Vec<String>) {
-    for n in nodes {
+fn format_tree(nodes: &[Node], out: &mut Vec<String>) {
+    for Node { doc: n, depth, .. } in nodes {
         out.push(format!(
             "tree|{}{}|{}|{}|team={}|icon={}|note={}",
-            "  ".repeat(depth),
+            "  ".repeat(*depth),
             if n.space { "S" } else { "D" },
             n.id,
             n.title,
@@ -66,7 +66,6 @@ fn format_tree(nodes: &[Doc], depth: usize, out: &mut Vec<String>) {
             n.icon.as_deref().unwrap_or(""),
             n.note.unwrap_or(""),
         ));
-        format_tree(&n.children, depth + 1, out);
     }
 }
 
@@ -82,6 +81,10 @@ pub(crate) fn answering(replies: HashMap<&'static str, String>) -> Connection {
             .nth(1)
             .and_then(|p| p.strip_prefix("/api/actions/"))
             .unwrap_or("");
+        // The sidebar shows no document's text.
+        assert!(
+            action != "search_documents" || head.contains("x-hyperidle-document-view: list\r\n")
+        );
         let body = replies
             .get(action)
             .map_or(r#"{"ok":true,"data":[]}"#, String::as_str);
@@ -275,7 +278,7 @@ fn parsed_rows_handle_every_field_null_missing_and_unknown_states() {
     // Tree nesting, icon, html + proposed note are parsed.
     let tree = knowledge_tree(&data.docs().unwrap(), &teams);
     let mut lines = Vec::new();
-    format_tree(&tree, 0, &mut lines);
+    format_tree(&tree, &mut lines);
     assert_eq!(
         lines,
         [
@@ -497,7 +500,7 @@ fn check_demo_person(
         .collect();
     assert_eq!(notes, expected_notes);
     let mut tree_lines = Vec::new();
-    format_tree(&tree, 0, &mut tree_lines);
+    format_tree(&tree, &mut tree_lines);
     assert_eq!(tree_lines, DEMO_TREE);
 }
 

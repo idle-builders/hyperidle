@@ -139,9 +139,11 @@ fn heard(peer: &mut Peer) -> String {
     }
 }
 
+/// One wait of the socket, given up soon when nothing arrives.
 fn tick(socket: &mut Socket, now: Instant) -> Vec<Event> {
     let mut events = Vec::new();
-    socket.tick(|| now, &mut |_, e| events.push(e));
+    let soon = async { sleep(Duration::from_millis(50)).await };
+    socket.tick(|| now, soon, &mut |_, e| events.push(e));
     events
 }
 
@@ -208,7 +210,7 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
         [Event::Signal {
             from: "ben".into(),
             huddle: "h".into(),
-            data: r#"{"a":1}"#.into()
+            data: serde_json::json!({"a":1})
         }]
     );
 }
@@ -372,7 +374,7 @@ fn another_person_gets_a_new_socket_and_nothing_from_the_old_one() {
     assert_eq!(told(&mut socket, now), [Event::Changed("users".into())]);
 
     // Buffered events in Live from the former person's epoch are discarded on person switch.
-    let (orders, _inbox) = mpsc::channel();
+    let (orders, _inbox) = unbounded_channel();
     let (out, events) = mpsc::channel();
     let mut live = Live {
         orders,
@@ -488,7 +490,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
             ws.read().unwrap(),
             Message::Text(sub("subscribe", "documents"))
         );
-        // Wait > READ (50ms) so the client experiences a real TLS read timeout before our frame.
+        // Longer than one wait of the test, so a TLS read is given up before the frame arrives.
         thread::sleep(Duration::from_millis(80));
         let big = format!(
             r#"{{"type":"update","topic":"documents","data":"{}"}}"#,
@@ -534,7 +536,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
 
 #[test]
 fn only_a_difference_is_ordered() {
-    let (orders, inbox) = mpsc::channel();
+    let (orders, mut inbox) = unbounded_channel();
     let (_out, events) = mpsc::channel();
     let mut live = Live {
         orders,
@@ -547,7 +549,7 @@ fn only_a_difference_is_ordered() {
     let who = server().who();
     live.show(who.clone(), topics(&["tasks"]));
     live.show(who, topics(&["tasks"]));
-    assert_eq!(inbox.try_iter().count(), 2);
+    assert_eq!(std::iter::from_fn(|| inbox.try_recv().ok()).count(), 2);
 }
 
 #[test]
@@ -688,7 +690,7 @@ fn the_wait_begins_when_connecting_has_failed() {
     let mut socket = listening(&server, &["tasks"]);
     let failed = Instant::now() + WAIT;
     let mut times = [failed - WAIT, failed].into_iter();
-    socket.tick(|| times.next().unwrap(), &mut |_, _| {});
+    socket.tick(|| times.next().unwrap(), async {}, &mut |_, _| {});
     assert_eq!(socket.retry, Some(failed + Duration::from_secs(1)));
 }
 
@@ -879,4 +881,33 @@ fn coalesced_leave_and_rejoin_still_restates_the_huddle() {
     socket.apply(Order::Huddle(Some("h1".into())), &mut |_, _| {});
     tick(&mut socket, now);
     assert_eq!(heard(&mut peer), r#"{"huddleId":"h1","type":"huddle"}"#);
+}
+
+#[test]
+fn sending_subscriptions_does_not_extend_the_answer_deadline() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks"]);
+    let start = Instant::now();
+    let mut times = [start, start].into_iter();
+    // Dial finishes at start. Writing the subscriptions takes the whole wait.
+    let mut events = Vec::new();
+    let order = async { sleep(Duration::from_millis(100)).await };
+    let ordered = socket.tick(
+        || times.next().unwrap_or(start + WAIT),
+        order,
+        &mut |_, event| events.push(event),
+    );
+    assert_eq!(events, [Event::Dropped]);
+    assert!(ordered.is_none(), "the deadline was due before the order");
+}
+
+#[test]
+fn quitting_with_orders_queued_does_not_open_another_socket() {
+    let server = server();
+    let (send, inbox) = unbounded_channel();
+    send.send(Order::Who(1, server.who())).unwrap();
+    send.send(Order::Topics(topics(&["tasks"]))).unwrap();
+    drop(send);
+    run(inbox, |_, _| {});
+    assert_eq!(server.asked.load(Ordering::SeqCst), 0);
 }
