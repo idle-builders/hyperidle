@@ -144,16 +144,9 @@ fn build_children(
     (children, below)
 }
 
-fn object_values(value: &Value) -> impl Iterator<Item = &Value> {
-    let fields = value
-        .as_object()
-        .into_iter()
-        .flat_map(|fields| fields.values());
-    value.as_array().into_iter().flatten().chain(fields)
-}
-
+/// The whole numbers under `byTier`, added up; null when a subtree names none.
 fn sum_tokens_actual(tasks: &[Value]) -> Value {
-    let mut total = None;
+    let mut total: Option<i64> = None;
     for task in tasks {
         let Some(parsed) = task["tokensActualJson"]
             .as_str()
@@ -161,21 +154,15 @@ fn sum_tokens_actual(tasks: &[Value]) -> Value {
         else {
             continue;
         };
-        for value in object_values(&parsed["byTier"]).flat_map(object_values) {
-            if let Some(number) = value.as_f64() {
-                *total.get_or_insert(0.0) += number;
-            }
-        }
-    }
-    match total {
-        Some(n)
-            if n.is_finite() && n.fract() == 0.0 && n >= i64::MIN as f64 && n < i64::MAX as f64 =>
+        let tiers = parsed["byTier"].as_object().into_iter();
+        for number in tiers
+            .flat_map(|tiers| tiers.values().filter_map(Value::as_object))
+            .flat_map(|tier| tier.values().filter_map(Value::as_i64))
         {
-            json!(n as i64)
+            total = Some(total.unwrap_or(0).saturating_add(number));
         }
-        Some(n) => serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number),
-        None => Value::Null,
     }
+    json!(total)
 }
 
 #[cfg(test)]
@@ -211,7 +198,7 @@ mod tests {
                     "leaf",
                     Some("second"),
                     Some("input"),
-                    r#"{"byTier":[[2,"3",null]]}"#,
+                    r#"{"byTier":{"low":{"a":2,"b":"3","c":null}}}"#,
                 ),
                 task("second", Some("root"), Some("review"), "{bad"),
                 root.clone(),
@@ -262,16 +249,15 @@ mod tests {
     }
 
     #[test]
-    fn formats_token_rollup_integers_fractions_and_invalid_shapes() {
+    fn only_whole_numbers_of_each_tier_are_added() {
         let cases = [
             (r#"{"in":9}"#, Value::Null),
             (r#"{"byTier":{"fast":9}}"#, Value::Null),
-            (r#"{"byTier":{"fast":{"in":-0.0}}}"#, json!(0)),
-            (r#"{"byTier":{"fast":{"in":2.5,"out":2.5}}}"#, json!(5)),
-            (r#"{"byTier":{"fast":{"in":2.5,"out":3}}}"#, json!(5.5)),
+            (r#"{"byTier":[{"in":9}]}"#, Value::Null),
+            (r#"{"byTier":{"fast":{"in":2.5,"out":3}}}"#, json!(3)),
             (
-                r#"{"byTier":{"fast":{"in":1e308,"out":1e308}}}"#,
-                Value::Null,
+                r#"{"byTier":{"fast":{"in":9223372036854775807,"out":1}}}"#,
+                json!(i64::MAX),
             ),
         ];
         for (raw, want) in cases {

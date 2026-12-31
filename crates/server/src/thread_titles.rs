@@ -135,8 +135,7 @@ pub async fn add(db: &Queries, actor: &str, threads: &mut [Value]) -> Result<(),
                 .filter(|entry| !entry.retired)
                 .map(|entry| entry.name.as_str())
                 .collect();
-            // JavaScript sorts strings by UTF-16 code units.
-            names.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
+            names.sort_unstable();
             match names.as_slice() {
                 [] => "Untitled conversation".into(),
                 [name] => (*name).into(),
