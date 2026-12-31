@@ -170,18 +170,17 @@ impl Door<'_> {
         )
     }
 
-    /// The text of the agent's file, when an active one can be read.
-    fn persona(&self, agent: &Value) -> Result<Option<String>> {
+    fn agent_config(&self, me: &Value) -> Result<Value> {
         let found = match self.call(
             "search_documents",
-            json!({"parent": {"kind": "agent", "id": agent}, "slot": "agent_file", "status": "active"}),
+            json!({"parent": {"kind": "agent", "id": me["id"]}, "slot": "agent_file", "status": "active"}),
         ) {
             Ok(v) => v,
-            Err(Error::Missing | Error::Refused) => return Ok(None),
+            Err(Error::Missing | Error::Refused) => return Ok(bake::config(me, None)),
             Err(e) => return Err(e),
         };
         let first = found.as_array().ok_or(Error::Unavailable)?.first();
-        Ok(first.and_then(|d| d["body"].as_str()).map(str::to_owned))
+        Ok(bake::config(me, first.and_then(|d| d["body"].as_str())))
     }
 
     fn task(&self, me: &Value, view: &Value) -> Result<Option<Value>> {
@@ -238,14 +237,14 @@ impl Door<'_> {
                 Err(e) => return Err(e),
             };
         }
-        let persona = self.persona(&me["id"])?;
+        let config = self.agent_config(me)?;
         let mut request = bake::task(
             me,
             view,
             docs.as_array().ok_or(Error::Unavailable)?,
             ended[0]["handoverNotes"].as_str(),
         );
-        request["agentConfig"] = bake::config(me, persona.as_deref());
+        request["agentConfig"] = config;
         Ok(Some(request))
     }
 }

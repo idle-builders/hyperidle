@@ -49,7 +49,6 @@ impl Request for Call {
     }
 }
 
-/// A comment's message, with its thread made first when the document has none.
 /// The save that left with a write has not landed, so the write must not go.
 fn unsaved(save: &mut Option<Pending<Answer>>) -> bool {
     save.is_some()
@@ -59,6 +58,7 @@ fn unsaved(save: &mut Option<Pending<Answer>>) -> bool {
         )
 }
 
+/// A comment's message, with its thread made first when the document has none.
 struct Send {
     save: Option<Pending<Answer>>,
     thread: Option<String>,

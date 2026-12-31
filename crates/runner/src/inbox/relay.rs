@@ -367,7 +367,7 @@ pub(super) fn handle(
         }
     }
 
-    let config = bake::config(me, door.persona(&me["id"])?.as_deref());
+    let config = door.agent_config(me)?;
     let mut request = json!({
         "sourceKind": "assistant",
         "sourceId": mid,
