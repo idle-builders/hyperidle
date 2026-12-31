@@ -9,16 +9,19 @@ use hyperidle_http::{
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    future::Future,
+    sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Runtime, time::timeout};
+use tokio::{
+    runtime::Runtime,
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    time::{sleep, timeout},
+};
 
 const RETRY: [u64; 5] = [1, 2, 4, 8, 15];
 const WAIT: Duration = Duration::from_secs(8);
-/// How long one read of an open socket waits before new orders are looked at.
-const READ: Duration = Duration::from_millis(50);
 /// Silence before a WebSocket ping checks whether a half-open connection is still alive.
 const PING: Duration = Duration::from_secs(30);
 /// Largest frame taken from the server, which passes on a huddle's signal of up to 1 MiB.
@@ -62,7 +65,7 @@ fn same_who(a: &Who, b: &Who) -> bool {
 
 /// The window's side of the connection.
 pub struct Live {
-    orders: Sender<Order>,
+    orders: UnboundedSender<Order>,
     events: Receiver<(u64, Event)>,
     who: Who,
     topics: BTreeSet<String>,
@@ -72,7 +75,7 @@ pub struct Live {
 
 impl Live {
     pub fn start(wake: impl Fn() + Send + 'static) -> Self {
-        let (orders, inbox) = mpsc::channel();
+        let (orders, inbox) = unbounded_channel();
         let (out, events) = mpsc::channel();
         thread::spawn(move || {
             run(inbox, move |epoch, event| {
@@ -142,30 +145,24 @@ impl Live {
     }
 }
 
-fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
+fn run(mut orders: UnboundedReceiver<Order>, mut emit: impl FnMut(u64, Event)) {
     let mut socket = Socket::default();
     loop {
-        let first = if socket.ws.is_some() {
-            Err(RecvTimeoutError::Timeout)
-        } else if let Some(at) = socket.retry {
-            orders.recv_timeout(at.saturating_duration_since(Instant::now()))
-        } else {
-            orders.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        };
-        match first {
-            Ok(order) => socket.apply(order, &mut emit),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-        loop {
-            match orders.try_recv() {
-                Ok(order) => socket.apply(order, &mut emit),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
+        if let Some(order) = socket.tick(Instant::now, orders.recv(), &mut emit) {
+            let Some(order) = order else { break };
+            socket.apply(order, &mut emit);
+            while let Ok(order) = orders.try_recv() {
+                socket.apply(order, &mut emit);
             }
         }
-        socket.tick(Instant::now, &mut emit);
     }
+}
+
+/// What ends a wait on an open socket.
+enum Woke<T> {
+    Order(T),
+    Frame(std::io::Result<Message>),
+    Due,
 }
 
 struct Socket {
@@ -301,6 +298,9 @@ impl Socket {
         if self.ws.is_none() {
             return false;
         }
+        if self.topics == self.subscribed {
+            return true;
+        }
         let added: Vec<String> = self.topics.difference(&self.subscribed).cloned().collect();
         let changes: Vec<_> = added
             .iter()
@@ -341,19 +341,27 @@ impl Socket {
         self.sync_huddle();
     }
 
-    /// Connects when due, brings the subscriptions up to date and reads one frame. Connecting
-    /// takes a while: what follows it is counted from its end.
-    fn tick(&mut self, mut clock: impl FnMut() -> Instant, emit: &mut dyn FnMut(u64, Event)) {
+    /// Connects when due, brings the subscriptions up to date, then waits for one frame, for what
+    /// is next due or for `order`, whose value it returns. Connecting takes a while: what follows
+    /// it is counted from its end.
+    fn tick<T>(
+        &mut self,
+        mut clock: impl FnMut() -> Instant,
+        order: impl Future<Output = T>,
+        emit: &mut dyn FnMut(u64, Event),
+    ) -> Option<T> {
         if self.who.is_none() || self.topics.is_empty() {
             self.close();
             self.was_open = false;
-            return;
+            return Some(self.runtime.block_on(order));
         }
         let mut now = clock();
         let opened = self.ws.is_none();
         if opened {
-            if self.retry.is_some_and(|at| now < at) {
-                return;
+            if let Some(at) = self.retry.filter(|&at| now < at) {
+                return self
+                    .runtime
+                    .block_on(async { timeout(at - now, order).await.ok() });
             }
             self.ws = self
                 .who
@@ -361,7 +369,8 @@ impl Socket {
                 .and_then(|(link, _)| dial(&self.runtime, self.tls.as_ref(), link));
             now = clock();
             if self.ws.is_none() {
-                return self.later(now);
+                self.later(now);
+                return None;
             }
             self.retry = None;
             self.waiting_since = None;
@@ -372,23 +381,37 @@ impl Socket {
             self.heard = now;
             self.again = std::mem::replace(&mut self.was_open, true);
         }
-        // After sleep the first read may already see a closed connection.
-        if self.owed.is_empty() && now.saturating_duration_since(self.opened) >= WAIT {
-            self.failures = 0;
-        }
         if !self.sync_topics() || !self.sync_huddle() {
-            return self.drop_socket(clock(), emit);
+            self.drop_socket(clock(), emit);
+            return None;
         }
         if !self.owed.is_empty() {
             self.waiting_since.get_or_insert(now);
         }
-        let Some(ws) = &mut self.ws else { return };
-        let read = self
-            .runtime
-            .block_on(async { timeout(READ, ws.receive()).await });
-        match read {
-            Ok(Ok(Message::Close(_)) | Err(_)) => self.drop_socket(now, emit),
-            Ok(Ok(msg)) => {
+        // A ping when the server has been silent, its pong, or the answer to a subscription.
+        let mut due = self.pinged.map_or(self.heard + PING, |at| at + WAIT);
+        if let Some(at) = self.waiting_since.filter(|_| !self.owed.is_empty()) {
+            due = due.min(at + WAIT);
+        }
+        let ws = self.ws.as_mut()?;
+        let woke = self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                order = order => Woke::Order(order),
+                frame = ws.receive() => Woke::Frame(frame),
+                () = sleep(due.saturating_duration_since(now)) => Woke::Due,
+            }
+        });
+        now = clock();
+        // Before the frame: after sleep the first read may already see a closed connection.
+        if self.owed.is_empty() && now.saturating_duration_since(self.opened) >= WAIT {
+            self.failures = 0;
+        }
+        let mut ordered = None;
+        match woke {
+            Woke::Order(order) => ordered = Some(order),
+            Woke::Frame(Ok(Message::Close(_)) | Err(_)) => self.drop_socket(now, emit),
+            Woke::Frame(Ok(msg)) => {
                 self.heard = now;
                 self.pinged = None;
                 if let Message::Text(text) = msg {
@@ -405,8 +428,7 @@ impl Socket {
                     }
                 }
             }
-            // Nothing arrived in this round.
-            Err(_) => {
+            Woke::Due => {
                 if let Some(at) = self.pinged {
                     if now.saturating_duration_since(at) >= WAIT {
                         self.drop_socket(now, emit);
@@ -422,7 +444,7 @@ impl Socket {
         }
         // Only once every subscription is answered: nothing that changes from here on is missed.
         if self.ws.is_none() {
-            return;
+            return ordered;
         }
         if self.owed.is_empty() {
             if std::mem::take(&mut self.again) {
@@ -434,6 +456,7 @@ impl Socket {
         {
             self.drop_socket(now, emit);
         }
+        ordered
     }
 }
 

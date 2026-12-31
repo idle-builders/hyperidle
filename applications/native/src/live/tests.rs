@@ -139,9 +139,11 @@ fn heard(peer: &mut Peer) -> String {
     }
 }
 
+/// One wait of the socket, given up soon when nothing arrives.
 fn tick(socket: &mut Socket, now: Instant) -> Vec<Event> {
     let mut events = Vec::new();
-    socket.tick(|| now, &mut |_, e| events.push(e));
+    let soon = async { sleep(Duration::from_millis(50)).await };
+    socket.tick(|| now, soon, &mut |_, e| events.push(e));
     events
 }
 
@@ -372,7 +374,7 @@ fn another_person_gets_a_new_socket_and_nothing_from_the_old_one() {
     assert_eq!(told(&mut socket, now), [Event::Changed("users".into())]);
 
     // Buffered events in Live from the former person's epoch are discarded on person switch.
-    let (orders, _inbox) = mpsc::channel();
+    let (orders, _inbox) = unbounded_channel();
     let (out, events) = mpsc::channel();
     let mut live = Live {
         orders,
@@ -488,7 +490,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
             ws.read().unwrap(),
             Message::Text(sub("subscribe", "documents"))
         );
-        // Wait > READ (50ms) so the client experiences a real TLS read timeout before our frame.
+        // Longer than one wait of the test, so a TLS read is given up before the frame arrives.
         thread::sleep(Duration::from_millis(80));
         let big = format!(
             r#"{{"type":"update","topic":"documents","data":"{}"}}"#,
@@ -530,7 +532,7 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
 
 #[test]
 fn only_a_difference_is_ordered() {
-    let (orders, inbox) = mpsc::channel();
+    let (orders, mut inbox) = unbounded_channel();
     let (_out, events) = mpsc::channel();
     let mut live = Live {
         orders,
@@ -543,7 +545,7 @@ fn only_a_difference_is_ordered() {
     let who = server().who();
     live.show(who.clone(), topics(&["tasks"]));
     live.show(who, topics(&["tasks"]));
-    assert_eq!(inbox.try_iter().count(), 2);
+    assert_eq!(std::iter::from_fn(|| inbox.try_recv().ok()).count(), 2);
 }
 
 #[test]
@@ -684,7 +686,7 @@ fn the_wait_begins_when_connecting_has_failed() {
     let mut socket = listening(&server, &["tasks"]);
     let failed = Instant::now() + WAIT;
     let mut times = [failed - WAIT, failed].into_iter();
-    socket.tick(|| times.next().unwrap(), &mut |_, _| {});
+    socket.tick(|| times.next().unwrap(), async {}, &mut |_, _| {});
     assert_eq!(socket.retry, Some(failed + Duration::from_secs(1)));
 }
 
