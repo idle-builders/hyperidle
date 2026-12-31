@@ -344,20 +344,15 @@ fn chip_as(key: impl Into<String>, label: &str, on: bool) -> El {
         .child(words(label, t.t_label, ink))
 }
 
-/// app.css `.wf-or`: a button that is only words, which take `hover` under the pointer.
-pub fn words_button(
-    key: impl Into<String>,
-    label: &str,
-    ink: rune::Color,
-    hover: rune::Color,
-) -> El {
+/// app.css `.wf-or`: a button that is only words, which darken under the pointer.
+pub fn words_button(key: impl Into<String>, label: &str) -> El {
     let t = theme();
     pressable(key, label)
         .radius(t.r_sm)
         .hover_group_pointer()
         .child(
-            words(label, t.t_label, ink)
-                .group_color(hover)
+            words(label, t.t_label, t.ink_3)
+                .group_color(t.ink_2)
                 .group_motion(rune::Anim::INSTANT, rune::Anim::INSTANT),
         )
 }
@@ -668,10 +663,6 @@ fn select_box<'a>(
     wide: bool,
 ) -> El {
     let t = theme();
-    let longest = options
-        .map(|option| rune::text::measure(option, &[], t.t_body, None).0)
-        .fold(0., f32::max);
-    let width = longest + 35.; // the browser's select around app.css select.in
     let chevron = vec![[0., 0.], [3.5, 3.5], [7., 0.]]; // the browser's select arrow
     let arrow = el()
         .right_frac(0.)
@@ -686,7 +677,6 @@ fn select_box<'a>(
         .a11y_value(value.to_owned())
         .self_start()
         .justify_start()
-        .w(width)
         .min_h(34.) // app.css .in
         .px(12.) // the browser's select around app.css select.in
         .radius(t.r_sm)
@@ -706,7 +696,13 @@ fn select_box<'a>(
                 .child(text(value.to_owned()).font(t.t_body).color(t.ink)),
         )
         .child(arrow);
-    if wide { button.w_full() } else { button }
+    if wide {
+        return button.w_full();
+    }
+    let longest = options
+        .map(|option| rune::text::measure(option, &[], t.t_body, None).0)
+        .fold(0., f32::max);
+    button.w(longest + 35.) // the browser's select around app.css select.in
 }
 
 /// app.css `.in-row`: a field and what goes with it on one line.

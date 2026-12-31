@@ -822,8 +822,7 @@ fn loop_view(task: &Value) -> Option<El> {
         return None;
     }
     let t = theme();
-    let left = (!closes.is_empty())
-        .then(|| content::closes(content::Place::Review, "How this closes", &closes));
+    let left = (!closes.is_empty()).then(|| content::closes(content::Place::Review, &closes));
     let right = (!reasons.is_empty()).then(|| content::reasons(content::Place::Review, &reasons));
     Some(
         el().key("review-loop")

@@ -253,7 +253,7 @@ fn boxed(t: Theme, key: &str, width: f32, edit: &TextEdit, bind: fn(El) -> El, l
             bar,
             record,
             send,
-            above: Vec::new(),
+            above: None,
             problem: look.problem.map(compose::problem).into_iter().collect(),
         },
     );

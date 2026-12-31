@@ -1028,7 +1028,7 @@ pub fn view(state: &State, cx: &Cx<State>, base: El) -> El {
         .map(content::to_close)
         .collect();
     if !closes.is_empty() {
-        part.push(content::closes(content::Place::Task, "Done when", &closes));
+        part.push(content::closes(content::Place::Task, &closes));
     }
     part.extend(summary(sel, &owner(sel), now));
     let thread = Route::conversation(string(sel, "threadId").unwrap_or_default());

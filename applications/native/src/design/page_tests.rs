@@ -61,7 +61,7 @@ fn focused(rt: &Runtime<S>) -> Option<String> {
 
 fn page_view(s: &S, cx: &mut Cx<S>) -> El {
     // What the workflow rows will ask.
-    let marker = page::pane_at_most(cx, page::NARROW_AT).then(|| el().key("narrow").h(1.));
+    let marker = page::pane_narrow(cx).then(|| el().key("narrow").h(1.));
     let main = page::column([el().key("main").h(s.main).w_full()]);
     let side = page::tbox("About this task", [el().key("side").h(s.side)]);
     base(cx).child(page::detail(
@@ -247,7 +247,7 @@ fn narrow_pane_shrinks_info_box_wraps_links_and_sessions_and_handles_rtl_and_emo
 #[test]
 fn container_breakpoint_uses_pane_width_not_window_width() {
     fn beside_view(_: &S, cx: &mut Cx<S>) -> El {
-        let marker = page::pane_at_most(cx, page::NARROW_AT).then(|| el().key("narrow").h(1.));
+        let marker = page::pane_narrow(cx).then(|| el().key("narrow").h(1.));
         let main = page::column([el().key("main").h(100.).w_full()]);
         let side = page::tbox("About", [el().key("side").h(60.)]);
         let pane = page::detail(None, [page::page(main, side)].into_iter().chain(marker));
@@ -347,7 +347,7 @@ fn parts_view(s: &S, cx: &mut Cx<S>) -> El {
                 bar: bar(&CHAT_FORMATS, false),
                 record: Some(controls::record("record", "Record", false)),
                 send,
-                above: Vec::new(),
+                above: None,
                 problem: vec![compose::problem("It did not send.")],
             },
         ))
@@ -618,7 +618,7 @@ fn a_long_message_scrolls_as_far_as_the_old_box() {
                 bar: el(),
                 record: None,
                 send: el(),
-                above: Vec::new(),
+                above: None,
                 problem: Vec::new(),
             },
         ))
