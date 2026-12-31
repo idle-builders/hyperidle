@@ -24,21 +24,17 @@ pub fn excerpt(text: &str, query: &str) -> Option<String> {
     }
     let stripped = stripped.trim_end_matches(' ');
     let needle = query.to_lowercase();
-    let (plain, lowercase, byte_offset) = {
-        let lower = stripped.to_lowercase();
-        if let Some(offset) = lower.find(&needle) {
-            (stripped, lower, offset)
-        } else {
-            // Preserve literal matches such as #42 when stripping Markdown removes the query.
-            let lower = text.to_lowercase();
-            let offset = lower.find(&needle)?;
-            (text, lower, offset)
-        }
+    let (plain, found) = if let Some(found) = hyperidle_domain::find_lowercase(stripped, &needle) {
+        (stripped, found)
+    } else {
+        // Preserve literal matches such as #42 when stripping Markdown removes the query.
+        (text, hyperidle_domain::find_lowercase(text, &needle)?)
     };
-    let at = lowercase[..byte_offset].chars().count();
+    let at = plain[..found.start].chars().count();
+    let after = at + plain[found].chars().count();
     let plain: Vec<char> = plain.chars().collect();
     let mut start = at.saturating_sub(AROUND);
-    let mut end = plain.len().min(at + query.chars().count() + AROUND);
+    let mut end = plain.len().min(after + AROUND);
 
     if start > 0
         && let Some(tail) = plain.get(start..)
@@ -113,6 +109,9 @@ mod tests {
         assert_eq!(excerpt(&text, "hit"), Some(text.clone()));
 
         let text = format!("{}HIT", "İ".repeat(65));
-        assert_eq!(excerpt(&text, "hit").as_deref(), Some("…"));
+        assert_eq!(
+            excerpt(&text, "hit"),
+            Some(format!("…{}HIT", "İ".repeat(60)))
+        );
     }
 }

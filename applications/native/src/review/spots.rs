@@ -4,7 +4,6 @@
 use crate::design::doc;
 use crate::reader::object;
 use hyperidle_domain::js_space;
-use rune::edit::next_char;
 use serde_json::Value;
 use std::ops::Range;
 use std::rc::Rc;
@@ -20,16 +19,7 @@ pub fn quote(words: &str) -> String {
     if units(&said) <= 40 {
         return format!("“{said}”");
     }
-    let mut end = 0;
-    let mut kept = 0;
-    loop {
-        let next = next_char(&said, end);
-        kept += units(&said[end..next]);
-        if kept > 39 {
-            return format!("“{}…”", &said[..end]);
-        }
-        end = next;
-    }
+    format!("“{}…”", crate::reader::prefix(&said, 39))
 }
 
 /// A number as the old page writes it: a whole one has no point.

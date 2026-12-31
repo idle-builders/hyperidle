@@ -21,16 +21,18 @@ mod imp {
     struct Selection {
         before: String,
         after: String,
+        partial: Option<u64>,
     }
     impl Selection {
         fn new(edit: &TextEdit) -> Self {
             let (from, to) = edit.range();
             Self {
+                partial: None,
                 before: edit.text[..from].to_owned(),
                 after: edit.text[to..].to_owned(),
             }
         }
-        fn replace(&self, edit: &mut TextEdit, said: &str) {
+        fn replace(&mut self, edit: &mut TextEdit, said: &str) {
             let mut text = self.before.clone();
             if !said.is_empty() && text.chars().next_back().is_some_and(|c| !js_space(c)) {
                 text.push(' ');
@@ -47,8 +49,21 @@ mod imp {
                 text.push(' ');
             }
             text.push_str(&self.after);
-            edit.replace_text(text);
-            edit.set_caret(caret);
+            // Amend only our own last partial. A manual edit starts another undo step.
+            if self.partial == Some(edit.content_revision()) {
+                let depth = edit.history_len().0;
+                edit.amend_text(text);
+                edit.set_caret(caret);
+                self.partial = (edit.history_len().0 == depth).then(|| edit.content_revision());
+            } else if edit.text != text {
+                edit.undo_group(|edit| {
+                    edit.amend_text(text);
+                    edit.set_caret(caret);
+                });
+                self.partial = Some(edit.content_revision());
+            } else {
+                edit.set_caret(caret);
+            }
         }
     }
 
@@ -367,7 +382,7 @@ mod imp {
             let mut edit = TextEdit::new("🍵 before OLD, after");
             let from = edit.text.find("OLD").unwrap();
             edit.set_selection(from + 3, from);
-            let selection = Selection::new(&edit);
+            let mut selection = Selection::new(&edit);
             selection.replace(&mut edit, "first");
             assert_eq!(edit.text, "🍵 before first, after");
             // A format button can edit the box between two results. Composer.tsx uses the
@@ -381,7 +396,7 @@ mod imp {
             );
             let mut edit = TextEdit::new("ab");
             edit.set_selection(1, 1);
-            let selection = Selection::new(&edit);
+            let mut selection = Selection::new(&edit);
             selection.replace(&mut edit, "β");
             assert_eq!(edit.text, "a β b");
             selection.replace(&mut edit, "γ");
@@ -393,7 +408,7 @@ mod imp {
             let start = "日本語e\u{0301}".len();
             let end = start + "👨‍👩‍👧‍👦".len();
             unicode.set_selection(end, start);
-            let sel = Selection::new(&unicode);
+            let mut sel = Selection::new(&unicode);
             sel.replace(&mut unicode, "こんにちは");
             assert_eq!(unicode.text, "日本語e\u{0301} こんにちは 世界");
             assert_eq!(
@@ -561,8 +576,7 @@ echo '{"kind":"final","text":"last"}'"#,
         fn partial_saves_without_sending_and_switch_ends_capture() {
             let root = hyperidle_domain::temp::TempDir::new().unwrap();
             let (mut s, scope, requests) = test_state(root.path());
-            s.composer.edit = TextEdit::new("Hi");
-            s.composer.edit.set_selection(2, 2);
+            s.composer.edit.insert("Hi");
             let start = |s: &mut State| {
                 let helper = Helper::spawn(
                     std::process::Command::new("/bin/sh").args([
@@ -597,6 +611,13 @@ echo '{"kind":"final","text":"all"}'"#,
                 s.process_speech();
                 std::thread::sleep(Duration::from_millis(5));
             }
+            assert_eq!(s.composer.edit.text, "Hi all");
+            s.composer.edit.undo();
+            assert_eq!(s.composer.edit.text, "Hi");
+            s.composer.edit.undo();
+            assert_eq!(s.composer.edit.text, "");
+            s.composer.edit.redo();
+            s.composer.edit.redo();
             assert_eq!(s.composer.edit.text, "Hi all");
             assert!(s.can_send());
             assert!(requests.try_recv().is_err());

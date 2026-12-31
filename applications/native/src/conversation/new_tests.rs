@@ -614,6 +614,11 @@ fn a_title_is_the_first_sentence_without_the_names() {
             "hello world",
         ),
         ("hello\u{2028}world. next", &[][..], "hello world."),
+        (
+            &format!("{}👩‍💻", "x".repeat(62)),
+            &[][..],
+            &format!("{}…", "x".repeat(62)),
+        ),
         // Only names, empty, program aliases, casing, punctuation after mention
         ("@Builder", &["Builder"][..], "With Builder"),
         ("   @Builder   ", &["Builder"][..], "With Builder"),

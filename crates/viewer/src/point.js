@@ -26,11 +26,16 @@
     }
     return s.join(" > ") || "body";
   }
+  const letters = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  const label = (text) => {
+    if (text.length > 200) text = text.slice(0, letters.segment(text).containing(200).index);
+    return text.toWellFormed();
+  };
   const pointed = (el, how) => ({
     told: "point",
     for: how,
     selector: sel(el).toWellFormed(),
-    words: (el.textContent || "").slice(0, 200).toWellFormed(),
+    words: label(el.textContent || ""),
     element: el.tagName.toLowerCase(),
     box: box(el.getBoundingClientRect()),
   });

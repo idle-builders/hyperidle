@@ -130,7 +130,17 @@ fn resolve_text(
         }
         let tail = &text[start..];
         let Some((id, name, source)) = names.iter().find_map(|&(length, ref key, (id, name))| {
-            let end = tail.char_indices().nth(length).map_or(tail.len(), |c| c.0);
+            let mut remaining = length;
+            let end = tail
+                .char_indices()
+                .find(|&(_, c)| {
+                    if remaining == 0 {
+                        return true;
+                    }
+                    remaining = remaining.saturating_sub(c.to_lowercase().count());
+                    false
+                })
+                .map_or(tail.len(), |c| c.0);
             let (source, rest) = tail.split_at(end);
             // Only Latin letters and digits join on to a name: other scripts often write the
             // next word without a space.
@@ -295,7 +305,7 @@ mod tests {
         );
         assert_eq!(result.mentioned, ["long", "dot", "greek"]);
         assert_eq!(result.refs[0]["sourceText"], "@MAYA 🚀");
-        assert_eq!(result.refs[1]["sourceText"], "@i\u{307}");
+        assert_eq!(result.refs[1]["sourceText"], "@İ");
         assert_eq!(result.refs[2]["sourceText"], "@ΟΣ");
     }
 

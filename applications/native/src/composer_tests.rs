@@ -766,6 +766,7 @@ mod box_and_picker {
             "one tee\n",
             "one tee\nx",
             "one tee\n",
+            "one tee",
             "one t",
             "one two",
             "one",
@@ -830,9 +831,6 @@ mod box_and_picker {
         ("Shift+ArrowDown", 30, 17),
         ("Shift+Alt+ArrowDown", 30, 17),
         ("Shift+Control+n", 30, 17),
-        // After a formatting button, undoing what was typed leaves the caret at the end there,
-        // and picks the word again here.
-        ("a word made bold, typed, undone twice", 0, 0),
     ];
 
     /// Every press and sequence recorded in the old box (`tools/parity/record-box.mjs`): the same
@@ -1090,7 +1088,15 @@ mod box_and_picker {
                 "{btn_key} selection on {initial:?}"
             );
             b.hit_with(Key::Command('z'), cmd_z);
-            assert_eq!(b.words(), expected_text, "{btn_key} cannot be undone");
+            assert_eq!(b.words(), initial, "undo {btn_key}");
+            b.hit_with(
+                Key::Command('z'),
+                Mods {
+                    shift: true,
+                    ..cmd_z
+                },
+            );
+            assert_eq!(b.words(), expected_text, "redo {btn_key}");
         }
 
         // Enter with empty list (@zzz) sends the message.

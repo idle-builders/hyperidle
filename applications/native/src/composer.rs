@@ -307,6 +307,7 @@ impl State {
             edit.insert(&format!("{lead}@{name} "));
         });
         composer.active = 0;
+        composer.last_text.clone_from(&composer.edit.text);
         composer.closed_at = Some(from + lead.len());
         composer.opening = false;
         self.save_edit();
@@ -339,7 +340,7 @@ impl State {
         }
         match &event.key {
             Key::Text(_) if !event.mods.ctrl && !event.mods.cmd => self.composer.new_step(false),
-            Key::Enter => self.composer.new_step(false),
+            Key::Enter => self.composer.edit.break_history_group(),
             Key::Backspace | Key::Delete => self.composer.new_step(true),
             _ => {}
         }
@@ -991,7 +992,7 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
                 return;
             }
             compose::apply_format(&mut s.composer.edit, kind);
-            s.composer.edit.clear_history();
+            s.composer.last_text.clone_from(&s.composer.edit.text);
             s.composer.closed_at = None;
             s.composer.active = 0;
             s.save_edit();

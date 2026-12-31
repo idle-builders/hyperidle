@@ -90,8 +90,8 @@ pub async fn batch(
               )
               AND ($3::text IS NULL
                    OR (parsed.created_at, m.id) < (
-                       CASE WHEN pg_input_is_valid($3::text, 'timestamptz')
-                           THEN $3::text::timestamptz END, $4::text))
+                       (SELECT CASE WHEN pg_input_is_valid($3::text, 'timestamptz')
+                           THEN $3::text::timestamptz END), $4::text))
             ORDER BY parsed.created_at DESC, m.id DESC
             LIMIT $5
             "#,

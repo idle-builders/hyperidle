@@ -1261,14 +1261,7 @@ impl State {
             NEW => crate::draft::new_key().expect("system randomness"),
             id => id.to_owned(),
         };
-        let mut units = 0;
-        let label: String = covered
-            .chars()
-            .take_while(|c| {
-                units += c.len_utf16();
-                units <= 128
-            })
-            .collect();
+        let label = crate::reader::prefix(covered, 128);
         let spot = object([
             ("kind", "range".into()),
             ("start", (start as u64).into()),

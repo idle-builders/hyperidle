@@ -106,16 +106,7 @@ impl navigation::Request for Question {
         let thread = match &self.thread {
             Some(thread) => thread.clone(),
             None => {
-                // The first 120 UTF-16 units, as the old app cuts them.
-                let mut units = 0;
-                let title: String = self
-                    .words
-                    .chars()
-                    .take_while(|c| {
-                        units += c.len_utf16();
-                        units <= 120
-                    })
-                    .collect();
+                let title = crate::reader::prefix(&self.words, 120);
                 let mut fields = vec![("title".into(), title.into())];
                 if self.agent.program.is_none() {
                     let members = vec![self.agent.id.as_str().into()];

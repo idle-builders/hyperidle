@@ -65,12 +65,13 @@ impl Pointed {
         if words.is_empty() {
             return format!("the {}", self.element);
         }
-        let text: Vec<u16> = words.join(" ").encode_utf16().collect();
-        if text.len() > 40 {
-            format!("“{}…”", String::from_utf16_lossy(&text[..39]))
-        } else {
-            format!("“{}”", String::from_utf16_lossy(&text))
+        let text = words.join(" ");
+        if within(&text, 40) {
+            return format!("“{text}”");
         }
+        let text = NSString::from_str(&text);
+        let end = text.rangeOfComposedCharacterSequenceAtIndex(39).location;
+        format!("“{}…”", text.substringToIndex(end))
     }
 }
 
@@ -412,12 +413,8 @@ pub(crate) fn verify() {
     assert_eq!(pointed("  Add\n\n a\tseat "), "“Add a seat”");
     assert_eq!(pointed(&"a".repeat(40)), format!("“{}”", "a".repeat(40)));
     assert_eq!(pointed(&"a".repeat(41)), format!("“{}…”", "a".repeat(39)));
-    // Forty is counted as JavaScript counts: an emoji is two, and a half one shows as broken.
     assert_eq!(pointed(&"😀".repeat(20)), format!("“{}”", "😀".repeat(20)));
-    assert_eq!(
-        pointed(&"😀".repeat(21)),
-        format!("“{}\u{fffd}…”", "😀".repeat(19))
-    );
+    assert_eq!(pointed(&"😀".repeat(21)), format!("“{}…”", "😀".repeat(19)));
 
     let at = r#""box":{"top":1,"left":2,"width":3,"height":4}"#;
     let point = |selector: &str, words: &str, element: &str, how: &str| {

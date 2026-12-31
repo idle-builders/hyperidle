@@ -518,7 +518,7 @@ fn pointing(host: &NSView) {
             "{x},{y}"
         );
         if sel == "p:nth-of-type(2)" {
-            assert_eq!(p.words, format!("{}\u{fffd}", "x".repeat(199)));
+            assert_eq!(p.words, "x".repeat(199));
         }
     }
     drop(view);

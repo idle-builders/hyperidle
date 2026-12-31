@@ -76,6 +76,20 @@ pub(crate) fn parse_iso_ms(raw: &str) -> Option<i64> {
     Some(dates::unix_nanos(at).div_euclid(1_000_000) as i64)
 }
 
+pub(crate) fn prefix(text: &str, max_units: usize) -> &str {
+    let mut end = 0;
+    let mut units = 0;
+    while end < text.len() {
+        let next = rune::edit::next_char(text, end);
+        units += text[end..next].encode_utf16().count();
+        if units > max_units {
+            break;
+        }
+        end = next;
+    }
+    &text[..end]
+}
+
 fn format_duration(ms: i64) -> String {
     let minutes = ((ms.max(0) + 30_000) / 60_000).max(1);
     if minutes < 60 {
