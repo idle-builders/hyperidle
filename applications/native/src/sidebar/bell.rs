@@ -7,7 +7,7 @@ use crate::{
     load::Load,
     local::Connection,
     reader::{object, string},
-    route::Route,
+    route::{Page, Route},
     sidebar_lists::{Clock, Names, Notification, age, note_what},
 };
 use rune::{El, Tx, Waker};
@@ -152,7 +152,11 @@ pub(super) fn view(sidebar: &Sidebar, notes: &Notes) -> El {
     let settings = nav::notes_act("notes-settings", "Change what you are told about").on_press(
         |s: &mut State, tx: &mut Tx| {
             s.close_bell();
-            s.follow("/people/me?open=start", tx);
+            let start = Page::Person {
+                id: "me".into(),
+                open: Some("start".into()),
+            };
+            s.go_new(start.into(), tx);
         },
     );
     surfaces::notes(
