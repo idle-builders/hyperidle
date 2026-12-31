@@ -713,12 +713,12 @@ fn prompt_contains_task_context() {
                 .unwrap();
                 prompts.lock().unwrap().push(req.prompt);
                 Ok(Turn {
-                    usage: Some(json!({
-                        "input": 120,
-                        "output": 45,
-                        "cachedInput": 30,
-                        "cacheCreationInput": 15
-                    })),
+                    usage: Some(crate::Usage {
+                        input: 120,
+                        output: 45,
+                        cached_input: 30,
+                        cache_creation_input: 15,
+                    }),
                     id: "prog-sess-1".into(),
                     text: "Completed export".into(),
                 })
@@ -1313,7 +1313,12 @@ fn drain_cancellation_on_stop_handoff_and_shutdown() {
                     )
                     .unwrap();
                     return Ok(Turn {
-                        usage: Some(json!({"input": 50, "output": 10, "cachedInput": 20})),
+                        usage: Some(crate::Usage {
+                            input: 50,
+                            output: 10,
+                            cached_input: 20,
+                            cache_creation_input: 0,
+                        }),
                         id: "handoff-prog-id".into(),
                         text: "Handoff summary notes".into(),
                     });
@@ -2463,34 +2468,6 @@ fn handover_notes_across_retries_stop_and_handoff() {
 
     worker.shutdown().unwrap();
 }
-#[test]
-fn worker_usage_tokens_filters_invalid_and_serializes_counts() {
-    assert_eq!(super::usage_tokens(None), None);
-    for bad in [
-        json!(null),
-        json!({}),
-        json!("bad"),
-        json!([1, 2]),
-        json!({"input": 0, "output": 0}),
-        json!({"input": "10", "output": 2}),
-        json!({"input": -1, "output": 2}),
-        json!({"input": true, "output": 2}),
-    ] {
-        assert_eq!(
-            super::usage_tokens(Some(&bad)),
-            None,
-            "malformed or empty usage {bad} must not be serialized into session report tokensJson"
-        );
-    }
-
-    let valid = json!({"input": 10, "output": 2, "cachedInput": 4, "cacheCreationInput": 1});
-    let encoded = super::usage_tokens(Some(&valid)).expect("valid usage must serialize");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&encoded).unwrap(),
-        valid
-    );
-}
-
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn live_inbox_wakes_and_releases_presence() {
@@ -3892,7 +3869,7 @@ struct Limits {
     h: Harness,
     release: Arc<AtomicBool>,
     say: Arc<Mutex<String>>,
-    usage: Arc<Mutex<Option<serde_json::Value>>>,
+    usage: Arc<Mutex<Option<crate::Usage>>>,
     clock: Mutex<Instant>,
 }
 
@@ -3983,7 +3960,7 @@ impl Limits {
         *self.say.lock().unwrap() = what.into();
     }
 
-    fn set_usage(&self, usage: Option<serde_json::Value>) {
+    fn set_usage(&self, usage: Option<crate::Usage>) {
         *self.usage.lock().unwrap() = usage;
     }
 
@@ -4483,7 +4460,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
     let mut worker = l.worker();
 
     // 1. Context too large: 0 retries, fails at once, reports tokens onto task.
-    l.set_usage(Some(json!({"input": 100, "output": 20})));
+    l.set_usage(Some(crate::Usage {
+        input: 100,
+        output: 20,
+        ..Default::default()
+    }));
     l.say("prompt is too long: context_length_exceeded");
     let ctx = l.add("bot", "a", 1);
     l.tick(&mut worker);
@@ -4502,7 +4483,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
 
     // 2. not_returned: retries once after 30s, gives up on attempt 1 with exact message,
     //    local error_message is NULL, tokens accumulate across both attempts.
-    l.set_usage(Some(json!({"input": 50, "output": 10})));
+    l.set_usage(Some(crate::Usage {
+        input: 50,
+        output: 10,
+        ..Default::default()
+    }));
     l.say("not_returned");
     let nr0 = l.add("bot", "b", 2);
     l.tick(&mut worker);
@@ -4546,7 +4531,11 @@ fn failures_retry_table_and_token_usage_on_failed_runs() {
 
     // 3. Different server 500 errors: 3 tries total (attempt 0 -> 1 -> 2 give up),
     //    tokens accumulate from all 3 failed attempts.
-    l.set_usage(Some(json!({"input": 10, "output": 5})));
+    l.set_usage(Some(crate::Usage {
+        input: 10,
+        output: 5,
+        ..Default::default()
+    }));
     l.say("server error 500 attempt 0");
     let e0 = l.add("bot", "c", 3);
     l.tick(&mut worker);

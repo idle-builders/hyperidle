@@ -57,7 +57,7 @@ async fn exercise(program: Program) {
         }
         assert!(!result.id.is_empty());
         let usage = result.usage.unwrap();
-        assert!(usage["input"].as_u64().unwrap() > 0 && usage["output"].as_u64().unwrap() > 0);
+        assert!(usage.input > 0 && usage.output > 0);
         previous = Some(result.id);
     }
     let interrupted=tokio::time::timeout(Duration::from_secs(100),run.turn("Call hyperidle workspace_check exactly once. Do not access files or use any other tools.",previous.as_deref(),cancel)).await.unwrap();

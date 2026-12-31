@@ -172,7 +172,10 @@ async fn claude_gets_its_messages_as_lines_and_its_input_ends_with_the_result() 
     );
     let turn = run.end().await.unwrap();
     assert_eq!((turn.id.as_str(), turn.text.as_str()), ("sess", "two"));
-    assert_eq!(turn.usage, Some(json!({"input":20,"output":2})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":20,"output":2}))
+    );
 }
 
 #[tokio::test]
@@ -196,7 +199,10 @@ async fn a_waiting_claude_stays_open_takes_the_answer_and_then_has_to_hand_in() 
     assert!(answered.contains("A human answered"), "{answered}");
     // It never handed in, and the wait is over.
     let failed = not_returned(run.end().await);
-    assert_eq!(failed.usage, Some(json!({"input":30,"output":3})));
+    assert_eq!(
+        failed.usage.map(crate::Usage::json),
+        Some(json!({"input":30,"output":3}))
+    );
 }
 
 #[tokio::test]
@@ -452,7 +458,7 @@ async fn codex_is_steered_while_its_turn_runs() {
         json!({"threadId":"thr","expectedTurnId":"t1","input":[{"type":"text","text":"steer me"}]})
     );
     assert_eq!(
-        run.end().await.unwrap().usage,
+        run.end().await.unwrap().usage.map(crate::Usage::json),
         Some(json!({"input":10,"output":1}))
     );
 }
@@ -478,7 +484,10 @@ async fn a_waiting_codex_keeps_its_thread_and_the_answer_starts_a_turn() {
     assert!(run.say("A human answered", true).await);
     // The wait is over, so it is reminded again, twice.
     let failed = not_returned(run.end().await);
-    assert_eq!(failed.usage, Some(json!({"input":40,"output":4})));
+    assert_eq!(
+        failed.usage.map(crate::Usage::json),
+        Some(json!({"input":40,"output":4}))
+    );
 }
 
 #[tokio::test]
@@ -501,7 +510,10 @@ async fn codex_is_reminded_in_the_same_process_and_handing_in_ends_it() {
             task().push("mcp__hyperidle__").unwrap()}]})
     );
     let turn = run.end().await.unwrap();
-    assert_eq!(turn.usage, Some(json!({"input":20,"output":2})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":20,"output":2}))
+    );
 }
 
 #[tokio::test]
@@ -615,8 +627,8 @@ cat > /dev/null"#,
     let err = run.end().await.unwrap_err();
     assert!(err.to_string().contains("rate limit"), "{err}");
     assert_eq!(
-        crate::error_usage(&err),
-        Some(&json!({"input":7,"output":2}))
+        crate::error_usage(&err).map(crate::Usage::json),
+        Some(json!({"input":7,"output":2}))
     );
 
     // Not waiting on turn 1 -> message delivered -> result 1 closes stdin -> turn 2 asks -> Ok.
@@ -680,8 +692,8 @@ async fn codex_steer_refused_after_turn_completed_restores_wait_and_reminder_tak
     let err = run.end().await.unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     assert_eq!(
-        crate::error_usage(&err),
-        Some(&json!({"input":10,"output":1})),
+        crate::error_usage(&err).map(crate::Usage::json),
+        Some(json!({"input":10,"output":1})),
         "stop while held preserves usage"
     );
 
@@ -755,7 +767,10 @@ async fn codex_keeps_earlier_text_on_empty_turn_and_usage_on_failed_turn() {
     std::fs::write(run.dir.path().join("ok"), "").unwrap();
     let turn = run.end().await.unwrap();
     assert_eq!(turn.text, "first words");
-    assert_eq!(turn.usage, Some(json!({"input":20,"output":2})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":20,"output":2}))
+    );
 
     // Failed second turn keeps usage accumulated across turns.
     let run = start(
@@ -779,7 +794,7 @@ async fn codex_keeps_earlier_text_on_empty_turn_and_usage_on_failed_turn() {
     let err = run.end().await.unwrap_err();
     assert!(err.to_string().contains("boom"), "{err}");
     assert_eq!(
-        crate::error_usage(&err),
-        Some(&json!({"input":20,"output":2}))
+        crate::error_usage(&err).map(crate::Usage::json),
+        Some(json!({"input":20,"output":2}))
     );
 }

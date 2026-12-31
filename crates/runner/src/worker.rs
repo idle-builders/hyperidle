@@ -105,16 +105,6 @@ fn map_owner_error(err: ownership::Error) -> Error {
     }
 }
 
-fn usage_tokens(usage: Option<&serde_json::Value>) -> Option<String> {
-    let map = usage?.as_object()?;
-    if !map.values().all(|v| v.as_u64().is_some())
-        || !map.values().any(|v| v.as_u64().is_some_and(|n| n > 0))
-    {
-        return None;
-    }
-    Some(serde_json::Value::Object(map.clone()).to_string())
-}
-
 fn read_note_file(work: &Path, name: &str) -> std::result::Result<Option<String>, ()> {
     let file = work.join(name);
     match std::fs::symlink_metadata(&file) {
@@ -661,7 +651,7 @@ impl Worker {
             if let Err(err) = &result
                 && actions.gate.returned()
             {
-                let usage = crate::error_usage(err).cloned();
+                let usage = crate::error_usage(err);
                 return Err(io::Error::other(crate::returns::Returned { usage }));
             }
             result
@@ -901,9 +891,10 @@ impl Worker {
             let (message, after, reason);
             let (mut gave_up, mut never_began) = (None, None);
             let tokens = match &result {
-                Ok(turn) => usage_tokens(turn.usage.as_ref()),
-                Err(err) => usage_tokens(crate::error_usage(err)),
-            };
+                Ok(turn) => turn.usage,
+                Err(err) => crate::error_usage(err),
+            }
+            .map(|usage| usage.json().to_string());
             let outcome = match &result {
                 Ok(turn) if !shutdown && !ownership_lost && !turn.id.is_empty() => {
                     ResultOfTurn::Completed {

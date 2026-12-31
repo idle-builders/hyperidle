@@ -223,7 +223,7 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8], mode: u32) -> io::Result<
 
 #[derive(Debug)]
 pub(crate) struct NotReturned {
-    pub usage: Option<Value>,
+    pub usage: Option<crate::Usage>,
 }
 impl std::fmt::Display for NotReturned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -235,7 +235,7 @@ impl std::error::Error for NotReturned {}
 /// The program failed, but only after it had handed the work in.
 #[derive(Debug)]
 pub(crate) struct Returned {
-    pub usage: Option<Value>,
+    pub usage: Option<crate::Usage>,
 }
 impl std::fmt::Display for Returned {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

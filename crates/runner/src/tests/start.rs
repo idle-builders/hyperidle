@@ -658,8 +658,8 @@ printf '%s\n' '{"type":"result","is_error":true,"session_id":"s1","result":"rate
     .unwrap_err();
     assert_eq!(claude_err.to_string(), "rate limit");
     assert_eq!(
-        crate::error_usage(&claude_err),
-        Some(&serde_json::json!({"input": 12, "output": 4}))
+        crate::error_usage(&claude_err).map(crate::Usage::json),
+        Some(serde_json::json!({"input": 12, "output": 4}))
     );
 
     let codex_body = codex(
@@ -672,8 +672,8 @@ printf '%s\n' '{"method":"turn/completed","params":{"threadId":"thr","turn":{"id
         .unwrap_err();
     assert_eq!(codex_err.to_string(), "failed to connect");
     assert_eq!(
-        crate::error_usage(&codex_err),
-        Some(&serde_json::json!({"input": 20, "output": 7}))
+        crate::error_usage(&codex_err).map(crate::Usage::json),
+        Some(serde_json::json!({"input": 20, "output": 7}))
     );
 }
 

@@ -716,7 +716,10 @@ done
         .await
         .unwrap();
     assert_eq!(turn.text, "HELLO");
-    assert_eq!(turn.usage, Some(json!({"input":20,"output":4})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":20,"output":4}))
+    );
 
     bridge.stop().await;
 }
@@ -1002,42 +1005,44 @@ async fn tolerates_fast_exit_shutdown() {
 
 #[test]
 fn normalizes_program_usage() {
-    assert_eq!(usage(&json!({}), false), None);
-    assert_eq!(usage(&json!(null), false), None);
-    assert_eq!(usage(&json!("bad"), true), None);
+    assert_eq!(usage(&json!({}), false).map(crate::Usage::json), None);
+    assert_eq!(usage(&json!(null), false).map(crate::Usage::json), None);
+    assert_eq!(usage(&json!("bad"), true).map(crate::Usage::json), None);
     assert_eq!(
         usage(
             &json!({"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":99}),
             false
-        ),
+        )
+        .map(crate::Usage::json),
         None
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":-5,"output_tokens":"4","cache_read_input_tokens":true}),
             false
-        ),
+        )
+        .map(crate::Usage::json),
         None
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":0,"output_tokens":4,"cache_read_input_tokens":12,"cache_creation_input_tokens":0}),
             false
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":0,"output":4,"cachedInput":12}))
     );
     assert_eq!(
         usage(
             &json!({"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":6}),
             false
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":3,"output":4,"cachedInput":2,"cacheCreationInput":6}))
     );
     assert_eq!(
         usage(
             &json!({"inputTokens":10,"outputTokens":1,"cachedInputTokens":8,"cacheWriteInputTokens":5,"reasoningOutputTokens":7}),
             true
-        ),
+        ).map(crate::Usage::json),
         Some(json!({"input":10,"output":1,"cachedInput":8,"cacheCreationInput":5}))
     );
 }
@@ -1081,7 +1086,7 @@ fi
         .await
         .unwrap();
     assert_eq!(
-        fresh.usage,
+        fresh.usage.map(crate::Usage::json),
         Some(json!({"input":11,"output":7,"cachedInput":120,"cacheCreationInput":30}))
     );
     let resumed = run
@@ -1094,7 +1099,7 @@ fi
         .await
         .unwrap();
     assert_eq!(
-        resumed.usage,
+        resumed.usage.map(crate::Usage::json),
         Some(json!({"input":0,"output":9,"cachedInput":500}))
     );
 
@@ -1108,7 +1113,7 @@ fi
         .turn_with_binary(&malformed, "bad", None, CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(bad.usage, None);
+    assert_eq!(bad.usage.map(crate::Usage::json), None);
 
     bridge.stop().await;
 }
@@ -1164,7 +1169,7 @@ done
         .await
         .unwrap();
     assert_eq!(
-        turn.usage,
+        turn.usage.map(crate::Usage::json),
         Some(json!({"input":23,"output":6,"cachedInput":6,"cacheCreationInput":1}))
     );
 
@@ -1192,7 +1197,10 @@ done
         .turn_with_binary(&no_total_tokens, "hi", None, CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(turn.usage, Some(json!({"input":10,"output":2})));
+    assert_eq!(
+        turn.usage.map(crate::Usage::json),
+        Some(json!({"input":10,"output":2}))
+    );
 
     // 3. Resumed turn: thread/resume replays prior turn total (120); if turn_2 re-emits that stale
     // snapshot before the new step, only turn_2's own step is counted.
@@ -1233,7 +1241,7 @@ done
         .unwrap();
     assert_eq!(turn.text, "RESUMED_OK");
     assert_eq!(
-        turn.usage,
+        turn.usage.map(crate::Usage::json),
         Some(json!({"input":30,"output":5,"cachedInput":12}))
     );
 

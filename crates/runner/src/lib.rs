@@ -277,7 +277,7 @@ fn option_args(program: Program, stored: Option<&str>) -> Vec<String> {
 #[derive(Debug)]
 pub(crate) struct TurnError {
     message: String,
-    pub usage: Option<Value>,
+    pub usage: Option<Usage>,
 }
 impl std::fmt::Display for TurnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -289,7 +289,7 @@ impl std::error::Error for TurnError {}
 pub(crate) fn turn_error(
     kind: io::ErrorKind,
     message: impl Into<String>,
-    usage: Option<Value>,
+    usage: Option<Usage>,
 ) -> io::Error {
     match usage {
         Some(usage) => io::Error::new(
@@ -331,34 +331,54 @@ impl Steer {
     }
 }
 
-fn add_usage(previous: Option<Value>, next: Option<Value>) -> Option<Value> {
-    let Some(Value::Object(next)) = next else {
-        return previous;
-    };
-    let mut sum = match previous {
-        Some(Value::Object(map)) => map,
-        _ => Default::default(),
-    };
-    for (key, value) in next {
-        let before = sum.get(&key).and_then(Value::as_u64).unwrap_or_default();
-        sum.insert(
-            key,
-            before
-                .saturating_add(value.as_u64().unwrap_or_default())
-                .into(),
-        );
-    }
-    Some(Value::Object(sum))
+/// The tokens a program says it used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cached_input: u64,
+    pub cache_creation_input: u64,
 }
 
-pub(crate) fn error_usage(err: &io::Error) -> Option<&Value> {
+impl Usage {
+    /// As the session report and the task's totals hold it: empty cache counts are left out.
+    pub(crate) fn json(self) -> Value {
+        let mut data = json!({"input":self.input,"output":self.output});
+        for (key, n) in [
+            ("cachedInput", self.cached_input),
+            ("cacheCreationInput", self.cache_creation_input),
+        ] {
+            if n > 0 {
+                data[key] = json!(n);
+            }
+        }
+        data
+    }
+}
+
+fn add_usage(previous: Option<Usage>, next: Option<Usage>) -> Option<Usage> {
+    let Some(next) = next else {
+        return previous;
+    };
+    let sum = previous.unwrap_or_default();
+    Some(Usage {
+        input: sum.input.saturating_add(next.input),
+        output: sum.output.saturating_add(next.output),
+        cached_input: sum.cached_input.saturating_add(next.cached_input),
+        cache_creation_input: sum
+            .cache_creation_input
+            .saturating_add(next.cache_creation_input),
+    })
+}
+
+pub(crate) fn error_usage(err: &io::Error) -> Option<Usage> {
     let cause = err.get_ref()?;
     if let Some(te) = cause.downcast_ref::<TurnError>() {
-        te.usage.as_ref()
+        te.usage
     } else if let Some(nr) = cause.downcast_ref::<returns::NotReturned>() {
-        nr.usage.as_ref()
+        nr.usage
     } else if let Some(ret) = cause.downcast_ref::<returns::Returned>() {
-        ret.usage.as_ref()
+        ret.usage
     } else {
         None
     }
@@ -368,10 +388,10 @@ pub(crate) fn error_usage(err: &io::Error) -> Option<&Value> {
 pub struct Turn {
     pub id: String,
     pub text: String,
-    pub usage: Option<Value>,
+    pub usage: Option<Usage>,
 }
 
-fn usage(value: &Value, codex: bool) -> Option<Value> {
+fn usage(value: &Value, codex: bool) -> Option<Usage> {
     let count = |snake: &str, camel: &str| {
         value[if codex { camel } else { snake }]
             .as_u64()
@@ -379,25 +399,12 @@ fn usage(value: &Value, codex: bool) -> Option<Value> {
     };
     let input = count("input_tokens", "inputTokens");
     let output = count("output_tokens", "outputTokens");
-    if input == 0 && output == 0 {
-        return None;
-    }
-    let mut data = json!({"input":input,"output":output});
-    for (key, n) in [
-        (
-            "cachedInput",
-            count("cache_read_input_tokens", "cachedInputTokens"),
-        ),
-        (
-            "cacheCreationInput",
-            count("cache_creation_input_tokens", "cacheWriteInputTokens"),
-        ),
-    ] {
-        if n > 0 {
-            data[key] = json!(n);
-        }
-    }
-    Some(data)
+    (input > 0 || output > 0).then(|| Usage {
+        input,
+        output,
+        cached_input: count("cache_read_input_tokens", "cachedInputTokens"),
+        cache_creation_input: count("cache_creation_input_tokens", "cacheWriteInputTokens"),
+    })
 }
 fn codex_counts(value: &Value) -> [u64; 4] {
     [
@@ -410,7 +417,7 @@ fn codex_counts(value: &Value) -> [u64; 4] {
 
 #[derive(Default)]
 struct CodexUsage {
-    tokens: Option<Value>,
+    tokens: Option<Usage>,
     previous_total_tokens: Option<u64>,
     previous_total_counts: Option<[u64; 4]>,
 }
@@ -464,7 +471,7 @@ impl CodexUsage {
         if let Some(cur) = total_counts {
             self.update_total_counts(cur);
         }
-        self.tokens = add_usage(self.tokens.take(), Some(counts));
+        self.tokens = add_usage(self.tokens, Some(counts));
     }
 }
 
@@ -1065,7 +1072,7 @@ struct Stream<'a> {
     errors: Vec<String>,
     failed: CancellationToken,
     stderr_counts: bool,
-    usage: Option<Value>,
+    usage: Option<Usage>,
 }
 fn field(v: &Value) -> io::Result<&str> {
     v.as_str()
@@ -1167,7 +1174,7 @@ impl Stream<'_> {
             match self.next(true).await? {
                 Heard::Said(v) if v["type"] == "result" => {
                     // Each message the program was given ends in a result of its own.
-                    self.usage = add_usage(self.usage.take(), usage(&v["usage"], false));
+                    self.usage = add_usage(self.usage, usage(&v["usage"], false));
                     let errored = v["is_error"] == true;
                     if errored {
                         self.fail(v["result"].as_str().unwrap_or("Claude run failed"));
@@ -1202,7 +1209,7 @@ impl Stream<'_> {
         Ok(Turn {
             id: id.unwrap_or_else(|| session.to_owned()),
             text,
-            usage: self.usage.clone(),
+            usage: self.usage,
         })
     }
     async fn request(&mut self, id: i64, method: &str, params: Value) -> io::Result<Value> {
@@ -1350,7 +1357,7 @@ impl Stream<'_> {
             match v["method"].as_str() {
                 Some("thread/tokenUsage/updated") if turns.iter().any(|t| p["turnId"] == **t) => {
                     codex_usage.record(&p["tokenUsage"]);
-                    self.usage = codex_usage.tokens.clone();
+                    self.usage = codex_usage.tokens;
                 }
                 Some("item/agentMessage/delta") if p["turnId"] == turn => {
                     if let Some(delta) = p["delta"].as_str() {
