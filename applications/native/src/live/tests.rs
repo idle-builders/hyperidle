@@ -210,7 +210,7 @@ fn invalid_frames_are_ignored_and_the_next_update_is_told() {
         [Event::Signal {
             from: "ben".into(),
             huddle: "h".into(),
-            data: r#"{"a":1}"#.into()
+            data: serde_json::json!({"a":1})
         }]
     );
 }

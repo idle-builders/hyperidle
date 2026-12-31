@@ -405,13 +405,12 @@ impl State {
     }
 
     /// A peer's signal, off the live connection.
-    pub(crate) fn huddle_signal(&mut self, huddle: &str, from: &str, data: &str) {
+    pub(crate) fn huddle_signal(&mut self, huddle: &str, from: &str, data: &Json) {
         if let Some(call) = &self.huddle.call
             && call.id == huddle
             && call.session.user != from
-            && let Ok(data) = serde_json::from_str::<Json>(data)
         {
-            call.sound.receive(from, &data);
+            call.sound.receive(from, data);
         }
     }
 

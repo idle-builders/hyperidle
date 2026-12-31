@@ -33,11 +33,11 @@ pub enum Event {
     Changed(String),
     /// Connected again after a drop: what changed meanwhile was missed.
     Again,
-    /// A huddle peer's signal; `data` is its JSON.
+    /// A huddle peer's signal.
     Signal {
         from: String,
         huddle: String,
-        data: String,
+        data: Value,
     },
     /// An open connection dropped.
     Dropped,
@@ -414,16 +414,18 @@ impl Socket {
             Woke::Frame(Ok(msg)) => {
                 self.heard = now;
                 self.pinged = None;
-                if let Message::Text(text) = msg {
-                    if let Some(topic) = answered_topic(&text) {
-                        if let Some(count) = self.owed.get_mut(&topic) {
+                if let Message::Text(text) = msg
+                    && let Some(frame) = json(&text)
+                {
+                    if let Some(topic) = answered_topic(&frame) {
+                        if let Some(count) = self.owed.get_mut(topic) {
                             *count -= 1;
                             if *count == 0 {
-                                self.owed.remove(&topic);
+                                self.owed.remove(topic);
                             }
                             self.waiting_since = (!self.owed.is_empty()).then_some(now);
                         }
-                    } else if let Some(event) = event(&text) {
+                    } else if let Some(event) = event(frame) {
                         emit(self.epoch, event);
                     }
                 }
@@ -461,32 +463,30 @@ impl Socket {
 }
 
 /// The topic a subscription answer names, if the frame is one.
-fn answered_topic(text: &str) -> Option<String> {
-    let frame = json(text)?;
+fn answered_topic(frame: &Value) -> Option<&str> {
     matches!(
         frame.get("type").and_then(Value::as_str),
         Some("subscribed" | "forbidden")
     )
-    .then(|| frame.get("topic")?.as_str().map(str::to_owned))
+    .then(|| frame.get("topic")?.as_str())
     .flatten()
 }
 
 /// What a frame says. Anything else is ignored.
-fn event(text: &str) -> Option<Event> {
-    let frame = json(text)?;
-    let field = |name| {
+fn event(mut frame: Value) -> Option<Event> {
+    let field = |frame: &Value, name| {
         frame
             .get(name)
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     };
-    match field("type")?.as_str() {
-        "update" => field("topic").map(Event::Changed),
+    match field(&frame, "type")?.as_str() {
+        "update" => field(&frame, "topic").map(Event::Changed),
         "signal" => Some(Event::Signal {
-            from: field("from")?,
-            huddle: field("huddleId")?,
-            data: frame.get("data").unwrap_or(&Value::Null).to_string(),
+            from: field(&frame, "from")?,
+            huddle: field(&frame, "huddleId")?,
+            data: frame.get_mut("data").map(Value::take).unwrap_or_default(),
         }),
         _ => None,
     }
