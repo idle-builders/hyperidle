@@ -19,7 +19,7 @@ use crate::navigation::{Pending, dispatch};
 use crate::reader::{self, object, string};
 use crate::route::Route;
 use crate::{State, timeline};
-use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, rounds_of};
+use rounds::{PinState, first_sentence, flags_before, next_round_of, pins_of, round_of, rounds_of};
 use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use serde_json::Value;
 
@@ -100,7 +100,7 @@ impl Open {
 
     /// The review asked for, once it has been read.
     fn round(&self) -> Option<&Value> {
-        rounds_of(&self.messages, &self.review).pop()
+        round_of(&self.messages, &self.review)
     }
 
     /// Every read has answered.
@@ -256,7 +256,7 @@ impl State {
             .map(|data| timeline::messages(list(data, "messages")))
             .unwrap_or_default();
         open.pins_rev += 1;
-        let round = rounds_of(&open.messages, &open.review).pop();
+        let round = round_of(&open.messages, &open.review);
         let task = round
             .and_then(|r| string(payload(r), "taskId"))
             .filter(|id| !id.is_empty());
@@ -331,7 +331,7 @@ impl State {
         #[cfg(target_os = "macos")]
         if let (Ok(session), Some(open)) = (&self.status, &mut self.navigation.review) {
             open.shown.stop_pages();
-            if let Some(round) = rounds_of(&open.messages, &open.review).pop() {
+            if let Some(round) = round_of(&open.messages, &open.review) {
                 let parts = list(payload(round), "parts");
                 let ours = session.link.endpoint.to_string();
                 open.shown.run_pages(parts, open.wide.as_deref(), &ours);
