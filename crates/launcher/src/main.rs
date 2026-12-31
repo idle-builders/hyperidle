@@ -27,9 +27,7 @@ const USAGE: &str = "Expected hyperidle start|open|stop|resume /absolute/profile
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
 /// For one question to the workspace's server, the answer included.
 const ANSWER_LIMIT: Duration = Duration::from_secs(2);
-const MAX_HEAD: usize = 16 * 1024;
-const MAX_ANSWER: usize = 4096;
-const REFUSED: &str = "Workspace authentication failed";
+const MAX_ANSWER: usize = 16 * 1024;
 
 fn normalize_profile(raw: &Path) -> Result<PathBuf> {
     hyperidle_profile::normalize_path(raw).map_err(|_| USAGE.into())
@@ -172,79 +170,41 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
     Ok((id.to_owned(), Some(port)))
 }
 
-/// One read before `end`; nothing more once the other side has closed.
-fn read_until(stream: &mut TcpStream, end: Instant, into: &mut Vec<u8>) -> Result<usize> {
-    let left = end.saturating_duration_since(Instant::now());
-    // A zero timeout is refused.
-    stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
-    let mut piece = [0; 1024];
-    let n = stream.read(&mut piece).map_err(|e| match e.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => "the request took too long".into(),
-        _ => format!("the connection broke: {e}"),
-    })?;
-    into.extend_from_slice(&piece[..n]);
-    Ok(n)
-}
-
-/// Asks the workspace's own server on this computer who the key belongs to. The standard
-/// library is enough for that: this program has no network library.
-fn health(port: u16, key: &str) -> Result<()> {
+/// Asks the workspace's own server on this computer who the key belongs to. That server closes
+/// after its answer when told to, so the answer is whatever comes until then: this program needs
+/// no network library.
+fn ask(port: u16, key: &str) -> io::Result<Vec<u8>> {
     let end = Instant::now() + ANSWER_LIMIT;
-    let asked = || -> Result<(TcpStream, u16, Option<usize>, Vec<u8>)> {
-        let address = (Ipv4Addr::LOCALHOST, port).into();
-        let mut stream = TcpStream::connect_timeout(&address, ANSWER_LIMIT)?;
-        stream.set_write_timeout(Some(ANSWER_LIMIT))?;
-        let request = format!(
-            "GET /api/health/auth HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nx-api-key: {key}\r\nconnection: close\r\n\r\n"
-        );
-        stream.write_all(request.as_bytes())?;
-        let mut answer = Vec::new();
-        let head = loop {
-            if let Some(at) = answer.windows(4).position(|w| w == b"\r\n\r\n") {
-                break at;
-            }
-            if answer.len() > MAX_HEAD || read_until(&mut stream, end, &mut answer)? == 0 {
-                return Err(REFUSED.into());
-            }
-        };
-        let body = answer.split_off(head + 4);
-        let mut lines = std::str::from_utf8(&answer[..head])?.split("\r\n");
-        let status = lines
-            .next()
-            .and_then(|line| {
-                line.strip_prefix("HTTP/1.")?
-                    .split(' ')
-                    .nth(1)?
-                    .parse()
-                    .ok()
-            })
-            .ok_or(REFUSED)?;
-        let length = lines
-            .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| value.trim().parse().ok());
-        Ok((stream, status, length, body))
-    };
-    let (mut stream, status, length, mut body) = asked()
-        .ok()
-        .filter(|&(_, status, ..)| status < 400)
-        .ok_or(REFUSED)?;
-    // Without a length the end of the connection ends the answer.
-    let wanted = length.unwrap_or(MAX_ANSWER + 1);
-    while length.is_none_or(|length| length <= MAX_ANSWER) && body.len() < wanted {
-        if read_until(&mut stream, end, &mut body)? == 0 {
-            if length.is_some() {
-                return Err("the connection broke: unexpected end of file".into());
-            }
-            break;
+    let mut stream = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, port).into(), ANSWER_LIMIT)?;
+    // One small write into an empty socket: it does not wait.
+    write!(
+        stream,
+        "GET /api/health/auth HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nx-api-key: {key}\r\nconnection: close\r\n\r\n"
+    )?;
+    let mut answer = Vec::new();
+    let mut piece = [0; 1024];
+    loop {
+        // No time left is a zero timeout, which is refused.
+        stream.set_read_timeout(Some(end.saturating_duration_since(Instant::now())))?;
+        let n = stream.read(&mut piece)?;
+        if n == 0 {
+            return Ok(answer);
+        }
+        answer.extend_from_slice(&piece[..n]);
+        if answer.len() > MAX_ANSWER {
+            return Err(ErrorKind::FileTooLarge.into());
         }
     }
-    body.truncate(wanted);
-    if body.len() > MAX_ANSWER || length.is_some_and(|length| length > MAX_ANSWER) {
-        return Err("the answer is too large".into());
-    }
-    let body: Value = serde_json::from_slice(&body)?;
-    if status != 200 || !body["userId"].is_string() {
+}
+
+fn health(port: u16, key: &str) -> Result<()> {
+    let answer = ask(port, key).unwrap_or_default();
+    let body = answer
+        .strip_prefix(b"HTTP/1.1 200 ")
+        .and_then(|rest| Some(&rest[rest.windows(4).position(|w| w == b"\r\n\r\n")? + 4..]))
+        .ok_or("Workspace authentication failed")?;
+    let body: Value = serde_json::from_slice(body)?;
+    if !body["userId"].is_string() {
         return Err("Workspace unavailable".into());
     }
     Ok(())
@@ -580,9 +540,10 @@ mod tests {
     use std::net::TcpListener;
 
     /// What `health` says to a server that answers with exactly this.
-    fn told(answer: &'static str) -> String {
+    fn told(answer: &str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let answer = answer.to_owned();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut asked = Vec::new();
@@ -591,12 +552,9 @@ mod tests {
                 stream.read_exact(&mut byte).unwrap();
                 asked.push(byte[0]);
             }
-            assert!(
-                String::from_utf8(asked)
-                    .unwrap()
-                    .contains("\r\nx-api-key: k\r\n")
-            );
-            stream.write_all(answer.as_bytes()).unwrap();
+            let asked = String::from_utf8(asked).unwrap();
+            assert!(asked.contains("\r\nx-api-key: k\r\n"), "{asked}");
+            let _ = stream.write_all(answer.as_bytes());
         });
         let told = health(port, "k").map_or_else(|e| e.to_string(), |()| "ok".into());
         server.join().unwrap();
@@ -605,36 +563,37 @@ mod tests {
 
     #[test]
     fn the_workspace_server_answer_decides() {
+        let refused = "Workspace authentication failed";
+        let long = format!("HTTP/1.1 200 OK\r\n\r\n{}", " ".repeat(MAX_ANSWER));
         for (answer, expected) in [
             (
-                "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"userId\":\"a\"}",
+                "HTTP/1.1 200 OK\r\ncontent-length: 14\r\n\r\n{\"userId\":\"a\"}",
                 "ok",
             ),
-            ("HTTP/1.1 200 OK\r\n\r\n{\"userId\":\"a\"}", "ok"),
-            (
-                "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}",
-                "Workspace unavailable",
-            ),
-            (
-                "HTTP/1.1 302 Found\r\ncontent-length: 2\r\n\r\n{}",
-                "Workspace unavailable",
-            ),
-            (
-                "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n",
-                REFUSED,
-            ),
-            ("nonsense\r\n\r\n", REFUSED),
-            ("HTTP/1.1 200 OK\r\n", REFUSED),
-            (
-                "HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n",
-                "the answer is too large",
-            ),
-            (
-                "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{}",
-                "the connection broke: unexpected end of file",
-            ),
+            ("HTTP/1.1 200 OK\r\n\r\n{}", "Workspace unavailable"),
+            ("HTTP/1.1 401 Unauthorized\r\n\r\n", refused),
+            ("HTTP/1.1 200 OK\r\n", refused),
+            ("nonsense\r\n\r\n", refused),
+            ("", refused),
+            (&long, refused),
         ] {
             assert_eq!(told(answer), expected, "{answer:?}");
         }
+        assert_ne!(told("HTTP/1.1 200 OK\r\n\r\n{\"userId\":\"a"), "ok");
+    }
+
+    #[test]
+    fn a_server_that_never_ends_its_answer_is_given_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            while stream.write_all(b"a").is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let asked = Instant::now();
+        assert!(health(port, "k").is_err());
+        assert!(asked.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
     }
 }

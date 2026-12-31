@@ -75,7 +75,8 @@ if [ -n "${database-}" ]; then
 	export HYPERIDLE_BIN_DIR="$root/target/debug" HYPERIDLE_RESOURCES="$root"
 	# Also builds the programs the launcher starts.
 	cargo test --locked --workspace --no-run &&
-		tests hyperidle --test control -- --ignored || status=1
+		tests hyperidle --test control -- --ignored &&
+		tests hyperidle-host --test startup -- --ignored || status=1
 	tests hyperidle-storage --test cluster --test restart --test restore -- --ignored
 fi
 exit $status
