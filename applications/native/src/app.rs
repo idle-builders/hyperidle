@@ -48,7 +48,7 @@ pub enum Command {
 
 fn health(client: &Client, profile: &Path) -> Status {
     let link = connection(profile)?;
-    let user = api::request(client, &link, None)?;
+    let user = api::health(client, &link)?;
     if connection(profile)? != link {
         return Err(api::OFFLINE);
     }
@@ -140,7 +140,7 @@ pub fn run(
                     Some("Connection changed. Check the workspace before trying again.")
                 } else if let Ok(marked) = crate::workspaces::started(&profile) {
                     // Once the request leaves, quitting or losing its reply must never hide a person.
-                    match api::request(&client, &session.link, Some((&name, &company))) {
+                    match api::start(&client, &session.link, &name, &company) {
                         Ok(thread) => {
                             first = Some(thread);
                             crate::workspaces::remember_name(&profile, &company);

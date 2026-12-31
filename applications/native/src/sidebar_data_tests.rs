@@ -413,7 +413,7 @@ impl Demo {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
             if let Ok(link) = crate::local::connection(self.profile.path())
-                && let Ok(user) = crate::api::request(&crate::transport::client(), &link, None)
+                && let Ok(user) = crate::api::health(&crate::transport::client(), &link)
             {
                 return Session { link, user };
             }
