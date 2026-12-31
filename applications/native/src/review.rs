@@ -223,10 +223,12 @@ impl State {
         ] {
             load.reconnect(&session.link);
         }
-        let mut changed = open.people.poll() || heard;
+        let mut changed = open.people.poll();
         if changed {
             open.pins_rev += 1;
         }
+        // What a preview page says changes none of the questions.
+        changed |= heard;
         changed |= open.me.poll();
         changed |= open.tasks.poll();
         for (rejects, pending) in &mut open.sending {
