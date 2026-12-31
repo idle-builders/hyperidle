@@ -13,17 +13,6 @@ use rune::{El, Tx, col};
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// What a message's body starts with, which sets the room above it (app.css margins).
-#[derive(Clone, Copy, PartialEq)]
-enum Lead {
-    /// app.css `.msg-para`: words, spaced only from other words.
-    Words,
-    /// app.css `.card` and `.reviews`.
-    Card,
-    /// app.css `.made--inline`.
-    App,
-}
-
 /// Where the messages are drawn: a conversation page (with its pins and
 /// comment controls) or the conversation section of a task page.
 #[derive(Clone, Copy)]
@@ -83,11 +72,12 @@ impl<'a> Cards<'a> {
         let mut body = col().w_full();
         let mut after_words = false;
         for (i, row) in rows.iter().enumerate() {
-            let (mut item, lead) = self.message(row, i == 0);
-            if lead == Lead::Words && after_words && !self.on_task() {
+            let (mut item, words) = self.message(row, i == 0);
+            // app.css `.msg-para`: words are spaced only from other words.
+            if words && after_words && !self.on_task() {
                 item = item.mt(t.sp_2);
             }
-            after_words = lead == Lead::Words;
+            after_words = words;
             body = body.child(item);
         }
         body
@@ -99,8 +89,9 @@ impl<'a> Cards<'a> {
         session.filter(|s| !s.user.is_empty())
     }
 
-    /// One message inside its sender's block.
-    fn message(&self, row: &Value, first: bool) -> (El, Lead) {
+    /// One message inside its sender's block, and whether it starts with words rather than a
+    /// card.
+    fn message(&self, row: &Value, first: bool) -> (El, bool) {
         let t = theme();
         let id = string(row, "id").unwrap_or_default();
         let mut item = col().key(format!("message-{id}")).w_full().gap(t.sp_2);
@@ -108,7 +99,7 @@ impl<'a> Cards<'a> {
         let above = if first { t.sp_4 - t.sp_2 } else { t.sp_4 };
         let session = self.session();
         let thread = string(row, "threadId").unwrap_or_default();
-        let mut lead = Lead::Words;
+        let mut words = true;
         if redacted(row) {
             item = item.child(content::msg_gone());
         } else if let Some(payload) = row.get("payload") {
@@ -116,18 +107,18 @@ impl<'a> Cards<'a> {
                 // What a huddle says is its fold.
                 Some("huddle") => {}
                 Some("questionnaire") => {
-                    lead = Lead::Card;
+                    words = false;
                     item = item.child(self.question(row, payload).mt(above));
                 }
                 Some("review") => {
-                    lead = Lead::Card;
+                    words = false;
                     item = item.child(
                         self.sized(content::reviews([self.review(row, payload)]))
                             .mt(above),
                     );
                 }
                 _ if string(payload, "format") == Some("html") => {
-                    lead = Lead::App;
+                    words = false;
                     let page = string(payload, "text").unwrap_or_default();
                     let mut card = self.sized(content::app_card(format!("detail-{id}"), page));
                     if let Some(session) = session.cloned() {
@@ -146,7 +137,7 @@ impl<'a> Cards<'a> {
                 _ => item = item.child(rich(payload, id)),
             }
         }
-        (item, lead)
+        (item, words)
     }
 
     /// app.css `.card`, `.reviews`, `.made`: `var(--w-measure)` inside `.msg-body` uses `--t-lead`.
