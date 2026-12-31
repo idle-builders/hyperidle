@@ -220,6 +220,16 @@ fn a_persons_page_says_what_waits_for_them_and_what_they_started() {
         ],
     );
     assert!(!has(&live, "person-edit"), "not yours to edit");
+    settled(&mut live);
+    live.rt.update(|s, _| s.changed("conversations"));
+    settled(&mut live);
+    let mut reads = requests(&live, "search_threads");
+    reads.sort();
+    let member = r#"search_threads {"member":"bo"}"#;
+    assert_eq!(
+        reads,
+        [member, member, "search_threads {}", "search_threads {}"]
+    );
     press(&mut live, "job-th-1");
     there(&mut live, "/conversations/th-1");
     back(&mut live);

@@ -1169,7 +1169,7 @@ fn thread_view(
             &task.title,
             &format!("{who} · {}", task.state),
         )
-        .on_press(move |s: &mut State, tx: &mut Tx| s.go_new(Route::task(id.as_str()), tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.follow(&format!("/work/{id}"), tx))
     }));
     parts.push(start::reply_box(state, m).key("comment-field"));
     parts
