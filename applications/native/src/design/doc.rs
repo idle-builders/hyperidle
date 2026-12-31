@@ -1109,9 +1109,7 @@ pub fn copies(text: El, blocks: &Rc<[Rc<Block>]>) -> El {
                 Some((at(t.range().start), at(t.range().end)))
             });
             let (from, to) = ends.reduce(|all, one| (all.0, one.1))?;
-            // Only a copy needs the blocks side by side.
-            let all: Vec<Block> = blocks.iter().map(|b| (**b).clone()).collect();
-            let (plain, rich) = copy_between(&all, from, to);
+            let (plain, rich) = copy_between(&blocks, from, to);
             // Chromium's mark, without which other apps misread the letters.
             Some(if html {
                 format!("<meta charset='utf-8'>{rich}")

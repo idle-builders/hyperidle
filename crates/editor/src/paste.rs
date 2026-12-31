@@ -1512,17 +1512,13 @@ pub(crate) fn picked_html(doc: &Node, whole: bool) -> Option<String> {
 }
 
 /// The plain text and HTML of `from..to` in a document that is only read.
-pub fn copy_between(blocks: &[Block], from: Pos, to: Pos) -> (String, String) {
+pub fn copy_between(blocks: &[Rc<Block>], from: Pos, to: Pos) -> (String, String) {
     let (doc, a, b) = selected_blocks(blocks, from, to);
     serialize(&doc, a, b)
 }
 
 // Each block already carries all its ancestors, even deep inside a list or table.
-fn selected_blocks(
-    blocks: &[impl std::borrow::Borrow<Block>],
-    from: Pos,
-    to: Pos,
-) -> (Node, usize, usize) {
+fn selected_blocks(blocks: &[Rc<Block>], from: Pos, to: Pos) -> (Node, usize, usize) {
     let doc = from_blocks(&blocks[from.block..=to.block]);
     let spots = places(&doc, true);
     (

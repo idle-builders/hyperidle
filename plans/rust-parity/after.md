@@ -6,6 +6,7 @@ What the comparison left behind: faults of the old app that were copied on purpo
 
 **Loses or blocks work**
 - Editing a Markdown document drops its pictures.
+- A document open for writing keeps its text when somebody else saves it. If nothing was unsaved at that moment, the next letter typed saves the old text over theirs, without the "Someone else saved" message (`Think.tsx:558`, `DocEditor.tsx:139`).
 - An `[ ]` item in a mixed list gains one more bullet with every save.
 - Apply can overwrite what is being typed. Typing on a checkbox that is redrawn keeps only the first letter.
 - A failed refresh of a document drops an unsent reply. A comment box stays blocked after a dropped connection.
