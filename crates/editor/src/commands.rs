@@ -254,8 +254,7 @@ impl Cmd {
 
     fn split_block(&mut self) -> bool {
         let (from, to) = (self.from(), self.to());
-        let doc = self.tr.doc.clone();
-        let (f, t) = (Resolved::new(&doc, from), Resolved::new(&doc, to));
+        let (f, t) = (self.at(from), self.at(to));
         if !f.parent().ty.textblock() {
             return false;
         }
@@ -267,17 +266,20 @@ impl Cmd {
         } else {
             Vec::new()
         };
-        let mut scratch = Tr::new(doc.clone());
-        if from < to {
+        // The document with the selection gone, where there is one.
+        let scratch = (from < to).then(|| {
+            let mut scratch = Tr::new(self.tr.doc.clone());
             scratch.delete_range(from, to);
-        }
-        let split_at = scratch.map(from, true);
+            scratch
+        });
+        let split_at = scratch.as_ref().map_or(from, |s| s.map(from, true));
+        let left = scratch.as_ref().map_or(&self.tr.doc, |s| &s.doc);
         // The block the words began in turns into a paragraph.
         let retype = !at_end && f.parent_offset() == 0 && f.parent().ty != Ty::Paragraph;
-        let mut can = can_split(&scratch.doc, split_at, 1, &types);
+        let mut can = can_split(left, split_at, 1, &types);
         if types.is_empty()
             && !can
-            && can_split(&scratch.doc, split_at, 1, std::slice::from_ref(&paragraph))
+            && can_split(left, split_at, 1, std::slice::from_ref(&paragraph))
         {
             can = true;
             types = vec![paragraph];
@@ -286,12 +288,14 @@ impl Cmd {
             return false;
         }
         // Where that block went with the words, the old command fails on what stands there.
-        if retype && from < to {
+        if retype && let Some(scratch) = &scratch {
             let before = scratch.map(f.before(d), true);
             if node_at(&scratch.doc, before).is_some_and(|n| !n.ty.textblock()) {
                 return false;
             }
         }
+        // Kept as they stand before the change, for the block the words began in.
+        let above = retype.then(|| (f.before(d), f.node(d - 1).clone()));
         let first = self.tr.steps.len();
         if from < to {
             self.tr.delete_range(from, to);
@@ -299,11 +303,11 @@ impl Cmd {
         let map = |tr: &Tr, p| tr.steps[first..].iter().fold(p, |p, s| s.map(p, true));
         let pos = map(&self.tr, from);
         self.tr.split(pos, 1, &types);
-        if retype {
-            let before = map(&self.tr, f.before(d));
+        if let Some((start, holder)) = above {
+            let before = map(&self.tr, start);
             let index = self.at(before).index(self.at(before).depth());
-            if can_replace_with(f.node(d - 1), index, index + 1, Ty::Paragraph) {
-                let before = map(&self.tr, f.before(d));
+            if can_replace_with(&holder, index, index + 1, Ty::Paragraph) {
+                let before = map(&self.tr, start);
                 self.tr.set_markup(before, &Node::new(Ty::Paragraph));
             }
         }

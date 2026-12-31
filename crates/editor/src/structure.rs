@@ -118,10 +118,9 @@ pub(crate) fn lift_target(doc: &Node, range: &Range) -> Option<usize> {
 impl Tr {
     /// Takes the range out of the nodes around it, down to depth `target`.
     pub fn lift(&mut self, range: &Range, target: usize) {
-        let doc = self.doc.clone();
         let (from, to) = (
-            Resolved::new(&doc, range.from),
-            Resolved::new(&doc, range.to),
+            Resolved::new(&self.doc, range.from),
+            Resolved::new(&self.doc, range.to),
         );
         let gap_from = from.before(range.depth + 1);
         let gap_to = to.after(range.depth + 1);
@@ -213,8 +212,7 @@ impl Tr {
 
     /// Splits `depth` nodes at `pos`. The later halves take the kinds in `types`, outermost first.
     pub fn split(&mut self, pos: usize, depth: usize, types: &[Option<Node>]) {
-        let doc = self.doc.clone();
-        let at = Resolved::new(&doc, pos);
+        let at = Resolved::new(&self.doc, pos);
         let (mut before, mut after): (Vec<Node>, Vec<Node>) = (Vec::new(), Vec::new());
         for i in (0..depth).rev() {
             let node = at.node(at.depth() - (depth - 1 - i));
