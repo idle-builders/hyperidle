@@ -129,8 +129,7 @@ impl<'a> Cards<'a> {
                 _ if string(payload, "format") == Some("html") => {
                     lead = Lead::App;
                     let page = string(payload, "text").unwrap_or_default();
-                    let mut card =
-                        self.sized(content::app_card(format!("detail-{id}"), page, true));
+                    let mut card = self.sized(content::app_card(format!("detail-{id}"), page));
                     if let Some(session) = session.cloned() {
                         let app = AppRef::Message {
                             thread: thread.to_owned(),
