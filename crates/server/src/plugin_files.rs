@@ -40,7 +40,6 @@ impl Drop for Scratch {
     }
 }
 
-#[cfg(unix)]
 fn make_writable(dir: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(meta) = fs::symlink_metadata(dir) else {
@@ -62,9 +61,6 @@ fn make_writable(dir: &Path) {
         }
     }
 }
-
-#[cfg(not(unix))]
-fn make_writable(_dir: &Path) {}
 
 fn run(program: &str, command: &mut Command, args: &[&str]) -> Result<(), String> {
     let output = command.stdin(Stdio::null()).output().map_err(|error| {
