@@ -224,24 +224,25 @@ impl Conversation<'_> {
         if !body.contains('@') {
             return Ok(vec![]);
         }
-        let mut users = vec![];
-        for r in tx.query("SELECT id,name,role,run FROM users", &[]).await? {
-            users.push(json!({"id":r.try_get::<_,&str>(0)?,"name":r.try_get::<_,&str>(1)?,"role":r.try_get::<_,&str>(2)?,"run":r.try_get::<_,bool>(3)?}));
-        }
-        let mut found = crate::mentions::resolve(
-            body,
-            payload["refs"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            &self.members,
-            self.actor,
-            &users,
-            self.actor == "system:propagation"
-                && payload["refs"]
-                    .as_array()
-                    .is_some_and(|refs| refs.iter().any(|r| r["kind"] == "mention")),
-        );
+        let refs = payload["refs"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        // The system's own mentions are already named: there is nobody to look up.
+        let explicit =
+            self.actor == "system:propagation" && refs.iter().any(|r| r["kind"] == "mention");
+        let rows = if explicit {
+            vec![]
+        } else {
+            tx.query("SELECT id,name,run FROM users WHERE role <> 'system'", &[])
+                .await?
+        };
+        let users = rows
+            .iter()
+            .map(|r| Ok((r.try_get(0)?, r.try_get(1)?, r.try_get(2)?)))
+            .collect::<Result<Vec<_>, hyperidle_pg::Error>>()?;
+        let mut found =
+            crate::mentions::resolve(body, refs, &self.members, self.actor, &users, explicit);
         if !found.programs.is_empty() {
             let ctx=tx.query_one("SELECT (SELECT team_id FROM user_teams WHERE user_id=$1 ORDER BY team_id LIMIT 1),(SELECT discipline FROM users WHERE id=$2 AND $3='agent')",&[&self.actor,&self.host_id,&self.host]).await?;
             let team = if self.host == "team" {
@@ -263,7 +264,7 @@ impl Conversation<'_> {
                     self.now,
                 )
                 .await?;
-                changes.push(crate::changes::Event::agent(&id, self.now));
+                changes.push(crate::changes::Event::agent(&id));
                 found.refs[i]["identityId"] = json!(id);
                 found.added.push(id.clone());
                 found.mentioned.push(id);
@@ -338,9 +339,9 @@ fn verdict_edit(task: &str, done_when: Option<String>, decision: &Value, resumes
     if decision != "approve" {
         return json!({"id":task,"state":"in_progress"});
     }
-    let mut lines = crate::task_rows::criteria(&json!(done_when));
+    let mut lines = crate::task_rows::criteria(done_when.as_deref());
     let mut met = true;
-    for line in lines.as_array_mut().into_iter().flatten() {
+    for line in &mut lines {
         if line["by"] == "review" && line["state"] == "open" {
             line["state"] = json!("met");
         }
@@ -624,9 +625,7 @@ pub async fn write(
         c.deliver(
             tx,
             id,
-            change.data["id"]
-                .as_str()
-                .ok_or_else(|| crate::changes::unavailable("message change missing id"))?,
+            &change.change,
             &mentioned,
             woke.zip(reply.as_deref()).filter(|_| !stale),
             &mut nudges,

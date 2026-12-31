@@ -41,20 +41,25 @@ async fn check_parent(
     scope: &str,
 ) -> Result<(), Error> {
     let exists = match kind {
-        "document" => match lookup(tx, actor, parent).await? {
-            None => false,
-            Some((_, false)) => {
-                return Err(problem(
-                    json!({"code":"forbidden_parent","message":"You cannot see the document you named as a parent.","path":"parent"}),
-                ));
-            }
-            Some(_) => {
-                if let Some(p) = tree::check(tx, id, parent, scope).await? {
-                    return Err(problem(p));
+        "document" => {
+            let sql = format!(
+                "SELECT coalesce({VISIBLE},false) FROM documents d WHERE d.id=$2 FOR UPDATE"
+            );
+            match tx.query_opt(&sql, &[&actor, &parent]).await? {
+                None => false,
+                Some(row) => {
+                    if !row.try_get::<_, bool>(0)? {
+                        return Err(problem(
+                            json!({"code":"forbidden_parent","message":"You cannot see the document you named as a parent.","path":"parent"}),
+                        ));
+                    }
+                    if let Some(p) = tree::check(tx, id, parent, scope).await? {
+                        return Err(problem(p));
+                    }
+                    true
                 }
-                true
             }
-        },
+        }
         "thread" => crate::visibility::threads(tx, actor, &[parent.into()])
             .await?
             .contains(parent),
@@ -110,8 +115,11 @@ pub async fn write(
     run: &Value,
     now: &str,
 ) -> Result<Saved, Error> {
-    save(tx, actor, v, run, now, false).await
+    let (doc, events) = save(tx, actor, v, run, now, false).await?;
+    let view = crate::documents::view(tx, actor, doc).await?;
+    Ok(Saved { view, events })
 }
+/// The saved document and what there is to tell of it, without the page around it.
 pub async fn save(
     tx: &Transaction<'_>,
     actor: &str,
@@ -119,7 +127,7 @@ pub async fn save(
     run: &Value,
     now: &str,
     internal: bool,
-) -> Result<Saved, Error> {
+) -> Result<(Value, Vec<crate::changes::Event>), Error> {
     // Serialize tree changes across hosts so two simultaneous moves cannot create a cycle.
     tx.query_one(
         "SELECT pg_advisory_xact_lock(104730,hashtext(current_schema()))",
@@ -282,8 +290,5 @@ pub async fn save(
     if create || old["body"] != body {
         tx.execute("UPDATE plugin_contributions SET detached_at=$2, detached_by=$3 WHERE kind='document' AND entity_id=$1",&[&id,&now,&actor]).await?;
     }
-    Ok(Saved {
-        view: crate::documents::view(tx, actor, doc).await?,
-        events,
-    })
+    Ok((doc, events))
 }

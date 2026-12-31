@@ -16,7 +16,7 @@ pub fn resolve(
     existing: &[Value],
     members: &[String],
     sender: &str,
-    users: &[Value],
+    users: &[(&str, &str, bool)],
     explicit: bool,
 ) -> Mentions {
     let members: HashSet<&str> = members.iter().map(String::as_str).collect();
@@ -51,22 +51,12 @@ pub fn resolve(
 
 fn resolve_text(
     text: &str,
-    users: &[Value],
+    users: &[(&str, &str, bool)],
     members: &HashSet<&str>,
     sender: &str,
     result: &mut Mentions,
 ) {
-    let mut pool: Vec<_> = users
-        .iter()
-        .filter(|user| user["role"] != "system")
-        .filter_map(|user| {
-            Some((
-                user["id"].as_str()?,
-                user["name"].as_str()?,
-                user["run"] == true,
-            ))
-        })
-        .collect();
+    let mut pool = users.to_vec();
     pool.sort_by(|a, b| {
         members
             .contains(b.0)
@@ -273,14 +263,13 @@ mod tests {
     #[test]
     fn resolves_handles_before_names_and_prefers_members() {
         let users = [
-            json!({"id":"aaa","name":"Nova"}),
-            json!({"id":"zzz","name":"NOVA"}),
-            json!({"id":"vip","name":"aaa"}),
-            json!({"id":"run-1","name":"Long Run","run":true}),
-            json!({"id":"hidden","name":"Invisible","role":"system"}),
+            ("aaa", "Nova", false),
+            ("zzz", "NOVA", false),
+            ("vip", "aaa", false),
+            ("run-1", "Long Run", true),
         ];
         let result = resolve(
-            "@Nova @AAA @zzz @Long Run @run-1 @hidden",
+            "@Nova @AAA @zzz @Long Run @run-1",
             &[],
             &["zzz".into(), "vip".into()],
             "sender",
@@ -300,7 +289,7 @@ mod tests {
     #[test]
     fn preserves_program_ref_indices_and_respects_named_aliases() {
         let existing = [json!({"kind":"link"})];
-        let users = [json!({"id":"person","name":"Codex/Research"})];
+        let users = [("person", "Codex/Research", false)];
         let result = resolve(
             "cc @CLAUDE/Équipe-Ⅳ @claude @codex/research @codex/dev",
             &existing,
@@ -323,7 +312,7 @@ mod tests {
 
     #[test]
     fn an_agent_named_after_a_program_is_mentioned_instead_of_it() {
-        let users = [json!({"id":"agent","name":"Claude"})];
+        let users = [("agent", "Claude", false)];
         for text in ["@claude", "@claude/design"] {
             let result = resolve(text, &[], &[], "sender", &users, false);
             assert_eq!(result.mentioned, ["agent"]);
@@ -334,10 +323,10 @@ mod tests {
     #[test]
     fn uses_javascript_whitespace_boundaries_and_utf16_lengths() {
         let people = [
-            json!({"id":"nova-id","name":"Nova"}),
-            json!({"id":"assistant","name":"Founder's Assistant"}),
-            json!({"id":"team","name":"My Team"}),
-            json!({"id":"agent","name":"My Team Agent"}),
+            ("nova-id", "Nova", false),
+            ("assistant", "Founder's Assistant", false),
+            ("team", "My Team", false),
+            ("agent", "My Team Agent", false),
         ];
         for (text, expected) in [
             ("", vec![]),
@@ -376,10 +365,10 @@ mod tests {
                 .is_empty()
         );
         let users = [
-            json!({"id":"short","name":"Maya"}),
-            json!({"id":"long","name":"Maya 🚀"}),
-            json!({"id":"dot","name":"İ"}),
-            json!({"id":"greek","name":"ΟΣ"}),
+            ("short", "Maya", false),
+            ("long", "Maya 🚀", false),
+            ("dot", "İ", false),
+            ("greek", "ΟΣ", false),
         ];
         let result = resolve(
             "x@Maya @Maya_ \u{0085}@Maya \u{feff}@MAYA 🚀! @İ @i\u{307} @ΟΣé",
@@ -422,10 +411,7 @@ mod tests {
 
     #[test]
     fn sorts_colliding_ids_with_locale_order() {
-        let users = [
-            json!({"id":"B","name":"Same"}),
-            json!({"id":"ä","name":"Same"}),
-        ];
+        let users = [("B", "Same", false), ("ä", "Same", false)];
         let result = resolve("@same", &[], &[], "sender", &users, false);
         assert_eq!(result.mentioned, ["ä"]);
     }
@@ -455,7 +441,11 @@ mod tests {
     #[test]
     fn limits_new_refs_and_keeps_a_self_mention() {
         let users: Vec<_> = (0..25)
-            .map(|index| json!({"id":format!("u{index}"),"name":format!("User {index}")}))
+            .map(|index| (format!("u{index}"), format!("User {index}")))
+            .collect();
+        let users: Vec<_> = users
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str(), false))
             .collect();
         for count in [21, 25] {
             let text = (0..count)
@@ -471,7 +461,7 @@ mod tests {
 
     #[test]
     fn clamps_utf16_slice_at_end_of_text_when_lowercasing_expands() {
-        let users = [json!({"id":"dot","name":"İ"})];
+        let users = [("dot", "İ", false)];
         let direct = resolve("@İ", &[], &[], "sender", &users, false);
         assert_eq!(direct.mentioned, ["dot"]);
         assert_eq!(direct.added, ["dot"]);

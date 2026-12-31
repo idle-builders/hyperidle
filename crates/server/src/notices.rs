@@ -1,18 +1,21 @@
+use crate::changes::Change;
 use hyperidle_pg::{Error, Transaction};
-use serde_json::Value;
 
 /// Tells people about a change. `woke` is whoever the change already told itself:
 /// they get no follow of the event on top.
 pub async fn stage(
     tx: &Transaction<'_>,
-    change: &Value,
+    change: &Change,
     woke: Option<&str>,
 ) -> Result<Vec<String>, Error> {
-    let actor = change["actor"].as_str().unwrap();
-    let id = change["objectId"].as_str().unwrap();
-    let at = change["at"].as_str().unwrap();
-    let kind = change["kind"].as_str().unwrap();
-    let object = change["object"].as_str().unwrap();
+    let Change {
+        object,
+        kind,
+        ref actor,
+        object_id: ref id,
+        ref at,
+        ..
+    } = *change;
     let event = format!("{object}.{kind}");
     if event == "task.created" {
         tx.execute("INSERT INTO follows(id,user_id,event,object_id,paused,created_at,updated_at)
@@ -74,9 +77,8 @@ pub async fn stage(
     INSERT INTO inbox(id,user_id,reason,key,object_id,change_id,follow_id,created_at)
     SELECT gen_random_uuid()::text,user_id,'follow','change:'||$7,$1,$7,id,$2 FROM selected
     ON CONFLICT(user_id,key) DO NOTHING RETURNING user_id");
-    let change_id = change["id"].as_str().unwrap();
     let mut args: Vec<&(dyn hyperidle_pg::types::ToSql + Sync)> = vec![
-        &id, &at, &actor, &event, &reasons, &people, &change_id, &woke,
+        &id, &at, &actor, &event, &reasons, &people, &change.id, &woke,
     ];
     if object == "thread" {
         args.push(&members);

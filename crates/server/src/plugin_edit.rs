@@ -22,17 +22,16 @@ fn fail(code: &str, message: impl Into<String>) -> Error {
 }
 impl Edit<'_, '_> {
     async fn view(&self) -> Result<Value, Error> {
-        plugins::installed(self.tx, self.actor)
+        plugins::installed(self.tx, self.actor, Some(self.id))
             .await?
-            .into_iter()
-            .find(|v| v["id"] == self.id)
+            .pop()
             .ok_or_else(|| crate::changes::unavailable("edit_plugin: saved plugin missing"))
     }
     async fn save_document(&mut self, input: Value) -> Result<(), Error> {
-        let saved =
+        let (_, events) =
             crate::document_edit::save(self.tx, self.actor, &input, &Value::Null, &self.now, true)
                 .await?;
-        self.events.extend(saved.events);
+        self.events.extend(events);
         Ok(())
     }
     async fn document(&mut self, input: Value) -> Result<(), Error> {
@@ -47,7 +46,7 @@ impl Edit<'_, '_> {
         match kind {
             "agent" => {
                 self.tx.execute("UPDATE users SET status=CASE WHEN $2 THEN 'active' ELSE 'inactive' END WHERE id=$1 AND kind='ai'",&[&key,&live]).await?;
-                self.events.push(Event::agent(key, &self.now));
+                self.events.push(Event::agent(key));
             }
             "workflow" if forget => {
                 self.tx

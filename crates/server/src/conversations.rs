@@ -41,7 +41,8 @@ pub fn parse(input: Value) -> Result<Value, Vec<Value>> {
 
 fn app_shows(row: &Value, needle: &str) -> bool {
     let html = row["text"].as_str().unwrap_or_default();
-    [app_page::summary(html), app_page::title(html)]
+    let (title, summary) = app_page::about(html);
+    [summary, title]
         .into_iter()
         .flatten()
         .any(|s| s.to_lowercase().contains(needle))

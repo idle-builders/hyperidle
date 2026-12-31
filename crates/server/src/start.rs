@@ -80,7 +80,7 @@ pub(super) async fn create(
         )
         .await
         .map_err(crate::internal)?;
-        let thread = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at)
+        let (thread, events) = adjust::write(&tx, id, &json!({"title":"Getting started"}), &at)
             .await
             .map_err(|err| match err {
                 changes::Error::Problems(_) => {
@@ -88,11 +88,11 @@ pub(super) async fn create(
                 }
                 changes::Error::Unavailable => crate::server_error(),
             })?;
-        Ok((person, thread))
+        Ok((person, thread, events))
     }
     .await;
-    let (person, thread) = match result {
-        Ok(pair) => pair,
+    let (person, thread, events) = match result {
+        Ok(made) => made,
         Err(err) => {
             tx.rollback().await.map_err(crate::internal)?;
             return Err(err);
@@ -100,10 +100,10 @@ pub(super) async fn create(
     };
     let mut said = changes::Said::default();
     person.said(&mut said);
-    for event in thread.events {
+    for event in events {
         said.event(event)
     }
     ws.inbox.commit(tx, said).await.map_err(crate::internal)?;
     drop(db);
-    Ok(json!({"threadId":thread.view["thread"]["id"]}))
+    Ok(json!({"threadId":thread}))
 }
