@@ -179,28 +179,29 @@ fn failed(problem: impl Into<String>) -> Value {
 }
 
 async fn found(actions: &Actions, id: &str) -> Result<Value, Value> {
-    let rows = actions
+    let mut rows = actions
         .call("search_documents", json!({"ids":[id]}))
         .await?;
-    Ok(rows[0].clone())
+    Ok(rows.get_mut(0).map(Value::take).unwrap_or_default())
 }
 
 /// A save over someone else's change is dropped; the next one goes over theirs.
 async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), Value> {
     let edit = json!({"id":doc.id,"version":doc.version,"body":body});
-    let row = match actions.call("edit_document", edit).await {
-        Ok(reply) => reply["document"].clone(),
+    let version = match actions.call("edit_document", edit).await {
+        Ok(reply) => reply["document"]["version"].as_i64(),
         Err(refusal) if refusal["code"] == "stale" => {
             hyperidle_domain::log::warn(
                 "run-orchestration.writeback",
                 "writeback: stale edit discarded, manifest advanced to the durable version",
                 json!({"documentId": doc.id}),
             );
-            found(actions, &doc.id).await.unwrap_or_default()
+            let row = found(actions, &doc.id).await.unwrap_or_default();
+            row["version"].as_i64()
         }
         Err(refusal) => return Err(refusal),
     };
-    doc.version = row["version"].as_i64().unwrap_or(doc.version);
+    doc.version = version.unwrap_or(doc.version);
     Ok(())
 }
 
@@ -223,8 +224,11 @@ async fn create(
     path: PathBuf,
     new: Value,
 ) -> Result<Value, Value> {
-    let reply = actions.call("edit_document", new).await?;
-    let doc = reply["document"].clone();
+    let mut reply = actions.call("edit_document", new).await?;
+    let doc = reply
+        .get_mut("document")
+        .map(Value::take)
+        .unwrap_or_default();
     let (Some(id), Some(version)) = (doc["id"].as_str(), doc["version"].as_i64()) else {
         return Err(failed("No document came back"));
     };
