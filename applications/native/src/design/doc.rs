@@ -1008,12 +1008,7 @@ fn gapped<S: 'static>(inside: El, from: usize, to: usize, depth: usize, look: Lo
 }
 
 /// app.css `.doc-text .tiptap > *`, and in edit mode its handle.
-fn top<S: 'static>(
-    blocks: &[Rc<Block>],
-    from: usize,
-    to: usize,
-    look: Look<'_, S>,
-) -> El {
+fn top<S: 'static>(blocks: &[Rc<Block>], from: usize, to: usize, look: Look<'_, S>) -> El {
     let t = theme();
     let first: &Block = &blocks[from];
     if first.path.is_empty() && first.kind == Kind::Rule {

@@ -25,7 +25,10 @@ pub(super) fn on_control(tx: &Tx) -> bool {
 }
 
 /// The margin, the text its places are in and how its words are found.
-fn text_of<R>(s: &mut State, then: impl FnOnce(&mut Margin, &[Rc<Block>], &Segments) -> R) -> Option<R> {
+fn text_of<R>(
+    s: &mut State,
+    then: impl FnOnce(&mut Margin, &[Rc<Block>], &Segments) -> R,
+) -> Option<R> {
     let p = &mut s.navigation.knowledge;
     let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
         return None;
@@ -403,10 +406,12 @@ impl State {
             if m.picked.as_ref().map(|p| p.spot) == spot {
                 return false;
             }
-            m.picked = spot.zip(blocks.get(from.block)).map(|(spot, block)| Picked {
-                spot,
-                start: selection_start(block, from),
-            });
+            m.picked = spot
+                .zip(blocks.get(from.block))
+                .map(|(spot, block)| Picked {
+                    spot,
+                    start: selection_start(block, from),
+                });
             m.lines.remove(PICKED);
             true
         });
