@@ -74,12 +74,13 @@ struct Reads {
     tasks: Load,
     /// The conversations you are in.
     mine: Load,
-    /// The user's own conversations.
-    theirs: Load,
-    sessions: Load,
+    /// A person's own conversations.
+    theirs: Option<Load>,
+    /// An agent's running sessions, own documents and workflows.
+    sessions: Option<Load>,
     plugins: Load,
-    documents: Load,
-    workflows: Load,
+    documents: Option<Load>,
+    workflows: Option<Load>,
     /// The documents `open_user` names and this agent’s workflow prompts.
     files: Load,
 }
@@ -91,13 +92,19 @@ impl Reads {
             &mut self.tasks,
             &mut self.mine,
             &mut self.files,
-            &mut self.theirs,
-            &mut self.sessions,
             &mut self.plugins,
-            &mut self.documents,
-            &mut self.workflows,
         ]
         .into_iter()
+        .chain(
+            [
+                &mut self.theirs,
+                &mut self.sessions,
+                &mut self.documents,
+                &mut self.workflows,
+            ]
+            .into_iter()
+            .flatten(),
+        )
     }
 }
 
@@ -153,8 +160,9 @@ impl Panel {
     }
 
     pub(super) fn reload_workflows(&mut self) {
-        if let Some(reads) = self.open.as_mut().and_then(|o| o.reads.as_mut()) {
-            reads.workflows.reload();
+        let reads = self.open.as_mut().and_then(|o| o.reads.as_mut());
+        if let Some(workflows) = reads.and_then(|r| r.workflows.as_mut()) {
+            workflows.reload();
         }
     }
 
@@ -203,7 +211,7 @@ impl Panel {
         let id = string(user, "id")?;
         let name = string(user, "name").unwrap_or_default();
         let agent = string(user, "kind") == Some("ai");
-        let workflows = rows(open.reads.as_ref().map(|r| &r.workflows));
+        let workflows = rows(open.reads.as_ref().and_then(|r| r.workflows.as_ref()));
         let listed = if agent {
             words::start_rows_for_agent(name, id, workflows)
         } else {
@@ -320,11 +328,11 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
     let name = string(user, "name").unwrap_or_default();
     let agent = string(user, "kind") == Some("ai");
     let me = id == you;
-    let read = |f: fn(&Reads) -> &Load| rows(reads.map(f));
-    let named = read(|r| &r.users);
-    let tasks = read(|r| &r.tasks);
-    let mine = read(|r| &r.mine);
-    let workflows = read(|r| &r.workflows);
+    let read = |f: fn(&Reads) -> Option<&Load>| rows(reads.and_then(f));
+    let named = read(|r| Some(&r.users));
+    let tasks = read(|r| Some(&r.tasks));
+    let mine = read(|r| Some(&r.mine));
+    let workflows = read(|r| r.workflows.as_ref());
     let listed = |id: &str| named.iter().find(|u| string(u, "id") == Some(id));
 
     let file = list(view, "documentIds")
@@ -332,7 +340,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         .find(|d| string(d, "slot") == Some("agent_file"))
         .and_then(|d| string(d, "id"));
     let file_doc = file.and_then(|file| {
-        read(|r| &r.files)
+        read(|r| Some(&r.files))
             .iter()
             .find(|d| string(d, "id") == Some(file))
     });
@@ -343,7 +351,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         file,
         file_doc,
         loaded: reads.is_some_and(|r| r.files.data().is_some()),
-        documents: read(|r| &r.documents),
+        documents: read(|r| r.documents.as_ref()),
     };
     let unwritten = own.unwritten();
     let empty = file_doc
@@ -352,18 +360,18 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
 
     let (first, second, stand) = if agent {
         let jobs = words::agent_jobs(tasks, id, clock);
-        let running = words::running_of(read(|r| &r.sessions), tasks);
+        let running = words::running_of(read(|r| r.sessions.as_ref()), tasks);
         let doing = Doing {
             paused: string(user, "status") == Some("inactive"),
             unwritten,
-            running: running.get(id).map_or(&[], Vec::as_slice),
+            running: running.get(id).copied(),
             asking: words::asking(tasks, id),
             next_run: words::next_run(workflows, id, clock.now_ms),
         };
         let stand = words::agent_stand(&doing, clock.now_ms);
         (jobs.on, jobs.done_today, stand)
     } else {
-        let waiting = words::waiting_jobs(read(|r| &r.theirs), clock.now_ms);
+        let waiting = words::waiting_jobs(read(|r| r.theirs.as_ref()), clock.now_ms);
         let started = words::started_jobs(
             tasks,
             id,
@@ -371,7 +379,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
             &words::started_by(mine, id),
             clock.now_ms,
         );
-        let stand = words::person_stand(&waiting, me);
+        let stand = words::person_stand(waiting.iter().filter_map(|j| j.needs), me);
         (waiting, started, stand)
     };
 
@@ -382,8 +390,8 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         Some((o.to_owned(), said.to_owned()))
     });
     let direct = words::direct_thread(mine, you, id);
-    let working = !read(|r| &r.sessions).is_empty();
-    let plugin = words::plugin_of(id, read(|r| &r.plugins)).and_then(|p| {
+    let working = !read(|r| r.sessions.as_ref()).is_empty();
+    let plugin = words::plugin_of(id, read(|r| Some(&r.plugins))).and_then(|p| {
         let name = crate::plugins::words::plugin_name(string(p, "name")?);
         Some((string(p, "id")?.to_owned(), name))
     });
@@ -459,6 +467,24 @@ pub(crate) fn start(
     Load::new(&session.link, action, input.to_string(), topics, wake)
 }
 
+/// A read of documents for their names and marks, without their bodies.
+pub(crate) fn start_list(
+    wake: &Option<rune::Waker>,
+    session: &Session,
+    input: Value,
+    topics: &[&str],
+) -> Load {
+    let wake = wake.clone().unwrap_or_else(|| std::sync::Arc::new(|| {}));
+    Load::viewing(
+        Some("list"),
+        &session.link,
+        "search_documents",
+        input.to_string(),
+        topics,
+        wake,
+    )
+}
+
 impl State {
     /// Opens `/people/<id>`. The same page keeps what was read.
     pub(crate) fn open_person(&mut self, id: String, tx: &mut Tx) {
@@ -477,7 +503,7 @@ impl State {
         {
             return;
         }
-        if !self.open_destination(Destination::Person, None, tx) {
+        if !self.open_destination(Destination::Person, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
@@ -532,7 +558,7 @@ impl State {
             return;
         };
         let agent = string(user, "kind") == Some("ai");
-        let workflows = rows(open.reads.as_ref().map(|r| &r.workflows));
+        let workflows = rows(open.reads.as_ref().and_then(|r| r.workflows.as_ref()));
         let documents = list(view, "documentIds")
             .iter()
             .filter_map(|d| string(d, "id"));
@@ -555,31 +581,20 @@ impl State {
             ),
             tasks: read("search_tasks", object([]), &["tasks"]),
             mine: read("search_threads", object([]), &["conversations"]),
-            theirs: read(
-                "search_threads",
-                object([("member", id())]),
-                &["conversations"],
-            ),
-            sessions: read(
-                "search_sessions",
-                object([("agentId", id()), ("state", "running".into())]),
-                &["sessions:running"],
-            ),
+            theirs: (!agent).then(|| {
+                let input = object([("member", id())]);
+                read("search_threads", input, &["conversations"])
+            }),
+            sessions: agent.then(|| {
+                let input = object([("agentId", id()), ("state", "running".into())]);
+                read("search_sessions", input, &["sessions:running"])
+            }),
             plugins: read("search_plugins", object([]), &[]),
-            documents: read(
-                "search_documents",
-                object([("scopeKind", "user".into())]),
-                &["documents"],
-            ),
-            workflows: read(
-                "search_workflows",
-                if agent {
-                    object([("agentId", id())])
-                } else {
-                    object([])
-                },
-                &[],
-            ),
+            documents: agent.then(|| {
+                let input = object([("scopeKind", "user".into())]);
+                start_list(wake, session, input, &["documents"])
+            }),
+            workflows: agent.then(|| read("search_workflows", object([("agentId", id())]), &[])),
             files: read("search_documents", files, &["documents"]),
         };
         open.reads = Some(reads);
@@ -907,10 +922,10 @@ fn section(title: &str, items: &[Job], none: &str) -> impl Iterator<Item = El> {
 }
 
 /// People.tsx `Section`: a part of the box, with its rows and what may be added to it.
-fn box_section(title: &str, sub: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
+fn box_section(title: &str, rows: Vec<El>, none: Option<&str>, add: Option<El>) -> El {
     let none = rows.is_empty().then(|| none.map(page::none)).flatten();
     page::tbox_sec(
-        std::iter::once(page::tbox_title(title, sub))
+        std::iter::once(page::tbox_title(title, ""))
             .chain(none)
             .chain(rows)
             .chain(add),
@@ -1130,7 +1145,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
     let runner = device
         .runner
         .filter(|_| m.takes)
-        .and_then(|(held, moved)| words::runner_button(true, held, moved));
+        .and_then(|(held, moved)| words::runner_button(held, moved));
     if runner.is_some() {
         acts.push(
             controls::btn(Kind::Plain, Size::Small, "person-move", "Move here")
@@ -1168,7 +1183,6 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
         });
         parts.push(box_section(
             "Starts working when",
-            "",
             rows.collect(),
             Some("Only when someone hands it a task or names it in a thread."),
             add,
@@ -1199,7 +1213,7 @@ fn info_box(m: &Rc<Model>, problem: Option<&str>, device: &Device, here: Here) -
             },
         )
     });
-    parts.push(box_section(title, "", about.collect(), none, add));
+    parts.push(box_section(title, about.collect(), none, add));
     if m.agent {
         parts.push(folders(page::tbox_title("Folders", ""), device, m.mine));
     }

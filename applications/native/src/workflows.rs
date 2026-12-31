@@ -165,7 +165,7 @@ impl State {
         {
             return;
         }
-        if !self.open_destination(Destination::Workflow, None, tx) {
+        if !self.open_destination(Destination::Workflow, tx) {
             return;
         }
         tx.scroll_to_instant(page::SCROLL, 0., 0.);
@@ -363,7 +363,8 @@ impl State {
         let Some((editor, wf, users)) = self.editing_step() else {
             return;
         };
-        let Some(draft) = editor.draft(wf, users, &full_names(users)) else {
+        let choices = editor.choices(wf, users, &full_names(users));
+        let Some(draft) = editor.draft(wf, &choices) else {
             return;
         };
         let mut steps: Vec<Value> = list(wf, "steps").iter().map(editor::as_input).collect();
@@ -499,16 +500,13 @@ pub(crate) fn team_list(open: &List, users: &[Value], you: &str) -> El {
             .child(or),
     );
     if open.examples {
-        // The ids are made again for each press, as the old page's are for each draw.
-        let titles = examples("", "").map(|(title, _)| title);
-        let chips = titles.into_iter().enumerate().map(|(i, title)| {
+        let chips = words::EXAMPLES.into_iter().enumerate().map(|(i, title)| {
             let (team, you) = (open.team.clone(), you.to_owned());
             controls::chip_button(format!("wf-example-{i}"), title)
                 .disabled(open.saving)
                 .on_press(move |s: &mut State| {
-                    if let Some((_, add)) = examples(&team, &you).into_iter().nth(i) {
-                        s.add_workflow(add);
-                    }
+                    let new_id = || crate::draft::new_key().expect("system randomness");
+                    s.add_workflow(words::workflow_example(i, &team, &you, new_id));
                 })
         });
         parts.push(controls::chips().mt(t.sp_2).children(chips));
@@ -523,12 +521,6 @@ pub(crate) fn team_list(open: &List, users: &[Value], you: &str) -> El {
         .w_full()
         .max_w(page::MEASURE)
         .children(parts)
-}
-
-fn examples(team: &str, you: &str) -> [(&'static str, Value); 3] {
-    words::workflow_examples(team, you, || {
-        crate::draft::new_key().expect("system randomness")
-    })
 }
 
 fn kind_chip() -> El {
