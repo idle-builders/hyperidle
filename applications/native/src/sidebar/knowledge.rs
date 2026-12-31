@@ -11,7 +11,6 @@ use crate::{
     navigation::{self, Pending, Request, UNSENT, dispatch},
     reader::{object, string},
     route::{Page, Route},
-    sidebar_lists::Doc,
 };
 use rune::{El, Tx, col};
 use serde_json::Value;
@@ -23,31 +22,6 @@ const EMPTY: &str = "No documents yet.";
 pub(super) const ICONS: [&str; 16] = [
     "", "📦", "💷", "⏳", "📊", "✨", "🛠️", "🚀", "🧭", "💬", "📌", "🧪", "📣", "🔒", "🎯", "📚",
 ];
-
-/// One row of the tree, in the order it reads top to bottom.
-pub(super) struct Node {
-    /// Without what is inside it, which follows it here.
-    doc: Doc,
-    kids: usize,
-    depth: usize,
-    /// The first node after everything inside this one.
-    end: usize,
-}
-
-pub(super) fn flatten(tree: Vec<Doc>, depth: usize, out: &mut Vec<Node>) {
-    for mut doc in tree {
-        let children = std::mem::take(&mut doc.children);
-        let at = out.len();
-        out.push(Node {
-            doc,
-            kids: children.len(),
-            depth,
-            end: 0,
-        });
-        flatten(children, depth + 1, out);
-        out[at].end = out.len();
-    }
-}
 
 /// How the tree and Library stand, for as long as the app runs.
 #[derive(Default)]

@@ -191,27 +191,28 @@ fn a_document_says_in_the_tree_that_it_is_an_app_or_a_draft() {
             id: "growth".into(),
             name: "Growth".into(),
         }];
-        assert_eq!(knowledge_tree(&[doc], &teams)[0].children[0].note, note);
-    }
-}
-
-fn node(id: &str, space: bool, children: Vec<Doc>) -> Doc {
-    Doc {
-        id: id.into(),
-        space,
-        children,
-        ..Default::default()
+        assert_eq!(knowledge_tree(&[doc], &teams)[1].doc.note, note);
     }
 }
 
 #[test]
 fn knowledge_opens_on_the_first_document_in_the_tree_skipping_empty_team_spaces() {
-    let tree = [
-        node("growth", true, vec![]),
-        node("support", true, vec![node("refunds", false, vec![])]),
-    ];
-    assert_eq!(first_doc(&tree), Some("refunds"));
-    assert_eq!(first_doc(&[node("growth", true, vec![])]), None);
+    let team = |id: &str| Team {
+        id: id.into(),
+        name: id.into(),
+    };
+    let teams = [team("growth"), team("support")];
+    let refunds = DocRow {
+        id: "refunds",
+        title: "Refunds",
+        scope_id: Some("support"),
+        ..Default::default()
+    };
+    assert_eq!(
+        first_doc(&knowledge_tree(&[refunds], &teams)),
+        Some("refunds")
+    );
+    assert_eq!(first_doc(&knowledge_tree(&[], &teams)), None);
 }
 
 #[test]

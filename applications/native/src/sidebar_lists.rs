@@ -151,7 +151,7 @@ pub struct Team {
     pub name: String,
 }
 
-/// A node of the knowledge tree; a team's space sits at the top of it.
+/// A document of the knowledge tree; a team's space sits at the top of it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Doc {
     pub id: String,
@@ -160,8 +160,17 @@ pub struct Doc {
     pub team: String,
     pub icon: Option<String>,
     pub note: Option<&'static str>,
-    pub children: Vec<Doc>,
     pub space: bool,
+}
+
+/// One row of the tree, in the order it reads top to bottom.
+pub struct Node {
+    pub doc: Doc,
+    /// How many rows are directly inside it.
+    pub kids: usize,
+    pub depth: usize,
+    /// The first row after everything inside this one.
+    pub end: usize,
 }
 
 pub type Names = HashMap<String, String>;
@@ -612,7 +621,7 @@ fn note_of(d: &DocRow) -> Option<&'static str> {
 }
 
 /// One space per team at the top, then each team's documents as they nest.
-pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Doc> {
+pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Node> {
     let mut sorted: Vec<&DocRow> = docs.iter().collect();
     sorted.sort_by(|a, b| {
         a.position
@@ -628,56 +637,69 @@ pub fn knowledge_tree(docs: &[DocRow], teams: &[Team]) -> Vec<Doc> {
             _ => {}
         }
     }
-    fn build<'a>(
+    /// Adds `rows` and what is inside them, and says how many of `rows` there are.
+    fn add<'a>(
         rows: &[&'a DocRow<'a>],
         kids: &HashMap<&'a str, Vec<&'a DocRow<'a>>>,
+        depth: usize,
         seen: &mut HashSet<&'a str>,
-    ) -> Vec<Doc> {
-        let mut out = Vec::with_capacity(rows.len());
+        out: &mut Vec<Node>,
+    ) -> usize {
+        let mut count = 0;
         for d in rows {
             if !seen.insert(d.id) {
                 continue;
             }
-            let children = kids
-                .get(d.id)
-                .map_or_else(Vec::new, |under| build(under, kids, seen));
-            out.push(Doc {
-                id: d.id.into(),
-                title: d.title.into(),
-                team: d.scope_id.unwrap_or("").into(),
-                icon: d.icon.filter(|i| !i.is_empty()).map(str::to_owned),
-                note: note_of(d),
-                children,
-                space: false,
+            count += 1;
+            let at = out.len();
+            out.push(Node {
+                doc: Doc {
+                    id: d.id.into(),
+                    title: d.title.into(),
+                    team: d.scope_id.unwrap_or("").into(),
+                    icon: d.icon.filter(|i| !i.is_empty()).map(str::to_owned),
+                    note: note_of(d),
+                    space: false,
+                },
+                kids: 0,
+                depth,
+                end: 0,
             });
+            if let Some(under) = kids.get(d.id) {
+                out[at].kids = add(under, kids, depth + 1, seen, out);
+            }
+            out[at].end = out.len();
         }
-        out
+        count
     }
     let mut seen = HashSet::with_capacity(docs.len());
-    teams
-        .iter()
-        .map(|t| Doc {
-            id: t.id.clone(),
-            title: t.name.clone(),
-            team: t.id.clone(),
-            space: true,
-            children: roots
-                .get(t.id.as_str())
-                .map_or_else(Vec::new, |under| build(under, &kids, &mut seen)),
-            ..Doc::default()
-        })
-        .collect()
+    let mut out = Vec::with_capacity(teams.len() + docs.len());
+    for team in teams {
+        let at = out.len();
+        out.push(Node {
+            doc: Doc {
+                id: team.id.clone(),
+                title: team.name.clone(),
+                team: team.id.clone(),
+                space: true,
+                ..Doc::default()
+            },
+            kids: 0,
+            depth: 0,
+            end: 0,
+        });
+        if let Some(under) = roots.get(team.id.as_str()) {
+            out[at].kids = add(under, &kids, 1, &mut seen, &mut out);
+        }
+        out[at].end = out.len();
+    }
+    out
 }
 
 /// The first document down the tree, the way it reads top to bottom; team spaces are not pages.
-pub fn first_doc(tree: &[Doc]) -> Option<&str> {
-    tree.iter().find_map(|d| {
-        if d.space {
-            first_doc(&d.children)
-        } else {
-            Some(d.id.as_str())
-        }
-    })
+pub fn first_doc(tree: &[Node]) -> Option<&str> {
+    let page = tree.iter().find(|node| !node.doc.space);
+    page.map(|node| node.doc.id.as_str())
 }
 
 /// Whether a message names you with an @mention.

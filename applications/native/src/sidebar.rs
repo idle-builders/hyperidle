@@ -16,8 +16,9 @@ use crate::{
     route::{Page, Route},
     sidebar_data::SidebarData,
     sidebar_lists::{
-        Clock, Item, Team, conversation_items, conversations_by_order, first_doc, knowledge_items,
-        knowledge_tree, new_since, position_changes, split_inbox, work_by_order, work_items,
+        Clock, Item, Node, Team, conversation_items, conversations_by_order, first_doc,
+        knowledge_items, knowledge_tree, new_since, position_changes, split_inbox, work_by_order,
+        work_items,
     },
 };
 use rune::{El, GrowthSpec, Key, KeyEvent, PayloadHoverPhase, Tx, Waker, col};
@@ -296,7 +297,7 @@ struct Cache {
     first_doc: Option<String>,
     /// How many documents the tree is made of. `None` until the first answer.
     documents: Option<usize>,
-    tree: Vec<knowledge::Node>,
+    tree: Vec<Node>,
     /// Conversations that are new since they were held.
     new: usize,
     unread: usize,
@@ -422,13 +423,11 @@ impl Sidebar {
             List::new(items, |_| (Vec::new(), 0))
         });
         let documents = docs.as_ref().map(Vec::len);
-        let nested = docs
+        let tree = docs
             .as_deref()
             .map(|rows| knowledge_tree(rows, &teams))
             .unwrap_or_default();
-        let first_doc = first_doc(&nested).map(str::to_owned);
-        let mut tree = Vec::new();
-        knowledge::flatten(nested, 0, &mut tree);
+        let first_doc = first_doc(&tree).map(str::to_owned);
         self.cache = Cache {
             stamp: Some(stamp),
             lists: [conversations, work, knowledge],
