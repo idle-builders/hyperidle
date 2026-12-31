@@ -50,10 +50,10 @@ impl Frame {
 
 /// What the last answer says the pane holds.
 #[derive(Default)]
-struct Shown {
+struct Shown<'a> {
     title: String,
     /// The page to run.
-    page: Option<String>,
+    page: Option<&'a str>,
     /// Why there is none, once that is known.
     none: Option<String>,
 }
@@ -63,11 +63,10 @@ fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The page under `body`, if `format` says it is one.
-fn html(value: &Value, format: &str, body: &str) -> Option<String> {
+fn html<'a>(value: &'a Value, format: &str, body: &str) -> Option<&'a str> {
     (text(value, format) == Some("html"))
         .then(|| text(value, body))
         .flatten()
-        .map(str::to_owned)
 }
 
 // An empty HTML string is itself the heading, but opens no frame.
@@ -80,7 +79,7 @@ fn page_title(page: Option<&str>, fallback: &str) -> String {
     }
 }
 
-fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
+fn shown<'a>(app: &AppRef, data: Option<&'a Value>) -> Shown<'a> {
     match app {
         AppRef::Document(_) => {
             let Some(doc) = data.and_then(|d| d.get("document")) else {
@@ -89,7 +88,7 @@ fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
             let title = text(doc, "title").unwrap_or_default().to_owned();
             let is_app = text(doc, "format") == Some("html");
             Shown {
-                page: is_app.then(|| text(doc, "body").unwrap_or_default().to_owned()),
+                page: is_app.then(|| text(doc, "body").unwrap_or_default()),
                 none: (!is_app).then(|| format!("“{title}” is a document, not an app.")),
                 title,
             }
@@ -101,9 +100,8 @@ fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
             let name = text(task, "title").unwrap_or_default();
             let page = html(task, "descriptionFormat", "description");
             Shown {
-                title: page_title(page.as_deref(), name),
+                title: page_title(page, name),
                 none: page
-                    .as_deref()
                     .is_none_or(str::is_empty)
                     .then(|| format!("“{name}” has no app.")),
                 page: page.filter(|html| !html.is_empty()),
@@ -118,8 +116,8 @@ fn shown(app: &AppRef, data: Option<&Value>) -> Shown {
                 .filter(|p| p.get("redacted").and_then(Value::as_bool) != Some(true))
                 .and_then(|p| html(p, "format", "text"));
             Shown {
-                title: page_title(page.as_deref(), "App"),
-                none: (data.is_some() && page.as_deref().is_none_or(str::is_empty))
+                title: page_title(page, "App"),
+                none: (data.is_some() && page.is_none_or(str::is_empty))
                     .then(|| "This message is not an app.".into()),
                 page: page.filter(|html| !html.is_empty()),
             }
@@ -196,10 +194,10 @@ impl Pane {
             Some(_) => None,
             None => shown(&self.app, self.load.data()).page,
         };
-        if self.frame.as_ref().map(|f| &f.html) != page.as_ref() {
+        if self.frame.as_ref().map(|f| f.html.as_str()) != page {
             // The old web view goes before the new one comes.
             self.frame = None;
-            self.frame = page.map(Frame::new);
+            self.frame = page.map(|html| Frame::new(html.to_owned()));
         }
     }
 }

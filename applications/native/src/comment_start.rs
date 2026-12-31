@@ -268,13 +268,13 @@ fn send_button(m: &Margin, label: &str) -> El {
 }
 
 /// Who the `@` being typed in the box offers, when one is.
-fn offered(people: Vec<Mentionable>, say: &TextEdit) -> Option<(usize, Vec<Mentionable>)> {
+fn offered(state: &State, say: &TextEdit) -> Option<(usize, Vec<Mentionable>)> {
     if !say.focused {
         return None;
     }
     let caret = say.range().0;
     let (at, query) = mention::typed_mention(&say.text, caret)?;
-    let mut people = people;
+    let mut people = state.people();
     people.retain(|m| !m.program);
     let options = mention::matching(people, query);
     (!options.is_empty()).then_some((at, options))
@@ -291,7 +291,7 @@ fn take(m: &mut Margin, at: usize, name: &str) {
 }
 
 fn mention_picker(state: &State, m: &Margin) -> Option<El> {
-    let (at, options) = offered(state.people(), &m.say)?;
+    let (at, options) = offered(state, &m.say)?;
     let chosen = m.choice.min(options.len() - 1);
     let rows = options.into_iter().enumerate().map(|(i, who)| {
         let name = who.name.clone();
@@ -319,9 +319,10 @@ fn mention_picker(state: &State, m: &Margin) -> Option<El> {
 /// gives it up.
 fn keys(field: El, new: bool) -> El {
     field.on_key_preview(move |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
-        let people = s.people();
-        if let Some(m) = margin(s)
-            && let Some((at, options)) = offered(people, &m.say)
+        let open = s.navigation.knowledge.open.as_ref();
+        let offer = open.and_then(|open| offered(s, &open.margin.say));
+        if let Some((at, options)) = offer
+            && let Some(m) = margin(s)
             && let Some(asked) = surfaces::picker_key(&event.key, m.choice, options.len(), false)
         {
             match asked {
