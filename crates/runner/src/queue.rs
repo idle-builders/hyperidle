@@ -14,10 +14,24 @@ impl From<hyperidle_pg::blocking::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
-pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) -> Result<String> {
+/// One already queued for this source under this key stays as it is.
+pub fn enqueue(db: &mut impl GenericClient, mut baked: Value, key: &str, at: &str) -> Result<()> {
     let at = canonical(at).ok_or(Error::Invalid)?;
     if !baked.is_object() || key.is_empty() {
         return Err(Error::Invalid);
+    }
+    let mut payload = json!({});
+    for field in [
+        "transcript",
+        "contextBundle",
+        "agentConfig",
+        "callingThreadId",
+        "resume",
+        "shareRepoOf",
+    ] {
+        if let Some(v) = baked.get_mut(field).filter(|v| !v.is_null()) {
+            payload[field] = v.take();
+        }
     }
     let required = |field: &str| {
         baked[field]
@@ -41,26 +55,12 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
     if !baked["sourceCorrelation"].is_object() {
         return Err(Error::Invalid);
     }
-    let mut payload = json!({});
-    for field in [
-        "transcript",
-        "contextBundle",
-        "agentConfig",
-        "callingThreadId",
-        "resume",
-        "shareRepoOf",
-    ] {
-        if let Some(v) = baked.get(field).filter(|v| !v.is_null()) {
-            payload[field] = v.clone();
-        }
-    }
     let payload = (payload != json!({})).then(|| payload.to_string());
     let source = required("sourceId")?;
-    let row = db
-        .query_opt(
+    db.execute(
             "INSERT INTO agent_session_requests(id,source_kind,source_id,stream_id,agent_id,task_id,team_id,user_id,prompt_mode,payload_json,source_correlation_json,idempotency_key,status,created_at,updated_at)
  SELECT gen_random_uuid()::text,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending',$12,$12
- ON CONFLICT(source_kind,source_id,idempotency_key) DO NOTHING RETURNING id",
+ ON CONFLICT(source_kind,source_id,idempotency_key) DO NOTHING",
             &[
                 &kind,
                 &source,
@@ -75,15 +75,8 @@ pub fn enqueue(db: &mut impl GenericClient, baked: &Value, key: &str, at: &str) 
                 &key,
                 &at,
             ],
-        )?;
-    let row = match row {
-        Some(r) => r,
-        None => db.query_one(
-            "SELECT id FROM agent_session_requests WHERE source_kind=$1 AND source_id=$2 AND idempotency_key=$3",
-            &[&kind, &source, &key],
-        )?,
-    };
-    Ok(row.try_get(0)?)
+    )?;
+    Ok(())
 }
 pub struct Lease {
     pub id: String,

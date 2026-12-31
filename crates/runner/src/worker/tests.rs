@@ -34,7 +34,23 @@ fn enqueue(
     }
     config["kind"] = "ai".into();
     config["status"] = "active".into();
-    queue::enqueue(db, &baked, key, at)
+    queued(db, baked, key, at)
+}
+
+/// Queues the request as it is and says which row it is.
+fn queued(
+    db: &mut Client,
+    baked: serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<String, queue::Error> {
+    let source = baked["sourceId"].as_str().unwrap_or_default().to_owned();
+    queue::enqueue(db, baked, key, at)?;
+    let row = db.query_one(
+        "SELECT id FROM agent_session_requests WHERE source_id=$1 AND idempotency_key=$2",
+        &[&source, &key],
+    )?;
+    Ok(row.get(0))
 }
 
 struct Harness {
@@ -4370,9 +4386,9 @@ fn probe_stopped_refused_or_not_returned_behaves_like_old_app() {
 
     // A. Probe refused before start (deactivated agent) releases probe, keeps scope paused.
     let mut db = l.h.local();
-    let bad_probe = queue::enqueue(
+    let bad_probe = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"d","taskId":"d","defaultAgentId":"bot",
             "streamId":"task:d","sourceCorrelation":{"taskId":"d"},
             "agentConfig":{"kind":"ai","status":"retired"}
@@ -4603,9 +4619,9 @@ fn all_pre_start_refusals_match_old_app() {
     let mut db = l.h.local();
 
     // 1. Deactivated agent -> failed, TargetAgentNotRunnableError, session_id NULL, server ended/failed.
-    let deact = queue::enqueue(
+    let deact = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"a","taskId":"a","defaultAgentId":"bot",
             "streamId":"task:a","sourceCorrelation":{"taskId":"a"},
             "agentConfig":{"kind":"ai","status":"retired"}
@@ -4616,9 +4632,9 @@ fn all_pre_start_refusals_match_old_app() {
     .unwrap();
 
     // Work that carries no settings for its agent is refused the same way.
-    let unbaked = queue::enqueue(
+    let unbaked = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"e","taskId":"e","defaultAgentId":"bot",
             "streamId":"task:e","sourceCorrelation":{"taskId":"e"}
         }),
@@ -4722,9 +4738,9 @@ fn all_pre_start_refusals_match_old_app() {
     l.h.ws()
         .execute("UPDATE users SET status='retired' WHERE id='bot'", &[])
         .unwrap();
-    let baked_active = queue::enqueue(
+    let baked_active = queued(
         &mut db,
-        &json!({
+        json!({
             "sourceKind":"task","sourceId":"f","taskId":"f","defaultAgentId":"bot",
             "streamId":"task:f","sourceCorrelation":{"taskId":"f"},
             "agentConfig":{"kind":"ai","status":"active"}

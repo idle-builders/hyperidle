@@ -3,6 +3,22 @@ use hyperidle_pg::blocking::Client;
 use hyperidle_runner::queue::*;
 use hyperidle_storage::Store;
 use serde_json::json;
+
+/// Queues the request and says which row it is.
+pub(crate) fn queued(
+    db: &mut Client,
+    baked: serde_json::Value,
+    key: &str,
+    at: &str,
+) -> Result<String, Error> {
+    let source = baked["sourceId"].as_str().unwrap_or_default().to_owned();
+    enqueue(db, baked, key, at)?;
+    let row = db.query_one(
+        "SELECT id FROM agent_session_requests WHERE source_id=$1 AND idempotency_key=$2",
+        &[&source, &key],
+    )?;
+    Ok(row.get(0))
+}
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn lease_and_recovery() {
@@ -18,7 +34,7 @@ fn lease_and_recovery() {
     let now = "2026-01-01T00:00:00.000Z";
     let later = "2026-01-01T00:00:10.001Z";
     let add = |db: &mut Client, stream: &str, key: &str| {
-        enqueue(db,&json!({"sourceKind":"task","sourceId":stream,"taskId":stream,"defaultAgentId":"bot","streamId":stream,"sourceCorrelation":{"taskId":stream},"callingThreadId":"do it"}),key,now).unwrap()
+        queued(db,json!({"sourceKind":"task","sourceId":stream,"taskId":stream,"defaultAgentId":"bot","streamId":stream,"sourceCorrelation":{"taskId":stream},"callingThreadId":"do it"}),key,now).unwrap()
     };
     let first = add(&mut a, "a", "1");
     assert_eq!(first, add(&mut b, "a", "1"));
@@ -64,7 +80,7 @@ fn one_stream_is_claimed_side_by_side_and_only_a_live_claim_renews_or_starts() {
     let local = temp.prepare(&url, "queue_renew", Store::Runner, "runner-db");
     let mut db = Client::connect(&local).unwrap();
     let mut add = |agent: &str, key: &str, at: &str| {
-        enqueue(&mut db,&json!({"sourceKind":"task","sourceId":key,"taskId":key,"defaultAgentId":agent,"streamId":"one","sourceCorrelation":{}}),key,at).unwrap()
+        queued(&mut db,json!({"sourceKind":"task","sourceId":key,"taskId":key,"defaultAgentId":agent,"streamId":"one","sourceCorrelation":{}}),key,at).unwrap()
     };
     let newer = add("bot", "newer", "2026-01-01T00:00:01.000Z");
     let older = add("other", "older", "2026-01-01T00:00:00.000Z");
@@ -116,29 +132,29 @@ fn enqueue_projection_validation_and_idempotency() {
         obj
     };
     assert!(matches!(
-        enqueue(&mut db, &base(json!({"taskId": ""})), "k-empty-task", now),
+        enqueue(&mut db, base(json!({"taskId": ""})), "k-empty-task", now),
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        enqueue(&mut db, &base(json!({"teamId": 42})), "k-num-team", now),
+        enqueue(&mut db, base(json!({"teamId": 42})), "k-num-team", now),
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        enqueue(&mut db, &base(json!({"userId": ""})), "k-empty-user", now),
+        enqueue(&mut db, base(json!({"userId": ""})), "k-empty-user", now),
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        enqueue(&mut db, &base(json!({})), "k-empty-at", ""),
+        enqueue(&mut db, base(json!({})), "k-empty-at", ""),
         Err(Error::Invalid)
     ));
     assert!(matches!(
-        enqueue(&mut db, &base(json!({})), "k-bad-at", "not-a-time"),
+        enqueue(&mut db, base(json!({})), "k-bad-at", "not-a-time"),
         Err(Error::Invalid)
     ));
     assert!(matches!(
         enqueue(
             &mut db,
-            &base(json!({"sourceKind": "subscription"})),
+            base(json!({"sourceKind": "subscription"})),
             "k-bad-kind",
             now
         ),
@@ -146,9 +162,9 @@ fn enqueue_projection_validation_and_idempotency() {
     ));
 
     // Null optional payload fields and unprojected fields (like modelOverride) leave payload_json NULL.
-    let null_payload_id = enqueue(
+    let null_payload_id = queued(
         &mut db,
-        &base(json!({
+        base(json!({
             "taskNotes": null,
             "callingThreadId": null,
             "modelOverride": "opus"
@@ -172,9 +188,9 @@ fn enqueue_projection_validation_and_idempotency() {
         ("knowledge", "knowledge"),
         ("review_resume", "resume"),
     ] {
-        let id = enqueue(
+        let id = queued(
             &mut db,
-            &json!({
+            json!({
                 "sourceKind": kind,
                 "sourceId": format!("src-{kind}"),
                 "streamId": format!("stream-{kind}"),
@@ -231,16 +247,16 @@ fn malformed_legacy_payload_does_not_block_healthy_streams() {
     )
     .unwrap();
 
-    let healthy_other = enqueue(
+    let healthy_other = queued(
         &mut db,
-        &json!({"sourceKind":"task","sourceId":"ok-1","taskId":"ok-1","defaultAgentId":"bot","streamId":"healthy","sourceCorrelation":{"taskId":"ok-1"},"callingThreadId":"good"}),
+        json!({"sourceKind":"task","sourceId":"ok-1","taskId":"ok-1","defaultAgentId":"bot","streamId":"healthy","sourceCorrelation":{"taskId":"ok-1"},"callingThreadId":"good"}),
         "k-ok-1",
         t1,
     )
     .unwrap();
-    let healthy_same = enqueue(
+    let healthy_same = queued(
         &mut db,
-        &json!({"sourceKind":"task","sourceId":"ok-2","taskId":"ok-2","defaultAgentId":"bot","streamId":"shared","sourceCorrelation":{"taskId":"ok-2"}}),
+        json!({"sourceKind":"task","sourceId":"ok-2","taskId":"ok-2","defaultAgentId":"bot","streamId":"shared","sourceCorrelation":{"taskId":"ok-2"}}),
         "k-ok-2",
         t2,
     )
@@ -305,9 +321,9 @@ fn timestamps_expiry_boundary_and_column_cleanup() {
     let mut db = Client::connect(&local).unwrap();
 
     // Claim at timestamp without fractional seconds; expiry is 2026-01-01T00:00:05.500Z.
-    let id = enqueue(
+    let id = queued(
         &mut db,
-        &json!({"sourceKind":"task","sourceId":"t1","taskId":"t1","defaultAgentId":"bot","streamId":"s1","sourceCorrelation":{"taskId":"t1"}}),
+        json!({"sourceKind":"task","sourceId":"t1","taskId":"t1","defaultAgentId":"bot","streamId":"s1","sourceCorrelation":{"taskId":"t1"}}),
         "k1",
         "2026-01-01T00:00:00Z",
     )

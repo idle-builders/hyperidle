@@ -479,7 +479,7 @@ pub(super) fn handle(
     if is_busy(&mut tx, agent, thread_id, request["streamId"].as_str(), now)? {
         return Ok(false);
     }
-    queue::enqueue(&mut tx, &request, &key, now).map_err(queue_error)?;
+    queue::enqueue(&mut tx, request, &key, now).map_err(queue_error)?;
     tx.commit()?;
     Ok(true)
 }
