@@ -33,45 +33,35 @@ pub struct Arrow {
     pub open: bool,
 }
 
-/// The arrow's path between two chips, each `[left, top, right, bottom]`, and which way its end
-/// points.
-pub fn arrow_path(way: Way, from: [f32; 4], to: [f32; 4]) -> (String, [f32; 2]) {
+/// The arrow's path between two chips, each `[left, top, right, bottom]`, where it ends and
+/// which way it points there.
+pub fn arrow_path(way: Way, from: [f32; 4], to: [f32; 4]) -> (Path, [f32; 2], [f32; 2]) {
     let [fl, ft, fr, fb] = from;
     let [tl, tt, tr, _] = to;
     let (y, end_y) = (ft + 20., tt + 20.);
+    let curve = |start: f32, first: f32, second: f32, end: [f32; 2]| {
+        Path::new()
+            .move_to([start, y])
+            .cubic_to([first, y], [second, end_y], end)
+    };
     match way {
         Way::Down => {
-            let d = format!("M{} {}V{}", fl + 23., fb + 2., tt - 4.);
-            (d, [0., if tt - 4. < fb + 2. { -1. } else { 1. }])
+            let end = [fl + 23., tt - 4.];
+            let path = Path::new().move_to([fl + 23., fb + 2.]).line_to(end);
+            (path, end, [0., if tt - 4. < fb + 2. { -1. } else { 1. }])
         }
-        Way::Right => (
-            format!(
-                "M{} {y}C{} {y} {} {end_y} {} {end_y}",
-                fr + 3.,
-                fr + 40.,
-                tl - 40.,
-                tl - 7.
-            ),
-            [1., 0.],
-        ),
-        Way::Left => (
-            format!(
-                "M{} {y}C{} {y} {} {end_y} {} {end_y}",
-                fl - 3.,
-                fl - 40.,
-                tr + 40.,
-                tr + 7.
-            ),
-            [-1., 0.],
-        ),
+        Way::Right => {
+            let end = [tl - 7., end_y];
+            (curve(fr + 3., fr + 40., tl - 40., end), end, [1., 0.])
+        }
+        Way::Left => {
+            let end = [tr + 7., end_y];
+            (curve(fl - 3., fl - 40., tr + 40., end), end, [-1., 0.])
+        }
         Way::Out => {
             let out = fr.max(tr) + 22.;
-            let d = format!(
-                "M{} {y}C{out} {y} {out} {end_y} {} {end_y}",
-                fr + 3.,
-                tr + 7.
-            );
-            (d, [-1., 0.])
+            let end = [tr + 7., end_y];
+            (curve(fr + 3., out, out, end), end, [-1., 0.])
         }
     }
 }
@@ -163,15 +153,15 @@ pub fn graph(deep: bool, first: Vec<Branch>, arrows: Vec<Arrow>) -> (El, f32) {
 }
 
 /// app.css `.wait` and its head, `marker#wait-end`.
-fn draw(shape: Shape, (d, [dx, dy]): (String, [f32; 2]), color: rune::Color) -> Shape {
+fn draw(
+    shape: Shape,
+    (path, [x, y], [dx, dy]): (Path, [f32; 2], [f32; 2]),
+    color: rune::Color,
+) -> Shape {
     let round = StrokeStyle::new()
         .with_cap(LineCap::Round)
         .with_join(LineJoin::Round);
     let dashed = round.clone().with_dash_array([2., 5.]);
-    let path = Path::from_svg(&d);
-    let Some(&[x, y]) = path.subpaths.last().and_then(|s| s.points.last()) else {
-        return shape;
-    };
     // The marker is 7 strokes wide, its drawing 8 units: the head is M1 1 L6 4 L1 7.
     let unit = 7. * 1.5 / 8.;
     let back = |side: f32| {

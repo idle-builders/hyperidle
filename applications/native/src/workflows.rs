@@ -481,7 +481,7 @@ pub(crate) fn team_list(open: &List, users: &[Value], you: &str) -> El {
         ]));
     });
     let add = surfaces::quiet_state("wf-add-around", add, open.saving);
-    let or = controls::words_button("wf-or", "or start from an example", t.ink_3, t.ink_2)
+    let or = controls::words_button("wf-or", "or start from an example")
         .expanded(open.examples)
         .on_press(|s: &mut State| {
             if let Some(list) = s.navigation.team.list_mut() {
@@ -557,7 +557,7 @@ pub(crate) fn view(state: &State, cx: &Cx<State>, base: El) -> El {
     let paused = wf.get("paused").and_then(Value::as_bool) == Some(true);
     let stand = page::doc_state(if paused { "Paused" } else { "On" });
     let head = page::detail_head([kind_chip(), stand]);
-    let narrow = page::pane_at_most(cx, page::NARROW_AT);
+    let narrow = page::pane_narrow(cx);
     let typed = &state.navigation.workflow.name;
     let body = body(open, wf, paused, narrow, typed);
     base.child(page::detail(Some(head), [body]))
@@ -604,7 +604,7 @@ fn body(open: &Open, wf: &Value, paused: bool, narrow: bool, typed: &TextEdit) -
         )
     };
     let mut parts = vec![
-        page::wf_crumb_line(crumb, "· Workflows").key("wf-crumb"),
+        page::wf_crumb_line(crumb).key("wf-crumb"),
         title.key("wf-title"),
         page::wf_h("Steps").key("wf-steps-h"),
         steps(open, wf, users, &names, narrow).key("wf-steps"),

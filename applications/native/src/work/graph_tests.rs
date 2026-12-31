@@ -4,6 +4,7 @@
 use super::super::task_page::{owner_name, running_task_ids};
 use super::*;
 use crate::{design::graph::arrow_path, design::marks::Sender, local::json};
+use rune::Path;
 
 fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
     value
@@ -157,16 +158,16 @@ fn the_graph_is_the_old_graph() {
             let r = list(&case["rects"], id);
             std::array::from_fn(|i| number(&r[i]) as f32)
         };
-        let ours: Vec<(String, bool)> = index
+        let ours: Vec<(Path, bool)> = index
             .arrows(&tree, &drawn)
             .into_iter()
             .map(|(from, to, way, open)| (arrow_path(way, rect(from), rect(to)).0, open))
             .collect();
-        let theirs: Vec<(String, bool)> = list(case, "arrows")
+        let theirs: Vec<(Path, bool)> = list(case, "arrows")
             .iter()
             .map(|a| {
                 let a = a.as_array().unwrap();
-                (text(&a[0]), a[1].as_bool() == Some(true))
+                (Path::from_svg(&text(&a[0])), a[1].as_bool() == Some(true))
             })
             .collect();
         assert_eq!(ours, theirs, "case {number_of}");

@@ -1044,7 +1044,7 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
             bar,
             record: speech::record_button(state),
             send,
-            above: picker.into_iter().collect(),
+            above: picker,
             problem: speech
                 .into_iter()
                 .chain(problem.map(compose::problem))
