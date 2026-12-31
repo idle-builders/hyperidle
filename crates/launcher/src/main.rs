@@ -1,6 +1,5 @@
 //! Local profile commands. The host owns all services independently of the window.
 use hyperidle_domain::{startup::StartFailure, uuid::is_uuid};
-use hyperidle_http::{Blocking, ClientRequest, Config};
 use hyperidle_profile::{
     CONNECTION, HOST_LOCK, JOINED, KEY, SIGNED_OUT, WORKSPACE_ID, euid, exists, is_private,
     open_private, valid_field, valid_key,
@@ -10,6 +9,7 @@ use std::{
     env,
     fs::{self, File},
     io::{self, ErrorKind, Read, Write},
+    net::{Ipv4Addr, TcpStream},
     os::unix::{
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
         net::UnixStream,
@@ -25,6 +25,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const USAGE: &str = "Expected hyperidle start|open|stop|resume /absolute/profile or hyperidle join /absolute/profile address [company]";
 const MAX_PROFILE_FILE_BYTES: u64 = 64 * 1024;
+/// For one question to the workspace's server, the answer included.
+const ANSWER_LIMIT: Duration = Duration::from_secs(2);
+const MAX_HEAD: usize = 16 * 1024;
+const MAX_ANSWER: usize = 4096;
+const REFUSED: &str = "Workspace authentication failed";
 
 fn normalize_profile(raw: &Path) -> Result<PathBuf> {
     hyperidle_profile::normalize_path(raw).map_err(|_| USAGE.into())
@@ -167,31 +172,94 @@ fn verify_host(path: &Path) -> std::result::Result<(String, Option<u16>), Discov
     Ok((id.to_owned(), Some(port)))
 }
 
-fn probe(path: &Path) -> Result<String> {
-    let (id, port) = verify_host(path)?;
-    let Some(port) = port else { return Ok(id) };
+/// One read before `end`; nothing more once the other side has closed.
+fn read_until(stream: &mut TcpStream, end: Instant, into: &mut Vec<u8>) -> Result<usize> {
+    let left = end.saturating_duration_since(Instant::now());
+    // A zero timeout is refused.
+    stream.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
+    let mut piece = [0; 1024];
+    let n = stream.read(&mut piece).map_err(|e| match e.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => "the request took too long".into(),
+        _ => format!("the connection broke: {e}"),
+    })?;
+    into.extend_from_slice(&piece[..n]);
+    Ok(n)
+}
+
+/// Asks the workspace's own server on this computer who the key belongs to. The standard
+/// library is enough for that: this program has no network library.
+fn health(port: u16, key: &str) -> Result<()> {
+    let end = Instant::now() + ANSWER_LIMIT;
+    let asked = || -> Result<(TcpStream, u16, Option<usize>, Vec<u8>)> {
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        let mut stream = TcpStream::connect_timeout(&address, ANSWER_LIMIT)?;
+        stream.set_write_timeout(Some(ANSWER_LIMIT))?;
+        let request = format!(
+            "GET /api/health/auth HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nx-api-key: {key}\r\nconnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes())?;
+        let mut answer = Vec::new();
+        let head = loop {
+            if let Some(at) = answer.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at;
+            }
+            if answer.len() > MAX_HEAD || read_until(&mut stream, end, &mut answer)? == 0 {
+                return Err(REFUSED.into());
+            }
+        };
+        let body = answer.split_off(head + 4);
+        let mut lines = std::str::from_utf8(&answer[..head])?.split("\r\n");
+        let status = lines
+            .next()
+            .and_then(|line| {
+                line.strip_prefix("HTTP/1.")?
+                    .split(' ')
+                    .nth(1)?
+                    .parse()
+                    .ok()
+            })
+            .ok_or(REFUSED)?;
+        let length = lines
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse().ok());
+        Ok((stream, status, length, body))
+    };
+    let (mut stream, status, length, mut body) = asked()
+        .ok()
+        .filter(|&(_, status, ..)| status < 400)
+        .ok_or(REFUSED)?;
+    // Without a length the end of the connection ends the answer.
+    let wanted = length.unwrap_or(MAX_ANSWER + 1);
+    while length.is_none_or(|length| length <= MAX_ANSWER) && body.len() < wanted {
+        if read_until(&mut stream, end, &mut body)? == 0 {
+            if length.is_some() {
+                return Err("the connection broke: unexpected end of file".into());
+            }
+            break;
+        }
+    }
+    body.truncate(wanted);
+    if body.len() > MAX_ANSWER || length.is_some_and(|length| length > MAX_ANSWER) {
+        return Err("the answer is too large".into());
+    }
+    let body: Value = serde_json::from_slice(&body)?;
+    if status != 200 || !body["userId"].is_string() {
+        return Err("Workspace unavailable".into());
+    }
+    Ok(())
+}
+
+/// Whether the profile's host is up and its server takes the profile's key.
+fn probe(path: &Path) -> Result<()> {
+    let (_, port) = verify_host(path)?;
+    let Some(port) = port else { return Ok(()) };
     let raw_key = read_profile_file(&path.join(KEY))?;
     let key = std::str::from_utf8(&raw_key)?.trim();
     if !valid_key(key) {
         return Err("Invalid profile key".into());
     }
-    let http = Blocking::new(Config {
-        timeout: Some(Duration::from_secs(2)),
-        ..Config::default()
-    });
-    let request = ClientRequest::get(format!("http://127.0.0.1:{port}/api/health/auth"))
-        .header("X-API-Key", key);
-    let res = http
-        .open(&request)
-        .ok()
-        .filter(|res| res.status() < 400)
-        .ok_or("Workspace authentication failed")?;
-    let status = res.status();
-    let body: Value = serde_json::from_slice(&res.read_to_end_limited(4096)?)?;
-    if status != 200 || !body["userId"].is_string() {
-        return Err("Workspace unavailable".into());
-    }
-    Ok(id)
+    health(port, key)
 }
 
 fn ensure(path: &Path) -> Result<()> {
@@ -224,7 +292,7 @@ fn ensure(path: &Path) -> Result<()> {
             return Err("Host failed to start or profile already in use".into());
         }
         match probe(path) {
-            Ok(_) => return Ok(()),
+            Ok(()) => return Ok(()),
             Err(error) if path.join(CONNECTION).exists() => {
                 if published.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(5) {
                     return Err(error);
@@ -503,5 +571,70 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// What `health` says to a server that answers with exactly this.
+    fn told(answer: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                asked.push(byte[0]);
+            }
+            assert!(
+                String::from_utf8(asked)
+                    .unwrap()
+                    .contains("\r\nx-api-key: k\r\n")
+            );
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        let told = health(port, "k").map_or_else(|e| e.to_string(), |()| "ok".into());
+        server.join().unwrap();
+        told
+    }
+
+    #[test]
+    fn the_workspace_server_answer_decides() {
+        for (answer, expected) in [
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"userId\":\"a\"}",
+                "ok",
+            ),
+            ("HTTP/1.1 200 OK\r\n\r\n{\"userId\":\"a\"}", "ok"),
+            (
+                "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}",
+                "Workspace unavailable",
+            ),
+            (
+                "HTTP/1.1 302 Found\r\ncontent-length: 2\r\n\r\n{}",
+                "Workspace unavailable",
+            ),
+            (
+                "HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n",
+                REFUSED,
+            ),
+            ("nonsense\r\n\r\n", REFUSED),
+            ("HTTP/1.1 200 OK\r\n", REFUSED),
+            (
+                "HTTP/1.1 200 OK\r\ncontent-length: 5000\r\n\r\n",
+                "the answer is too large",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\n{}",
+                "the connection broke: unexpected end of file",
+            ),
+        ] {
+            assert_eq!(told(answer), expected, "{answer:?}");
+        }
     }
 }
