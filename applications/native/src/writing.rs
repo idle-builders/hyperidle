@@ -48,9 +48,10 @@ impl Request for Edit {
             ("body", self.body.map(Value::from)),
             ("status", self.publish.then(|| "active".into())),
         ];
-        let body = fields.into_iter().filter_map(|(k, v)| Some((k.to_owned(), v?)));
-        let answer =
-            Write("edit_document", Value::Object(body.collect())).run(client, session)?;
+        let body = fields
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.to_owned(), v?)));
+        let answer = Write("edit_document", Value::Object(body.collect())).run(client, session)?;
         if let Some(Ok(next)) = answer {
             self.base.fetch_max(next, Ordering::Relaxed);
         }
