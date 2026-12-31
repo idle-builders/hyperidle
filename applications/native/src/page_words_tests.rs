@@ -250,14 +250,14 @@ fn answer(name: &str, input: &Value) -> Value {
         }
         "workflowExamples" => {
             let mut n = 0;
-            let made = workflow_examples(text("team"), text("you"), || {
+            let mut new_id = || {
                 n += 1;
                 format!("id-{n}")
-            });
-            array(
-                made.into_iter()
-                    .map(|(title, add)| object([("title", title.into()), ("add", add)])),
-            )
+            };
+            array(EXAMPLES.into_iter().enumerate().map(|(i, title)| {
+                let add = workflow_example(i, text("team"), text("you"), &mut new_id);
+                object([("title", title.into()), ("add", add)])
+            }))
         }
         "pluginName" => s(plugin::plugin_name(text("name"))),
         "plugin" => {

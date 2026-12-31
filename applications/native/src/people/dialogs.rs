@@ -167,7 +167,7 @@ fn or_null(said: &str) -> Value {
 }
 
 /// Adds `picked`, or takes it away if it is there.
-fn flip<T: PartialEq>(all: &mut Vec<T>, picked: T) {
+fn flip(all: &mut Vec<Choice>, picked: Choice) {
     match all.iter().position(|had| *had == picked) {
         Some(at) => drop(all.remove(at)),
         None => all.push(picked),
