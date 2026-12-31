@@ -179,7 +179,7 @@ impl Edit<'_> {
         id: &str,
         before: Option<Value>,
         after: Value,
-    ) -> Result<Value, Error> {
+    ) -> Result<crate::changes::Change, Error> {
         let kind = if before.is_none() {
             "created"
         } else {
@@ -192,8 +192,8 @@ impl Edit<'_> {
         .map_err(|_| Error::Unavailable)
     }
 
-    async fn emit_change(&mut self, data: Value) -> Result<(), Error> {
-        let event = crate::changes::notify(self.tx, data, None)
+    async fn emit_change(&mut self, change: crate::changes::Change) -> Result<(), Error> {
+        let event = crate::changes::notify(self.tx, change, None)
             .await
             .map_err(|_| Error::Unavailable)?;
         self.events.push(event);
@@ -546,8 +546,8 @@ pub async fn write(
     // Build the response before commit so a failed read can't hide a successful rotation.
     let mut data = Value::Null;
     if !later.failed {
-        if let Some(change_data) = main_change {
-            edit.emit_change(change_data).await?;
+        if let Some(change) = main_change {
+            edit.emit_change(change).await?;
         }
         data = crate::profile::open(tx, if creating { id } else { actor }, Some(id), false)
             .await?

@@ -7,11 +7,6 @@ pub enum Need {
     Review,
 }
 
-pub struct TaskMessage<'a> {
-    pub kind: &'a str,
-    pub resolved_at: Option<&'a str>,
-}
-
 pub struct ThreadMessage<'a> {
     pub kind: &'a str,
     pub sender_id: &'a str,
@@ -20,7 +15,7 @@ pub struct ThreadMessage<'a> {
 }
 
 /// Finished tasks need nothing. Open cards determine the need for active tasks.
-pub fn compute_task_need(state: &str, messages: &[TaskMessage<'_>]) -> Option<Need> {
+pub fn compute_task_need(state: &str, open: &[&str]) -> Option<Need> {
     match state {
         "done" | "killed" => return None,
         "blocked" => return Some(Need::Stuck),
@@ -28,11 +23,8 @@ pub fn compute_task_need(state: &str, messages: &[TaskMessage<'_>]) -> Option<Ne
     }
 
     let mut need = None;
-    for message in messages
-        .iter()
-        .filter(|message| message.resolved_at.is_none())
-    {
-        match message.kind {
+    for &kind in open {
+        match kind {
             "questionnaire" => return Some(Need::Input),
             "review" => need = Some(Need::Review),
             _ => {}
@@ -65,74 +57,55 @@ mod tests {
 
     #[test]
     fn task_state_and_open_cards_determine_need() {
-        let question = || TaskMessage {
-            kind: "questionnaire",
-            resolved_at: None,
-        };
-        let review = || TaskMessage {
-            kind: "review",
-            resolved_at: None,
-        };
-        let text = || TaskMessage {
-            kind: "text",
-            resolved_at: None,
-        };
-        let answered = || TaskMessage {
-            resolved_at: Some(""),
-            ..question()
-        };
-        let decided = || TaskMessage {
-            resolved_at: Some("2026-01-01"),
-            ..review()
-        };
+        let (question, review, text) = ("questionnaire", "review", "text");
 
         for (label, state, messages, expected) in [
-            ("done + open review", "done", vec![review()], None),
-            ("done + open question", "done", vec![question()], None),
-            ("killed + open question", "killed", vec![question()], None),
-            ("killed + open review", "killed", vec![review()], None),
+            ("done + open review", "done", vec![review], None),
+            ("done + open question", "done", vec![question], None),
+            ("killed + open question", "killed", vec![question], None),
+            ("killed + open review", "killed", vec![review], None),
             ("blocked", "blocked", vec![], Some(Need::Stuck)),
             (
                 "blocked + question",
                 "blocked",
-                vec![question()],
+                vec![question],
                 Some(Need::Stuck),
             ),
             (
                 "blocked + review",
                 "blocked",
-                vec![review()],
+                vec![review],
                 Some(Need::Stuck),
             ),
             (
                 "blocked precedes cards",
                 "blocked",
-                vec![question(), review()],
+                vec![question, review],
                 Some(Need::Stuck),
             ),
             (
                 "in_progress + question",
                 "in_progress",
-                vec![question()],
+                vec![question],
                 Some(Need::Input),
             ),
             (
                 "question before review",
                 "in_progress",
-                vec![question(), review()],
+                vec![question, review],
                 Some(Need::Input),
             ),
             (
                 "review before question",
                 "in_progress",
-                vec![review(), question()],
+                vec![review, question],
                 Some(Need::Input),
             ),
             ("review state alone", "review", vec![], None),
             (
                 "in_progress + review",
                 "in_progress",
-                vec![review()],
+                vec![review],
                 Some(Need::Review),
             ),
             ("in_progress empty", "in_progress", vec![], None),
@@ -141,27 +114,12 @@ mod tests {
             (
                 "accepted + question",
                 "accepted",
-                vec![question()],
+                vec![question],
                 Some(Need::Input),
             ),
             ("hold empty", "hold", vec![], None),
-            ("hold + review", "hold", vec![review()], Some(Need::Review)),
-            ("open non-card", "in_progress", vec![text()], None),
-            ("answered question", "in_progress", vec![answered()], None),
-            ("decided review", "in_progress", vec![decided()], None),
-            (
-                "answered question + open review",
-                "in_progress",
-                vec![answered(), review()],
-                Some(Need::Review),
-            ),
-            ("review state decided", "review", vec![decided()], None),
-            (
-                "review state later round open",
-                "review",
-                vec![decided(), review()],
-                Some(Need::Review),
-            ),
+            ("hold + review", "hold", vec![review], Some(Need::Review)),
+            ("open non-card", "in_progress", vec![text], None),
         ] {
             assert_eq!(compute_task_need(state, &messages), expected, "{label}");
         }

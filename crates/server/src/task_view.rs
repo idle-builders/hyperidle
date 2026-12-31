@@ -144,12 +144,12 @@ fn build_children(
     (children, below)
 }
 
-fn object_values(value: &Value) -> Box<dyn Iterator<Item = &Value> + '_> {
-    match value {
-        Value::Array(items) => Box::new(items.iter()),
-        Value::Object(fields) => Box::new(fields.values()),
-        _ => Box::new(std::iter::empty()),
-    }
+fn object_values(value: &Value) -> impl Iterator<Item = &Value> {
+    let fields = value
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.values());
+    value.as_array().into_iter().flatten().chain(fields)
 }
 
 fn sum_tokens_actual(tasks: &[Value]) -> Value {

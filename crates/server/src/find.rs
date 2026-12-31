@@ -138,8 +138,12 @@ async fn messages(
             }
             if mode == Mode::Apps {
                 let raw = text(v, "text");
-                let title = app_page::title(raw).unwrap_or_default();
-                if let Some(s) = snippet(raw, true, &title, q) {
+                let (title, summary) = app_page::about(raw);
+                let title = title.unwrap_or_default();
+                if let Some(s) = summary
+                    .and_then(|s| excerpt(&s, q))
+                    .or_else(|| excerpt(&title, q))
+                {
                     hits.push(json!({"kind":"message","id":v["messageId"],"title":if title.is_empty(){"An app"}else{&title},"snippet":s,"at":v["messageAt"],"team":null,"on":{"kind":"thread","id":id}}));
                     if hits.len() == LIMIT {
                         return Ok(hits);
@@ -154,7 +158,8 @@ async fn messages(
             let raw = v["text"].as_str();
             let (shown, name) = match raw {
                 Some(html) if v["html"] == true && !html.is_empty() => {
-                    (app_page::summary(html), app_page::title(html))
+                    let (name, shown) = app_page::about(html);
+                    (shown, name)
                 }
                 _ => (raw.map(str::to_owned), None),
             };

@@ -48,11 +48,9 @@ impl Graph<'_> {
             if total == 0 || done + killed < total {
                 break;
             }
-            let lines = crate::task_rows::criteria(&json!(row.try_get::<_, Option<&str>>(1)?));
+            let lines = crate::task_rows::criteria(row.try_get(1)?);
             let reviewed = lines
-                .as_array()
-                .into_iter()
-                .flatten()
+                .iter()
                 .any(|line| line["by"] == "review" && line["state"] != "met");
             // A person's review line holds the parent open; only the card moves it.
             if !reviewed {

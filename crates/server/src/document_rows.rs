@@ -15,11 +15,14 @@ macro_rules! document_as {
     };
 }
 
-/// SQL expression returning the public row as JSON text for a documents alias of d.
-pub const PROJECTION: &str = concat!(
-    "json_build_object(
+macro_rules! public_row {
+    ($body:literal) => {
+        concat!(
+            "json_build_object(
         'id', d.id, 'scopeKind', d.scope_kind, 'scopeId', d.scope_id,
-        'title', d.title, 'body', d.body, 'format', d.format,
+        'title', d.title, ",
+            $body,
+            "'format', d.format,
         'status', d.status, 'version', d.version, 'slot', d.slot,
         'parentKind', d.parent_kind, 'parentId', d.parent_id, 'position', d.position,
         'confidence', d.confidence, 'meta', d.meta, 'readCount', d.read_count,
@@ -27,9 +30,17 @@ pub const PROJECTION: &str = concat!(
         'lastUsedAt', d.last_used_at, 'updatedBy', d.updated_by, 'createdAt', d.created_at,
         'updatedAt', d.updated_at, 'discipline', d.discipline, 'icon', d.icon,
         'as', ",
-    document_as!(),
-    ")::text"
-);
+            document_as!(),
+            ")::text"
+        )
+    };
+}
+
+/// SQL expression returning the public row as JSON text for a documents alias of d.
+pub const PROJECTION: &str = public_row!("'body', d.body, ");
+/// The public row without its body, for lists.
+pub const LIST: &str = public_row!("");
+pub const TITLES: &str = "json_build_object('id',d.id,'title',d.title)::text";
 
 fn ids(value: &Value) -> Option<Vec<&str>> {
     value.as_array()?.iter().map(Value::as_str).collect()
@@ -45,20 +56,15 @@ pub async fn rows(
     actor: &str,
     input: &Value,
 ) -> Result<Vec<Value>, Error> {
-    search(db, actor, input, false).await
+    search(db, actor, input, PROJECTION).await
 }
 
 pub async fn search(
     db: &impl GenericClient,
     actor: &str,
     input: &Value,
-    titles_only: bool,
+    projection: &str,
 ) -> Result<Vec<Value>, Error> {
-    let projection = if titles_only {
-        "json_build_object('id',d.id,'title',d.title)::text"
-    } else {
-        PROJECTION
-    };
     let in_tree = input["inTree"].as_bool().unwrap_or(false);
     let parent = &input["parent"];
     let parent_kind = parent["kind"].as_str();
@@ -252,5 +258,10 @@ mod tests {
                 "discipline":null,"icon":null,"as":"memory"
             })]
         );
+
+        let mut listed = result[0].clone();
+        listed.as_object_mut().unwrap().remove("body");
+        let input = json!({"ids":["owned"]});
+        assert_eq!(search(&db, "me", &input, LIST).await.unwrap(), vec![listed]);
     }
 }

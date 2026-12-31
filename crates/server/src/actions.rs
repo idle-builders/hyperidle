@@ -8,7 +8,6 @@ use crate::input::Rule::{
 use crate::input::{Field, Rule, check};
 use crate::receipts::{self, Receipt};
 use crate::workflows::Search;
-use hyperidle_domain::sort;
 use hyperidle_http::{BodyError, Headers};
 use hyperidle_pg::Transaction;
 
@@ -153,7 +152,7 @@ pub(super) async fn read_message(
         id: actor, hash, ..
     }: Person,
     Sent { headers, body }: Sent<'_>,
-) -> Result<Value, Failure> {
+) -> Result<String, Failure> {
     use crate::reads::ResultBody::*;
     if actor.is_empty() {
         return Err(no_person());
@@ -177,8 +176,8 @@ pub(super) async fn read_message(
         Missing => return Err(fail("not_found", "Not found")),
         Found(data) => data,
     };
-    let body = json!({"ok":true,"data":data});
-    if body.to_string().len() > 8 * 1024 * 1024 {
+    let body = json!({"ok":true,"data":data}).to_string();
+    if body.len() > 8 * 1024 * 1024 {
         return Err(fail(
             "message_too_large",
             "Message exceeds the read size limit.",
@@ -434,7 +433,7 @@ pub(super) async fn search_users(
     Sent { headers, body }: Sent<'_>,
 ) -> Result<Value, Failure> {
     let input = action_input(headers, body, &actor, |v| checked(USER_SEARCH, v))?;
-    let mut rows = crate::directory::rows(
+    let rows = crate::directory::rows(
         &ws.snapshot(&mut *ws.inbox.reader().await, &actor, &hash)
             .await?,
         &input,
@@ -442,21 +441,6 @@ pub(super) async fn search_users(
     )
     .await
     .map_err(crate::internal)?;
-    rows.sort_by(|a, b| {
-        sort::names(
-            a["name"].as_str().unwrap_or_default(),
-            b["name"].as_str().unwrap_or_default(),
-        )
-    });
-    let limit = input["limit"]
-        .as_f64()
-        .map(|n| n as usize)
-        .unwrap_or(if input["runs"] == true {
-            rows.len()
-        } else {
-            500
-        });
-    rows.truncate(limit);
     Ok(json!({"ok":true,"data":rows}))
 }
 
@@ -654,9 +638,11 @@ pub(super) async fn search_documents(
     }: Person,
     Sent { headers, body }: Sent<'_>,
 ) -> Result<Value, Failure> {
-    let titles_only = headers
-        .get("x-hyperidle-document-view")
-        .is_some_and(|v| v == b"titles");
+    let view = match headers.get("x-hyperidle-document-view") {
+        Some(b"titles") => crate::document_rows::TITLES,
+        Some(b"list") => crate::document_rows::LIST,
+        _ => crate::document_rows::PROJECTION,
+    };
     let input = action_input(headers, body, &actor, |v| {
         crate::document_input::parse(v).map_err(validation)
     })?;
@@ -689,7 +675,7 @@ pub(super) async fn search_documents(
                 .await?,
             &actor,
             &input,
-            titles_only,
+            view,
         )
         .await
         .map_err(crate::internal)?
