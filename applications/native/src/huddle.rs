@@ -231,13 +231,11 @@ impl Huddle {
     }
 
     /// The huddle this person's call is in, with whether the microphone is open and muted.
-    pub(crate) fn call(&self, session: &app::Session) -> Option<(&str, bool, bool)> {
+    pub(crate) fn call(&self, status: &app::Status) -> Option<(&str, bool, bool)> {
         let call = self.call.as_ref()?;
-        call.session.is_person_of(&Ok(session.clone())).then_some((
-            call.id.as_str(),
-            call.mic_open,
-            call.muted,
-        ))
+        call.session
+            .is_person_of(status)
+            .then_some((call.id.as_str(), call.mic_open, call.muted))
     }
 
     fn open(&self) -> Option<Box<dyn Sound>> {

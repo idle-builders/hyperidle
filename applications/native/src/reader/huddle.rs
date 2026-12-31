@@ -60,7 +60,7 @@ pub(super) fn strip(state: &State) -> Vec<El> {
     if let Some(huddle) = live(page)
         && let Some(id) = string(huddle, "id")
     {
-        match state.huddle.call(session) {
+        match state.huddle.call(&state.status) {
             Some((mine, mic_open, muted)) if mine == id => {
                 shown.push(in_call(mic_open, muted));
             }
