@@ -149,7 +149,9 @@ fn editor_persists_before_send_and_recovers_with_the_same_key() {
         thread: "other".into(),
         ..scope.clone()
     };
-    unrelated.save(&profile, &draft).unwrap();
+    unrelated
+        .save(&profile, &draft.text, draft.key.as_deref())
+        .unwrap();
     runtime.update(|state, _| state.open_composer("other"));
     reply.send(Receipt::Sent).unwrap();
     runtime.update(|state, tx| {

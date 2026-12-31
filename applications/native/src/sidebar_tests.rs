@@ -727,13 +727,7 @@ fn find_overlay_preserves_you_new_conversation_reader_and_focus_mode() {
         s.profile = dir.path().to_owned();
         session
             .scope("th-ask")
-            .save(
-                &s.profile,
-                &crate::draft::Record {
-                    text: "unsent reply".into(),
-                    key: None,
-                },
-            )
+            .save(&s.profile, "unsent reply", None)
             .unwrap();
         // What was written last time is read from disk when the conversation opens.
         s.composer = Default::default();

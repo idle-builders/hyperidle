@@ -659,14 +659,11 @@ impl State {
         if *greeted {
             return;
         }
-        let record = Record {
-            text: composer.edit.text.clone(),
-            key: None,
-        };
-        let result = if record.text.is_empty() {
+        let text = &composer.edit.text;
+        let result = if text.is_empty() {
             scope.clear(&self.profile)
         } else {
-            scope.save(&self.profile, &record)
+            scope.save(&self.profile, text, None)
         };
         composer.notice = result.err().map(|_| SAVE_FAILED);
     }
@@ -713,7 +710,11 @@ impl State {
             text: composer.edit.text.trim_matches(js_space).to_owned(),
             key: Some(key),
         };
-        if persisted && scope.save(&self.profile, &record).is_err() {
+        if persisted
+            && scope
+                .save(&self.profile, &record.text, record.key.as_deref())
+                .is_err()
+        {
             composer.notice = Some(SAVE_FAILED);
             return;
         }
@@ -895,10 +896,7 @@ impl State {
             } else {
                 record.text
             };
-            settled = !persisted
-                || scope
-                    .save(&self.profile, &Record { text, key: None })
-                    .is_ok();
+            settled = !persisted || scope.save(&self.profile, &text, None).is_ok();
             if visible {
                 self.say_reply(&scope.thread, Some(reason));
             }

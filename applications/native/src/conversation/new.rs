@@ -204,7 +204,10 @@ impl navigation::Request for Start {
             text: self.text,
             key,
         };
-        let saved = record.key.is_some() && scope.save(&self.profile, &record).is_ok();
+        let saved = record.key.is_some()
+            && scope
+                .save(&self.profile, &record.text, record.key.as_deref())
+                .is_ok();
         let refused = match record.key.as_deref().filter(|_| saved) {
             None => SAVE_FAILED.to_owned(),
             Some(key) => match deliver(
@@ -244,10 +247,9 @@ impl State {
         let Page::NewConversation { team } = &self.navigation.places.history.current().page else {
             return (None, None);
         };
-        let found = team.as_deref().and_then(|id| {
-            let teams = self.sidebar.as_ref()?.data.teams();
-            teams.into_iter().find(|t| t.id == id)
-        });
+        let found = team
+            .as_deref()
+            .and_then(|id| self.sidebar.as_ref()?.data.team(id));
         (team.as_deref(), found)
     }
 
@@ -288,7 +290,7 @@ impl State {
                 .set_new_problem(Some("@mention who should be in it.".into()));
             return;
         }
-        let names: Vec<&str> = mentioned.iter().map(|(_, source)| &source[1..]).collect();
+        let names: Vec<&str> = mentioned.iter().map(|&(_, name)| name).collect();
         let mut fields = vec![("title".into(), title_from(&text, &names).into())];
         if let Some(team) = &team {
             let host = object([("kind", "team".into()), ("id", team.id.as_str().into())]);

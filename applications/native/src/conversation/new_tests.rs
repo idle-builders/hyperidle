@@ -445,7 +445,9 @@ fn a_first_start_offers_nothing_over_a_draft_or_a_message() {
         text: "my words".into(),
         key: None,
     };
-    scope.save(&d.profile, &draft).unwrap();
+    scope
+        .save(&d.profile, &draft.text, draft.key.as_deref())
+        .unwrap();
     first_start(&mut d, "start");
     d.until("the box", |live| live.rt.find("message-draft").is_some());
     assert_eq!(d.words(), "my words");

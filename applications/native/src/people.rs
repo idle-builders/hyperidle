@@ -309,7 +309,9 @@ pub(crate) mod tests {
             text: "Saved earlier".into(),
             key: None,
         };
-        scope.save(&profile, &saved).unwrap();
+        scope
+            .save(&profile, &saved.text, saved.key.as_deref())
+            .unwrap();
 
         let (commands, jobs) = mpsc::channel();
         let mut state = state_with(
