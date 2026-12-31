@@ -364,7 +364,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         let doing = Doing {
             paused: string(user, "status") == Some("inactive"),
             unwritten,
-            running: running.get(id).map_or(&[], Vec::as_slice),
+            running: running.get(id).copied(),
             asking: words::asking(tasks, id),
             next_run: words::next_run(workflows, id, clock.now_ms),
         };
@@ -379,7 +379,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
             &words::started_by(mine, id),
             clock.now_ms,
         );
-        let stand = words::person_stand(&waiting, me);
+        let stand = words::person_stand(waiting.iter().filter_map(|j| j.needs), me);
         (waiting, started, stand)
     };
 
