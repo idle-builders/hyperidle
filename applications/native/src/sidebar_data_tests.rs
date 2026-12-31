@@ -82,6 +82,10 @@ pub(crate) fn answering(replies: HashMap<&'static str, String>) -> Connection {
             .nth(1)
             .and_then(|p| p.strip_prefix("/api/actions/"))
             .unwrap_or("");
+        // The sidebar shows no document's text.
+        assert!(
+            action != "search_documents" || head.contains("x-hyperidle-document-view: list\r\n")
+        );
         let body = replies
             .get(action)
             .map_or(r#"{"ok":true,"data":[]}"#, String::as_str);

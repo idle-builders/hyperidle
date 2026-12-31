@@ -148,10 +148,13 @@ impl SidebarData {
             users: load("search_users", r#"{"runs":true}"#, &["users", "tasks"]),
             threads: load("search_threads", "{}", &["conversations", "tasks", "users"]),
             tasks: load("search_tasks", "{}", &["tasks"]),
-            docs: load(
+            docs: Load::viewing(
+                Some("list"),
+                &session.link,
                 "search_documents",
                 r#"{"inTree":true,"scopeKind":"team","slot":"ordinary"}"#,
                 &["documents"],
+                wake.clone(),
             ),
             revision: 0,
             docs_reads: 0,
