@@ -1,4 +1,3 @@
-use hyperidle_domain::js_space;
 use std::fmt;
 
 use hyperidle_domain::dates;
@@ -23,72 +22,47 @@ impl fmt::Display for CronError {
 
 impl std::error::Error for CronError {}
 
-// Match parseInt's decimal prefix. Values above u64 only matter here as
-// out-of-range values, empty ranges, or steps larger than the entire field.
-fn decimal_prefix(part: &str) -> Option<u64> {
-    let part = part.strip_prefix('+').unwrap_or(part);
-    let mut digits = part.bytes().take_while(u8::is_ascii_digit);
-    let first = u64::from(digits.next()? - b'0');
-    Some(digits.fold(first, |value, digit| {
-        value
-            .saturating_mul(10)
-            .saturating_add(u64::from(digit - b'0'))
-    }))
+/// A decimal number inside the field: digits only.
+fn number(text: &str, min: u64, max: u64) -> Option<u64> {
+    let digits = text.bytes().all(|b| b.is_ascii_digit());
+    let value = text.parse().ok().filter(|_| digits)?;
+    (min..=max).contains(&value).then_some(value)
 }
 
-fn parse_field(field: &str, min: u64, max: u64) -> Result<u64, CronError> {
+fn parse_field(field: &str, min: u64, max: u64, names: &[&str]) -> Result<u64, CronError> {
     if field == "*" {
         return Ok(u64::MAX);
     }
 
     let mut values = 0;
     for part in field.split(',') {
-        // The TypeScript parser accepts day names in every field.
-        let day_names = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
-        let uppercase = part.to_uppercase();
-        if let Some(day) = day_names.iter().position(|name| *name == uppercase) {
+        let refused =
+            |what: &str| CronError::InvalidExpression(format!("Invalid cron {what}: {part}"));
+        if let Some(day) = names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(part))
+        {
             values |= 1 << day;
-        } else if let Some((start, rest)) = part.split_once('-') {
-            let end = rest.split('-').next().unwrap_or_default();
-            let invalid = || CronError::InvalidExpression(format!("Invalid cron range: {part}"));
-            let start = decimal_prefix(start)
-                .filter(|&value| value >= min)
-                .ok_or_else(invalid)?;
-            let end = decimal_prefix(end)
-                .filter(|&value| value <= max)
-                .ok_or_else(invalid)?;
+        } else if let Some((start, end)) = part.split_once('-') {
+            let start = number(start, min, max).ok_or_else(|| refused("range"))?;
+            let end = number(end, min, max).ok_or_else(|| refused("range"))?;
             for value in start..=end {
                 values |= 1 << value;
             }
         } else if let Some(step) = part.strip_prefix("*/") {
-            let step = decimal_prefix(step)
-                .filter(|&value| value > 0)
-                .ok_or_else(|| {
-                    CronError::InvalidExpression(format!("Invalid cron step: {part}"))
-                })?;
-            let mut value = min;
-            while value <= max {
+            let step = number(step, 1, max).ok_or_else(|| refused("step"))?;
+            for value in (min..=max).step_by(step as usize) {
                 values |= 1 << value;
-                value = value.saturating_add(step);
             }
         } else {
-            let value = decimal_prefix(part)
-                .filter(|value| (min..=max).contains(value))
-                .ok_or_else(|| {
-                    CronError::InvalidExpression(format!("Invalid cron field value: {part}"))
-                })?;
-            values |= 1 << value;
+            values |= 1 << number(part, min, max).ok_or_else(|| refused("field value"))?;
         }
     }
     Ok(values)
 }
 
 pub(crate) fn parse(expression: &str) -> Result<[u64; 5], CronError> {
-    let fields: Vec<_> = expression
-        .trim_matches(js_space)
-        .split(js_space)
-        .filter(|field| !field.is_empty())
-        .collect();
+    let fields: Vec<_> = expression.split_whitespace().collect();
     let [minute, hour, day, month, weekday] = fields.as_slice() else {
         return Err(CronError::InvalidExpression(format!(
             "Invalid cron expression: expected 5 fields, got {}",
@@ -96,11 +70,12 @@ pub(crate) fn parse(expression: &str) -> Result<[u64; 5], CronError> {
         )));
     };
 
-    let minute = parse_field(minute, 0, 59)?;
-    let hour = parse_field(hour, 0, 23)?;
-    let day = parse_field(day, 1, 31)?;
-    let month = parse_field(month, 1, 12)?;
-    let weekday = parse_field(weekday, 0, 6)?;
+    let minute = parse_field(minute, 0, 59, &[])?;
+    let hour = parse_field(hour, 0, 23, &[])?;
+    let day = parse_field(day, 1, 31, &[])?;
+    let month = parse_field(month, 1, 12, &[])?;
+    let days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    let weekday = parse_field(weekday, 0, 6, &days)?;
 
     Ok([minute, hour, day, month, weekday])
 }
@@ -171,86 +146,52 @@ mod tests {
     }
 
     #[test]
-    fn parse_int_quirks_whitespace_and_day_names_match_ts() {
+    fn names_ranges_lists_and_blanks() {
         let now = utc(2025, 1, 15, 10, 0, 0);
-
-        // Leading +, decimal prefixes, leading zeros (base 10), and extra range hyphens.
-        assert_eq!(next_run("+5 * * * *", now), Ok(utc(2025, 1, 15, 10, 5, 0)));
-        assert_eq!(
-            next_run("5abc * * * *", now),
-            Ok(utc(2025, 1, 15, 10, 5, 0))
-        );
-        assert_eq!(
-            next_run("1foo-3bar * * * *", now),
-            Ok(utc(2025, 1, 15, 10, 1, 0))
-        );
-        assert_eq!(
-            next_run("1-2-3 * * * *", now),
-            Ok(utc(2025, 1, 15, 10, 1, 0))
-        );
-        assert_eq!(
-            next_run("*/+5xyz * * * *", now),
-            Ok(utc(2025, 1, 15, 10, 5, 0))
-        );
-        assert_eq!(
-            next_run("0x10 * * * *", now),
-            Ok(utc(2025, 1, 15, 11, 0, 0))
-        );
-        assert_eq!(next_run("1e2 * * * *", now), Ok(utc(2025, 1, 15, 10, 1, 0)));
-        assert_eq!(next_run("08 * * * *", now), Ok(utc(2025, 1, 15, 10, 8, 0)));
-        assert_eq!(next_run("09 * * * *", now), Ok(utc(2025, 1, 15, 10, 9, 0)));
-
-        // Reversed ranges are valid and empty, including start > max or end < min.
+        for (expression, expected) in [
+            ("08 * * * *", utc(2025, 1, 15, 10, 8, 0)),
+            ("1-3,59 * * * *", utc(2025, 1, 15, 10, 1, 0)),
+            ("*/59 * * * *", utc(2025, 1, 15, 10, 59, 0)),
+            ("* * * * fri", utc(2025, 1, 17, 0, 0, 0)),
+            (
+                "\t0\u{00A0}9\n*\r*\u{3000}*\u{2028}",
+                utc(2025, 1, 16, 9, 0, 0),
+            ),
+        ] {
+            assert_eq!(next_run(expression, now), Ok(expected), "{expression:?}");
+        }
+        // A range that runs backwards holds nothing.
         assert_eq!(next_run("5-1 * * * *", now), Err(CronError::NoMatch));
-        assert_eq!(
-            next_run("100-5,10 * * * *", now),
-            Ok(utc(2025, 1, 15, 10, 10, 0))
-        );
-        assert_eq!(
-            next_run("* * 5-0,15 * *", now),
-            Ok(utc(2025, 1, 15, 10, 1, 0))
-        );
+    }
 
-        // Values overflowing u64 and JS f64 (Infinity).
-        let huge = "9".repeat(400);
-        assert_eq!(
-            next_run(&format!("*/{huge} * * * *"), now),
-            Ok(utc(2025, 1, 15, 11, 0, 0))
-        );
-        assert_eq!(
-            next_run(&format!("{huge}-5,12 * * * *"), now),
-            Ok(utc(2025, 1, 15, 10, 12, 0))
-        );
-        assert_eq!(
-            next_run(&format!("{huge} * * * *"), now),
-            Err(CronError::InvalidExpression(format!(
-                "Invalid cron field value: {huge}"
-            )))
-        );
-        assert_eq!(
-            next_run(&format!("1-{huge} * * * *"), now),
-            Err(CronError::InvalidExpression(format!(
-                "Invalid cron range: 1-{huge}"
-            )))
-        );
-
-        // Day names are accepted in every field, case-insensitively (including Unicode uppercase).
-        assert_eq!(next_run("mon * * * *", now), Ok(utc(2025, 1, 15, 10, 1, 0)));
-        assert_eq!(next_run("* * sun * *", now), Err(CronError::NoMatch));
-        assert_eq!(
-            next_run("* * * * fr\u{0131}", now),
-            Ok(utc(2025, 1, 17, 0, 0, 0))
-        );
-        assert_eq!(
-            next_run("* * * * \u{017F}un", now),
-            Ok(utc(2025, 1, 19, 0, 0, 0))
-        );
-
-        // JS whitespace separators and trimming.
-        assert_eq!(
-            next_run("\u{FEFF}\t0\u{00A0}9\n*\r*\u{3000}*\u{2028}", now),
-            Ok(utc(2025, 1, 16, 9, 0, 0))
-        );
+    #[test]
+    fn what_is_no_number_of_its_field_is_refused() {
+        let huge = "9".repeat(40);
+        for (expression, expected) in [
+            ("+5 * * * *", "field value: +5"),
+            ("5abc * * * *", "field value: 5abc"),
+            ("0x10 * * * *", "field value: 0x10"),
+            ("1e2 * * * *", "field value: 1e2"),
+            ("60 * * * *", "field value: 60"),
+            ("* * 0 * *", "field value: 0"),
+            ("MON * * * *", "field value: MON"),
+            ("* * sun * *", "field value: sun"),
+            ("* * * * fr\u{0131}", "field value: fr\u{0131}"),
+            ("1-2-3 * * * *", "range: 1-2-3"),
+            ("1foo-3bar * * * *", "range: 1foo-3bar"),
+            ("1-5/2 * * * *", "range: 1-5/2"),
+            ("100-5 * * * *", "range: 100-5"),
+            ("5-60 * * * *", "range: 5-60"),
+            ("*/+5 * * * *", "step: */+5"),
+            ("*/60 * * * *", "step: */60"),
+            (&format!("{huge} * * * *"), &format!("field value: {huge}")),
+        ] {
+            assert_eq!(
+                parse(expression).unwrap_err().to_string(),
+                format!("Invalid cron {expected}"),
+                "{expression:?}"
+            );
+        }
     }
 
     #[test]
