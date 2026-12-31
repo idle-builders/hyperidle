@@ -238,7 +238,9 @@ impl Heard {
     }
 
     fn watch(&self, web: &WKWebView) {
-        let selectors = serde_json::json!(*self.ivars().watching.borrow());
+        // The borrow ends here: the script's answer may come in while it runs.
+        let selectors = serde_json::to_string(&*self.ivars().watching.borrow())
+            .expect("strings are always JSON");
         self.run(web, &format!("pin.watch({selectors})"));
     }
 }

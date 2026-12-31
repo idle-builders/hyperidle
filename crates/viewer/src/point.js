@@ -3,7 +3,8 @@
 // must be found again.
 (() => {
   if (window === top || parent === top || parent.parent !== top) return;
-  const send = (m) => webkit.messageHandlers.pin.postMessage(JSON.stringify(m));
+  const post = (s) => webkit.messageHandlers.pin.postMessage(s);
+  const send = (m) => post(JSON.stringify(m));
   const box = (r) => ({ top: r.top, left: r.left, width: r.width, height: r.height });
   const words = (el) => {
     const r = document.createRange();
@@ -40,7 +41,7 @@
     const s = JSON.stringify(m);
     if (last[m.told] === s) return;
     last[m.told] = s;
-    send(m);
+    post(s);
   };
   const where = () => {
     const at = Object.create(null);
