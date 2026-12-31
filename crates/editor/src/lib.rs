@@ -520,12 +520,18 @@ impl Editor {
         if self.blocks[block].kind == Kind::Rule {
             return self.first_text(block);
         }
-        let text = self.blocks[block].text();
-        let mut offset = p.offset.min(text.len());
-        while !text.is_char_boundary(offset) {
-            offset -= 1;
+        let mut start = 0;
+        for run in &self.blocks[block].runs {
+            if p.offset < start + run.text.len() {
+                let mut offset = p.offset - start;
+                while !run.text.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                return Pos::new(block, start + offset);
+            }
+            start += run.text.len();
         }
-        Pos { block, offset }
+        Pos::new(block, start)
     }
 
     /// The start of the first block at or after `from` that holds text.
