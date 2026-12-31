@@ -100,6 +100,10 @@ impl Open {
 
     /// The part in the address if the task has it, else the task.
     fn selected(&self) -> Option<&Value> {
+        let root = self.data()?.get("task")?;
+        if self.part.is_none() {
+            return Some(root);
+        }
         Some(self.tree()?.selected(self.part.as_deref()))
     }
 
@@ -136,6 +140,7 @@ pub struct Panel {
 
 impl Panel {
     /// The picked part, once the task is read.
+    #[cfg(test)]
     pub(crate) fn task_id(&self) -> Option<String> {
         let task = self.open.as_ref()?.selected()?;
         string(task, "id").map(str::to_owned)
@@ -157,13 +162,14 @@ impl Panel {
             "sessions:running".into(),
         ];
         // Once the task is loaded, follow only the part that actually resolved in the tree.
+        let selected = open.selected();
         let part = if open.data().is_some() {
-            self.task_id().filter(|p| p != &open.id)
+            selected.and_then(|t| string(t, "id"))
         } else {
-            open.part.as_ref().filter(|p| **p != open.id).cloned()
+            open.part.as_deref()
         };
-        topics.extend(part.map(|p| format!("task:{p}")));
-        let thread = open.selected().and_then(|t| string(t, "threadId"));
+        topics.extend(part.filter(|p| *p != open.id).map(|p| format!("task:{p}")));
+        let thread = selected.and_then(|t| string(t, "threadId"));
         topics.extend(thread.map(|t| format!("thread:{t}")));
         topics
     }
@@ -418,16 +424,22 @@ impl State {
             if open.view.poll() {
                 (changed, answered) = (true, true);
             }
+            let thread = open.picked.as_ref().map(|p| &raw const p.thread);
+            let mut said = false;
             for load in open.loads().skip(1) {
                 load.reconnect(&session.link);
-                changed |= load.poll();
+                if load.poll() {
+                    changed = true;
+                    said |= thread.is_some_and(|t| std::ptr::eq(t, load));
+                }
             }
             if changed {
                 open.rev = next_rev();
-                if let Some(picked) = &mut open.picked {
-                    let sent = picked.thread.data().and_then(|d| d.get("messages"));
-                    picked.messages = crate::timeline::messages(rows(sent));
-                }
+            }
+            // The messages are copied out only when their own read has answered.
+            if said && let Some(picked) = &mut open.picked {
+                let sent = picked.thread.data().and_then(|d| d.get("messages"));
+                picked.messages = crate::timeline::messages(rows(sent));
             }
         }
         if answered
@@ -609,19 +621,24 @@ impl State {
         let Some(open) = &mut self.navigation.work.open else {
             return;
         };
-        let shown = open.picked.as_ref().map(|p| p.id.as_str());
-        if open.selected().and_then(|t| string(t, "id")) != shown {
-            return;
-        }
-        let (Some(focus), Some(picked)) = (&open.focus, &mut open.picked) else {
+        let (Some(focus), Some(picked)) = (&open.focus, &open.picked) else {
             return;
         };
-        let now = (focus.clone(), picked.messages.len());
-        if now.1 > 0 && height > 0. && picked.centred.as_ref() != Some(&now) {
-            // @lore: `Tx::scroll_center` counts the sticky box beside the column as covering
-            // it, which puts the question low; say where its middle goes instead.
-            tx.scroll_key_center_at(format!("question-{focus}"), height / 2.);
-            picked.centred = Some(now);
+        let messages = picked.messages.len();
+        let there = picked.centred.as_ref();
+        if messages == 0 || height <= 0. || there.is_some_and(|c| c.0 == *focus && c.1 == messages)
+        {
+            return;
+        }
+        // Finding the selected part takes the whole tree, so it is asked last.
+        if open.selected().and_then(|t| string(t, "id")) != Some(&picked.id) {
+            return;
+        }
+        // @lore: `Tx::scroll_center` counts the sticky box beside the column as covering it,
+        // which puts the question low; say where its middle goes instead.
+        tx.scroll_key_center_at(format!("question-{focus}"), height / 2.);
+        if let Some(picked) = &mut open.picked {
+            picked.centred = Some((focus.clone(), messages));
         }
     }
 }

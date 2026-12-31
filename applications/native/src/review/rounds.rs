@@ -51,6 +51,10 @@ fn is_round(m: &Value) -> bool {
     string(m, "type") == Some("review") && live(m)
 }
 
+pub fn round_of<'a>(messages: &'a [Value], review: &str) -> Option<&'a Value> {
+    messages.iter().find(|m| id(m) == review && is_round(m))
+}
+
 /// The rounds that led to `review`, first one first, itself last. Empty when it is not there.
 pub fn rounds_of<'a>(messages: &'a [Value], review: &str) -> Vec<&'a Value> {
     let mut rounds: Vec<&Value> = Vec::new();
@@ -58,7 +62,7 @@ pub fn rounds_of<'a>(messages: &'a [Value], review: &str) -> Vec<&'a Value> {
     let mut next = Some(review);
     while let Some(wanted) = next
         && seen.insert(wanted)
-        && let Some(round) = messages.iter().find(|m| id(m) == wanted && is_round(m))
+        && let Some(round) = round_of(messages, wanted)
     {
         next = payload_string(round, "previousReviewId").filter(|s| !s.is_empty());
         rounds.push(round);

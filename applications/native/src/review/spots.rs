@@ -9,16 +9,19 @@ use std::ops::Range;
 
 /// A few words for what was pointed at, in quotes. The old page counts and cuts in UTF-16 units.
 pub fn quote(words: &str) -> String {
-    let words = words
+    // One unit past the limit says that there is more: the rest is never read.
+    let units: Vec<u16> = words
         .split(js_space)
         .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let units: Vec<u16> = words.encode_utf16().collect();
+        .enumerate()
+        .flat_map(|(n, word)| (n > 0).then_some(" ").into_iter().chain([word]))
+        .flat_map(str::encode_utf16)
+        .take(41)
+        .collect();
     if units.len() > 40 {
         format!("“{}…”", String::from_utf16_lossy(&units[..39]))
     } else {
-        format!("“{words}”")
+        format!("“{}”", String::from_utf16_lossy(&units))
     }
 }
 
