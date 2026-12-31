@@ -77,14 +77,9 @@ const QUIT_SAVE_LIMIT: Duration = Duration::from_secs(2);
 /// The longest the runner goes without looking at everything: a wake can be lost.
 const FULL_LOOK: Duration = Duration::from_secs(30);
 
-/// The reason kept for a run that is given up on, cut to the old length.
+/// The reason kept for a run that is given up on, cut to 120 characters.
 fn shown_reason(message: &str) -> String {
-    let mut units = 0;
-    let cut = message.char_indices().find(|(_, c)| {
-        units += c.len_utf16();
-        units > 120
-    });
-    match cut {
+    match message.char_indices().nth(120) {
         Some((end, _)) => format!("{}…", &message[..end]),
         None if message.is_empty() => "unknown reason".into(),
         None => message.into(),

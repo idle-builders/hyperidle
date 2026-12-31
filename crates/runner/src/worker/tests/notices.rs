@@ -581,7 +581,7 @@ fn could_not_finish_truncates_covers_not_returned_and_stays_quiet_on_stop_or_han
         )]
     );
 
-    // Long context-too-large error is cut at 120 UTF-16 units plus ellipsis.
+    // Long context-too-large error is cut at 120 characters plus ellipsis.
     let long = format!("prompt is too long: {}", "x".repeat(140));
     l.say(&long);
     ask(&l, "bot", "m_long", 2);
