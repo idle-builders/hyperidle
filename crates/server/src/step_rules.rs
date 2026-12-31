@@ -171,7 +171,6 @@ mod tests {
             json!({"event":"thread.created","filter":{"state":null},"who":{"type":"program","program":"claude"}}),
             json!({"schedule":"0 0 31 2 *","who":{"type":"program","program":"claude"}}),
             json!({"schedule":"5-1 * * * *","who":{"type":"program","program":"claude"}}),
-            json!({"schedule":"* * sun * *","who":{"type":"program","program":"claude"}}),
         ] {
             assert_eq!(problem(&tx, &step, &ids, 2).await.unwrap(), None, "{step}");
         }

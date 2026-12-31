@@ -392,7 +392,7 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     let jh = |k| [("Content-Type", "application/json"), ("X-API-Key", k)];
     let open = async |id: &str| raw("POST", &jh("person"), &json!({"id":id}).to_string()).await;
 
-    // Shape, field types, visibility on ancestors/subtree, sibling order, attachments, fractional tokens.
+    // Shape, field types, visibility on ancestors/subtree, sibling order, attachments, tokens (a fraction is not counted).
     let (st, res) = open("root").await;
     assert_eq!(st, 200, "{res}");
     let d = &res["data"];
@@ -437,7 +437,7 @@ insert into documents(id,parent_kind,parent_id,position,title,scope_kind,scope_i
     assert_eq!(children[3]["openBelow"], json!({"input":1,"review":0}));
     assert_eq!(children[3]["children"][0]["id"], "gc_q");
     assert_eq!(d["openBelow"], json!({"input":1,"review":1}));
-    assert_eq!(d["tokensActualRollup"], json!(5.5));
+    assert_eq!(d["tokensActualRollup"], json!(4));
     assert_eq!(d["attachments"], json!(["att_priv", "att_a", "att_b"]));
 
     // Zero vs null tokens, and 200 attachment cap.

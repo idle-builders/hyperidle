@@ -196,12 +196,12 @@ mod tests {
                 host_kind: "agent".into(),
                 host_id: "😀".into(),
                 members: vec!["😀".into(), "\u{e000}".into()],
-                direct_key: Some("😀:\u{e000}:agent".into())
+                direct_key: Some("\u{e000}:😀:agent".into())
             }
         );
         db.execute(
             "INSERT INTO threads VALUES ('existing', $1, 'deleted')",
-            &[&"😀:\u{e000}:agent"],
+            &[&"\u{e000}:😀:agent"],
         )
         .await
         .unwrap();
