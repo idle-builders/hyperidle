@@ -214,13 +214,7 @@ impl State {
     fn read_documents(&self) -> Option<Load> {
         let session = self.status.as_ref().ok()?;
         let input = object([("inTree", true.into())]);
-        Some(super::page::start(
-            &self.wake,
-            session,
-            "search_documents",
-            input,
-            &[],
-        ))
+        Some(super::page::start_list(&self.wake, session, input, &[]))
     }
 
     fn open_user_dialog(&mut self, adding: bool, about: Option<&About>) {

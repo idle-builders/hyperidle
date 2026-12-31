@@ -642,20 +642,14 @@ fn settled(live: &mut Live) {
         let Some(r) = &open.reads else {
             return false;
         };
-        [
-            &open.view,
-            &r.tasks,
-            &r.users,
-            &r.mine,
-            &r.theirs,
-            &r.sessions,
-            &r.files,
-            &r.documents,
-            &r.plugins,
-            &r.workflows,
-        ]
-        .iter()
-        .all(|load| !load.pending())
+        [&open.view, &r.tasks, &r.users, &r.mine, &r.files, &r.plugins]
+            .into_iter()
+            .chain(
+                [&r.theirs, &r.sessions, &r.documents, &r.workflows]
+                    .into_iter()
+                    .flatten(),
+            )
+            .all(|load| !load.pending())
     });
 }
 
@@ -742,6 +736,48 @@ fn the_first_user_answer_shows_the_page_before_any_list_answers() {
         true
     });
     says(&mut live, &["Write its instructions", "Ship the importer"]);
+}
+
+/// What a person's page and an agent's page ask the server for.
+#[test]
+fn each_kind_of_page_reads_only_what_it_shows() {
+    for (user, address, wanted) in [
+        (
+            PERSON,
+            "/people/bo",
+            &[
+                "open_user",
+                "search_documents",
+                "search_plugins",
+                "search_tasks",
+                "search_threads",
+                "search_threads",
+                "search_users",
+            ][..],
+        ),
+        (
+            AGENT,
+            "/people/bot",
+            &[
+                "open_user",
+                "search_documents",
+                "search_documents",
+                "search_plugins",
+                "search_sessions",
+                "search_tasks",
+                "search_threads",
+                "search_users",
+                "search_workflows",
+            ][..],
+        ),
+    ] {
+        let mut live = app(user);
+        go(&mut live, address);
+        settled(&mut live);
+        let mut asked = live.asked();
+        asked.sort();
+        assert_eq!(asked, wanted, "{address}");
+    }
 }
 
 #[test]
@@ -1111,7 +1147,7 @@ fn only_the_reads_listening_to_a_change_run_again() {
         ("users", &["open_user", "search_users"][..]),
         ("user:u", &["open_user"]),
         ("tasks", &["search_tasks", "search_users"]),
-        ("conversations", &["search_threads", "search_threads"]),
+        ("conversations", &["search_threads"]),
         ("documents", &["search_documents", "search_documents"]),
         ("sessions:running", &["search_sessions"]),
         ("user:bo", &[]),
