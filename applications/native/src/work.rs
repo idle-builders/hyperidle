@@ -618,7 +618,7 @@ impl State {
     /// again when the question or their number changes.
     fn centre_focus(&mut self, tx: &mut Tx) {
         let height = self.navigation.work.height.get();
-        let Some(open) = &self.navigation.work.open else {
+        let Some(open) = &mut self.navigation.work.open else {
             return;
         };
         let (Some(focus), Some(picked)) = (&open.focus, &open.picked) else {
@@ -637,15 +637,8 @@ impl State {
         // @lore: `Tx::scroll_center` counts the sticky box beside the column as covering it,
         // which puts the question low; say where its middle goes instead.
         tx.scroll_key_center_at(format!("question-{focus}"), height / 2.);
-        let now = Some((focus.clone(), messages));
-        if let Some(picked) = self
-            .navigation
-            .work
-            .open
-            .as_mut()
-            .and_then(|o| o.picked.as_mut())
-        {
-            picked.centred = now;
+        if let Some(picked) = &mut open.picked {
+            picked.centred = Some((focus.clone(), messages));
         }
     }
 }
