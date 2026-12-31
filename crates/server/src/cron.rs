@@ -45,7 +45,7 @@ fn parse_field(field: &str, min: u64, max: u64, names: &[&str]) -> Result<u64, C
             values |= 1 << day;
         } else if let Some((start, end)) = part.split_once('-') {
             let start = number(start, min, max).ok_or_else(|| refused("range"))?;
-            let end = number(end, min, max).ok_or_else(|| refused("range"))?;
+            let end = number(end, start, max).ok_or_else(|| refused("range"))?;
             for value in start..=end {
                 values |= 1 << value;
             }
@@ -160,8 +160,6 @@ mod tests {
         ] {
             assert_eq!(next_run(expression, now), Ok(expected), "{expression:?}");
         }
-        // A range that runs backwards holds nothing.
-        assert_eq!(next_run("5-1 * * * *", now), Err(CronError::NoMatch));
     }
 
     #[test]
@@ -181,6 +179,7 @@ mod tests {
             ("1foo-3bar * * * *", "range: 1foo-3bar"),
             ("1-5/2 * * * *", "range: 1-5/2"),
             ("100-5 * * * *", "range: 100-5"),
+            ("5-1 * * * *", "range: 5-1"),
             ("5-60 * * * *", "range: 5-60"),
             ("*/+5 * * * *", "step: */+5"),
             ("*/60 * * * *", "step: */60"),
