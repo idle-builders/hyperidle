@@ -933,11 +933,10 @@ impl Worker {
                         let decision = decide(RetryInput {
                             failure: FailureInput {
                                 outcome: failure_outcome(e),
-                                error_name: None,
                                 error_message: (!message.is_empty()).then_some(message.as_str()),
                             },
                             agent_id: &a.lease.agent,
-                            harness_type: Some(a.harness),
+                            harness_type: a.harness,
                             attempt_count: i64::from(a.lease.attempt),
                             previous_error: a.lease.previous_error.as_deref(),
                         });
@@ -963,9 +962,7 @@ impl Worker {
                                 notice,
                             } => {
                                 let scope = match scope {
-                                    PauseScope::Account(harness) => {
-                                        format!("account:{}", harness.unwrap_or("unknown"))
-                                    }
+                                    PauseScope::Account(harness) => format!("account:{harness}"),
                                     PauseScope::NetworkRunner => "network:runner".into(),
                                     PauseScope::NetworkProvider(harness) => {
                                         format!("network:provider:{harness}")
