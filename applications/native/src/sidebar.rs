@@ -266,7 +266,7 @@ impl Request for Writes {
         let mut result = Ok(());
         for (action, body) in self.0 {
             let path = format!("actions/{action}");
-            if crate::reader::post(client, &session.link, &path, body).is_err() {
+            if crate::reader::post(client, &session.link, &path, body).is_none() {
                 result = Err(UNSENT);
             }
         }

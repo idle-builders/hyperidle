@@ -41,7 +41,7 @@ pub(crate) mod tests {
         type Output = usize;
         fn run(self, client: &Client, session: &Session) -> navigation::Result<usize> {
             let data = post(client, &session.link, "actions/search_users", object([]))
-                .map_err(|_| "Unavailable.")?;
+                .ok_or("Unavailable.")?;
             data.as_array().map(Vec::len).ok_or("Unexpected.")
         }
     }

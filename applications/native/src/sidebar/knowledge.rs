@@ -257,7 +257,7 @@ impl Request for Create {
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<String> {
         let data = crate::reader::post(client, &session.link, "actions/edit_document", self.0)
-            .map_err(|_| UNSENT)?;
+            .ok_or(UNSENT)?;
         data.get("document")
             .and_then(|d| string(d, "id"))
             .map(str::to_owned)

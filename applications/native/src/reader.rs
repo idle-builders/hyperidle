@@ -103,42 +103,19 @@ fn huddle_label(payload: &Value, who: &dyn Fn(&str) -> String) -> String {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Failure {
-    Denied,
-    TooLarge,
-    Other,
-}
-
-pub(crate) fn post(
-    client: &Client,
-    link: &Connection,
-    path: &str,
-    body: Value,
-) -> Result<Value, Failure> {
+/// The data of an action that worked, and nothing for any failure.
+pub(crate) fn post(client: &Client, link: &Connection, path: &str, body: Value) -> Option<Value> {
     let request =
         Request::action(&link.endpoint, path, &link.key, body).timeout(Duration::from_secs(5));
-    let reply = crate::transport::send(client, &request).map_err(|_| Failure::Other)?;
-    let status = reply.status;
-    if matches!(status, 401 | 403 | 404) {
-        return Err(Failure::Other);
+    let reply = crate::transport::send(client, &request).ok()?;
+    if reply.status != 200 {
+        return None;
     }
-    let data = std::str::from_utf8(&reply.body)
-        .ok()
-        .and_then(json)
-        .ok_or(Failure::Other)?;
-    if status == 200 && data.get("ok").and_then(Value::as_bool) == Some(true) {
-        return data.get("data").cloned().ok_or(Failure::Other);
+    let mut data = json(std::str::from_utf8(&reply.body).ok()?)?;
+    if data.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
     }
-    let problem = data
-        .get("problems")
-        .and_then(Value::as_array)
-        .and_then(|p| p.first());
-    Err(match problem.and_then(|p| string(p, "code")) {
-        Some("not_found") if status == 422 => Failure::Denied,
-        Some("message_too_large") => Failure::TooLarge,
-        _ => Failure::Other,
-    })
+    data.get_mut("data").map(Value::take)
 }
 
 /// What a write that worked does to the open conversation.
