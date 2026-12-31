@@ -146,14 +146,19 @@ impl Live {
 }
 
 fn run(mut orders: UnboundedReceiver<Order>, mut emit: impl FnMut(u64, Event)) {
+    use tokio::sync::mpsc::error::TryRecvError;
     let mut socket = Socket::default();
     loop {
+        loop {
+            match orders.try_recv() {
+                Ok(order) => socket.apply(order, &mut emit),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        }
         if let Some(order) = socket.tick(Instant::now, orders.recv(), &mut emit) {
             let Some(order) = order else { break };
             socket.apply(order, &mut emit);
-            while let Ok(order) = orders.try_recv() {
-                socket.apply(order, &mut emit);
-            }
         }
     }
 }
@@ -399,7 +404,7 @@ impl Socket {
                 biased;
                 order = order => Woke::Order(order),
                 frame = ws.receive() => Woke::Frame(frame),
-                () = sleep(due.saturating_duration_since(now)) => Woke::Due,
+                () = sleep(due.saturating_duration_since(clock())) => Woke::Due,
             }
         });
         now = clock();

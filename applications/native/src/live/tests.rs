@@ -878,3 +878,32 @@ fn coalesced_leave_and_rejoin_still_restates_the_huddle() {
     tick(&mut socket, now);
     assert_eq!(heard(&mut peer), r#"{"huddleId":"h1","type":"huddle"}"#);
 }
+
+#[test]
+fn sending_subscriptions_does_not_extend_the_answer_deadline() {
+    let server = server();
+    let mut socket = listening(&server, &["tasks"]);
+    let start = Instant::now();
+    let mut times = [start, start].into_iter();
+    // Dial finishes at start. Writing the subscriptions takes the whole wait.
+    let mut events = Vec::new();
+    let order = async { sleep(Duration::from_millis(100)).await };
+    let ordered = socket.tick(
+        || times.next().unwrap_or(start + WAIT),
+        order,
+        &mut |_, event| events.push(event),
+    );
+    assert_eq!(events, [Event::Dropped]);
+    assert!(ordered.is_none(), "the deadline was due before the order");
+}
+
+#[test]
+fn quitting_with_orders_queued_does_not_open_another_socket() {
+    let server = server();
+    let (send, inbox) = unbounded_channel();
+    send.send(Order::Who(1, server.who())).unwrap();
+    send.send(Order::Topics(topics(&["tasks"]))).unwrap();
+    drop(send);
+    run(inbox, |_, _| {});
+    assert_eq!(server.asked.load(Ordering::SeqCst), 0);
+}
