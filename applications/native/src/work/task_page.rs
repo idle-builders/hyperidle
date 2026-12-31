@@ -21,7 +21,6 @@ struct Stats {
     done: usize,
     input: usize,
     review: usize,
-    stuck: usize,
 }
 
 /// A task of the tree by its id. The root's parts come beside it, every other task holds its own.
@@ -72,7 +71,6 @@ impl<'a> Tree<'a> {
                 done: usize::from(task_state(task) == Some(TaskState::Done)),
                 input: usize::from(n == Some(Need::Input)),
                 review: usize::from(n == Some(Need::Review)),
-                stuck: usize::from(n == Some(Need::Stuck)),
             }
         } else {
             let mut sum = Stats::default();
@@ -83,7 +81,6 @@ impl<'a> Tree<'a> {
                 sum.done += s.done;
                 sum.input += s.input;
                 sum.review += s.review;
-                sum.stuck += s.stuck;
             }
             sum
         };
@@ -142,17 +139,14 @@ impl<'a> Tree<'a> {
         s.done == s.leaves
     }
 
-    /// How many parts at the ends of the tree below need it; a parent counts them.
-    pub fn needs_below(&self, task: &'a Value, kind: Need) -> usize {
+    /// How many parts at the ends of the tree below need input, and how many review; a parent
+    /// counts them.
+    pub fn needs_below(&self, task: &'a Value) -> [usize; 2] {
         if self.children(task).is_empty() {
-            return 0;
+            return [0, 0];
         }
         let s = self.stats(task);
-        match kind {
-            Need::Input => s.input,
-            Need::Review => s.review,
-            Need::Stuck => s.stuck,
-        }
+        [s.input, s.review]
     }
 
     fn stats(&self, task: &'a Value) -> Stats {
@@ -320,8 +314,8 @@ pub fn chip_words<'a>(
         return pause_words(paused).into();
     }
     if !tree.children(task).is_empty() {
-        let c = tree.counts(task, running);
-        return format!("{} of {} done", c.done, c.all);
+        let s = tree.stats(task);
+        return format!("{} of {} done", s.done, s.leaves);
     }
     if let Some(need) = need(task) {
         return need_words(need).into();
@@ -352,11 +346,11 @@ pub fn head_words<'a>(
         return pause_words(paused).into();
     }
     if !tree.children(task).is_empty() {
-        let c = tree.counts(task, running);
-        return if c.done == c.all {
+        let s = tree.stats(task);
+        return if tree.finished(task) {
             "Done".into()
         } else {
-            format!("{} of {} done", c.done, c.all)
+            format!("{} of {} done", s.done, s.leaves)
         };
     }
     chip_words(tree, task, running, owner)
