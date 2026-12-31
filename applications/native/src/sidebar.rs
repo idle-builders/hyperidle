@@ -107,11 +107,7 @@ fn home_of(
     }
     let first = items.and_then(|items| match spine {
         Spine::Knowledge => items.first(),
-        _ => split_inbox(items)
-            .0
-            .first()
-            .copied()
-            .or_else(|| items.first()),
+        _ => items.iter().find(|i| !i.archived).or_else(|| items.first()),
     });
     first
         .map(|item| item.id.as_str())
@@ -400,15 +396,20 @@ impl Sidebar {
         let mut tasks = data
             .tasks()
             .map(|rows| work_items(&rows, &names, &inbox, clock));
-        let open = |team: Option<&str>| {
-            let of_team = |i: &&Item| team.is_none() || i.team.as_deref() == team;
-            let items = tasks.iter().flatten().filter(|i| !i.archived);
-            items.filter(of_team).count()
-        };
-        let open_tasks = open(None);
+        let mut open_tasks = 0;
+        let mut open_of: HashMap<&str, usize> = HashMap::new();
+        for task in tasks.iter().flatten().filter(|i| !i.archived) {
+            open_tasks += 1;
+            if let Some(team) = task.team.as_deref() {
+                *open_of.entry(team).or_default() += 1;
+            }
+        }
         let team_counts = teams
             .iter()
-            .map(|team| (team.clone(), open(Some(&team.id))))
+            .map(|team| {
+                let open = open_of.get(team.id.as_str()).copied().unwrap_or(0);
+                (team.clone(), open)
+            })
             .collect();
         if let (Some(tasks), Some(team)) = (&mut tasks, &self.team) {
             tasks.retain(|i| i.team.as_ref() == Some(team));

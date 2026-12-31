@@ -462,14 +462,15 @@ fn mark_of(t: &TaskRow) -> Mark {
     }
 }
 
-/// Every task without parts of its own below `task`, or the task itself.
-fn leaves<'a>(
-    task: &'a TaskRow<'a>,
-    kids: &HashMap<&str, Vec<&'a TaskRow<'a>>>,
-) -> Vec<&'a TaskRow<'a>> {
+/// How many tasks without parts of their own below `task` are done, and how many there are; the
+/// task itself when it has no parts.
+fn progress(task: &TaskRow, kids: &HashMap<&str, Vec<&TaskRow>>) -> (usize, usize) {
     match kids.get(task.id) {
-        Some(under) => under.iter().flat_map(|t| leaves(t, kids)).collect(),
-        None => vec![task],
+        Some(under) => under.iter().fold((0, 0), |(done, all), t| {
+            let (below_done, below) = progress(t, kids);
+            (done + below_done, all + below)
+        }),
+        None => (usize::from(task.state == TaskState::Done), 1),
     }
 }
 
@@ -495,18 +496,13 @@ pub fn work_items(
         .iter()
         .filter(|t| t.parent_id.is_none() && t.state != TaskState::Killed)
         .map(|t| {
-            let parts = if kids.contains_key(t.id) {
-                leaves(t, &kids)
-            } else {
-                Vec::new()
-            };
-            let done = parts.iter().filter(|p| p.state == TaskState::Done).count();
             let state = if let Some(paused) = t.paused {
                 pause_words(paused).into()
             } else if let Some(need) = t.need {
                 need_words(need).into()
-            } else if !parts.is_empty() && t.state != TaskState::Done {
-                format!("{done} of {} done", parts.len())
+            } else if kids.contains_key(t.id) && t.state != TaskState::Done {
+                let (done, all) = progress(t, &kids);
+                format!("{done} of {all} done")
             } else {
                 state_words(t.state).into()
             };
