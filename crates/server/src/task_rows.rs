@@ -130,21 +130,19 @@ pub async fn rows(db: &Client, input: &Value) -> Result<Vec<Value>, Error> {
         if task["id"].as_str().is_some_and(|id| excluded.contains(id)) {
             continue;
         }
-        task["doneWhen"] = criteria(&task["doneWhen"]);
-        task["reasons"] = parse_lines(&task["reasons"], reason);
+        task["doneWhen"] = Value::Array(criteria(task["doneWhen"].as_str()));
+        task["reasons"] = Value::Array(parse_lines(task["reasons"].as_str(), reason));
         result.push(task);
     }
     Ok(result)
 }
 
-pub(crate) fn criteria(raw: &Value) -> Value {
+pub(crate) fn criteria(raw: Option<&str>) -> Vec<Value> {
     parse_lines(raw, done_when_line)
 }
-fn parse_lines(raw: &Value, parse: fn(Value) -> Option<Value>) -> Value {
-    let lines = raw
-        .as_str()
-        .and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
-    Value::Array(lines.into_iter().flatten().filter_map(parse).collect())
+fn parse_lines(raw: Option<&str>, parse: fn(Value) -> Option<Value>) -> Vec<Value> {
+    let lines = raw.and_then(|raw| serde_json::from_str::<Vec<Value>>(raw).ok());
+    lines.into_iter().flatten().filter_map(parse).collect()
 }
 
 fn done_when_line(line: Value) -> Option<Value> {

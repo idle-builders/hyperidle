@@ -101,23 +101,19 @@ async fn sole_human_for_agent(
             &[&agent],
         )
         .await?;
-    let mut candidates: Vec<(String, String)> = rows
-        .iter()
-        .filter(|row| row.get::<_, bool>(2))
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    if candidates.is_empty() {
-        candidates = rows.iter().map(|row| (row.get(0), row.get(1))).collect();
-    }
-    // Match JS `a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)`.
-    candidates.sort_by(|(a_id, a_at), (b_id, b_at)| {
-        if a_at == b_at {
-            sort::names(a_id, b_id)
-        } else {
-            sort::names(a_at, b_at)
-        }
+    // Those who share a team come first. Then, as JS had it:
+    // `a.createdAt === b.createdAt ? a.id.localeCompare(b.id) : a.createdAt.localeCompare(b.createdAt)`.
+    let first = rows.iter().min_by(|a, b| {
+        let [a_id, a_at, b_id, b_at]: [&str; 4] = [a.get(0), a.get(1), b.get(0), b.get(1)];
+        b.get::<_, bool>(2).cmp(&a.get(2)).then_with(|| {
+            if a_at == b_at {
+                sort::names(a_id, b_id)
+            } else {
+                sort::names(a_at, b_at)
+            }
+        })
     });
-    Ok(candidates.into_iter().next().map(|(id, _)| id))
+    Ok(first.map(|row| row.get(0)))
 }
 
 async fn direct_target(

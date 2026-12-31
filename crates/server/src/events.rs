@@ -59,12 +59,6 @@ async fn deliver(tx: &Transaction<'_>, sequence: i64) -> Result<Option<Effects>,
  ) t ON true
  WHERE p.sequence=$1 AND {REACH}
  FOR SHARE OF s,w NOWAIT"#),&[&sequence]).await? else{return Ok(None)};
-    let side = |i: usize| -> Result<Value, Error> {
-        Ok(row
-            .try_get::<_, Option<&str>>(i)?
-            .and_then(|raw| serde_json::from_str(raw).ok())
-            .unwrap_or_default())
-    };
     let id: &str = row.try_get(5)?;
     if !crate::event_rules::matches(
         row.try_get(1)?,
@@ -72,8 +66,8 @@ async fn deliver(tx: &Transaction<'_>, sequence: i64) -> Result<Option<Effects>,
         row.try_get(3)?,
         row.try_get(4)?,
         id,
-        &side(6)?,
-        &side(7)?,
+        row.try_get(6)?,
+        row.try_get(7)?,
         row.try_get(8)?,
         row.try_get(9)?,
         row.try_get(10)?,

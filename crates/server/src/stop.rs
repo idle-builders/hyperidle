@@ -2,8 +2,8 @@ use hyperidle_pg::{Client, Error};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Inserted { agent: String, inbox_id: String },
-    Unchanged,
+    /// Asked to stop, now or before, or ended already.
+    Accepted,
     MissingSession,
     MissingAgent,
     Forbidden,
@@ -38,7 +38,7 @@ pub async fn request(db: &Client, actor: &str, id: &str, now: &str) -> Result<Ou
                  ON CONFLICT (user_id, key) DO NOTHING
                  RETURNING id
              )
-             SELECT status, agent_id, inserted.id AS inbox_id,
+             SELECT status,
                  -- Told to the agent's runner with the row, at every copy of the server.
                  CASE WHEN inserted.id IS NOT NULL THEN pg_notify(
                      'hyperidle_' || quote_ident(current_schema())::regnamespace::oid,
@@ -52,14 +52,7 @@ pub async fn request(db: &Client, actor: &str, id: &str, now: &str) -> Result<Ou
         "missing_session" => Outcome::MissingSession,
         "missing_agent" => Outcome::MissingAgent,
         "forbidden" => Outcome::Forbidden,
-        "unchanged" => Outcome::Unchanged,
-        "allowed" => match row.try_get("inbox_id")? {
-            Some(inbox_id) => Outcome::Inserted {
-                agent: row.try_get("agent_id")?,
-                inbox_id,
-            },
-            None => Outcome::Unchanged,
-        },
+        "unchanged" | "allowed" => Outcome::Accepted,
         _ => unreachable!("unknown stop request decision"),
     })
 }
@@ -95,7 +88,7 @@ mod tests {
         let now = "2026-12-23T00:00:00.000Z";
         for (actor, session, expected) in [
             ("owner", "missing", Outcome::MissingSession),
-            ("outsider", "ended", Outcome::Unchanged),
+            ("outsider", "ended", Outcome::Accepted),
             ("owner", "wrong-kind", Outcome::MissingAgent),
             ("owner", "orphan", Outcome::MissingAgent),
             ("outsider", "running", Outcome::Forbidden),
@@ -103,20 +96,18 @@ mod tests {
             assert_eq!(request(&db, actor, session, now).await.unwrap(), expected);
         }
         for (actor, session) in [("owner", "running"), ("member", "queued")] {
-            let Outcome::Inserted { agent, inbox_id } =
-                request(&db, actor, session, now).await.unwrap()
-            else {
-                panic!("expected an inbox row for {session}");
-            };
-            assert_eq!(agent, "agent");
+            assert_eq!(
+                request(&db, actor, session, now).await.unwrap(),
+                Outcome::Accepted
+            );
+            let key = format!("stop-session:{session}");
             let row = db
                 .query_one(
-                    "SELECT user_id, reason, key, object_id, created_at FROM inbox WHERE id = $1",
-                    &[&inbox_id],
+                    "SELECT user_id, reason, key, object_id, created_at FROM inbox WHERE key = $1",
+                    &[&key],
                 )
                 .await
                 .unwrap();
-            let key = format!("stop-session:{session}");
             for (column, expected) in ["agent", "stop", &key, session, now]
                 .into_iter()
                 .enumerate()
@@ -125,7 +116,7 @@ mod tests {
             }
             assert_eq!(
                 request(&db, actor, session, now).await.unwrap(),
-                Outcome::Unchanged,
+                Outcome::Accepted,
             );
         }
         let count = db
@@ -201,16 +192,10 @@ mod tests {
         let drop_sql = format!("DROP SCHEMA IF EXISTS {schema} CASCADE");
         a.batch_execute(&drop_sql).await.unwrap();
         assert!(results.iter().all(|(blocked, _)| *blocked));
-        assert_eq!(
-            (&results[0].1, &results[2].1),
-            (&Outcome::Unchanged, &Outcome::Unchanged)
-        );
-        let ins = |o: &Outcome| matches!(o, Outcome::Inserted { .. });
-        assert!(ins(&results[1].1) && ins(&multi) && ins(&unowned));
-        assert_eq!(
-            [r1.unwrap(), r2.unwrap()].iter().filter(|o| ins(o)).count(),
-            1
-        );
+        let outcomes = results.into_iter().map(|(_, outcome)| outcome);
+        for outcome in outcomes.chain([r1.unwrap(), r2.unwrap(), multi, unowned]) {
+            assert_eq!(outcome, Outcome::Accepted);
+        }
         assert_eq!(
             keys.join(","),
             "stop-session:multi-team,stop-session:race-abort,stop-session:race-dup,stop-session:race-inbox,stop-session:unowned-s"
