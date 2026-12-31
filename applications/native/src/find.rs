@@ -425,7 +425,11 @@ fn body(state: &State) -> El {
             .team
             .clone()
             .unwrap_or_else(|| crate::sidebar_lists::age(&hit.at, clock));
-        format!("{group} · {home}")
+        if home.is_empty() {
+            group.to_string()
+        } else {
+            format!("{group} · {home}")
+        }
     };
     let mut list = Vec::new();
     if !query.is_empty()

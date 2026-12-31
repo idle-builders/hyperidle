@@ -497,7 +497,7 @@ fn made_up_trees_answer_as_the_old_functions_did() {
                 "{task}"
             );
             let updated = string(task, "updatedAt").unwrap();
-            assert_eq!(ago(updated, now), words(&expected[9]), "{task}");
+            assert_eq!(ago(updated, now).unwrap(), words(&expected[9]), "{task}");
             let runs: Vec<_> = runs
                 .iter()
                 .map(|r| {
@@ -529,7 +529,7 @@ fn list_at(value: &Value, at: usize) -> &[Value] {
 }
 
 #[test]
-fn ago_rounds_half_hours_half_days_and_future_times_as_js_did() {
+fn ago_rounds_half_hours_half_days_and_future_times_and_no_time_is_nothing() {
     let now = parse_iso_ms(NOW).unwrap();
     for (iso, expected) in [
         ("2026-10-31T16:00:00.000Z", "1 min ago"), // future 10d
@@ -554,11 +554,11 @@ fn ago_rounds_half_hours_half_days_and_future_times_as_js_did() {
         ("2026-10-04T04:00:00.000Z", "3 weeks ago"), // 17.5d -> 18d
         ("2026-10-21T16:30:00+02:00", "2h ago"),
         ("2026-10-21T09:00:00-05:30", "2h ago"),
-        ("not-a-date", "NaN weeks ago"),
-        ("", "NaN weeks ago"),
     ] {
-        assert_eq!(ago(iso, now), expected, "{iso}");
+        assert_eq!(ago(iso, now).as_deref(), Some(expected), "{iso}");
     }
+    assert_eq!(ago("not-a-date", now), None);
+    assert_eq!(ago("", now), None);
 }
 
 #[test]

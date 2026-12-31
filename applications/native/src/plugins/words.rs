@@ -32,22 +32,21 @@ pub fn plugin_name(name: &str) -> String {
     first_cased(words.trim_matches(js_space), true)
 }
 
-/// "today", "yesterday", "3 days ago", "last week", "2 weeks ago", "on 3 July".
-pub fn ago_words(at: &str, clock: Clock) -> String {
-    let Some(then) = parse_iso_ms(at) else {
-        return format!("on {}", since_words(at, clock));
-    };
+/// "today", "yesterday", "3 days ago", "last week", "2 weeks ago", "on 3 July"; nothing for no
+/// time.
+pub fn ago_words(at: &str, clock: Clock) -> Option<String> {
+    let then = parse_iso_ms(at)?;
     let days = (clock.now_ms - then).max(0) / DAY;
     // Sevenths, rounded as `Math.round` does.
     let weeks = (days * 2 + 7) / 14;
-    match (days, weeks) {
+    Some(match (days, weeks) {
         (0, _) => "today".into(),
         (1, _) => "yesterday".into(),
         (..5, _) => format!("{days} days ago"),
         (_, 1) => "last week".into(),
         (_, ..9) => format!("{weeks} weeks ago"),
-        _ => format!("on {}", since_words(at, clock)),
-    }
+        _ => format!("on {}", since_words(at, clock)?),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,13 +304,14 @@ pub fn page(
     let pair = |what: &str, why: String| Pair::new(what, why);
 
     let installed = (state != Stand::New).then(|| {
-        let at = since_words(string(listing, "installedAt").unwrap_or(""), clock);
+        let at = since_words(string(listing, "installedAt").unwrap_or(""), clock)
+            .map_or_else(String::new, |at| format!(" {at}"));
         match filled(listing, "installedBy") {
             Some(by) => format!(
-                "Installed {at} by {}",
+                "Installed{at} by {}",
                 name_of(Some(by)).unwrap_or_else(|| "someone".into())
             ),
-            None => format!("Installed {at}"),
+            None => format!("Installed{at}"),
         }
     });
     let mut detached: Vec<&Value> = if state == Stand::New {
@@ -338,11 +338,12 @@ pub fn page(
                 Some(who) => who,
                 None => "Someone".to_owned(),
             };
-            let ago = ago_words(string(c, "detachedAt").unwrap_or(""), clock);
+            let ago = ago_words(string(c, "detachedAt").unwrap_or(""), clock)
+                .map_or_else(String::new, |ago| format!(" {ago}"));
             Change {
                 key: string(c, "key").unwrap_or("").into(),
                 what,
-                why: format!("{by} edited {it} {ago}"),
+                why: format!("{by} edited {it}{ago}"),
             }
         })
         .collect();

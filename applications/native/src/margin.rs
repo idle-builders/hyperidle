@@ -1146,11 +1146,7 @@ fn thread_view(
         let message = look::message(
             people.avatar(&said.sender),
             people.name(&said.sender),
-            if time.is_empty() {
-                "Invalid Date Invalid Date"
-            } else {
-                &time
-            },
+            &time,
             body,
         )
         .key(format!("comment-message-{}", said.id));

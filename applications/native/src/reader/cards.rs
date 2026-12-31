@@ -267,7 +267,11 @@ impl<'a> Cards<'a> {
                     &marks::initials(reviewer.name),
                     marks::AvatarSize::Message,
                 ),
-                content::review_note(&format!("{} · told {told}", reviewer.name)),
+                content::review_note(&if told.is_empty() {
+                    reviewer.name.to_owned()
+                } else {
+                    format!("{} · told {told}", reviewer.name)
+                }),
             ]
         } else {
             vec![quiet("Needs review")]

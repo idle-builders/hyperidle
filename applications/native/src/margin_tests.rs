@@ -1681,10 +1681,11 @@ fn a_thread_refresh_needs_both_answers_but_a_refusal_keeps_only_its_own_list() {
 }
 
 #[test]
-fn an_invalid_comment_date_shows_the_invalid_day_and_time() {
+fn an_invalid_comment_date_shows_no_time() {
     let mut live = open_with(&[two()[0].replace("2026-09-01T10:00:01Z", "bad")]);
     click(&mut live, "open-comment-c1");
-    assert!(live.shows("Invalid Date Invalid Date"));
+    assert!(live.shows("Still 14?"), "{:?}", live.shown());
+    assert!(!live.shown().iter().any(|line| line.contains("Invalid")));
 }
 
 #[test]

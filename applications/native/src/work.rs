@@ -711,17 +711,19 @@ fn summary(task: &Value, owner: &str, now_ms: i64) -> [El; 2] {
         };
         return [page::section_head("Summary", ""), page::section_none(none)];
     }
-    let when = if done {
-        format!(
-            "written when it finished, {}",
-            task_page::ago(task_page::finished_at(task), now_ms)
-        )
+    let by = if done {
+        let at = task_page::ago(task_page::finished_at(task), now_ms);
+        let at = at.map_or_else(String::new, |at| format!(", {at}"));
+        format!("by {owner} · written when it finished{at}")
     } else {
         let updated = string(task, "updatedAt").unwrap_or_default();
-        format!("updated {}", task_page::ago(updated, now_ms))
+        match task_page::ago(updated, now_ms) {
+            Some(at) => format!("by {owner} · updated {at}"),
+            None => format!("by {owner}"),
+        }
     };
     [
-        page::section_head("Summary", &format!("by {owner} · {when}")),
+        page::section_head("Summary", &by),
         page::task_list(&lines),
     ]
 }

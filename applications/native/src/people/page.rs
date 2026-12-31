@@ -422,7 +422,7 @@ fn model(view: &Value, reads: Option<&Reads>, you: &str, clock: Clock) -> Option
         facts: words::facts(user, you, named, clock),
         plugin,
         direct: direct.and_then(|t| string(t, "id")).map(str::to_owned),
-        talked: direct.map(|t| words::last_talked(t, clock)),
+        talked: direct.and_then(|t| words::last_talked(t, clock)),
         starts,
         told: if me {
             told(list(view, "follows"))

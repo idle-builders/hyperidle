@@ -102,14 +102,14 @@ fn huddle_label(payload: &Value, who: &dyn Fn(&str) -> String) -> String {
         .filter(|id| seen.insert(*id))
         .map(who)
         .collect();
-    let lasted = string(payload, "endedAt")
-        .and_then(parse_iso_ms)
-        .map(|ended| format_duration(ended - started));
-    format!(
-        "Huddle · {} · {}",
-        names.join(", "),
-        lasted.as_deref().unwrap_or("live")
-    )
+    // Without an end it is live; an end that cannot be read says nothing.
+    let lasted = match string(payload, "endedAt") {
+        None => " · live".to_owned(),
+        Some(ended) => parse_iso_ms(ended).map_or_else(String::new, |ended| {
+            format!(" · {}", format_duration(ended - started))
+        }),
+    };
+    format!("Huddle · {}{lasted}", names.join(", "))
 }
 
 /// The data of an action that worked, and nothing for any failure.
@@ -869,7 +869,10 @@ fn log(state: &State, page: &Page) -> El {
                 .filter(|label| !label.is_empty());
             let mut at = timeline::clock(at, clock.now_ms, clock.utc_offset_secs);
             if let Some(spot) = spot {
-                at = format!("{at} · on {spot}");
+                at = match at.as_str() {
+                    "" => format!("on {spot}"),
+                    time => format!("{time} · on {spot}"),
+                };
             }
             let open =
                 (sender != SYSTEM.0 && people.get(sender).is_some_and(|p| !p.human)).then(|| {
