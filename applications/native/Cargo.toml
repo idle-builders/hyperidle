@@ -10,7 +10,6 @@ hyperidle-editor={path="../../crates/editor"}
 hyperidle-profile={path="../../crates/profile"}
 hyperidle-connect={path="../../crates/connect"}
 hyperidle-http = { path = "../../crates/http" }
-native-tls="0.2"
 # Every option of Rune, on or off and why: plans/rust-parity/rune-options.md. An option left out
 # does not fail the build: what needs it quietly does less.
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84353e11f9beb8237f69fc23f77565a1", default-features = false, features = ["accessibility", "metal-backend", "png", "jpeg", "gif", "webp", "bmp", "svg", "text-edit", "macos-standard-menus", "woff2", "layer-effects", "virtual-list", "native-file-dialog", "aat", "animated", "icc", "ico", "avif", "svg-raster", "svg-text"] }
@@ -18,6 +17,7 @@ rune-codecs = { git = "https://github.com/anomalyco/rune.git", rev = "307a983e84
 serde_json="1"
 
 [dev-dependencies]
+native-tls="0.2"
 
 [target.'cfg(target_os="macos")'.dev-dependencies]
 security-framework="3"

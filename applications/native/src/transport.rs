@@ -13,12 +13,11 @@ pub use hyperidle_http::ClientRequest as Request;
 pub struct Client(Blocking);
 
 impl Client {
-    fn new(tls: Option<native_tls::TlsConnector>) -> Self {
+    fn new(config: Config) -> Self {
         Self(Blocking::new(Config {
             timeout: Some(Duration::from_secs(60)),
             connect_timeout: Some(Duration::from_secs(30)),
-            tls,
-            ..Config::default()
+            ..config
         }))
     }
 
@@ -28,7 +27,7 @@ impl Client {
 }
 
 pub fn client() -> Client {
-    Client::new(None)
+    Client::new(Config::default())
 }
 
 /// Reads a URL that is already in the form it is sent in: no blank, nothing outside ASCII.
@@ -127,7 +126,10 @@ pub(crate) fn client_with_root(pem: &[u8]) -> Client {
         .add_root_certificate(native_tls::Certificate::from_pem(pem).unwrap())
         .build()
         .unwrap();
-    Client::new(Some(tls))
+    Client::new(Config {
+        tls: Some(tls),
+        ..Config::default()
+    })
 }
 
 #[test]

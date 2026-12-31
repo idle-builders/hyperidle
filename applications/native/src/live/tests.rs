@@ -513,7 +513,11 @@ fn secure_wss_through_tls_proxy_rejects_untrusted_and_accepts_trusted_cert() {
         .build()
         .unwrap();
     let mut trusted = Socket {
-        tls: Some(tls),
+        client: Client::new(Config {
+            timeout: Some(WAIT),
+            tls: Some(tls),
+            ..Config::default()
+        }),
         ..Socket::default()
     };
     trusted.apply(Order::Who(1, Some((link, "ada".into()))), &mut noop);

@@ -169,8 +169,7 @@ fn run(orders: Receiver<Order>, mut emit: impl FnMut(u64, Event)) {
 }
 
 struct Socket {
-    /// Instead of the system's authorities.
-    tls: Option<native_tls::TlsConnector>,
+    client: Client,
     /// Runs the socket on this thread.
     runtime: Runtime,
     epoch: u64,
@@ -197,7 +196,10 @@ impl Default for Socket {
     fn default() -> Self {
         let now = Instant::now();
         Self {
-            tls: None,
+            client: Client::new(Config {
+                timeout: Some(WAIT),
+                ..Config::default()
+            }),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_io()
                 .enable_time()
@@ -358,7 +360,7 @@ impl Socket {
             self.ws = self
                 .who
                 .as_ref()
-                .and_then(|(link, _)| dial(&self.runtime, self.tls.as_ref(), link));
+                .and_then(|(link, _)| dial(&self.runtime, &self.client, link));
             now = clock();
             if self.ws.is_none() {
                 return self.later(now);
@@ -469,21 +471,12 @@ fn event(text: &str) -> Option<Event> {
     }
 }
 
-fn dial(
-    runtime: &Runtime,
-    tls: Option<&native_tls::TlsConnector>,
-    link: &Connection,
-) -> Option<WebSocket> {
+fn dial(runtime: &Runtime, client: &Client, link: &Connection) -> Option<WebSocket> {
     let base = link.endpoint.to_string();
     let url = format!("ws{}/api/ws", base.strip_prefix("http")?);
-    let client = Client::new(Config {
-        timeout: Some(WAIT),
-        tls: tls.cloned(),
-        ..Config::default()
-    });
     let request = ClientRequest::get(url).header("X-API-Key", &link.key);
     runtime
-        .block_on(websocket::connect(&client, request))
+        .block_on(websocket::connect(client, request))
         .ok()
         .map(|ws| ws.bounded(MAX_SERVER_FRAME))
 }

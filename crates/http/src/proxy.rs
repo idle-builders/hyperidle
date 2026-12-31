@@ -37,14 +37,7 @@ fn proxy(value: &str) -> Option<Proxy> {
         let mut pair = percent_decode(name);
         pair.push(b':');
         pair.extend(percent_decode(password));
-        // The standard alphabet, padded.
-        let mut pair = hyperidle_domain::base64::encode_url(pair)
-            .replace('-', "+")
-            .replace('_', "/");
-        while !pair.len().is_multiple_of(4) {
-            pair.push('=');
-        }
-        format!("Basic {pair}")
+        format!("Basic {}", hyperidle_domain::base64::encode(pair))
     });
     Some(Proxy { address, auth })
 }
