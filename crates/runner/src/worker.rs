@@ -534,8 +534,7 @@ impl Worker {
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let payload = lease.payload.clone();
-        let resume = payload["resume"]["harnessSessionId"]
+        let resume = lease.payload["resume"]["harnessSessionId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
@@ -546,14 +545,15 @@ impl Worker {
         let token = cancel.clone();
         let executor = self.executor.clone();
         let turn_space = space.clone();
-        let owner_folder = self.owner_folder(&payload)?;
+        let owner_folder = self.owner_folder(&lease.payload)?;
         let saving = self.saving.clone();
         let quitting = self.quitting.clone();
         let ready = self.live.ready.clone();
-        let thread = payload["callingThreadId"]
+        let thread = lease.payload["callingThreadId"]
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let calling = thread.clone();
         let (input, inbox) = mpsc::unbounded_channel();
         let open = Arc::new(AtomicBool::new(false));
         let taking = open.clone();
@@ -597,7 +597,7 @@ impl Worker {
                 &agent,
                 &id,
                 task.as_deref(),
-                payload["callingThreadId"].as_str(),
+                calling.as_deref(),
             );
             let steer = Steer {
                 gate: actions.gate.clone(),
