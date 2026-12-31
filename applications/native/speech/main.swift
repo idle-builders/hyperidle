@@ -73,12 +73,6 @@ func listen() {
 	}
 }
 
-/** Mutable reference wrapper: lets the stdin reader feed whichever request is current. */
-final class Box<T> {
-	var value: T
-	init(_ value: T) { self.value = value }
-}
-
 /**
  * Continuous utterance loop for a huddle: 1.5 s of silence emits a `final`, swaps the recognition
  * request (no gap in the audio), and starts listening again. The sound comes on stdin, not from the
@@ -108,7 +102,8 @@ func listenUtterances() {
 		return req
 	}
 
-	let box = Box(makeRequest())
+	// The stdin reader feeds whichever request is current.
+	var current: SFSpeechAudioBufferRecognitionRequest?
 	var silenceTimer: DispatchWorkItem?
 	var currentText = ""
 	var generation = 0
@@ -126,10 +121,9 @@ func listenUtterances() {
 		let req = makeRequest()
 		// End the old request and cancel its task before swapping; any late callback
 		// will be dropped by the generation check.
-		let oldReq = box.value
-		oldReq.endAudio()
+		current?.endAudio()
 		currentTask?.cancel()
-		box.value = req
+		current = req
 		currentTask = recognizer.recognitionTask(with: req) { result, error in
 			DispatchQueue.main.async {
 				guard myGeneration == generation else { return }
@@ -166,11 +160,11 @@ func listenUtterances() {
 	}
 
 	startRecognition()
-	readAudio(into: { box.value.append($0) }, format: format)
+	readAudio(into: { current?.append($0) }, format: format)
 
 	stopListening = {
 		silenceTimer?.cancel()
-		box.value.endAudio()
+		current?.endAudio()
 		currentTask?.cancel()
 		DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
 			if !currentText.isEmpty {
