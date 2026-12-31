@@ -598,8 +598,7 @@ impl Worker {
                 &id,
                 task.as_deref(),
                 payload["callingThreadId"].as_str(),
-            )
-            .map_err(io::Error::other)?;
+            );
             let steer = Steer {
                 gate: actions.gate.clone(),
                 inbox,

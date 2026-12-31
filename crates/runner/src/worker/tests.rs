@@ -3034,8 +3034,7 @@ async fn return_requires_success_and_durable_ask_link() {
     })
     .await;
     let db = std::sync::Arc::new(db);
-    let actions =
-        crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None).unwrap();
+    let actions = crate::actions::Actions::new(db.clone(), addr, "bot", "s", Some("t"), None);
     assert!(
         actions
             .call("edit_task", json!({"id":"t","state":"done"}))
@@ -3332,8 +3331,7 @@ fn all_runner_paths_honor_same_base_path() {
         "s-base",
         Some("task-1"),
         Some("th"),
-    )
-    .unwrap();
+    );
     let tasks = rt
         .block_on(actions.call("search_tasks", json!({"ids":["task-1"]})))
         .unwrap();
@@ -3854,8 +3852,7 @@ fn server_refuses_unknown_tool_fields() {
         "s-1",
         Some("task-1"),
         Some("th"),
-    )
-    .unwrap();
+    );
     for (tool, args) in [
         ("open_task", json!({"id": "task-1", "bogus": true})),
         ("search_tasks", json!({"bogus": 1})),
