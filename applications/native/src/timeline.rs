@@ -39,11 +39,12 @@ pub enum Entry<'a> {
 
 /// `open_thread` returns newest first. The page shows oldest first, without deleted messages.
 pub fn messages(raw: &[Value]) -> Vec<Value> {
-    raw.iter()
-        .rev()
-        .filter(|m| m.get("deletedAt").is_none_or(|v| v.is_null()))
-        .cloned()
-        .collect()
+    raw.iter().rev().filter(|m| live(m)).cloned().collect()
+}
+
+/// A message that is not deleted.
+pub fn live(message: &Value) -> bool {
+    message.get("deletedAt").is_none_or(|v| v.is_null())
 }
 
 /// The answer or verdict that resolved each ask or review: the latest one still visible.
