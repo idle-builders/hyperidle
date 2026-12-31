@@ -354,7 +354,7 @@ impl State {
         {
             self.save_edit();
             self.composer = Default::default();
-            self.open_composer_in(&thread, crate::composer::Place::default());
+            self.open_composer(&thread);
         }
     }
 

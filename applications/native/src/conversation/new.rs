@@ -4,7 +4,7 @@
 use crate::transport::{Client, Request as HttpRequest};
 use crate::{
     State,
-    composer::{self, Place, mention},
+    composer::{self, mention},
     design::{compose, content::js_space, marks, page, theme},
     draft::{Record, new_key},
     local::{Connection, json},
@@ -18,14 +18,6 @@ use crate::{
 use rune::{El, ScrollSpec, Tx, col, text};
 use serde_json::Value;
 use std::{path::PathBuf, time::Duration};
-
-const PLACE: Place = Place {
-    label: "Message",
-    placeholder: "",
-    picker_head: "Bring in",
-    picker_keys: ("bring in", "close"),
-    start_picking: true,
-};
 
 const NOT_STARTED: &str = "It did not start.";
 const NOT_SENT: &str = "It did not send.";
@@ -260,7 +252,7 @@ impl State {
     pub(crate) fn open_new_conversation(&mut self, tx: &mut Tx) {
         self.clear_reader();
         let visit = self.navigation.places.next_new_visit();
-        self.open_new_composer(PLACE, visit);
+        self.open_new_composer(visit);
         tx.focus_when_shown(composer::FIELD, false);
     }
 

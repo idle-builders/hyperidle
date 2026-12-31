@@ -9,7 +9,6 @@ mod pins;
 mod rounds;
 mod spots;
 
-use crate::composer::Place;
 use crate::design::controls::FieldBinding;
 use crate::design::controls::{Css, accent, button, pressable, tool};
 use crate::design::marks::{list_bullet, tight_col};
@@ -28,15 +27,6 @@ const NOT_SENT: &str = "It did not send.";
 
 /// ReviewPart.tsx `DEVICES`.
 const DEVICES: [(&str, f32); 3] = [("Desktop", 1280.), ("Tablet", 834.), ("Phone", 390.)];
-
-/// Composer.tsx as Judge.tsx sets it up.
-const OVERALL: Place = Place {
-    label: "Overall comment",
-    placeholder: "Comment on the whole thing, or @someone…",
-    picker_head: "Hand to",
-    picker_keys: ("hand on", "keep it"),
-    start_picking: false,
-};
 
 /// The review on screen.
 pub(crate) struct Open {
@@ -302,7 +292,7 @@ impl State {
         open.keep_box();
         if open.wide.is_none() {
             let (thread, review) = (open.thread.clone(), open.review.clone());
-            self.open_review_composer(&thread, &review, OVERALL);
+            self.open_review_composer(&thread, &review);
         }
         true
     }
@@ -331,7 +321,7 @@ impl State {
         open.point.unmount();
         let (thread, review) = (open.thread.clone(), open.review.clone());
         self.restart_pages();
-        self.open_review_composer(&thread, &review, OVERALL);
+        self.open_review_composer(&thread, &review);
     }
 
     /// The old page is built anew on the way in and out, so its pages start afresh.
@@ -850,7 +840,7 @@ fn overall_view(state: &State, open: &Open) -> Option<El> {
             .child(words("Anything overall?", box_heading(), t.ink))
             .child(compose::bare(crate::composer::view_in(
                 state,
-                OVERALL.placeholder,
+                crate::composer::OVERALL.placeholder,
             ))),
     )
 }

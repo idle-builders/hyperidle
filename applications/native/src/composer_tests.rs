@@ -302,7 +302,7 @@ fn send_trims_text_keeps_draft_and_safe_repeat_clears_and_keeps_focus_and_ignore
 mod box_and_picker {
     //! The box in the conversation, as a person uses it: thread.spec.ts and Composer.tsx.
 
-    use crate::{composer::Place, design::theme, navigation::refresh_tests::Live, route::Route};
+    use crate::{design::theme, navigation::refresh_tests::Live, route::Route};
     use rune::{Key, KeyEvent, Mods};
     use std::{fs, path::PathBuf, time::Instant};
 
@@ -615,18 +615,8 @@ mod box_and_picker {
 
     #[test]
     fn another_place_names_its_box_and_opens_with_everyone() {
-        const BRING: Place = Place {
-            label: "Message",
-            placeholder: "",
-            picker_head: "Bring in",
-            picker_keys: ("bring in", "close"),
-            start_picking: true,
-        };
         let mut b = Desk::open();
-        b.live.rt.update(|s, _| {
-            s.suspend_composer();
-            s.open_composer_in("t", BRING);
-        });
+        b.live.rt.update(|s, tx| s.new_conversation(tx));
         b.live.poll();
         b.live.focus("message-draft");
         for words in ["Bring in", " bring in", " close"] {
@@ -634,9 +624,9 @@ mod box_and_picker {
         }
         b.hit(Key::Escape);
         assert!(!b.has("picker"));
-        b.live.rt.update(|s, _| {
+        b.live.rt.update(|s, tx| {
             s.suspend_composer();
-            s.open_composer_in("t", BRING);
+            s.open_new_conversation(tx);
         });
         b.live.poll();
         b.live.focus("message-draft");
