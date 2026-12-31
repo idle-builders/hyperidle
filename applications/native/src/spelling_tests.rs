@@ -189,6 +189,12 @@ fn places_in_utf_16_become_places_in_the_text() {
     );
     let words: Vec<&str> = found.iter().map(|r| &text[r.clone()]).collect();
     assert_eq!(words, ["👍", "é", "sentnce"]);
+    // ASCII has its own way through: empty places and ones past the end drop there too.
+    let found = bytes(
+        "teh end",
+        [(0, 3), (3, 0), (4, 3), (5, 3), (usize::MAX, 2)].into_iter(),
+    );
+    assert_eq!(found, [0..3, 4..7]);
 }
 
 #[test]

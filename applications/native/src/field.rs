@@ -1423,17 +1423,16 @@ fn chromium_data(data: &[u8], wanted: &str) -> Option<String> {
     let word = |at: &mut usize| {
         let size = number(*at)?.checked_mul(2)?;
         let start = *at + 4;
-        let units = data.get(start..start.checked_add(size)?)?;
+        let bytes = data.get(start..start.checked_add(size)?)?;
         *at = start + size.next_multiple_of(4);
-        let units = units.chunks_exact(2);
-        let units = units.map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
-        Some(String::from_utf16_lossy(&units.collect::<Vec<_>>()))
+        let units = bytes.chunks_exact(2);
+        Some(units.map(|pair| u16::from_le_bytes([pair[0], pair[1]])))
     };
     let mut at = 8;
     for _ in 0..number(4)? {
         let (name, value) = (word(&mut at)?, word(&mut at)?);
-        if name == wanted {
-            return Some(value);
+        if name.eq(wanted.encode_utf16()) {
+            return Some(String::from_utf16_lossy(&value.collect::<Vec<_>>()));
         }
     }
     None
