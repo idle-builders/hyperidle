@@ -42,7 +42,7 @@ let requested = false;
  * Playwright's own headless browser, never the installed Chrome. Only one runs on this computer:
  * another script waits here until it is closed. Use pages or contexts of the one you have.
  */
-export async function launch(old, options = {}) {
+export async function launch(old, args) {
 	const { chromium } = createRequire(path.join(old, "package.json"))("@playwright/test");
 	const turn = path.join(os.tmpdir(), "hyperidle-parity-browser.pid");
 	if (requested) throw new Error("This script already requested a browser: open another page in it");
@@ -73,7 +73,7 @@ export async function launch(old, options = {}) {
 			handleSIGINT: false,
 			handleSIGTERM: false,
 			handleSIGHUP: false,
-			...options,
+			args,
 		}).finally(() => {
 			if (usual === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = usual;
