@@ -1002,7 +1002,6 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
         you,
         users: rows(&open.users),
     };
-    let handed = comments::tasks_in(&m.comments, &m.tasks);
     let mut reach = 0f32;
     let mut furthest = 0f32;
     let mut placed = m.cards();
@@ -1019,8 +1018,8 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
             let slot = match i.map(|i| &m.comments[i]) {
                 None => look::open_card(slot).child(start::new_box(state, m)),
                 Some(comment) if m.front.as_ref() == Some(&id) => {
-                    let tasks = handed.get(&id).map_or(&[][..], Vec::as_slice);
-                    look::open_card(slot).children(thread_view(state, m, comment, tasks, &people))
+                    let tasks = comments::tasks_in(&m.comments, &m.tasks, &id);
+                    look::open_card(slot).children(thread_view(state, m, comment, &tasks, &people))
                 }
                 Some(comment) => slot.child(summary(comment, &people)),
             };

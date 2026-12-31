@@ -658,25 +658,18 @@ impl State {
         if open.margin.applying() {
             body = None;
         }
-        let mut fields = Vec::new();
-        if let Some(t) = title {
-            fields.push(("title", Value::from(t)));
-        }
-        if let Some(b) = body {
-            fields.push(("body", Value::from(b)));
-        }
         // A Publish still waiting for its save goes out too, as one change with what is left.
         let published = open.saving.as_ref().is_some_and(|s| s.publishing);
-        if open.after == Some(After::Publish) && !published {
-            fields.push(("status", "active".into()));
-        }
-        let save = if fields.is_empty() {
+        let publish = open.after == Some(After::Publish) && !published;
+        let save = if title.is_none() && body.is_none() && !publish {
             open.saving.as_mut().and_then(|s| s.pending.take())
         } else {
             let edit = writing::Edit {
                 base: Arc::clone(&open.version),
                 id: open.id.clone(),
-                fields,
+                title,
+                body,
+                publish,
             };
             navigation::dispatch(commands, session, edit)
         };
@@ -845,17 +838,7 @@ impl State {
         // its text first and sets status only if that succeeds.
         let publish_now =
             open.after == Some(After::Publish) && (doc.app || (title.is_none() && body.is_none()));
-        let mut fields = Vec::new();
-        if let Some(t) = &title {
-            fields.push(("title", Value::from(t.as_str())));
-        }
-        if let Some(b) = &body {
-            fields.push(("body", Value::from(b.as_str())));
-        }
-        if publish_now {
-            fields.push(("status", "active".into()));
-        }
-        if fields.is_empty() {
+        if title.is_none() && body.is_none() && !publish_now {
             if let Some(editor) = &mut open.editor {
                 editor.due = None;
                 if body.is_none() {
@@ -878,7 +861,9 @@ impl State {
         let edit = writing::Edit {
             base: Arc::clone(&open.version),
             id: open.id.clone(),
-            fields,
+            title: title.clone(),
+            body: body.clone(),
+            publish: publish_now,
         };
         let pending = self
             .status
