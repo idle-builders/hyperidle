@@ -21,7 +21,6 @@ impl Type {
     pub const TEXT: Type = Type(25);
     pub const FLOAT8: Type = Type(701);
     pub const UNKNOWN: Type = Type(705);
-    pub const INT4_ARRAY: Type = Type(1007);
     pub const TEXT_ARRAY: Type = Type(1009);
     pub const VARCHAR_ARRAY: Type = Type(1015);
     pub const BPCHAR: Type = Type(1042);
@@ -172,19 +171,14 @@ from_sql!(String, TEXT | VARCHAR | BPCHAR | NAME | UNKNOWN, |raw| {
 from_sql!(&'a [u8], BYTEA, |raw| raw);
 from_sql!(Vec<u8>, BYTEA, |raw| raw.to_vec());
 from_sql!(Vec<String>, TEXT_ARRAY | VARCHAR_ARRAY, |raw| elements(
-    raw,
-    String::accepts
+    raw
 )?
 .into_iter()
 .map(|item| Ok(std::str::from_utf8(item)?.to_owned()))
 .collect::<Result<_, Failed>>()?);
-from_sql!(Vec<i32>, INT4_ARRAY, |raw| elements(raw, i32::accepts)?
-    .into_iter()
-    .map(|item| Ok(i32::from_be_bytes(item.try_into()?)))
-    .collect::<Result<_, Failed>>()?);
 
-/// The elements of a one-dimensional array without nulls.
-fn elements<'a>(mut raw: &'a [u8], accept: fn(&Type) -> bool) -> Result<Vec<&'a [u8]>, Failed> {
+/// The elements of a one-dimensional text array without nulls.
+fn elements(mut raw: &[u8]) -> Result<Vec<&[u8]>, Failed> {
     fn number(raw: &mut &[u8]) -> Result<i32, Failed> {
         let (first, rest) = raw.split_first_chunk::<4>().ok_or("short array")?;
         *raw = rest;
@@ -199,7 +193,7 @@ fn elements<'a>(mut raw: &'a [u8], accept: fn(&Type) -> bool) -> Result<Vec<&'a 
     if flags != 0 && flags != 1 {
         return Err("invalid array flags".into());
     }
-    if !accept(&element) {
+    if !String::accepts(&element) {
         return Err("unexpected array element type".into());
     }
     let count = if dimensions == 1 {
@@ -313,8 +307,9 @@ pub trait RowIndex: std::fmt::Display {
 }
 
 impl RowIndex for usize {
-    fn column(&self, row: &Row) -> Option<usize> {
-        (*self < row.len()).then_some(*self)
+    fn column(&self, _: &Row) -> Option<usize> {
+        // `try_get` refuses one past the last.
+        Some(*self)
     }
 }
 
