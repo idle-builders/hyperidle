@@ -23,7 +23,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::{
-        Once,
+        Arc, Once,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
