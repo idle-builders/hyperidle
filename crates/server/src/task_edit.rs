@@ -746,13 +746,12 @@ impl Graph<'_> {
                 self.now,
             )
             .await?;
-            self.events
-                .push(crate::changes::Event::agent(&agent, self.now));
+            self.events.push(crate::changes::Event::agent(&agent));
             next["ownerAgentId"] = json!(agent);
         }
         next["threadId"] = json!(self.thread(&prev, &input, &next).await?);
         let event = self.persist(&input, &prev, &mut next).await?;
-        let change = event.data["id"].clone();
+        let change = event.change.clone();
         self.events.push(event);
         let killed = self.cascade(&prev, &next).await?;
         let active = matches!(old, Some("accepted" | "in_progress"));
@@ -797,7 +796,7 @@ impl Graph<'_> {
                 &id,
                 &format!("task-run:{attempt}"),
                 false,
-                change.as_str(),
+                Some(&change),
             )
             .await?;
         }

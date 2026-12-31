@@ -77,6 +77,14 @@ async fn exercise(url: &str, schema: &str) {
         "{edit:?}"
     );
     assert_eq!(edit.1["data"]["message"]["clientKey"], "create-001");
+    // The system's own users cannot be mentioned.
+    let named =
+        send(json!({"threadId":"t","messageId":original["id"],"text":"@System @HyperIdle"})).await;
+    assert_eq!(
+        named.1["data"]["message"]["payload"],
+        json!({"text":"@System @HyperIdle"}),
+        "{named:?}"
+    );
     let question=send(json!({"threadId":"t","questionnaire":{"title":"Choice","question":"Which?","options":["A","B"]}})).await;
     let q = &question.1["data"]["message"]["id"];
     let answer = json!({"threadId":"t","answer":{"resolvesMessageId":q,"option":"B"},"clientKey":"answer-001"});
