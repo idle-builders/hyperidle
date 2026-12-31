@@ -957,3 +957,17 @@ fn the_task_follows_the_round_even_when_its_task_changes() {
     ready(live);
     assert!(!live.shows("How this closes"));
 }
+
+#[test]
+fn a_part_that_changes_is_read_again() {
+    let text = |body: &str| {
+        let part =
+            format!(r#"{{"id":"p","kind":"text","label":"Mail","title":"Hi","body":"{body}"}}"#);
+        [review("r1", &format!(r#","parts":[{part}]"#))]
+    };
+    let mut page = open(&text("The first draft."), "r1");
+    let live = &mut page.live;
+    says(live, &["The first draft."]);
+    now(live, &text("The second draft."));
+    says(live, &["The second draft."]);
+}

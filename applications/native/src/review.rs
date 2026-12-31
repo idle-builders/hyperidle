@@ -252,11 +252,12 @@ impl State {
         if !open.view.poll() {
             return changed;
         }
-        open.messages = open
+        let messages = open
             .view
             .data()
             .map(|data| timeline::messages(list(data, "messages")))
             .unwrap_or_default();
+        let was = std::mem::replace(&mut open.messages, messages);
         open.pins_rev += 1;
         let round = round_of(&open.messages, &open.review);
         let task = round
@@ -282,7 +283,12 @@ impl State {
             return true;
         };
         open.tried = false;
-        open.shown.read(list(payload(round), "parts"));
+        // The parts read before stay while they are the same: a comment changes none of them.
+        let parts = list(payload(round), "parts");
+        let read = round_of(&was, &open.review).map(|r| list(payload(r), "parts"));
+        if read != Some(parts) {
+            open.shown.read(parts);
+        }
         if open.wide.is_some() && wide_part(open).is_none() {
             self.less_space();
             return true;
