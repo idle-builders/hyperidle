@@ -7,7 +7,6 @@ use std::fmt;
 pub struct AgentRunnerKeyRow {
     pub agent_id: String,
     pub agent_key: String,
-    pub moved_away: bool,
 }
 
 impl fmt::Debug for AgentRunnerKeyRow {
@@ -15,7 +14,6 @@ impl fmt::Debug for AgentRunnerKeyRow {
         f.debug_struct("AgentRunnerKeyRow")
             .field("agent_id", &self.agent_id)
             .field("agent_key", &"[REDACTED]")
-            .field("moved_away", &self.moved_away)
             .finish()
     }
 }
@@ -82,20 +80,17 @@ pub fn load_held_agent_runner_keys(
         Ok(AgentRunnerKeyRow {
             agent_id: row.try_get("agent_id")?,
             agent_key: row.try_get("agent_key")?,
-            moved_away: false,
         })
     })
     .collect()
 }
 
-pub fn load_moved_away_agent_ids(db: &mut impl GenericClient) -> Result<Vec<String>, Error> {
-    db.query(
-        "SELECT agent_id FROM agent_runner_keys WHERE moved_away = 1 ORDER BY agent_id",
-        &[],
+pub fn moved_away(db: &mut impl GenericClient, agent_id: &str) -> Result<bool, Error> {
+    db.query_one(
+        "SELECT EXISTS(SELECT FROM agent_runner_keys WHERE agent_id = $1 AND moved_away = 1)",
+        &[&agent_id],
     )?
-    .into_iter()
-    .map(|row| row.try_get("agent_id"))
-    .collect()
+    .try_get(0)
 }
 
 #[cfg(test)]
@@ -109,7 +104,6 @@ mod tests {
         let row = AgentRunnerKeyRow {
             agent_id: "agent".into(),
             agent_key: "super-secret-runner-key".into(),
-            moved_away: false,
         };
         let rendered = format!("{row:?}");
         assert!(rendered.contains("agent"));
@@ -152,13 +146,12 @@ mod tests {
             "first-key",
             moved_at
         )?);
-        assert!(load_moved_away_agent_ids(&mut db)?.is_empty());
+        assert!(!moved_away(&mut db, "agent")?);
         persist_agent_runner_key(&mut db, "agent", "first-key", created_at)?;
         let rows = load_held_agent_runner_keys(&mut db)?;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].agent_id, "agent");
         assert!(rows[0].agent_key == "first-key");
-        assert!(!rows[0].moved_away);
 
         // Stale key cannot mark the current key moved-away or bump updated_at.
         assert!(!mark_agent_runner_key_moved_away(
@@ -167,7 +160,7 @@ mod tests {
             "stale-key",
             moved_at
         )?);
-        assert!(load_moved_away_agent_ids(&mut db)?.is_empty());
+        assert!(!moved_away(&mut db, "agent")?);
         let row = db.query_one("SELECT updated_at FROM agent_runner_keys", &[])?;
         assert_eq!(row.get::<_, String>("updated_at"), created_at);
 
@@ -185,12 +178,12 @@ mod tests {
             reclaimed_at
         )?);
         assert!(load_held_agent_runner_keys(&mut db)?.is_empty());
-        assert_eq!(load_moved_away_agent_ids(&mut db)?, ["agent"]);
+        assert!(moved_away(&mut db, "agent")?);
         let row = db.query_one("SELECT updated_at FROM agent_runner_keys", &[])?;
         assert_eq!(row.get::<_, String>("updated_at"), moved_at);
 
         persist_agent_runner_key(&mut db, "agent", "new-key", reclaimed_at)?;
-        assert!(load_moved_away_agent_ids(&mut db)?.is_empty());
+        assert!(!moved_away(&mut db, "agent")?);
         let row = db.query_one("SELECT created_at, updated_at FROM agent_runner_keys", &[])?;
         assert_eq!(row.get::<_, String>("created_at"), created_at);
         assert_eq!(row.get::<_, String>("updated_at"), reclaimed_at);

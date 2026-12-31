@@ -887,7 +887,7 @@ impl Worker {
                 .block_on(a.turn)
                 .unwrap_or_else(|_| Err(io::Error::other("Program task stopped")));
             let at = ownership::now();
-            let ownership_lost = self.owner.cancellation(&a.lease.agent).is_none();
+            let ownership_lost = !self.owner.holds(&a.lease.agent);
             let (message, after, reason);
             let (mut gave_up, mut never_began) = (None, None);
             let tokens = match &result {
@@ -1200,7 +1200,7 @@ impl Worker {
             return error;
         }
         let state = || json!({"type":"state","reqId":req});
-        if kind == "take" && self.owner.cancellation(id).is_none() {
+        if kind == "take" && !self.owner.holds(id) {
             if self.owner.take(id).is_err() {
                 let _ = self.sync_live();
                 return error;
@@ -1211,13 +1211,12 @@ impl Worker {
         if self.sync_live().is_err() {
             return error;
         }
-        let Ok(moved) = hyperidle_storage::keys::load_moved_away_agent_ids(&mut self.owner.db)
-        else {
+        let Ok(moved) = hyperidle_storage::keys::moved_away(&mut self.owner.db, id) else {
             return error;
         };
         let mut reply = state();
-        reply["held"] = self.owner.cancellation(id).is_some().into();
-        reply["movedAway"] = moved.iter().any(|s| s == id).into();
+        reply["held"] = self.owner.holds(id).into();
+        reply["movedAway"] = moved.into();
         reply
     }
 

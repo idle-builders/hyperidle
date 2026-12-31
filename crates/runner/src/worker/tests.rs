@@ -2588,7 +2588,6 @@ fn live_socket_reconnects_on_forbidden_wakes_on_401_and_cancels_a_stalled_openin
     let keys = vec![AgentRunnerKeyRow {
         agent_id: "bot".into(),
         agent_key: "bot-key".into(),
-        moved_away: false,
     }];
     let mut live = super::live::Live::default();
     live.sync(&rt, addr, "person-key", &keys);
@@ -4901,7 +4900,6 @@ fn a_held_agent_given_a_new_key_is_listened_for_with_it() {
         vec![AgentRunnerKeyRow {
             agent_id: "bot".into(),
             agent_key: key.into(),
-            moved_away: false,
         }]
     };
     let rt = tokio::runtime::Runtime::new().unwrap();
