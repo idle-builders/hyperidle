@@ -275,7 +275,7 @@ pub(super) async fn stop_session(
         .await
         .map_err(crate::internal)?
     {
-        Inserted { .. } | Unchanged => {}
+        Accepted => {}
         MissingSession => return Err(problem("not_found", "Session not found.")),
         MissingAgent => return Err(problem("not_found", "Agent not found.")),
         Forbidden => {
@@ -971,17 +971,18 @@ pub(super) async fn edit_plugin(
             json!({"code":"unknown_team","message":format!("No team \"{team}\" to install the plugin for."),"path":"source.scope.teamId"}),
         ])
     };
+    let keyed = key.is_some();
     let receipt = Receipt::new(key, "edit_plugin", &input);
-    // An answered install does not need its source again.
-    let mut db = ws.inbox.db.write().await;
-    let tx = db.transaction().await.map_err(crate::internal)?;
-    if let Some(data) = receipt.seen(&tx, &actor).await? {
-        drop(tx);
-        drop(db);
-        return installed(data).await;
+    // An answered install does not need its source again. Without a key none was.
+    if keyed {
+        let mut db = ws.inbox.db.write().await;
+        let tx = db.transaction().await.map_err(crate::internal)?;
+        if let Some(data) = receipt.seen(&tx, &actor).await? {
+            drop(tx);
+            drop(db);
+            return installed(data).await;
+        }
     }
-    drop(tx);
-    drop(db);
     let snapshot = if let Some(source) = input.get("source") {
         if source["kind"] != "bundled" && ws.issuer.is_some() {
             return Err(failed(
