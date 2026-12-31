@@ -931,7 +931,7 @@ pub(super) async fn search_plugins(
     })?;
     let mut db = ws.inbox.reader().await;
     let tx = ws.snapshot(&mut db, &actor, &hash).await?;
-    let rows = plugins::installed(&tx, &actor)
+    let rows = plugins::installed(&tx, &actor, None)
         .await
         .map_err(crate::internal)?;
     let teams = tx

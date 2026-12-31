@@ -22,10 +22,9 @@ fn fail(code: &str, message: impl Into<String>) -> Error {
 }
 impl Edit<'_, '_> {
     async fn view(&self) -> Result<Value, Error> {
-        plugins::installed(self.tx, self.actor)
+        plugins::installed(self.tx, self.actor, Some(self.id))
             .await?
-            .into_iter()
-            .find(|v| v["id"] == self.id)
+            .pop()
             .ok_or_else(|| crate::changes::unavailable("edit_plugin: saved plugin missing"))
     }
     async fn save_document(&mut self, input: Value) -> Result<(), Error> {
