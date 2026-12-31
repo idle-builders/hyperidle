@@ -407,6 +407,19 @@ fn mac(text: &str, answer: Answer) {
 /// on letters of `text` is left out.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn bytes(text: &str, places: impl Iterator<Item = (usize, usize)>) -> Vec<Range<usize>> {
+    let mut places = places.peekable();
+    // Without a place, or where a unit is a byte, there is nothing to count.
+    if places.peek().is_none() {
+        return Vec::new();
+    }
+    if text.is_ascii() {
+        return places
+            .filter_map(|(start, length)| {
+                let end = start.checked_add(length)?;
+                (length > 0 && end <= text.len()).then_some(start..end)
+            })
+            .collect();
+    }
     let mut at = Vec::with_capacity(text.len() + 1);
     for (i, c) in text.char_indices() {
         // The second half of a pair is inside its letter.

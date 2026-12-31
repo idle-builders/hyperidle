@@ -26,29 +26,37 @@ pub(crate) const FIELD: &str = "message-draft";
 const GREETING: &str = "@claude ";
 
 /// What differs between the places a message is written (Composer.tsx's props).
-#[derive(Clone, Copy)]
-pub struct Place {
-    pub label: &'static str,
-    pub placeholder: &'static str,
-    pub picker_head: &'static str,
+pub(crate) struct Place {
+    label: &'static str,
+    pub(crate) placeholder: &'static str,
+    picker_head: &'static str,
     /// What Return and Escape do in the picker.
-    pub picker_keys: (&'static str, &'static str),
-    /// Open with the picker showing everyone, before anything is typed.
-    pub start_picking: bool,
+    picker_keys: (&'static str, &'static str),
 }
 
 /// Thread.tsx: the reply under a conversation.
-impl Default for Place {
-    fn default() -> Self {
-        Self {
-            label: "Reply",
-            placeholder: "Reply, or @someone…",
-            picker_head: "Hand to",
-            picker_keys: ("hand off", "keep it"),
-            start_picking: false,
-        }
-    }
-}
+const REPLY: Place = Place {
+    label: "Reply",
+    placeholder: "Reply, or @someone…",
+    picker_head: "Hand to",
+    picker_keys: ("hand off", "keep it"),
+};
+
+/// Composer.tsx as Judge.tsx sets it up.
+pub(crate) const OVERALL: Place = Place {
+    label: "Overall comment",
+    placeholder: "Comment on the whole thing, or @someone…",
+    picker_head: "Hand to",
+    picker_keys: ("hand on", "keep it"),
+};
+
+/// A new conversation's box, which opens with the picker showing everyone.
+const NEW: Place = Place {
+    label: "Message",
+    placeholder: "",
+    picker_head: "Bring in",
+    picker_keys: ("bring in", "close"),
+};
 
 /// Where the box writes: an existing conversation, or a new one not yet created.
 #[derive(Default)]
@@ -86,6 +94,14 @@ impl Target {
     fn persisted(&self) -> bool {
         matches!(self, Self::Thread { .. })
     }
+
+    fn place(&self) -> &'static Place {
+        match self {
+            Self::None | Self::Thread { .. } => &REPLY,
+            Self::Review { .. } => &OVERALL,
+            Self::New { .. } => &NEW,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -95,7 +111,6 @@ pub struct Composer {
     #[cfg(test)]
     test_helper: Option<std::path::PathBuf>,
     target: Target,
-    place: Place,
     edit: TextEdit,
     pending: Option<Record>,
     /// The `@` Escape closed the picker for.
@@ -530,21 +545,13 @@ impl State {
     }
 
     pub fn open_composer(&mut self, thread: &str) {
-        self.open_composer_in(thread, Place::default());
-    }
-
-    pub(crate) fn open_composer_in(&mut self, thread: &str, place: Place) {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
         if !matches!(&self.composer.target, Target::Thread { scope: open, .. } if open == &scope) {
             if !self.composer.starts() {
                 self.save_edit();
             }
-            self.composer = Composer {
-                place,
-                opening: place.start_picking,
-                ..Composer::default()
-            };
+            self.composer = Composer::default();
             match scope.load(&self.profile) {
                 Ok(Some(record)) => {
                     self.composer.edit = TextEdit::new(record.text.clone());
@@ -575,7 +582,7 @@ impl State {
 
     /// Opens the overall-comment box on a review: starts empty, writes no draft to disk, and
     /// never shares text with the conversation's own reply box or another round.
-    pub(crate) fn open_review_composer(&mut self, thread: &str, review: &str, place: Place) {
+    pub(crate) fn open_review_composer(&mut self, thread: &str, review: &str) {
         let Ok(session) = &self.status else { return };
         let scope = session.scope(thread);
         if matches!(
@@ -591,8 +598,6 @@ impl State {
             self.save_edit();
         }
         self.composer = Composer {
-            place,
-            opening: place.start_picking,
             target: Target::Review {
                 scope,
                 review: review.to_owned(),
@@ -602,11 +607,10 @@ impl State {
     }
 
     /// Opens the box for a conversation not yet created (no disk draft).
-    pub(crate) fn open_new_composer(&mut self, place: Place, visit: u64) {
+    pub(crate) fn open_new_composer(&mut self, visit: u64) {
         let Ok(session) = &self.status else { return };
         self.composer = Composer {
-            place,
-            opening: place.start_picking,
+            opening: true,
             target: Target::New {
                 scope: session.scope(""),
                 visit,
@@ -659,14 +663,11 @@ impl State {
         if *greeted {
             return;
         }
-        let record = Record {
-            text: composer.edit.text.clone(),
-            key: None,
-        };
-        let result = if record.text.is_empty() {
+        let text = &composer.edit.text;
+        let result = if text.is_empty() {
             scope.clear(&self.profile)
         } else {
-            scope.save(&self.profile, &record)
+            scope.save(&self.profile, text, None)
         };
         composer.notice = result.err().map(|_| SAVE_FAILED);
     }
@@ -713,7 +714,11 @@ impl State {
             text: composer.edit.text.trim_matches(js_space).to_owned(),
             key: Some(key),
         };
-        if persisted && scope.save(&self.profile, &record).is_err() {
+        if persisted
+            && scope
+                .save(&self.profile, &record.text, record.key.as_deref())
+                .is_err()
+        {
             composer.notice = Some(SAVE_FAILED);
             return;
         }
@@ -773,7 +778,6 @@ impl State {
             composer.confirm_discard = true;
             return;
         }
-        let place = composer.place;
         match &composer.target {
             Target::Thread { scope, .. } => {
                 if scope.clear(&self.profile).is_ok() {
@@ -782,7 +786,6 @@ impl State {
                             scope: scope.clone(),
                             greeted: false,
                         },
-                        place,
                         ..Composer::default()
                     };
                 } else {
@@ -795,7 +798,6 @@ impl State {
                         scope: scope.clone(),
                         review: review.clone(),
                     },
-                    place,
                     ..Composer::default()
                 };
             }
@@ -861,7 +863,6 @@ impl State {
             {
                 self.composer = Composer {
                     target: std::mem::take(&mut self.composer.target),
-                    place: self.composer.place,
                     notice: (!cleared).then_some(SAVE_FAILED),
                     ..Composer::default()
                 };
@@ -895,10 +896,7 @@ impl State {
             } else {
                 record.text
             };
-            settled = !persisted
-                || scope
-                    .save(&self.profile, &Record { text, key: None })
-                    .is_ok();
+            settled = !persisted || scope.save(&self.profile, &text, None).is_ok();
             if visible {
                 self.say_reply(&scope.thread, Some(reason));
             }
@@ -932,7 +930,7 @@ impl State {
 /// Composer.tsx: the box a message is written in. While a sent message's fate is unknown,
 /// its saved copy stands there instead.
 pub fn view(state: &State) -> El {
-    view_in(state, state.composer.place.placeholder)
+    view_in(state, state.composer.target.place().placeholder)
 }
 
 /// [`view`] with words of the page's own in the empty box.
@@ -994,7 +992,7 @@ pub(crate) fn view_in(state: &State, placeholder: &str) -> El {
         return col().w_full().children(problem.map(compose::problem));
     }
 
-    let place = composer.place;
+    let place = composer.target.place();
     let enabled = state.can_send();
     let bar = compose::format_bar(
         &CHAT_FORMATS,

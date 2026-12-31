@@ -157,16 +157,11 @@ fn a_task_sits_in_the_comment_that_last_named_its_owner_else_the_last_one_spoken
         task("t2", "growth", 4),
         task("t3", "builder", 6),
     ];
-    let mut placed: Vec<_> = tasks_in(&comments, &tasks)
-        .into_iter()
-        .map(|(c, t)| (c, t.iter().map(|t| t.id.clone()).collect::<Vec<_>>()))
-        .collect();
-    placed.sort();
-    let want = [("c1", "t1"), ("c2", "t2"), ("c3", "t3")];
-    assert_eq!(
-        placed,
-        want.map(|(c, t)| (c.to_owned(), vec![t.to_owned()]))
-    );
+    for (comment, want) in [("c1", "t1"), ("c2", "t2"), ("c3", "t3")] {
+        let placed = tasks_in(&comments, &tasks, comment);
+        let placed: Vec<_> = placed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(placed, [want], "{comment}");
+    }
 }
 
 #[test]

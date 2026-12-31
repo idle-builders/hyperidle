@@ -132,8 +132,12 @@ pub fn typed_mention(text: &str, caret: usize) -> Option<(usize, &str)> {
         .then_some((at, query))
 }
 
-/// Who `text` names, each with the `@…` that names them (mention.ts `resolveMentionsInText`).
-pub fn mentioned_in<'a>(text: &str, options: &'a [Mentionable]) -> Vec<(&'a Mentionable, String)> {
+/// Who `text` names, each with the words after the `@` that name them
+/// (mention.ts `resolveMentionsInText`).
+pub fn mentioned_in<'a, 't>(
+    text: &'t str,
+    options: &'a [Mentionable],
+) -> Vec<(&'a Mentionable, &'t str)> {
     const MOST: usize = 20;
     let mut by_id: Vec<&Mentionable> = options.iter().collect();
     by_id.sort_by(|a, b| a.id.cmp(&b.id));
@@ -162,7 +166,7 @@ pub fn mentioned_in<'a>(text: &str, options: &'a [Mentionable]) -> Vec<(&'a Ment
         }
     }
     let longest = names.keys().map(|name| name.chars().count()).max();
-    let mut found: Vec<(&Mentionable, String)> = Vec::new();
+    let mut found: Vec<(&Mentionable, &str)> = Vec::new();
     for (at, _) in text.match_indices('@') {
         if found.len() == MOST || !text[..at].chars().next_back().is_none_or(js_space) {
             continue;
@@ -188,7 +192,7 @@ pub fn mentioned_in<'a>(text: &str, options: &'a [Mentionable]) -> Vec<(&'a Ment
         if let Some((end, option)) = best
             && !found.iter().any(|(seen, _)| seen.id == option.id)
         {
-            found.push((option, format!("@{}", &tail[..end])));
+            found.push((option, &tail[..end]));
         }
     }
     found
@@ -213,7 +217,7 @@ mod tests {
         let options = list(rows);
         mentioned_in(text, &options)
             .into_iter()
-            .map(|(m, source)| (m.id.clone(), source))
+            .map(|(m, name)| (m.id.clone(), format!("@{name}")))
             .collect()
     }
 
@@ -387,7 +391,7 @@ mod tests {
         ] {
             let got: Vec<_> = mentioned_in(text, &options)
                 .into_iter()
-                .map(|(m, s)| (m.id.clone(), s))
+                .map(|(m, s)| (m.id.clone(), format!("@{s}")))
                 .collect();
             assert_eq!(got, expected, "{text:?}");
         }
@@ -395,7 +399,7 @@ mod tests {
         let huge = format!("@Dr. Maya {}", "word ".repeat(3200));
         let got: Vec<_> = mentioned_in(&huge, &options)
             .into_iter()
-            .map(|(m, s)| (m.id.clone(), s))
+            .map(|(m, s)| (m.id.clone(), format!("@{s}")))
             .collect();
         assert_eq!(got, [pair("u-dot", "@Dr. Maya")]);
     }

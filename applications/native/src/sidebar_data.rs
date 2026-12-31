@@ -287,12 +287,23 @@ impl SidebarData {
     }
 
     pub fn teams(&self) -> Vec<Team> {
-        teams_of(
-            rows(self.users.data())
-                .filter(|u| !flag(u, "run"))
-                .flat_map(|u| rows(u.get("teams")))
-                .filter_map(|t| Some((string(t, "id")?, string(t, "name")?))),
-        )
+        teams_of(self.memberships())
+    }
+
+    /// One of [`Self::teams`], without making the others.
+    pub fn team(&self, id: &str) -> Option<Team> {
+        let (id, name) = self.memberships().filter(|team| team.0 == id).last()?;
+        Some(Team {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    fn memberships(&self) -> impl Iterator<Item = (&str, &str)> {
+        rows(self.users.data())
+            .filter(|u| !flag(u, "run"))
+            .flat_map(|u| rows(u.get("teams")))
+            .filter_map(|t| Some((string(t, "id")?, string(t, "name")?)))
     }
 
     pub fn inbox(&self) -> Vec<Notification<'_>> {

@@ -12,7 +12,6 @@ use rune::{
     Align, Color, Cursor, El, GrowthSpec, InlineBox, Link, LinkPaint, Span, SpanBox,
     TextDecoration, TextHighlight, TextSelection, TextStyle, Tx, col, el, row, text,
 };
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -22,10 +21,8 @@ use std::sync::Arc;
 pub use hyperidle_editor::Block;
 
 /// The blocks of `body`, as the old editor reads it.
-pub fn parse(body: &str) -> Vec<Block> {
-    // The editor goes at the end of the first line: its blocks are then ours, not copies.
-    let blocks = Editor::load(body).blocks().to_vec();
-    blocks.into_iter().map(Rc::unwrap_or_clone).collect()
+pub fn parse(body: &str) -> Vec<Rc<Block>> {
+    Editor::load(body).blocks().to_vec()
 }
 
 /// What a press on or just outside a rule or table is on: the block it starts at, and for the
@@ -587,9 +584,9 @@ enum At {
 }
 
 /// Block `i`, which is in no more containers.
-fn leaf<S: 'static, B: Borrow<Block>>(blocks: &[B], i: usize, at: At, look: Look<'_, S>) -> El {
+fn leaf<S: 'static>(blocks: &[Rc<Block>], i: usize, at: At, look: Look<'_, S>) -> El {
     let t = theme();
-    let block: &Block = blocks[i].borrow();
+    let block: &Block = &blocks[i];
     let top = at == At::Top;
     let drawn = match block.kind {
         Kind::Paragraph => line(block, i, look).role("paragraph").copy_breaks(1, 2),
@@ -657,8 +654,8 @@ fn leaf<S: 'static, B: Borrow<Block>>(blocks: &[B], i: usize, at: At, look: Look
 
 /// The end of the run of blocks from `from` that are in the same container at `depth`; one block
 /// where there is none.
-fn end<B: Borrow<Block>>(blocks: &[B], from: usize, to: usize, depth: usize) -> usize {
-    let at = |i: usize| blocks[i].borrow().path.get(depth).map(Frame::id);
+fn end(blocks: &[Rc<Block>], from: usize, to: usize, depth: usize) -> usize {
+    let at = |i: usize| blocks[i].path.get(depth).map(Frame::id);
     let Some(id) = at(from) else {
         return from + 1;
     };
@@ -666,8 +663,8 @@ fn end<B: Borrow<Block>>(blocks: &[B], from: usize, to: usize, depth: usize) -> 
 }
 
 /// The runs of the blocks `from..to` in one container each at `depth`.
-fn groups<B: Borrow<Block>>(
-    blocks: &[B],
+fn groups(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     depth: usize,
@@ -683,8 +680,8 @@ fn groups<B: Borrow<Block>>(
 }
 
 /// The blocks `from..to`, which share their containers above `depth`.
-fn pieces<S: 'static, B: Borrow<Block>>(
-    blocks: &[B],
+fn pieces<S: 'static>(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     depth: usize,
@@ -699,8 +696,8 @@ fn pieces<S: 'static, B: Borrow<Block>>(
         .collect()
 }
 
-fn piece<S: 'static, B: Borrow<Block>>(
-    blocks: &[B],
+fn piece<S: 'static>(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     depth: usize,
@@ -712,7 +709,7 @@ fn piece<S: 'static, B: Borrow<Block>>(
         At::Top => 0,
         At::In(lists) => lists,
     };
-    match blocks[from].borrow().path.get(depth) {
+    match blocks[from].path.get(depth) {
         None => leaf(blocks, from, at, look),
         Some(Frame::Quote(_)) => {
             let inside = col().children(pieces(blocks, from, to, depth + 1, At::In(lists), look));
@@ -734,8 +731,8 @@ fn piece<S: 'static, B: Borrow<Block>>(
 
 /// app.css `.doc-text ul`, `ol` and `li`.
 #[allow(clippy::too_many_arguments)]
-fn list<S: 'static, B: Borrow<Block>>(
-    blocks: &[B],
+fn list<S: 'static>(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     depth: usize,
@@ -758,12 +755,12 @@ fn list<S: 'static, B: Borrow<Block>>(
                 col().children(pieces(blocks, from, to, depth + 2, At::In(lists + 1), look));
             if tasks {
                 // app.css gives the box no row of its own, so it stands on a line above the words.
-                let (id, done) = match blocks[from].borrow().path.get(depth + 1) {
+                let (id, done) = match blocks[from].path.get(depth + 1) {
                     Some(Frame::Item { id, checked }) => (*id, *checked),
                     _ => (0, false),
                 };
                 let said: String = (from..to)
-                    .map(|i| blocks[i].borrow().text().replace('\n', ""))
+                    .map(|i| blocks[i].text().replace('\n', ""))
                     .collect();
                 let said = if said.is_empty() {
                     "empty task item"
@@ -838,8 +835,8 @@ fn checkbox(done: bool, t: Theme) -> El {
 }
 
 /// app.css `.doc-text table`: equal columns, borders collapsed into one line each.
-fn table<S: 'static, B: Borrow<Block>>(
-    blocks: &[B],
+fn table<S: 'static>(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     depth: usize,
@@ -851,7 +848,7 @@ fn table<S: 'static, B: Borrow<Block>>(
         let draw = || {
             let mut cells = groups(blocks, from, to, depth + 2);
             let head = matches!(
-                blocks[from].borrow().path.get(depth + 2),
+                blocks[from].path.get(depth + 2),
                 Some(Frame::Cell { header: true, .. })
             );
             let mut look = Look {
@@ -867,7 +864,7 @@ fn table<S: 'static, B: Borrow<Block>>(
                 .items_stretch()
                 .children((0..columns).map(|_| {
                     let inside = cells.next().map(|(from, to)| {
-                        let align = match blocks[from].borrow().path.get(depth + 2) {
+                        let align = match blocks[from].path.get(depth + 2) {
                             Some(Frame::Cell { align, .. }) => match align {
                                 Column::Start => Align::Start,
                                 Column::Center => Align::Center,
@@ -876,7 +873,7 @@ fn table<S: 'static, B: Borrow<Block>>(
                             _ => Align::Start,
                         };
                         (from..to).map(move |i| {
-                            let block: &Block = blocks[i].borrow();
+                            let block: &Block = &blocks[i];
                             let inside =
                                 if block.path.len() == depth + 3 && block.kind == Kind::Paragraph {
                                     line(block, i, look).align(align)
@@ -964,8 +961,8 @@ fn beside<S>(piece: El, from: usize, rule: bool, reach: [bool; 2], look: Look<'_
 }
 
 /// Two rules of one quote touch: neither reaches into the other.
-fn reach<B: Borrow<Block>>(blocks: &[B], from: usize, to: usize) -> [bool; 2] {
-    let block = |i: usize| blocks.get(i).map(|b| b.borrow());
+fn reach(blocks: &[Rc<Block>], from: usize, to: usize) -> [bool; 2] {
+    let block = |i: usize| blocks.get(i).map(|b| &**b);
     let path = |i: usize| block(i).map(|b: &Block| &b.path);
     let rule = |i: usize| block(i).is_some_and(|b: &Block| b.kind == Kind::Rule);
     let touching =
@@ -1011,14 +1008,9 @@ fn gapped<S: 'static>(inside: El, from: usize, to: usize, depth: usize, look: Lo
 }
 
 /// app.css `.doc-text .tiptap > *`, and in edit mode its handle.
-fn top<S: 'static, B: Borrow<Block>>(
-    blocks: &[B],
-    from: usize,
-    to: usize,
-    look: Look<'_, S>,
-) -> El {
+fn top<S: 'static>(blocks: &[Rc<Block>], from: usize, to: usize, look: Look<'_, S>) -> El {
     let t = theme();
-    let first: &Block = blocks[from].borrow();
+    let first: &Block = &blocks[from];
     if first.path.is_empty() && first.kind == Kind::Rule {
         // The comment button follows the rule itself, outside the extra hit area.
         return col().child(beside(rule(t, true), from, true, [true; 2], look));
@@ -1082,7 +1074,7 @@ fn handled(holder: El, t: Theme, pointer: &dyn Fn(El, bool) -> El) -> El {
 }
 
 /// The pieces at the top of the document.
-fn tops<B: Borrow<Block>>(blocks: &[B]) -> impl Iterator<Item = (usize, usize)> + '_ {
+fn tops(blocks: &[Rc<Block>]) -> impl Iterator<Item = (usize, usize)> + '_ {
     groups(blocks, 0, blocks.len(), 0)
 }
 
@@ -1105,8 +1097,8 @@ fn look<'a, S>(mode: &'a Mode<'a, S>) -> Look<'a, S> {
 
 /// A text that is read copies as the one being written does: its shape, not the drawn letters.
 /// `text` is what [`marked`] or [`commented`] drew of `blocks`.
-pub fn copies(text: El, blocks: &Arc<[Block]>) -> El {
-    let both = |blocks: Arc<[Block]>, html: bool| {
+pub fn copies(text: El, blocks: &Rc<[Rc<Block>]>) -> El {
+    let both = |blocks: Rc<[Rc<Block>]>, html: bool| {
         move |selection: &TextSelection| {
             let ends = selection.texts().iter().filter(|t| t.is_selected());
             let ends = ends.filter_map(|t| {
@@ -1126,13 +1118,13 @@ pub fn copies(text: El, blocks: &Arc<[Block]>) -> El {
             })
         }
     };
-    text.selection_copy(both(Arc::clone(blocks), false))
-        .selection_copy_html(both(Arc::clone(blocks), true))
+    text.selection_copy(both(Rc::clone(blocks), false))
+        .selection_copy_html(both(Rc::clone(blocks), true))
 }
 
 /// app.css `.doc-body` and `.tiptap`: the text, each top block drawn again only when `rev` or the
 /// look changes.
-pub fn body<S: 'static>(key: &str, rev: u64, blocks: &[Block], press: Press<S>) -> El {
+pub fn body<S: 'static>(key: &str, rev: u64, blocks: &[Rc<Block>], press: Press<S>) -> El {
     marked(key, rev, blocks, press, None)
 }
 
@@ -1140,7 +1132,7 @@ pub fn body<S: 'static>(key: &str, rev: u64, blocks: &[Block], press: Press<S>) 
 pub fn marked<S: 'static>(
     key: &str,
     rev: impl Hash + Copy,
-    blocks: &[Block],
+    blocks: &[Rc<Block>],
     press: Press<S>,
     marks: Option<&Marks>,
 ) -> El {
@@ -1151,7 +1143,7 @@ pub fn marked<S: 'static>(
 pub fn commented<S: 'static>(
     key: &str,
     rev: u64,
-    blocks: &[Block],
+    blocks: &[Rc<Block>],
     press: Press<S>,
     picks: &Picks<'_>,
 ) -> El {
@@ -1161,7 +1153,7 @@ pub fn commented<S: 'static>(
 fn read<S: 'static>(
     key: &str,
     rev: impl Hash + Copy,
-    blocks: &[Block],
+    blocks: &[Rc<Block>],
     press: Press<S>,
     marks: Option<&Marks>,
     picks: Option<&Picks<'_>>,
@@ -1214,8 +1206,8 @@ pub(crate) fn boxes(blocks: &[Rc<Block>]) -> impl Iterator<Item = (u32, usize)> 
 }
 
 /// A table row can keep its layout when another row in the same piece changes.
-fn written_version<B: Borrow<Block>>(
-    blocks: &[B],
+fn written_version(
+    blocks: &[Rc<Block>],
     from: usize,
     to: usize,
     write: &Writing,
@@ -1225,14 +1217,14 @@ fn written_version<B: Borrow<Block>>(
     let mut hasher = DefaultHasher::new();
     from.hash(&mut hasher);
     for b in &blocks[from..to] {
-        b.borrow().hash(&mut hasher);
+        b.hash(&mut hasher);
     }
     write.spelled.hash(&mut hasher);
     // What a box is counted as depends on the blocks above.
     in_blocks(&write.comments, from, to).hash(&mut hasher);
     blocks[from..to]
         .iter()
-        .find_map(|b| tasks(b.borrow()).next())
+        .find_map(|b| tasks(b).next())
         .map(|id| boxes[&id])
         .hash(&mut hasher);
     if write.focused && !sel.is_empty() && sel.start().block < to && sel.end().block >= from {
@@ -1313,7 +1305,7 @@ pub(crate) fn row_key(key: &str, n: usize) -> String {
 }
 
 /// The first and last block of each piece at the top of a document.
-pub(crate) fn piece_ranges<B: Borrow<Block>>(blocks: &[B]) -> Vec<(usize, usize)> {
+pub(crate) fn piece_ranges(blocks: &[Rc<Block>]) -> Vec<(usize, usize)> {
     tops(blocks).collect()
 }
 

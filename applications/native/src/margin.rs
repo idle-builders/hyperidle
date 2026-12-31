@@ -17,10 +17,9 @@ use crate::route::Route;
 use crate::sidebar_data::task_state;
 use crate::sidebar_lists::state_words;
 use crate::{app::Session, design::content, timeline};
-use hyperidle_editor::{Block, Editor, Pos};
+use hyperidle_editor::{Block, Pos};
 use rune::col;
 use rune::{PointerEvent, TextEdit};
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -320,7 +319,7 @@ impl Margin {
         let thread = self.thread.iter();
         std::iter::once(&self.found)
             .chain(thread.flat_map(|t| [&t.page, &t.tasks]))
-            .flat_map(|load| load.topics().to_vec())
+            .flat_map(|load| load.topics().iter().cloned())
     }
 
     fn open_thread(&mut self, id: &str) {
@@ -388,7 +387,6 @@ impl Margin {
                     .collect();
             }
             if thread.page.problem().is_none() {
-                polled.moved = true;
                 let messages = thread
                     .page
                     .data()
@@ -420,7 +418,6 @@ impl Margin {
                     self.turn_to(None);
                 }
                 self.reread();
-                polled.moved = true;
             }
         }
         if let Some(answer) = Pending::poll(&mut self.deciding, navigation::UNSENT) {
@@ -529,7 +526,7 @@ impl Margin {
     }
 
     /// Finds every comment's words in `blocks`, whose Markdown is `self.spelled`.
-    fn find<B: Borrow<Block>>(&mut self, blocks: &[B]) {
+    fn find(&mut self, blocks: &[Rc<Block>]) {
         let segments = Segments::of(blocks, &self.spelled);
         let spelled = &self.spelled;
         self.places = comments::locate(spelled, &self.comments)
@@ -558,23 +555,23 @@ impl Margin {
         self.find(field.blocks());
     }
 
-    pub(super) fn follow_read(&mut self, body: &str, rev: u64, blocks: &[doc::Block]) {
+    pub(super) fn follow_read(&mut self, text: &Text) {
         if !self.placing() {
             self.segments = None;
             return;
         }
-        if self.spelled_rev != Some(rev) {
-            self.spell_read(body, rev);
+        if self.spelled_rev != Some(text.rev) {
+            self.spell_read(text);
         }
-        self.pieces = doc::piece_ranges(blocks);
-        self.find(blocks);
+        self.pieces = doc::piece_ranges(&text.blocks);
+        self.find(&text.blocks);
     }
 
     /// The old page points at the editor's own spelling of the Markdown.
-    fn spell_read(&mut self, body: &str, rev: u64) {
+    fn spell_read(&mut self, text: &Text) {
         self.segments = None;
-        self.spelled = Editor::load(body).save();
-        self.spelled_rev = Some(rev);
+        self.spelled = text.editor.save();
+        self.spelled_rev = Some(text.rev);
     }
 
     /// The editor's spelling of the text the places are in.
@@ -728,8 +725,6 @@ impl Margin {
 #[derive(Default)]
 pub(super) struct Polled {
     pub(super) changed: bool,
-    /// The comments changed: their words are to be found and measured again.
-    pub(super) moved: bool,
     /// What a post came to: sent, or why not.
     pub(super) sent: Option<Result<(), String>>,
     /// What applying or dismissing a change came to.
@@ -741,10 +736,10 @@ fn mark_key(id: &str, block: usize) -> String {
 }
 
 /// The drawn bytes of each block between `from` and `to`.
-fn words_between<B: Borrow<Block>>(blocks: &[B], from: Pos, to: Pos) -> Vec<Words> {
+fn words_between(blocks: &[Rc<Block>], from: Pos, to: Pos) -> Vec<Words> {
     (from.block..=to.block)
         .filter_map(|i| {
-            let block: &Block = blocks[i].borrow();
+            let block: &Block = &blocks[i];
             let start = if i == from.block { from.offset } else { 0 };
             let end = if i == to.block {
                 to.offset
@@ -1007,7 +1002,6 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
         you,
         users: rows(&open.users),
     };
-    let handed = comments::tasks_in(&m.comments, &m.tasks);
     let mut reach = 0f32;
     let mut furthest = 0f32;
     let mut placed = m.cards();
@@ -1024,8 +1018,8 @@ pub(super) fn view(state: &State, open: &Open) -> Beside {
             let slot = match i.map(|i| &m.comments[i]) {
                 None => look::open_card(slot).child(start::new_box(state, m)),
                 Some(comment) if m.front.as_ref() == Some(&id) => {
-                    let tasks = handed.get(&id).map_or(&[][..], Vec::as_slice);
-                    look::open_card(slot).children(thread_view(state, m, comment, tasks, &people))
+                    let tasks = comments::tasks_in(&m.comments, &m.tasks, &id);
+                    look::open_card(slot).children(thread_view(state, m, comment, &tasks, &people))
                 }
                 Some(comment) => slot.child(summary(comment, &people)),
             };

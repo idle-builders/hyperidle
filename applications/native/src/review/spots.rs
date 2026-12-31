@@ -6,6 +6,7 @@ use crate::design::doc;
 use crate::reader::object;
 use serde_json::Value;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// A few words for what was pointed at, in quotes. The old page counts and cuts in UTF-16 units.
 pub fn quote(words: &str) -> String {
@@ -99,7 +100,7 @@ fn units(text: &str) -> usize {
 
 /// Every word of `blocks`, found in `source` one after the other. A word ends where the look
 /// of the letters changes, as it does in the old editor.
-pub fn words(blocks: &[doc::Block], source: &str) -> Vec<Word> {
+pub fn words(blocks: &[Rc<doc::Block>], source: &str) -> Vec<Word> {
     let mut found = Vec::new();
     let (mut from, mut from_units) = (0, 0);
     for (block, shown) in blocks.iter().enumerate() {
@@ -137,7 +138,7 @@ pub type Place = (usize, usize);
 
 /// The stretch of the source that the words selected between `from` and `to` stand in.
 pub fn stretch(
-    blocks: &[doc::Block],
+    blocks: &[Rc<doc::Block>],
     words: &[Word],
     from: Place,
     to: Place,
@@ -159,7 +160,7 @@ pub fn stretch(
 
 /// The last letter of the source's `start..end` as drawn: its block and its bytes there.
 pub fn last_letter(
-    blocks: &[doc::Block],
+    blocks: &[Rc<doc::Block>],
     words: &[Word],
     start: usize,
     end: usize,

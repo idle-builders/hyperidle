@@ -54,8 +54,8 @@ impl Scope {
         ))
     }
 
-    pub fn save(&self, profile: &Path, record: &Record) -> io::Result<()> {
-        if record.key.as_deref().is_some_and(|key| !valid_key(key)) {
+    pub fn save(&self, profile: &Path, text: &str, key: Option<&str>) -> io::Result<()> {
+        if key.is_some_and(|key| !valid_key(key)) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "Invalid client key",
@@ -78,11 +78,11 @@ impl Scope {
             }
         }
         let parent_dir = File::open(parent)?;
-        let data = format!(
-            r#"{{"version":1,"text":{},"clientKey":{}}}"#,
-            Value::from(record.text.as_str()),
-            record.key.as_deref().map_or(Value::Null, Value::from),
-        );
+        let mut data = br#"{"version":1,"text":"#.to_vec();
+        serde_json::to_writer(&mut data, text)?;
+        data.extend_from_slice(br#","clientKey":"#);
+        serde_json::to_writer(&mut data, &key)?;
+        data.push(b'}');
         let temporary = path.with_file_name(format!("pending-{}.tmp", new_key()?));
         let mut file = OpenOptions::new()
             .write(true)
@@ -90,9 +90,9 @@ impl Scope {
             .mode(0o600)
             .open(&temporary)?;
         let result = (|| {
-            file.write_all(data.as_bytes())?;
+            file.write_all(&data)?;
             // Every key saves the draft. Only what is about to be sent must outlive a power cut.
-            if record.key.is_some() {
+            if key.is_some() {
                 file.sync_all()?;
             }
             drop(file);
@@ -102,7 +102,7 @@ impl Scope {
             let _ = fs::remove_file(&temporary);
         }
         result?;
-        if record.key.is_some() {
+        if key.is_some() {
             parent_dir.sync_all()?;
         }
         Ok(())
@@ -203,7 +203,7 @@ mod tests {
             key: None,
         };
         assert_eq!(scope.load(profile)?, None);
-        scope.save(profile, &record)?;
+        scope.save(profile, &record.text, record.key.as_deref())?;
         assert_eq!(scope.load(profile)?, Some(record.clone()));
         let key = new_key()?;
         assert_eq!(key.len(), 36);
@@ -211,7 +211,7 @@ mod tests {
         assert!(b"89ab".contains(&key.as_bytes()[19]));
         assert_ne!(key, new_key()?);
         record.key = Some(key);
-        scope.save(profile, &record)?;
+        scope.save(profile, &record.text, record.key.as_deref())?;
         assert_eq!(scope.load(profile)?, Some(record.clone()));
         for other in [
             Scope {
@@ -244,18 +244,26 @@ mod tests {
         let quarantine = fs::read_dir(parent)?.next().unwrap()?.path();
         assert_ne!(quarantine, path);
         assert_eq!(fs::read(quarantine)?, b"broken");
-        scope.save(profile, &record)?;
+        scope.save(profile, &record.text, record.key.as_deref())?;
         scope.clear(profile)?;
         scope.clear(profile)?;
         assert_eq!(scope.load(profile)?, None);
 
         let blocked = profile.join("file");
         fs::write(&blocked, b"file")?;
-        assert!(scope.save(&blocked, &record).is_err());
+        assert!(
+            scope
+                .save(&blocked, &record.text, record.key.as_deref())
+                .is_err()
+        );
         assert!(scope.load(&blocked).is_err());
         assert!(scope.clear(&blocked).is_err());
         fs::create_dir(&path)?;
-        assert!(scope.save(profile, &record).is_err());
+        assert!(
+            scope
+                .save(profile, &record.text, record.key.as_deref())
+                .is_err()
+        );
         assert_eq!(fs::read_dir(parent)?.count(), 2);
         Ok(())
     }
@@ -274,16 +282,10 @@ mod tests {
                 text: "keep me".into(),
                 key: Some(new_key()?),
             };
-            scope.save(&profile, &valid)?;
+            scope.save(&profile, &valid.text, valid.key.as_deref())?;
             for bad_key in ["", "short", "bad/key123", &"a".repeat(129)] {
                 let err = scope
-                    .save(
-                        &profile,
-                        &Record {
-                            text: "overwrite".into(),
-                            key: Some(bad_key.into()),
-                        },
-                    )
+                    .save(&profile, "overwrite", Some(bad_key))
                     .unwrap_err();
                 assert_eq!(err.kind(), ErrorKind::InvalidInput);
             }
@@ -346,7 +348,7 @@ mod tests {
                     r#"{"version":1,"text":"","clientKey":"key-1234"}"#,
                 ),
             ] {
-                scope.save(&profile, &record)?;
+                scope.save(&profile, &record.text, record.key.as_deref())?;
                 assert_eq!(fs::read_to_string(scope.path(&profile))?, written);
                 assert_eq!(scope.load(&profile)?, Some(record));
             }
@@ -381,7 +383,7 @@ mod tests {
             text: "original".into(),
             key: None,
         };
-        scope.save(&profile, &original)?;
+        scope.save(&profile, &original.text, original.key.as_deref())?;
         let path = scope.path(&profile);
         let parent = path.parent().unwrap();
 
@@ -393,13 +395,7 @@ mod tests {
             }
             assert_eq!(
                 scope
-                    .save(
-                        &profile,
-                        &Record {
-                            text: "updated".into(),
-                            key: Some(new_key()?),
-                        },
-                    )
+                    .save(&profile, "updated", Some(&new_key()?))
                     .unwrap_err()
                     .kind(),
                 ErrorKind::PermissionDenied

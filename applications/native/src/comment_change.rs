@@ -244,7 +244,9 @@ impl State {
         let edit = writing::Edit {
             base: Arc::clone(&open.version),
             id: open.id.clone(),
-            fields: vec![("body", body.as_str().into())],
+            title: None,
+            body: Some(body.clone()),
+            publish: false,
         };
         let settle = Settle {
             save,

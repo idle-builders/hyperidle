@@ -9,6 +9,7 @@ use hyperidle_editor::{Block, Pos};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 /// One message of a comment.
 #[derive(Clone, Debug, PartialEq)]
@@ -308,12 +309,12 @@ struct Segment {
 pub(crate) struct Segments(Vec<Segment>);
 
 impl Segments {
-    pub(crate) fn of<B: std::borrow::Borrow<Block>>(blocks: &[B], md: &str) -> Self {
+    pub(crate) fn of(blocks: &[Rc<Block>], md: &str) -> Self {
         let mut out = Vec::new();
         let mut from = 0;
         for (block, b) in blocks.iter().enumerate() {
             let mut offset = 0;
-            for run in &b.borrow().runs {
+            for run in &b.runs {
                 let text = run.text.as_str();
                 if !text.is_empty()
                     && text != "\n"
@@ -389,28 +390,21 @@ pub(crate) struct Task {
     pub created: String,
 }
 
-/// The tasks handed off from the comments, by comment: a task sits in the comment that last named
-/// its owner before it was made, or else in the comment last spoken in before it.
-pub(crate) fn tasks_in<'a>(
-    comments: &[Comment],
-    tasks: &'a [Task],
-) -> HashMap<String, Vec<&'a Task>> {
-    let mut placed: HashMap<String, Vec<&Task>> = HashMap::new();
-    for task in tasks {
-        let mut before: Vec<(&Comment, &Said)> = comments
-            .iter()
-            .flat_map(|c| c.messages.iter().map(move |m| (c, m)))
-            .filter(|(_, m)| m.at <= task.created)
-            .collect();
-        before.sort_by(|a, b| a.1.at.cmp(&b.1.at));
-        let named = before
-            .iter()
-            .rfind(|(_, m)| m.mentioned.contains(&task.owner));
-        if let Some((home, _)) = named.or(before.last()) {
-            placed.entry(home.id.clone()).or_default().push(task);
-        }
-    }
-    placed
+/// The tasks handed off from the comment `open`: a task sits in the comment that last named its
+/// owner before it was made, or else in the comment last spoken in before it.
+pub(crate) fn tasks_in<'a>(comments: &[Comment], tasks: &'a [Task], open: &str) -> Vec<&'a Task> {
+    tasks
+        .iter()
+        .filter(|task| {
+            let home = comments
+                .iter()
+                .flat_map(|c| c.messages.iter().map(move |m| (c, m)))
+                .filter(|(_, m)| m.at <= task.created)
+                // Of equals, the last one wins.
+                .max_by_key(|(_, m)| (m.mentioned.contains(&task.owner), &m.at));
+            home.is_some_and(|(c, _)| c.id == open)
+        })
+        .collect()
 }
 
 #[cfg(test)]

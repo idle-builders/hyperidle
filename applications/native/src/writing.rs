@@ -28,7 +28,10 @@ pub(crate) const UNTITLED: &str = "Untitled";
 pub(super) struct Edit {
     pub(super) base: Arc<AtomicU64>,
     pub(super) id: String,
-    pub(super) fields: Vec<(&'static str, Value)>,
+    pub(super) title: Option<String>,
+    pub(super) body: Option<String>,
+    /// Sets `status: "active"`.
+    pub(super) publish: bool,
 }
 
 impl Request for Edit {
@@ -38,12 +41,17 @@ impl Request for Edit {
     }
     fn run(self, client: &Client, session: &Session) -> navigation::Result<Answer> {
         let version = self.base.load(Ordering::Relaxed);
-        let mut body = Vec::with_capacity(self.fields.len() + 2);
-        body.push(("id".to_owned(), Value::from(self.id)));
-        body.push(("version".to_owned(), version.into()));
-        body.extend(self.fields.into_iter().map(|(k, v)| (k.to_owned(), v)));
-        let answer = Write("edit_document", Value::Object(body.into_iter().collect()))
-            .run(client, session)?;
+        let fields = [
+            ("id", Some(Value::from(self.id))),
+            ("version", Some(version.into())),
+            ("title", self.title.map(Value::from)),
+            ("body", self.body.map(Value::from)),
+            ("status", self.publish.then(|| "active".into())),
+        ];
+        let body = fields
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.to_owned(), v?)));
+        let answer = Write("edit_document", Value::Object(body.collect())).run(client, session)?;
         if let Some(Ok(next)) = answer {
             self.base.fetch_max(next, Ordering::Relaxed);
         }

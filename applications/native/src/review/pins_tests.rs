@@ -19,7 +19,7 @@ fn body_of_text() -> String {
 
 /// The place in `blocks` of byte `at` of their words run together, as the old page's
 /// `textContent` has them: without the line breaks.
-fn place(blocks: &[doc::Block], at: usize, end: bool) -> spots::Place {
+fn place(blocks: &[std::rc::Rc<doc::Block>], at: usize, end: bool) -> spots::Place {
     let mut seen = 0;
     for (block, shown) in blocks.iter().enumerate() {
         for (byte, c) in shown.text().char_indices() {

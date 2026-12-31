@@ -7,7 +7,6 @@ use crate::design::doc;
 use crate::field::Writes;
 use hyperidle_editor::Pos;
 use rune::{Drag, Phase, PointerEvent, SelectionChange};
-use std::borrow::Borrow;
 
 /// The comment that is being written, and has no messages yet.
 pub(super) const NEW: &str = "new";
@@ -25,37 +24,11 @@ pub(super) fn on_control(tx: &Tx) -> bool {
     tx.is_hovered(BUBBLE) || GRIPS.iter().any(|grip| tx.is_hovered(grip))
 }
 
-/// The text being read or written.
-enum Blocks<'a> {
-    Read(&'a [doc::Block]),
-    Written(&'a [Rc<doc::Block>]),
-}
-
-impl Blocks<'_> {
-    fn len(&self, block: usize) -> Option<usize> {
-        match self {
-            Blocks::Read(b) => b.get(block).map(|b| b.len()),
-            Blocks::Written(b) => b.get(block).map(|b| b.len()),
-        }
-    }
-
-    fn pieces(&self) -> Vec<(usize, usize)> {
-        match self {
-            Blocks::Read(b) => doc::piece_ranges(b),
-            Blocks::Written(b) => doc::piece_ranges(b),
-        }
-    }
-
-    fn of<'a>(&self, block: usize) -> Option<&doc::Block> {
-        match self {
-            Blocks::Read(b) => b.get(block),
-            Blocks::Written(b) => b.get(block).map(|b| b.borrow()),
-        }
-    }
-}
-
 /// The margin, the text its places are in and how its words are found.
-fn text_of<R>(s: &mut State, then: impl FnOnce(&mut Margin, &Blocks, &Segments) -> R) -> Option<R> {
+fn text_of<R>(
+    s: &mut State,
+    then: impl FnOnce(&mut Margin, &[Rc<Block>], &Segments) -> R,
+) -> Option<R> {
     let p = &mut s.navigation.knowledge;
     let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
         return None;
@@ -69,20 +42,20 @@ fn text_of<R>(s: &mut State, then: impl FnOnce(&mut Margin, &Blocks, &Segments) 
                 m.spelled = editor.text.markdown();
                 m.spelled_rev = None;
             }
-            Blocks::Written(editor.text.blocks())
+            editor.text.blocks()
         }
         None => {
-            if m.spelled_rev != Some(doc.rev) {
-                m.spell_read(&doc.body, doc.rev);
+            if m.spelled_rev != Some(doc.text.rev) {
+                m.spell_read(&doc.text);
             }
-            Blocks::Read(&doc.blocks)
+            &doc.text.blocks
         }
     };
-    let segments = m.segments.take().unwrap_or_else(|| match &blocks {
-        Blocks::Read(b) => Segments::of(b, &m.spelled),
-        Blocks::Written(b) => Segments::of(b, &m.spelled),
-    });
-    let result = then(m, &blocks, &segments);
+    let segments = m
+        .segments
+        .take()
+        .unwrap_or_else(|| Segments::of(blocks, &m.spelled));
+    let result = then(m, blocks, &segments);
     m.segments = Some(segments);
     Some(result)
 }
@@ -98,7 +71,7 @@ fn selection_start(block: &Block, from: Pos) -> Place {
 
 impl Margin {
     /// Finds the words of the stretches that are not a comment's own.
-    pub(super) fn find_front<B: Borrow<Block>>(&mut self, blocks: &[B], segments: &Segments) {
+    pub(super) fn find_front(&mut self, blocks: &[Rc<Block>], segments: &Segments) {
         let spelled = &self.spelled;
         let words = |range: &Range<usize>| {
             segments
@@ -116,7 +89,7 @@ impl Margin {
             let range = comments::spot_bytes(spelled, picked.spot);
             picked.start.words.clear();
             if let Some((from, _)) = segments.range(&range) {
-                picked.start = selection_start(blocks[from.block].borrow(), from);
+                picked.start = selection_start(&blocks[from.block], from);
             }
         }
     }
@@ -295,13 +268,13 @@ fn send_button(m: &Margin, label: &str) -> El {
 }
 
 /// Who the `@` being typed in the box offers, when one is.
-fn offered(people: Vec<Mentionable>, say: &TextEdit) -> Option<(usize, Vec<Mentionable>)> {
+fn offered(state: &State, say: &TextEdit) -> Option<(usize, Vec<Mentionable>)> {
     if !say.focused {
         return None;
     }
     let caret = say.range().0;
     let (at, query) = mention::typed_mention(&say.text, caret)?;
-    let mut people = people;
+    let mut people = state.people();
     people.retain(|m| !m.program);
     let options = mention::matching(people, query);
     (!options.is_empty()).then_some((at, options))
@@ -318,7 +291,7 @@ fn take(m: &mut Margin, at: usize, name: &str) {
 }
 
 fn mention_picker(state: &State, m: &Margin) -> Option<El> {
-    let (at, options) = offered(state.people(), &m.say)?;
+    let (at, options) = offered(state, &m.say)?;
     let chosen = m.choice.min(options.len() - 1);
     let rows = options.into_iter().enumerate().map(|(i, who)| {
         let name = who.name.clone();
@@ -346,9 +319,10 @@ fn mention_picker(state: &State, m: &Margin) -> Option<El> {
 /// gives it up.
 fn keys(field: El, new: bool) -> El {
     field.on_key_preview(move |s: &mut State, event: &rune::KeyEvent, tx: &mut Tx| {
-        let people = s.people();
-        if let Some(m) = margin(s)
-            && let Some((at, options)) = offered(people, &m.say)
+        let open = s.navigation.knowledge.open.as_ref();
+        let offer = open.and_then(|open| offered(s, &open.margin.say));
+        if let Some((at, options)) = offer
+            && let Some(m) = margin(s)
             && let Some(asked) = surfaces::picker_key(&event.key, m.choice, options.len(), false)
         {
             match asked {
@@ -405,10 +379,10 @@ impl State {
     /// Think.tsx `blockRange`: the whole of the piece `n`; nothing for one with no words.
     fn comment_on_block(&mut self, n: usize, tx: &mut Tx) {
         let range = text_of(self, |m, blocks, segments| {
-            let &(from, to) = blocks.pieces().get(n)?;
+            let &(from, to) = doc::piece_ranges(blocks).get(n)?;
             let last = to.checked_sub(1)?;
             segments
-                .text(Pos::new(from, 0), Pos::new(last, blocks.len(last)?))
+                .text(Pos::new(from, 0), Pos::new(last, blocks.get(last)?.len()))
                 .map(|range| comments::spot_units(&m.spelled, &range))
         });
         if let Some(Some(range)) = range {
@@ -433,10 +407,12 @@ impl State {
             if m.picked.as_ref().map(|p| p.spot) == spot {
                 return false;
             }
-            m.picked = spot.zip(blocks.of(from.block)).map(|(spot, block)| Picked {
-                spot,
-                start: selection_start(block, from),
-            });
+            m.picked = spot
+                .zip(blocks.get(from.block))
+                .map(|(spot, block)| Picked {
+                    spot,
+                    start: selection_start(block, from),
+                });
             m.lines.remove(PICKED);
             true
         });
@@ -464,7 +440,7 @@ impl State {
             let texts = selection.texts().iter().filter(|t| t.is_selected());
             let place = |key: Option<&str>, byte: usize| {
                 let block: usize = key?.strip_prefix(READ)?.strip_prefix('t')?.parse().ok()?;
-                let drawn = doc.blocks.get(block)?;
+                let drawn = doc.text.blocks.get(block)?;
                 Some(Pos::new(block, doc::block_offset(drawn, byte)))
             };
             let mut ends: Vec<(Pos, Pos)> = Vec::new();
@@ -551,7 +527,7 @@ impl State {
     /// Moves an end to the character at `drawn` of the drawn text of `block`.
     fn end_at(&mut self, end: u8, block: usize, drawn: usize, tx: &mut Tx) {
         let moved = text_of(self, |m, blocks, segments| {
-            let of = blocks.of(block)?;
+            let of = blocks.get(block)?;
             let offset = doc::block_offset(of, drawn);
             let next = of.text().get(offset..)?.chars().next()?.len_utf8();
             let under = segments.text(Pos::new(block, offset), Pos::new(block, offset + next))?;
@@ -571,10 +547,7 @@ impl State {
                 return None;
             }
             m.held = Some(next);
-            match blocks {
-                Blocks::Read(b) => m.find_front(b, segments),
-                Blocks::Written(b) => m.find_front(b, segments),
-            }
+            m.find_front(blocks, segments);
             Some(())
         });
         if moved == Some(Some(())) {
