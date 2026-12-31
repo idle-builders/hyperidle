@@ -118,30 +118,16 @@ pub fn preview(raw: &str, viewer: &str) -> (Option<String>, bool) {
         return (None, false);
     };
     if payload["format"].as_str() == Some("html") {
-        let html = js_text(&payload["text"]);
+        let html = payload["text"].as_str().unwrap_or_default();
         let label =
-            title(&html).map_or_else(|| "An app".to_owned(), |title| format!("App: {title}"));
+            title(html).map_or_else(|| "An app".to_owned(), |title| format!("App: {title}"));
         return (Some(label), false);
     }
 
-    let mut mentions = false;
-    match &payload["refs"] {
-        Value::Null => {}
-        Value::Array(refs) => {
-            for reference in refs {
-                if reference.is_null() {
-                    return (None, false);
-                }
-                if reference["kind"].as_str() == Some("mention")
-                    && reference["identityId"].as_str() == Some(viewer)
-                {
-                    mentions = true;
-                    break;
-                }
-            }
-        }
-        _ => return (None, false),
-    }
+    let mentions = payload["refs"].as_array().is_some_and(|refs| {
+        refs.iter()
+            .any(|reference| reference["kind"] == "mention" && reference["identityId"] == viewer)
+    });
 
     let text = ["text", "title", "option"]
         .into_iter()
@@ -152,28 +138,14 @@ pub fn preview(raw: &str, viewer: &str) -> (Option<String>, bool) {
     } else {
         match payload["decision"].as_str() {
             Some("approve") => Some("Approved".to_owned()),
-            Some("reject") => Some(format!("Rejected: {}", js_text(&payload["note"]))),
+            Some("reject") => Some(format!(
+                "Rejected: {}",
+                payload["note"].as_str().unwrap_or_default()
+            )),
             _ => None,
         }
     };
     (label, mentions)
-}
-
-// Coerces a JSON value the way JS `String(value ?? "")` / `RegExp.exec(value ?? "")` does.
-fn js_text(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::String(text) => text.clone(),
-        Value::Array(items) => items.iter().map(js_text).collect::<Vec<_>>().join(","),
-        Value::Object(_) => "[object Object]".to_owned(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => match number.as_f64().filter(|_| number.is_f64()) {
-            None => number.to_string(),
-            Some(0.0) => "0".to_owned(),
-            Some(float) if float.fract() == 0.0 && float.abs() < 1e21 => format!("{float:.0}"),
-            Some(float) => float.to_string(),
-        },
-    }
 }
 
 #[cfg(test)]
@@ -269,7 +241,7 @@ mod tests {
         );
         assert_eq!(
             preview(r#"{"format":"html","text":["<title>Board</title>"]}"#, "me"),
-            (Some("App: Board".into()), false)
+            (Some("An app".into()), false)
         );
         assert_eq!(
             preview(
@@ -331,16 +303,8 @@ mod tests {
             (Some("Rejected: Retry".into()), false)
         );
         assert_eq!(
-            preview(r#"{"decision":"reject","note":-0}"#, "me"),
-            (Some("Rejected: 0".into()), false)
-        );
-        assert_eq!(
-            preview(r#"{"decision":"reject","note":1.0}"#, "me"),
-            (Some("Rejected: 1".into()), false)
-        );
-        assert_eq!(
-            preview(r#"{"decision":"reject","note":1e2}"#, "me"),
-            (Some("Rejected: 100".into()), false)
+            preview(r#"{"decision":"reject","note":1}"#, "me"),
+            (Some("Rejected: ".into()), false)
         );
         assert_eq!(
             preview(r#"{"decision":"reject"}"#, "me"),
@@ -358,9 +322,12 @@ mod tests {
                 r#"{"text":"Hi","refs":[null,{"kind":"mention","identityId":"me"}]}"#,
                 "me"
             ),
-            (None, false)
+            (Some("Hi".into()), true)
         );
-        assert_eq!(preview(r#"{"text":"Hi","refs":{}}"#, "me"), (None, false));
+        assert_eq!(
+            preview(r#"{"text":"Hi","refs":{}}"#, "me"),
+            (Some("Hi".into()), false)
+        );
         assert_eq!(preview("{", "me"), (None, false));
     }
 }

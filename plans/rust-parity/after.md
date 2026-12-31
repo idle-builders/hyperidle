@@ -38,6 +38,7 @@ What the comparison left behind: faults of the old app that were copied on purpo
 - "no longer declares … under" names the install, not a folder ("restore a removed workflow"). There is no install folder to install from again ("reinstall from the install's own folder").
 - A plugin whose declarations and MCP server names come to more than 32 MiB is refused.
 - On Linux, names outside ASCII are written as `xn--`. The website shows `<team>`.
+- The server no longer copies JavaScript details: a wrong type is the only problem of its value, unknown keys are named in alphabetical order, task token totals add whole numbers only, a made-up page cursor with an offset of 16 hours or more or a year before 1 gives an empty page, and `@claude/<discipline>` keeps vowel signs.
 
 ## Only hands can test
 

@@ -1,6 +1,4 @@
-use hyperidle_domain::dates::{from_unix_nanos, parse_rfc3339, unix_nanos, utc};
 use hyperidle_pg::{Error, Queries};
-use std::borrow::Cow;
 
 pub struct Row {
     pub message_id: String,
@@ -12,27 +10,6 @@ pub struct Row {
     pub task_id: Option<String>,
 }
 
-fn pg_cursor_timestamp(raw: &str) -> Cow<'_, str> {
-    let Some((at, offset)) = parse_rfc3339(raw) else {
-        return Cow::Borrowed(raw);
-    };
-    // PostgreSQL reads offsets under 16 hours and years after 0 as they are.
-    let local = from_unix_nanos(unix_nanos(at) + i128::from(offset) * 1_000_000_000);
-    if (offset / 3600).abs() < 16 && utc(local).year > 0 {
-        return Cow::Borrowed(raw);
-    }
-    let utc = utc(at);
-    let (year, era) = if utc.year <= 0 {
-        (1 - utc.year, " BC")
-    } else {
-        (utc.year, "")
-    };
-    Cow::Owned(format!(
-        "{year:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:09}+00{era}",
-        utc.month, utc.day, utc.hour, utc.minute, utc.second, utc.nanosecond,
-    ))
-}
-
 pub async fn batch(
     db: &Queries,
     actor: &str,
@@ -40,8 +17,7 @@ pub async fn batch(
     before: Option<(&str, &str)>,
     limit: i64,
 ) -> Result<Vec<Row>, Error> {
-    let before_at = before.map(|(at, _)| pg_cursor_timestamp(at));
-    let before_at_ref = before_at.as_deref();
+    let before_at = before.map(|(at, _)| at);
     let before_id = before.map(|(_, id)| id);
     let rows = db
         .query(
@@ -113,11 +89,13 @@ pub async fn batch(
                       ))
               )
               AND ($3::text IS NULL
-                   OR (parsed.created_at, m.id) < ($3::text::timestamptz, $4::text))
+                   OR (parsed.created_at, m.id) < (
+                       CASE WHEN pg_input_is_valid($3::text, 'timestamptz')
+                           THEN $3::text::timestamptz END, $4::text))
             ORDER BY parsed.created_at DESC, m.id DESC
             LIMIT $5
             "#,
-            &[&actor, &can_review, &before_at_ref, &before_id, &limit],
+            &[&actor, &can_review, &before_at, &before_id, &limit],
         )
         .await?;
 
@@ -134,37 +112,4 @@ pub async fn batch(
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cursor_time_postgres_cannot_read_is_rewritten_in_utc() {
-        for (raw, said) in [
-            ("2026-01-05T01:10:00Z", None),
-            ("2026-01-05T01:10:00+15:59", None),
-            ("0001-01-01T00:00:00Z", None),
-            ("not a time", None),
-            (
-                "2026-01-05T01:10:00+16:00",
-                Some("2026-01-04 09:10:00.000000000+00"),
-            ),
-            (
-                "2026-01-05T01:10:00.5-23:00",
-                Some("2026-01-06 00:10:00.500000000+00"),
-            ),
-            (
-                "0000-06-15T12:00:00Z",
-                Some("0001-06-15 12:00:00.000000000+00 BC"),
-            ),
-            (
-                "0000-01-01T00:00:00+23:59",
-                Some("0002-12-31 00:01:00.000000000+00 BC"),
-            ),
-        ] {
-            assert_eq!(pg_cursor_timestamp(raw), said.unwrap_or(raw), "{raw}");
-        }
-    }
 }

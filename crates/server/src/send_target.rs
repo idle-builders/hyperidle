@@ -120,9 +120,8 @@ async fn direct_target(
     host_kind: &str,
     host_id: &str,
 ) -> Result<Target, Error> {
-    // JavaScript sorts IDs by UTF-16 code units.
     let mut ids = [actor, recipient];
-    ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    ids.sort_unstable();
     let direct_key = format!("{}:{}:{host_kind}", ids[0], ids[1]);
     if let Some(row) = db
         .query_opt(
@@ -197,12 +196,12 @@ mod tests {
                 host_kind: "agent".into(),
                 host_id: "😀".into(),
                 members: vec!["😀".into(), "\u{e000}".into()],
-                direct_key: Some("😀:\u{e000}:agent".into())
+                direct_key: Some("\u{e000}:😀:agent".into())
             }
         );
         db.execute(
             "INSERT INTO threads VALUES ('existing', $1, 'deleted')",
-            &[&"😀:\u{e000}:agent"],
+            &[&"\u{e000}:😀:agent"],
         )
         .await
         .unwrap();

@@ -223,9 +223,7 @@ async fn titles(tx: &Transaction<'_>, hits: &mut [Value]) -> Result<(), Error> {
         if let Some(h) = hits.iter_mut().find(|h| h["id"] == id)
             && !trim(&label).is_empty()
         {
-            h["title"] = json!(String::from_utf16_lossy(
-                &trim(&label).encode_utf16().take(80).collect::<Vec<_>>()
-            ));
+            h["title"] = json!(trim(&label).chars().take(80).collect::<String>());
         }
     }
     Ok(())
