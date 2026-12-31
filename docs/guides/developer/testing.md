@@ -43,6 +43,8 @@ Both on one tailnet, each with a checkout. On the first, `tools/two-macs/office.
 | `caller.py <address> <other Mac> 120` | A call through the app's own call page, with tones instead of microphones |
 | `hyperidle join <folder> <address>` of the built app | Sign-in, live updates, agents on both Macs. `client.py` acts as this Mac's person, `holds.py` asks who runs an agent |
 
+T3 Code can kill even detached programs when it stops an idle Claude session, often two minutes after a turn. Start long-running copies with `launchctl submit` (and `launchctl remove` the job once the app runs, or launchd starts it again), or stop them before the turn ends.
+
 ## Where each lane runs
 
 CI ([ci.yml](../../../.github/workflows/ci.yml)) runs on pull requests and pushes to `main` and `rust`.

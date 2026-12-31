@@ -61,4 +61,6 @@ Two Macs (macOS 15.7 and 26.5) on one network, unsigned builds, a server of two 
 - **One person on both Macs**: only one runs the agent; **Move here** works both ways. A run cut off by the move ends as stopped and is not started again on the new Mac, as in the old app.
 - **A call** with tones, 2 minutes: connected in 1 to 4 s, no measured gap over 1.5 s during an update, a killed copy and 6 s without a line.
 
+Once a whole joined copy vanished on the second Mac, 12 ms after the agent that had started it ended. Most likely T3 Code killed it: a small detached program without HyperIdle, started the same way, was gone after the same two-minute stop, and one without T3 Code's marks was not. We found no HyperIdle code that kills host, runner and database together. The exact case was not repeated.
+
 Still open from the list above: the signed app, a real sign-in service, two networks, real microphones, the windows side by side, an hour asleep, a whole day.
