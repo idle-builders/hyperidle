@@ -188,6 +188,22 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
     }
 }
 
+/// The next worker on a profile whose last one has gone: PostgreSQL frees the lock a moment
+/// after the connection closes.
+fn reopen(h: &Harness) -> Worker {
+    let mut next = None;
+    wait_until(Duration::from_secs(3), || {
+        match Worker::open(&h.local, h.addr, "person-key", h.spaces.path()) {
+            Err(Error::Busy) => false,
+            opened => {
+                next = Some(opened.unwrap());
+                true
+            }
+        }
+    });
+    next.unwrap()
+}
+
 #[test]
 #[ignore = "requires disposable PostgreSQL"]
 fn single_profile_lock_and_startup_recovery() {
@@ -268,7 +284,7 @@ fn single_profile_lock_and_startup_recovery() {
 
     // Shutdown releases the profile lock so a new Worker can open.
     w1.shutdown().unwrap();
-    let w2 = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let w2 = reopen(&h);
     assert!(matches!(
         Worker::open(&h.local, h.addr, "person-key", h.spaces.path()),
         Err(Error::Busy)
@@ -276,7 +292,7 @@ fn single_profile_lock_and_startup_recovery() {
 
     // Drop also releases the profile lock.
     drop(w2);
-    let w3 = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let w3 = reopen(&h);
     w3.shutdown().unwrap();
 }
 
@@ -1619,7 +1635,7 @@ fn no_active_processes_after_drop() {
     );
 
     // Profile lock is released after drop; reopening recovers the interrupted running sessions cleanly.
-    let reopened = Worker::open(&h.local, h.addr, "person-key", h.spaces.path()).unwrap();
+    let reopened = reopen(&h);
     assert_eq!(
         db.query_one("SELECT count(*) FROM sessions WHERE state='crashed'", &[],)
             .unwrap()
