@@ -2,6 +2,7 @@
 //! What the run was given is kept in memory: a program can change the manifest on disk.
 use crate::CancellationToken;
 use crate::actions::Actions;
+use hyperidle_domain::merge;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -24,6 +25,8 @@ const QUIET: Duration = Duration::from_millis(500);
 /// How often the folder is looked at.
 const LOOK: Duration = Duration::from_millis(250);
 const NOTES: [&str; 2] = ["work/session-notes.md", "work/task-notes.md"];
+/// How often a save refused as stale is merged and sent again.
+const RETRIES: u32 = 5;
 
 /// What tells one state of a file from another without reading it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +46,13 @@ struct Tracked {
     path: PathBuf,
     /// An About document stays with its person wherever its file goes.
     person: bool,
+    html: bool,
+    /// A repeated title the server removed from the start of the file.
+    heading: String,
+    /// The file as last saved, without that heading.
+    file: String,
+    /// The document's text as last known, which may hold what others wrote since.
+    known: String,
 }
 
 /// When it was written, where, and its text.
@@ -185,23 +195,60 @@ async fn found(actions: &Actions, id: &str) -> Result<Value, Value> {
     Ok(rows.get_mut(0).map(Value::take).unwrap_or_default())
 }
 
-/// A save over someone else's change is dropped; the next one goes over theirs.
+/// Compare the same lines on both sides when the server strips a repeated title.
+fn without_heading<'a>(file: &'a str, sent: &str, saved: &str) -> &'a str {
+    sent.strip_suffix(saved)
+        .and_then(|heading| file.strip_prefix(heading))
+        .unwrap_or(file)
+}
+
+/// A Markdown document takes the agent's changes line by line, beside what others wrote. A save
+/// of an app page over someone else's change is dropped; the next one goes over theirs.
 async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), Value> {
-    let edit = json!({"id":doc.id,"version":doc.version,"body":body});
-    let version = match actions.call("edit_document", edit).await {
-        Ok(reply) => reply["document"]["version"].as_i64(),
-        Err(refusal) if refusal["code"] == "stale" => {
-            hyperidle_domain::log::warn(
-                "run-orchestration.writeback",
-                "writeback: stale edit discarded, manifest advanced to the durable version",
-                json!({"documentId": doc.id}),
-            );
-            let row = found(actions, &doc.id).await.unwrap_or_default();
-            row["version"].as_i64()
+    let mut file = body.strip_prefix(&doc.heading).unwrap_or(body);
+    let (mut version, mut known) = (doc.version, doc.known.clone());
+    for tried in 0.. {
+        let text = if doc.html {
+            body.into()
+        } else {
+            // @lore merged even when nothing was refused: the file lacks what others wrote before
+            let merged = merge::lines(&doc.file, file, &known);
+            if merged == known {
+                break;
+            }
+            merged
+        };
+        let edit = json!({"id":doc.id,"version":version,"body":text});
+        match actions.call("edit_document", edit).await {
+            Ok(reply) => {
+                version = reply["document"]["version"].as_i64().unwrap_or(version);
+                known = reply["document"]["body"].as_str().unwrap_or(&text).into();
+                file = without_heading(file, &text, &known);
+                break;
+            }
+            Err(refusal) if refusal["code"] == "stale" && doc.html => {
+                hyperidle_domain::log::warn(
+                    "run-orchestration.writeback",
+                    "writeback: stale edit discarded, manifest advanced to the durable version",
+                    json!({"documentId": doc.id}),
+                );
+                let row = found(actions, &doc.id).await.unwrap_or_default();
+                version = row["version"].as_i64().unwrap_or(version);
+                break;
+            }
+            Err(refusal) if refusal["code"] == "stale" && tried < RETRIES => {
+                let row = found(actions, &doc.id).await?;
+                let (Some(now), Some(text)) = (row["version"].as_i64(), row["body"].as_str())
+                else {
+                    return Err(refusal);
+                };
+                (version, known) = (now, text.into());
+            }
+            Err(refusal) => return Err(refusal),
         }
-        Err(refusal) => return Err(refusal),
-    };
-    doc.version = version.unwrap_or(doc.version);
+    }
+    doc.heading = body[..body.len() - file.len()].into();
+    (doc.version, doc.file, doc.known) = (version, file.into(), known);
     Ok(())
 }
 
@@ -224,6 +271,8 @@ async fn create(
     path: PathBuf,
     new: Value,
 ) -> Result<Value, Value> {
+    let html = new["format"] == "html";
+    let file = new["body"].as_str().unwrap_or_default().to_owned();
     let mut reply = actions.call("edit_document", new).await?;
     let doc = reply
         .get_mut("document")
@@ -232,11 +281,17 @@ async fn create(
     let (Some(id), Some(version)) = (doc["id"].as_str(), doc["version"].as_i64()) else {
         return Err(failed("No document came back"));
     };
+    let known = doc["body"].as_str().unwrap_or(&file);
+    let rest = without_heading(&file, &file, known);
     tracked.push(Tracked {
         id: id.into(),
         version,
         path,
         person: false,
+        html,
+        heading: file[..file.len() - rest.len()].into(),
+        known: known.into(),
+        file: rest.into(),
     });
     Ok(doc)
 }
@@ -251,11 +306,18 @@ impl Files {
             .ok_or(io::ErrorKind::InvalidData)?
             .iter()
             .filter_map(|(id, item)| {
+                let path: PathBuf = item["source_path"].as_str()?.into();
+                // The run's files hold their documents' text as it is; a folder has none.
+                let file = read(space, &path).unwrap_or_default();
                 Some(Tracked {
                     id: id.clone(),
                     version: item["version"].as_i64()?,
-                    path: item["source_path"].as_str()?.into(),
+                    path,
                     person: item["preserveParent"] == true,
+                    html: item["format"] == "html",
+                    heading: String::new(),
+                    known: file.clone(),
+                    file,
                 })
             })
             .collect();
@@ -432,6 +494,10 @@ impl Files {
                 let reply = actions.call("edit_document", edit).await?;
                 let doc = &mut tracked[at];
                 doc.version = reply["document"]["version"].as_i64().unwrap_or(doc.version);
+                // The new version may be someone else's text too.
+                if let Some(known) = reply["document"]["body"].as_str() {
+                    doc.known = known.into();
+                }
                 doc.path = path;
                 continue;
             }

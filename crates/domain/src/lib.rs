@@ -5,6 +5,7 @@ pub mod app_page;
 pub mod base64;
 pub mod dates;
 pub mod log;
+pub mod merge;
 pub mod needs;
 pub mod plugin_manifest;
 #[cfg(unix)]

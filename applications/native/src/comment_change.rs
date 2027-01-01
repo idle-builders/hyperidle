@@ -129,9 +129,11 @@ pub(super) fn posted(message: &str, change: &Change, people: &People) -> El {
 pub(crate) struct Settled {
     /// The version and text the document was written with.
     pub written: Option<(u64, String)>,
-    pub refused: Option<String>,
+    pub refused: Option<Refusal>,
     /// The thread answered, so it is read again.
     pub answered: bool,
+    /// The message whose change it was.
+    pub message: String,
 }
 
 /// `edit_document` when the change is applied, then `adjust_thread` `message.change`.
@@ -156,6 +158,7 @@ impl Request for Settle {
             written: None,
             refused: None,
             answered: false,
+            message: self.message.clone(),
         };
         let state = if let Some((edit, body)) = self.edit {
             match edit.run(client, session)? {
@@ -175,9 +178,11 @@ impl Request for Settle {
         // Nothing answering leaves the message as it was.
         if let Ok(answer) = Call("adjust_thread", body).run(client, session) {
             done.answered = true;
-            done.refused = answer
-                .err()
-                .map(|why| why.unwrap_or_else(|| DID_NOT_WORK.to_owned()));
+            done.refused = answer.err().map(|why| Refusal {
+                why: why.unwrap_or_else(|| DID_NOT_WORK.to_owned()),
+                stale: false,
+                theirs: None,
+            });
         }
         Ok(done)
     }

@@ -252,7 +252,7 @@ fn nearest(body: &str, words: &str, (at, split): (usize, bool)) -> Option<usize>
 
 /// Where the text of a pin is in `body` now: at the pinned spot, or else at the nearest copy of
 /// its words.
-fn find_pin(body: &str, label: &str, spot: (usize, usize)) -> Option<Range<usize>> {
+pub(crate) fn find_pin(body: &str, label: &str, spot: (usize, usize)) -> Option<Range<usize>> {
     let was = position(body, 0, spot.0);
     pin_near(body, label, was, spot.1.saturating_sub(spot.0))
 }

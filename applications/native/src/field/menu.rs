@@ -16,7 +16,7 @@ pub(super) const AT: &str = doc::MENU_AT;
 #[derive(Default)]
 pub(crate) struct Choice {
     /// Where Escape closed it, counted over the whole text.
-    closed: Option<usize>,
+    pub(super) closed: Option<usize>,
     /// The chosen row. It is kept while typing and from one opening to the next, as in the old
     /// app; only taking a row puts it back.
     active: usize,

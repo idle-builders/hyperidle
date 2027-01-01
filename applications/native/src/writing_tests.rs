@@ -1,7 +1,7 @@
 //! Writing a document through the real screen: when the page opens written, what saves it and
 //! when, what is sent, and what stays when a save is not made.
 
-use super::page_tests::{app, body, go, has, loaded, open, says, sent, with};
+use super::page_tests::{answers, app, body, go, has, loaded, open, says, with, writes};
 use crate::navigation::refresh_tests::Live;
 use crate::work::tests::until;
 use rune::{Key, KeyEvent, Mods};
@@ -14,7 +14,7 @@ const STALE: &str = "Someone else saved this document while you were writing. Yo
 /// Opens a document that comes up written.
 fn written(address: &str, document: &str) -> Live {
     let mut live = app(document);
-    live.answer("edit_document", MADE);
+    answers(&live, MADE);
     go(&mut live, address);
     until(&mut live, |live| has(live, "document-done"));
     loaded(&mut live);
@@ -28,7 +28,7 @@ fn draft() -> Live {
 /// A published document with `✎ Edit` pressed.
 fn editing() -> Live {
     let mut live = open(&with(&[]));
-    live.answer("edit_document", MADE);
+    answers(&live, MADE);
     live.click("document-edit");
     live.poll();
     live
@@ -63,10 +63,7 @@ fn pass(live: &mut Live, seconds: f64) {
 /// Runs what is queued, takes the answers in, and says what was written so far.
 fn saves(live: &mut Live) -> Vec<Value> {
     live.settle();
-    sent(&live.sent(), "edit_document")
-        .into_iter()
-        .map(body)
-        .collect()
+    writes(&live.sent()).into_iter().map(body).collect()
 }
 
 fn word<'a>(request: &'a Value, field: &str) -> Option<&'a str> {
@@ -171,31 +168,41 @@ fn whether_it_opens_written_is_decided_once() {
 }
 
 #[test]
-fn what_is_typed_saves_itself_after_typing_stops_and_only_what_changed() {
+fn typing_is_sent_at_once_then_at_most_every_third_of_a_second() {
     let mut live = draft();
-    type_in(&mut live, "document-text", "More. ");
-    pass(&mut live, 1.0);
-    assert_eq!(live.work(), 0, "not yet");
-    // Typing again starts the wait over.
-    type_on(&mut live, "And ");
-    pass(&mut live, 1.0);
-    assert_eq!(live.work(), 0, "not yet");
-    pass(&mut live, 0.3);
-    let all = saves(&mut live);
+    // Without letting the window's time pass.
+    let answered = |live: &mut Live| {
+        live.work();
+        live.poll_after(0.);
+        writes(&live.sent())
+            .into_iter()
+            .map(body)
+            .collect::<Vec<_>>()
+    };
+    type_in(&mut live, "document-text", "M");
+    pass(&mut live, 0.);
+    let all = answered(&mut live);
     assert_eq!(all.len(), 1);
-    assert_eq!(word(&all[0], "body"), Some("More. And Trials run 14 days."));
+    assert_eq!(word(&all[0], "body"), Some("MTrials run 14 days."));
     assert_eq!(word(&all[0], "title"), None);
     assert_eq!(version(&all[0]), Some(1));
+    type_on(&mut live, "ore. ");
+    pass(&mut live, 0.2);
+    assert_eq!(live.work(), 0, "not yet");
+    pass(&mut live, 0.2);
+    let all = answered(&mut live);
+    assert_eq!(all.len(), 2);
+    assert_eq!(word(&all[1], "body"), Some("More. Trials run 14 days."));
+    assert_eq!(version(&all[1]), Some(2));
     assert!(live.shows("✎ Editing"), "writing goes on");
-    pass(&mut live, 2.);
-    assert_eq!(live.work(), 0, "saved once");
+    pass(&mut live, 5.);
+    assert_eq!(live.work(), 0, "an idle editor sends nothing");
 
     type_in(&mut live, "document-title", " page\u{feff}");
-    pass(&mut live, 1.3);
+    pass(&mut live, 0.4);
     let all = saves(&mut live);
-    assert_eq!(word(&all[1], "title"), Some("Pricing page"));
-    assert_eq!(word(&all[1], "body"), None);
-    assert_eq!(version(&all[1]), Some(2));
+    assert_eq!(word(&all[2], "title"), Some("Pricing page"));
+    assert_eq!(word(&all[2], "body"), None);
 }
 
 #[test]
@@ -286,7 +293,7 @@ fn leaving_with_nothing_typed_sends_nothing() {
 fn publish_saves_first_and_a_failed_save_publishes_nothing() {
     let mut live = draft();
     type_in(&mut live, "document-text", "Ready. ");
-    live.answer("edit_document", "!Not allowed here.");
+    answers(&live, "!Not allowed here.");
     live.click("document-publish");
     says(&mut live, &["Not allowed here."]);
     let all = saves(&mut live);
@@ -294,7 +301,7 @@ fn publish_saves_first_and_a_failed_save_publishes_nothing() {
     assert_eq!(word(&all[0], "status"), None);
     assert!(has(&live, "document-done"));
 
-    live.answer("edit_document", MADE);
+    answers(&live, MADE);
     let published =
         with(&[("body", "Ready. Trials run 14 days.")]).replace(r#""version":1"#, r#""version":3"#);
     live.answer("open_document", &published);
@@ -324,51 +331,40 @@ fn a_publish_goes_through_when_the_page_is_left_while_its_text_is_being_saved() 
 
 #[test]
 fn a_save_that_is_not_made_says_why_keeps_the_text_and_is_tried_again() {
-    for (answer, words) in [
-        (
-            r#"={"ok":false,"problems":[{"code":"stale","message":"Stale."}]}"#,
-            STALE,
-        ),
-        ("!Not allowed here.", "Not allowed here."),
-    ] {
-        let mut live = editing();
-        live.answer("edit_document", answer);
-        type_in(&mut live, "document-text", "Mine. ");
-        pass(&mut live, 1.3);
-        saves(&mut live);
-        says(&mut live, &[words]);
-        assert_eq!(text(&live), "Mine. Trials run 14 days.");
-        pass(&mut live, 5.);
-        assert_eq!(live.work(), 0, "only a change tries again");
-        live.answer("edit_document", MADE);
-        type_in(&mut live, "document-text", "Again. ");
-        pass(&mut live, 1.3);
-        let all = saves(&mut live);
-        assert_eq!(version(&all[1]), Some(1));
-        assert!(!live.shows(words), "{:?}", live.shown());
-    }
+    let words = "Not allowed here.";
+    let mut live = editing();
+    answers(&live, "!Not allowed here.");
+    type_in(&mut live, "document-text", "Mine. ");
+    pass(&mut live, 1.3);
+    saves(&mut live);
+    says(&mut live, &[words]);
+    assert_eq!(text(&live), "Mine. Trials run 14 days.");
+    pass(&mut live, 5.);
+    assert_eq!(live.work(), 0, "only a change tries again");
+    answers(&live, MADE);
+    type_in(&mut live, "document-text", "Again. ");
+    pass(&mut live, 1.3);
+    let all = saves(&mut live);
+    assert_eq!(version(&all[1]), Some(1));
+    assert_eq!(
+        word(&all[1], "body"),
+        Some("Mine. Again. Trials run 14 days.")
+    );
+    assert!(!live.shows(words), "{:?}", live.shown());
 }
 
 #[test]
-fn a_live_change_leaves_what_is_typed_and_the_version_it_is_built_on() {
-    let mut live = editing();
-    type_in(&mut live, "document-text", "Mine. ");
-    live.answer(
-        "open_document",
-        &with(&[("body", "Theirs."), ("title", "Their title")])
-            .replace(r#""version":1"#, r#""version":5"#),
+fn an_app_page_saved_over_a_colleague_says_so_and_keeps_the_page() {
+    let mut live = editing_app();
+    answers(
+        &live,
+        r#"={"ok":false,"problems":[{"code":"stale","message":"Stale."}]}"#,
     );
-    live.rt.update(|s, _| s.changed("document:d1"));
-    // The untouched title follows.
-    until(&mut live, |live| {
-        let shown = live.rt.state.navigation.knowledge.opened.as_ref();
-        shown.is_some_and(|doc| doc.version == 5)
-    });
-    assert!(live.shows("Their title"), "{:?}", live.shown());
-    assert_eq!(text(&live), "Mine. Trials run 14 days.");
-    pass(&mut live, 1.3);
-    let all = saves(&mut live);
-    assert_eq!(version(all.last().unwrap()), Some(1));
+    type_in(&mut live, "document-source", "<b>");
+    live.click("document-done");
+    saves(&mut live);
+    says(&mut live, &[STALE]);
+    assert!(live.shows("<b><p>Hi</p>"), "{:?}", live.shown());
 }
 
 #[test]
@@ -451,7 +447,7 @@ fn app_page() -> String {
 
 fn editing_app() -> Live {
     let mut live = open(&app_page());
-    live.answer("edit_document", MADE);
+    answers(&live, MADE);
     live.click("document-edit");
     live.poll();
     live
@@ -494,10 +490,9 @@ fn an_apps_publish_sends_page_and_state_at_once_and_leaving_drops_the_page() {
 }
 
 #[test]
-fn for_pick_while_editing_sends_only_discipline_and_advances_version() {
+fn a_discipline_picked_while_typing_goes_after_the_typing() {
     let mut live = editing();
     type_in(&mut live, "document-text", "Drafting. ");
-    // Pick a discipline immediately (before the 1.2s autosave delay).
     for key in ["document-for", "for-Design"] {
         let (x, y) = live.rt.find(key).expect(key);
         live.rt.pointer_down(x, y);
@@ -505,50 +500,43 @@ fn for_pick_while_editing_sends_only_discipline_and_advances_version() {
         live.rt.frame(0.1);
     }
     let all = saves(&mut live);
-    assert_eq!(all.len(), 1);
-    assert_eq!(word(&all[0], "discipline"), Some("Design"));
-    assert_eq!(word(&all[0], "body"), None);
-    assert_eq!(version(&all[0]), Some(1));
-    // Autosave afterwards uses version 2, so nothing conflicts.
-    pass(&mut live, 1.3);
-    let all = saves(&mut live);
     assert_eq!(all.len(), 2);
-    assert_eq!(word(&all[1], "body"), Some("Drafting. Trials run 14 days."));
+    assert_eq!(word(&all[0], "body"), Some("Drafting. Trials run 14 days."));
+    assert_eq!(word(&all[1], "discipline"), Some("Design"));
+    assert_eq!(word(&all[1], "body"), None);
     assert_eq!(version(&all[1]), Some(2));
 }
 
 #[test]
-fn unchanged_or_unanswered_saves_send_nothing_extra_and_keep_state() {
-    // Unchanged body after typing and backspacing sends nothing and does not reload or clear problem.
+fn a_write_without_an_answer_is_sent_again_with_its_key_until_there_is_one() {
     let mut live = editing();
-    live.answer("edit_document", "!Nope.");
-    type_in(&mut live, "document-text", "x");
-    pass(&mut live, 1.3);
-    saves(&mut live);
-    says(&mut live, &["Nope."]);
-    let reads_before = sent(&live.sent(), "open_document").len();
-    live.focus("document-text");
-    live.rt.key(KeyEvent {
-        key: Key::Backspace,
-        mods: Mods::default(),
-    });
-    live.rt.frame(0.);
-    pass(&mut live, 1.3);
-    assert_eq!(live.work(), 0, "reverted text sends nothing");
-    assert_eq!(sent(&live.sent(), "open_document").len(), reads_before);
-    assert!(live.shows("Nope."));
-
-    // Unanswered save (non-JSON / server drop) says nothing, stays editing, does not endlessly retry.
-    let mut live = editing();
-    live.answer("edit_document", "@502 Bad Gateway\nnot json");
+    answers(&live, "@502 Bad Gateway\nnot json");
     type_in(&mut live, "document-text", "Hold. ");
     live.click("document-done");
     saves(&mut live);
+    says(&mut live, &["Workspace unavailable. Try again."]);
     assert!(has(&live, "document-done"));
-    assert!(!has(&live, "document-problem"));
-    assert_eq!(text(&live), "Hold. Trials run 14 days.");
-    pass(&mut live, 5.);
-    assert_eq!(live.work(), 0);
+    type_in(&mut live, "document-text", "On. ");
+    assert_eq!(text(&live), "Hold. On. Trials run 14 days.");
+    pass(&mut live, 1.1);
+    saves(&mut live);
+    answers(&live, MADE);
+    pass(&mut live, 1.1);
+    let all = saves(&mut live);
+    let keys = live.keys();
+    let first = &all[0];
+    let again: Vec<_> = all.iter().take_while(|w| *w == first).collect();
+    assert!(again.len() >= 2, "{all:?}");
+    assert!(
+        keys[..again.len()].iter().all(|k| *k == keys[0]),
+        "{keys:?}"
+    );
+    assert_eq!(
+        word(all.last().unwrap(), "body"),
+        Some("Hold. On. Trials run 14 days.")
+    );
+    assert!(!has(&live, "document-done"));
+    assert!(!live.shows("Workspace unavailable. Try again."));
 }
 
 #[test]
@@ -572,7 +560,7 @@ fn double_done_while_saving_sends_each_change_once_and_partial_publish_keeps_sav
     live.click("document-publish");
     // Run only step 1 (body save succeeds -> v2).
     assert_eq!(live.work(), 1);
-    live.answer("edit_document", "!Cannot publish yet.");
+    answers(&live, "!Cannot publish yet.");
     live.poll();
     // Now step 2 (status: active) is queued and fails.
     let all = saves(&mut live);
@@ -603,11 +591,13 @@ fn reconnect_still_saves_on_leave_and_session_change_does_not_save() {
         Some("After reconnect. Trials run 14 days.")
     );
 
-    // Another person signing in / session ending suspends without sending the old person's text.
+    // Another person signing in / session ending suspends without sending anything more.
     let mut live = editing();
     type_in(&mut live, "document-text", "Private. ");
+    let sent_by_then = saves(&mut live).len();
+    type_on(&mut live, "More. ");
     live.rt.update(|s, _| s.suspend_screens());
-    assert!(saves(&mut live).is_empty());
+    assert_eq!(saves(&mut live).len(), sent_by_then);
 
     // Find overlay does not leave or save; Back leaves and saves.
     let mut live = editing();
@@ -622,12 +612,13 @@ fn reconnect_still_saves_on_leave_and_session_change_does_not_save() {
     live.poll();
     live.rt.update(|s, tx| s.close_find(tx));
     live.poll();
-    assert!(saves(&mut live).is_empty());
     assert!(has(&live, "document-done"));
     live.rt.update(|s, tx| assert!(s.back(tx)));
     let all = saves(&mut live);
-    assert_eq!(all.len(), 1);
-    assert_eq!(word(&all[0], "body"), Some("Via back. Trials run 14 days."));
+    assert_eq!(
+        word(all.last().unwrap(), "body"),
+        Some("Via back. Trials run 14 days.")
+    );
 }
 
 #[test]
@@ -667,29 +658,6 @@ fn title_tab_undo_and_live_updates_behave_as_old() {
     let all = saves(&mut live);
     assert_eq!(all.len(), 1);
     assert_eq!(word(&all[0], "title"), Some("Pricing v2"));
-
-    // A live title update while typed in keeps what was typed.
-    let mut live = editing();
-    type_in(&mut live, "document-title", " mine");
-    live.answer(
-        "open_document",
-        &with(&[("title", "Theirs")]).replace(r#""version":1"#, r#""version":3"#),
-    );
-    live.rt.update(|s, _| s.changed("document:d1"));
-    until(&mut live, |live| {
-        live.rt
-            .state
-            .navigation
-            .knowledge
-            .opened
-            .as_ref()
-            .is_some_and(|d| d.version == 3)
-    });
-    let shown = live.shown();
-    assert!(
-        live.shows("Pricing mine") && !live.shows("Theirs"),
-        "{shown:?}"
-    );
 }
 
 #[test]
@@ -826,6 +794,9 @@ mod tools;
 
 #[path = "writing_menu_tests.rs"]
 mod menu;
+
+#[path = "writing_shared_tests.rs"]
+mod together;
 
 fn settle_frames(live: &mut Live) {
     for _ in 0..10 {
@@ -970,7 +941,7 @@ fn navigation_writing_clears_when_field_is_gone_and_other_fields_keep_ime() {
 
 #[test]
 fn edit_document_body_matches_old_editor_across_block_types_and_reverts() {
-    // 1. Canonical doc: type then Backspace, or type then Undo -> sends nothing.
+    // 1. Canonical doc: type then Backspace, or type then Undo -> the original text.
     for undo in [false, true] {
         let mut live = editing();
         type_in(&mut live, "document-text", "x");
@@ -990,12 +961,15 @@ fn edit_document_body_matches_old_editor_across_block_types_and_reverts() {
         }
         live.rt.frame(0.);
         pass(&mut live, 1.3);
-        assert!(
-            saves(&mut live).is_empty(),
-            "canonical revert (undo={undo}) must send nothing"
+        // The same text again changes nothing on the server.
+        let all = saves(&mut live);
+        assert_eq!(
+            all.last().and_then(|w| word(w, "body")),
+            Some("Trials run 14 days."),
+            "undo={undo} {all:?}"
         );
         live.click("document-done");
-        assert!(saves(&mut live).is_empty());
+        assert_eq!(saves(&mut live).len(), all.len());
     }
 
     // 2. Non-canonical docs (bare newlines, images): untouched Done sends nothing,
@@ -1071,8 +1045,11 @@ fn focus_caret_live_update_long_scroll_with_header_and_two_documents() {
     live.rt.frame(0.);
     live.answer(
         "open_document",
-        &with(&[("title", "Updated title"), ("body", "Other body.")])
-            .replace(r#""version":1"#, r#""version":2"#),
+        &with(&[
+            ("title", "Updated title"),
+            ("body", "Trials run 14 days.\n\nMore."),
+        ])
+        .replace(r#""version":1"#, r#""version":2"#),
     );
     live.rt.update(|s, _| s.changed("document:d1"));
     until(&mut live, |live| {
@@ -1086,7 +1063,7 @@ fn focus_caret_live_update_long_scroll_with_header_and_two_documents() {
     });
     assert_eq!(live.focused().as_deref(), Some("document-text"));
     type_on(&mut live, "!");
-    assert_eq!(text(&live), "Trials! run 14 days.");
+    assert_eq!(text(&live), "Trials! run 14 days.\n\nMore.");
 
     // 2. Switching focus between title, text, header button, and Find.
     live.focus("document-title");
@@ -1197,7 +1174,7 @@ fn app_keys_while_text_has_focus_match_old_app() {
     // Open from another page so Back history exists, then test Escape, Cmd+Enter, Cmd+Z,
     // Cmd+B, Cmd+I, arrows, Tab/Shift+Tab.
     let mut live = app(&with(&[("status", "proposed"), ("body", "Hello world")]));
-    live.answer("edit_document", MADE);
+    answers(&live, MADE);
     go(&mut live, "/work/t1");
     go(&mut live, "/knowledge/d1");
     until(&mut live, |live| has(live, "document-done"));
@@ -1370,7 +1347,8 @@ fn a_live_update_keeps_the_picked_rule_until_done_saves_its_replacement() {
     live.click("document-text-r1");
     live.answer(
         "open_document",
-        &with(&[("body", "Theirs.")]).replace(r#""version":1"#, r#""version":5"#),
+        &with(&[("body", "Mine. Before\n\n---\n\nAfter\n\nTheirs.")])
+            .replace(r#""version":1"#, r#""version":5"#),
     );
     live.rt.update(|s, _| s.changed("document:d1"));
     until(&mut live, |live| {
@@ -1383,12 +1361,12 @@ fn a_live_update_keeps_the_picked_rule_until_done_saves_its_replacement() {
             .is_some_and(|doc| doc.version == 5)
     });
     type_on(&mut live, "Here");
-    assert_eq!(text(&live), "Mine. Before\n\nHere\n\nAfter");
+    assert_eq!(text(&live), "Mine. Before\n\nHere\n\nAfter\n\nTheirs.");
     live.click("document-done");
     let all = saves(&mut live);
     assert_eq!(
         word(all.last().unwrap(), "body"),
-        Some("Mine. Before\n\nHere\n\nAfter")
+        Some("Mine. Before\n\nHere\n\nAfter\n\nTheirs.")
     );
 }
 

@@ -747,7 +747,7 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
     // 3. Clicking a row while writing in a document: the same document stays written, another
     //    page saves what was written.
     let (mut live, sent) = bell(&four());
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    live.answer("type_document", r#"{"document":{"version":2}}"#);
     live.write_in("d1");
     live.rt.update(|s, _| {
         s.navigation
@@ -771,7 +771,7 @@ fn clicking_rows_handles_already_open_writing_find_refusal_and_back() {
         sent.lock()
             .unwrap()
             .iter()
-            .any(|r| r.starts_with("edit_document ") && r.contains("Unsaved bell words"))
+            .any(|r| r.starts_with("type_document ") && r.contains("Unsaved bell words"))
     });
 }
 

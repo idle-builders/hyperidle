@@ -18,7 +18,7 @@ const EVERYONE: [&str; 4] = ["a1", "a2", "maya", "a3"];
 fn page(body: &str) -> Live {
     let mut live = app(&with(&[("body", body)]));
     live.answer("search_users", PEOPLE);
-    live.answer("edit_document", MADE);
+    super::super::page_tests::answers(&live, MADE);
     go(&mut live, "/knowledge/d1?edit");
     until(&mut live, |live| has(live, "document-done"));
     loaded(&mut live);

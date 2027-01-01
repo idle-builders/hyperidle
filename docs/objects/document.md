@@ -28,7 +28,7 @@ An app runs in a box sealed off from the app around it: a sandboxed frame with s
 
 Four: `proposed`, `active`, `stale`, `archived`.
 
-New documents default to `proposed`. A version mismatch during writeback refuses the edit with code `stale` and leaves the status alone.
+New documents default to `proposed`. A version mismatch refuses the edit with code `stale` and leaves the status alone. For Markdown files, [the runner merges and retries](documents-in-sessions.md).
 
 ## Slots
 
@@ -77,6 +77,8 @@ A singular-slot unique index (`doc_parent_slot_uq`) allows one document per non-
 ## Typing
 
 `type_document` `{id, version, title?, body?}` writes a Markdown document while somebody types in it: same rules as `edit_document`, and a write on an older version is refused as `stale` with the present title and text. Only the topic `typing:<id>` is told. History, notices, workflows and readers hear of one change per burst, by whoever typed last: 1.2 s after the last key, at the latest 10 s after the first, and always before any other write to the document. The open burst is the row in `document_typing` (`crates/server/src/document_typing.rs`).
+
+In the Mac app, whoever writes a Markdown document sends it this way at the first key and then at most every 0.3 s, one write at a time, and follows `typing:<id>`. Newer text is merged into the open editor by lines (`crates/editor/src/take_in.rs`), so everyone writes into one text: different lines both stay, and in one line the last to send wins. Only a person's own changes are sent; taking in another's text sends nothing. Done, Publish, a discipline pick and comments that change the text wait until the typing is accepted (`applications/native/src/typing.rs`). App pages are saved whole with `edit_document`.
 
 ## History
 

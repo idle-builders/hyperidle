@@ -494,6 +494,37 @@ impl Margin {
         self.writing_change && self.deciding.is_some()
     }
 
+    /// The change of `message` is asked for again, once the newer text is there.
+    pub(super) fn apply_again(&mut self, message: String) {
+        self.apply = Some(message);
+    }
+
+    /// The text is about to read `now`: what is held by its place in it goes to its words there.
+    /// What loses its words is let go; a comment waiting to be posted stays in its box.
+    pub(super) fn carry(&mut self, now: &str) {
+        // The block under the pointer can be another one now, or at another height.
+        self.over = None;
+        let was = &self.spelled;
+        let to = |spot| {
+            let words = &was[comments::spot_bytes(was, spot)];
+            let found = comments::find_pin(now, words, spot)?;
+            Some(comments::spot_units(now, &found))
+        };
+        self.held = self.held.and_then(to);
+        let picked = self.picked.as_ref().and_then(|p| to(p.spot));
+        let post = self.post.as_ref().map(|p| to(p.spot));
+        match (&mut self.picked, picked) {
+            (Some(picked), Some(spot)) => picked.spot = spot,
+            _ => self.picked = None,
+        }
+        if let (Some(posting), Some(spot)) = (&mut self.post, post) {
+            match spot {
+                Some(spot) => posting.spot = spot,
+                None => self.post = None,
+            }
+        }
+    }
+
     /// Empties the box a comment or reply is written in.
     pub(super) fn clear_box(&mut self) {
         self.choice = 0;

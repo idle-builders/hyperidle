@@ -125,8 +125,6 @@ fn a_press_keeps_the_text_focused_and_saves_like_typing() {
     assert_eq!(live.focused().as_deref(), Some("document-text"));
     assert_eq!(pressed(&live), ["Heading"]);
     assert!(writing(&live), "dirty, as after typing");
-    pass(&mut live, 1.0);
-    assert_eq!(live.work(), 0, "not yet");
     assert_eq!(saved(&mut live).as_deref(), Some("## hello"));
     press(&mut live, "Heading");
     assert_eq!(saved(&mut live).as_deref(), Some("hello"));

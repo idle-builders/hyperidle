@@ -3,6 +3,8 @@
 
 #[path = "margin.rs"]
 mod margin;
+#[path = "typing.rs"]
+mod typing;
 #[path = "writing.rs"]
 mod writing;
 use crate::design::controls::Css;
@@ -27,6 +29,7 @@ use std::{
     },
     time::Duration,
 };
+use typing::{Leave, Type};
 pub(crate) use writing::{UNTITLED, beside_text, window_blur};
 
 const UNEXPECTED: &str = "Unexpected knowledge response.";
@@ -34,6 +37,10 @@ const UNEXPECTED: &str = "Unexpected knowledge response.";
 const STALE: &str = "Someone else saved this document while you were writing. Your text is still \
                      here: copy it, then reload to see theirs.";
 const NOT_SAVED: &str = "That did not save.";
+/// How long an unanswered write of typing waits before it is sent again, in seconds.
+const AGAIN_AFTER: f64 = 1.;
+/// How often text held back by an input method or a held drag is looked at again.
+const HELD: Duration = Duration::from_millis(100);
 
 /// A document as `open_document` answers it.
 pub struct DocumentView {
@@ -142,7 +149,21 @@ impl DocumentView {
 
 /// The new version, or the reason there is none. `None` when the server did not answer: the old
 /// page then stays as it is.
-type Answer = Option<Result<u64, String>>;
+type Answer = Option<Result<u64, Refusal>>;
+
+pub(crate) struct Refusal {
+    why: String,
+    /// It was written on an older version.
+    stale: bool,
+    /// The document as it is now, which a refused `type_document` tells.
+    theirs: Option<Theirs>,
+}
+
+struct Theirs {
+    version: u64,
+    title: String,
+    body: String,
+}
 
 struct Write(&'static str, Value);
 impl Request for Write {
@@ -169,15 +190,28 @@ fn written(reason: &str, bytes: &[u8]) -> Answer {
             .unwrap_or(0)),
         Err(why) => {
             let body = std::str::from_utf8(bytes).ok().and_then(json);
-            let stale = body
+            let problem = body
                 .as_ref()
-                .and_then(|b| b.get("problems")?.as_array()?.first())
-                .and_then(|p| string(p, "code"))
-                == Some("stale");
-            Err(if stale {
-                STALE.into()
-            } else {
-                why.unwrap_or_else(|| NOT_SAVED.into())
+                .and_then(|b| b.get("problems")?.as_array()?.first());
+            let stale = problem.and_then(|p| string(p, "code")) == Some("stale");
+            let theirs = problem
+                .and_then(|p| p.get("document"))
+                .filter(|_| stale)
+                .and_then(|d| {
+                    Some(Theirs {
+                        version: d.get("version")?.as_u64()?,
+                        title: string(d, "title")?.to_owned(),
+                        body: string(d, "body")?.to_owned(),
+                    })
+                });
+            Err(Refusal {
+                why: if stale {
+                    STALE.into()
+                } else {
+                    why.unwrap_or_else(|| NOT_SAVED.into())
+                },
+                stale,
+                theirs,
             })
         }
     })
@@ -186,7 +220,8 @@ fn written(reason: &str, bytes: &[u8]) -> Answer {
 /// What a header button on its way changes (not part of saving the document's text).
 enum HeaderWrite {
     Follow(Option<Pending<Answer>>),
-    Discipline(Option<Pending<Answer>>),
+    /// With the discipline picked, to be picked again if the document moved on.
+    Discipline(Option<Pending<Answer>>, Value),
 }
 
 /// The one document save currently on its way.
@@ -196,6 +231,10 @@ struct Saving {
     body: Option<String>,
     /// This request sets `status: "active"`.
     publishing: bool,
+    /// The typing it writes, sent again while it is unanswered.
+    again: Option<Type>,
+    /// When that is.
+    retry: Option<f64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -220,6 +259,9 @@ struct Open {
     picking: bool,
     /// What the last change that was not made said.
     problem: Option<String>,
+    /// The same of a save, which the next good one clears: typing must not take away why another
+    /// change was refused.
+    save_problem: Option<String>,
     tried: bool,
     /// The page while it is written.
     editor: Option<writing::Editor>,
@@ -235,6 +277,14 @@ struct Open {
     saving: Option<Saving>,
     after: Option<After>,
     writes: Vec<HeaderWrite>,
+    /// A Markdown text newer than the page's, which is the one last in common with the server.
+    /// It is taken in once no write of mine is on its way and nothing is being composed.
+    newer: Option<DocumentView>,
+    /// A change of the header or of a comment was refused on this version: it waits for a newer
+    /// one.
+    refused_at: u64,
+    /// The discipline picked while typing was not yet all accepted.
+    discipline: Option<Value>,
     #[cfg(target_os = "macos")]
     frame: Option<crate::pane::Frame>,
     /// The comments beside the text.
@@ -267,6 +317,7 @@ impl Open {
             ),
             picking: false,
             problem: None,
+            save_problem: None,
             tried: false,
             editor: None,
             menu: Default::default(),
@@ -276,6 +327,9 @@ impl Open {
             saving: None,
             after: None,
             writes: Vec::new(),
+            newer: None,
+            refused_at: 0,
+            discipline: None,
             #[cfg(target_os = "macos")]
             frame: None,
             id,
@@ -292,6 +346,19 @@ impl Open {
         ]
         .into_iter()
         .chain(self.margin.loads())
+    }
+
+    /// The topic that tells of others' typing, while a Markdown document is written.
+    fn typing_topic(&self) -> Option<String> {
+        self.editor.as_ref().filter(|e| !e.app())?;
+        Some(format!("typing:{}", self.id))
+    }
+
+    /// Keeps the newest text not yet taken in.
+    fn hold(&mut self, doc: DocumentView) {
+        if self.newer.as_ref().is_none_or(|n| n.version <= doc.version) {
+            self.newer = Some(doc);
+        }
     }
 
     /// doc-page.ts `disciplinesOf`: everyone's and every document's, once each, in order.
@@ -339,9 +406,9 @@ impl Panel {
     /// Think.tsx `writing`: the page is written and something was typed.
     pub(crate) fn writing(&self) -> bool {
         self.open.as_ref().is_some_and(|open| {
-            open.editor
-                .as_ref()
-                .is_some_and(|e| open.typed || e.titled || (e.dirty && self.app_open()))
+            open.editor.as_ref().is_some_and(|e| {
+                open.typed || e.titled || open.titling() || (e.dirty && self.app_open())
+            })
         })
     }
 
@@ -362,10 +429,16 @@ impl Panel {
             .iter()
             .flat_map(|load| load.topics().iter().cloned())
             .chain(open.margin.topics())
+            .chain(open.typing_topic())
             .collect()
     }
 
     pub(crate) fn changed(&mut self, topic: &str) {
+        if let Some(open) = &mut self.open
+            && open.typing_topic().as_deref() == Some(topic)
+        {
+            open.view.read_again();
+        }
         for load in self.open.iter_mut().flat_map(Open::loads) {
             load.changed(topic);
         }
@@ -412,33 +485,53 @@ impl Panel {
                 }
                 None => true,
             },
-            HeaderWrite::Discipline(pending) => match Pending::poll(pending, navigation::UNSENT) {
-                Some(answer) => {
-                    changed = true;
-                    match answer {
-                        Ok(Some(Ok(version))) => {
-                            open.version.fetch_max(version, Ordering::Relaxed);
-                            open.problem = None;
-                            saved = true;
+            HeaderWrite::Discipline(pending, picked) => {
+                match Pending::poll(pending, navigation::UNSENT) {
+                    Some(answer) => {
+                        changed = true;
+                        match answer {
+                            Ok(Some(Ok(version))) => {
+                                open.version.fetch_max(version, Ordering::Relaxed);
+                                open.problem = None;
+                                saved = true;
+                            }
+                            Ok(Some(Err(refusal)))
+                                if refusal.stale
+                                    && self.opened.as_ref().is_some_and(|d| !d.app) =>
+                            {
+                                open.refused_at = open.version.load(Ordering::Relaxed);
+                                open.discipline.get_or_insert_with(|| picked.take());
+                                saved = true;
+                            }
+                            Ok(Some(Err(refusal))) => open.problem = Some(refusal.why),
+                            Ok(None) => {}
+                            Err(unsent) => open.problem = Some(unsent.into()),
                         }
-                        Ok(Some(Err(why))) => open.problem = Some(why),
-                        Ok(None) => {}
-                        Err(unsent) => open.problem = Some(unsent.into()),
+                        false
                     }
-                    false
+                    None => true,
                 }
-                None => true,
-            },
+            }
         });
         if let Some(saving) = &mut open.saving
             && let Some(answer) = Pending::poll(&mut saving.pending, navigation::UNSENT)
         {
-            let saving = open.saving.take().unwrap();
             changed = true;
+            let typing = saving.again.is_some();
+            let markdown = self.opened.as_ref().is_some_and(|d| !d.app);
             match answer {
                 Ok(Some(Ok(version))) => {
-                    saved = true;
-                    open.problem = None;
+                    let saving = open.saving.take().expect("the write just answered");
+                    // A title already on the server succeeds even on an old version. Until
+                    // we read its body, a body edit must still use the version we saw.
+                    let title_only = typing && saving.body.is_none();
+                    saved |= !typing || title_only;
+                    let version = if title_only {
+                        open.version.load(Ordering::Relaxed)
+                    } else {
+                        version
+                    };
+                    open.save_problem = None;
                     open.version.fetch_max(version, Ordering::Relaxed);
                     if let Some(doc) = &mut self.opened {
                         doc.apply(version, saving.title.as_deref(), saving.body.as_deref());
@@ -446,25 +539,52 @@ impl Panel {
                     if let Some(editor) = &mut open.editor
                         && let Some(doc) = &self.opened
                     {
-                        editor.saved(saving.title.as_deref(), saving.body.as_deref(), doc);
+                        editor.saved(saving.body.as_deref());
                         editor.follow(doc);
                     }
                     if saving.publishing && open.after == Some(After::Publish) {
                         open.after = Some(After::Done);
                     }
-                    step = open.after.is_some() || open.margin.waits_for_save();
+                    step = open.waiting();
                 }
-                Ok(Some(Err(why))) => {
-                    open.problem = Some(why);
+                // A colleague wrote first: theirs is taken in and the rest goes on from there.
+                Ok(Some(Err(refusal))) if refusal.stale && markdown => {
+                    open.unsent();
+                    // Not the next typing but the same again, at once: who waited its turn would
+                    // be late each time while a colleague goes on writing.
+                    if let Some(editor) = &mut open.editor {
+                        editor.turn_now();
+                    }
+                    match refusal.theirs {
+                        Some(theirs) => {
+                            if let Some(doc) = &self.opened {
+                                let newer = doc.with(theirs);
+                                open.hold(newer);
+                            }
+                        }
+                        None => {
+                            open.refused_at = open.version.load(Ordering::Relaxed);
+                            saved = true;
+                        }
+                    }
+                }
+                Ok(Some(Err(refusal))) => {
+                    open.unsent();
+                    open.save_problem = Some(refusal.why);
                     open.after = None;
+                    open.discipline = None;
                     open.margin.save_failed();
                 }
+                // Typing is sent again until it is answered, and what waits for it waits on.
+                Ok(None) | Err(_) if typing => open.save_problem = Some(navigation::UNSENT.into()),
                 Ok(None) => {
+                    open.unsent();
                     open.after = None;
                     open.margin.save_unanswered();
                 }
                 Err(unsent) => {
-                    open.problem = Some(unsent.into());
+                    open.unsent();
+                    open.save_problem = Some(unsent.into());
                     open.after = None;
                     open.margin.save_failed();
                 }
@@ -487,27 +607,46 @@ impl Panel {
             Some(Err(why)) => open.problem = Some(why),
             None => {}
         }
+        let mut applied = None;
         if let Some(settled) = comments.settled {
             // A change applied: the page shows the new text at once, also while it is written.
-            if let Some((version, body)) = &settled.written {
+            if let Some((version, body)) = settled.written {
                 open.problem = None;
-                open.version.fetch_max(*version, Ordering::Relaxed);
-                if let Some(doc) = &mut self.opened {
-                    doc.apply(*version, None, Some(body));
-                }
-                if let Some(editor) = &mut open.editor {
-                    editor.text.replace(body);
-                    editor.dirty = false;
-                    if !editor.titled {
-                        editor.due = None;
-                    }
-                }
+                open.version.fetch_max(version, Ordering::Relaxed);
+                applied = self.opened.as_ref().map(|doc| {
+                    let title = doc.title.clone();
+                    doc.with(Theirs {
+                        version,
+                        title,
+                        body,
+                    })
+                });
                 open.view.reload();
             }
-            if let Some(why) = settled.refused {
-                open.problem = Some(why);
+            match settled.refused {
+                // The change is made again on the newer text.
+                Some(refusal) if refusal.stale && self.opened.as_ref().is_some_and(|d| !d.app) => {
+                    open.refused_at = open.version.load(Ordering::Relaxed);
+                    open.margin.apply_again(settled.message);
+                    open.view.reload();
+                }
+                Some(refusal) => open.problem = Some(refusal.why),
+                None => {}
             }
-            step |= open.after.is_some() || open.margin.waits_for_save();
+            step |= open.waiting();
+        }
+        if let Some(doc) = applied {
+            // Typed since the change was asked for: both stay. Else the change is one step to
+            // undo.
+            match (&mut open.editor, &mut self.opened) {
+                (Some(editor), _) if editor.dirty => open.hold(doc),
+                (editor, opened) => {
+                    if let Some(editor) = editor {
+                        editor.text.replace(&doc.body);
+                    }
+                    *opened = Some(doc);
+                }
+            }
         }
         if open.view.poll() {
             changed = true;
@@ -515,17 +654,51 @@ impl Panel {
                 open.picking = false;
                 open.margin.clear_box();
                 open.menu = Default::default();
+                let mut unsent = false;
                 if let Some(editor) = &mut open.editor {
                     editor.text.menu_choice = Default::default();
+                    unsent = !editor.app() && (editor.dirty || editor.titled);
                 }
-                self.opened = None;
+                if let Some(saving) = &open.saving {
+                    unsent |= saving.again.is_some();
+                }
+                // What is not yet sent is still written from the text it was typed on.
+                open.newer = None;
+                if !unsent {
+                    self.opened = None;
+                }
             } else if let Some(data) = open.view.data()
                 && let Ok(doc) = DocumentView::parse(data, &open.id, self.opened.as_ref())
             {
                 open.tried = false;
                 if let Some(doc) = doc {
-                    open.read(&doc);
-                    self.opened = Some(doc);
+                    if let Some(editor) = &open.editor
+                        && editor.app() != doc.app
+                    {
+                        open.newer = None;
+                        if editor.dirty || editor.titled || open.saving.is_some() {
+                            open.problem = Some(
+                                "The document format changed. Copy your edits before leaving."
+                                    .into(),
+                            );
+                            return (true, false);
+                        }
+                        open.editor = None;
+                    }
+                    // Other words of a Markdown document are taken in, not put over the page's.
+                    let other = self.opened.as_ref().is_some_and(|had| {
+                        !had.app
+                            && !doc.app
+                            && (had.version < doc.version
+                                || had.title != doc.title
+                                || had.body != doc.body)
+                    });
+                    if other {
+                        open.hold(doc);
+                    } else {
+                        open.read(&doc);
+                        self.opened = Some(doc);
+                    }
                 }
             }
         }
@@ -571,6 +744,22 @@ impl Panel {
 }
 
 impl DocumentView {
+    /// The same page with a colleague's words.
+    fn with(&self, theirs: Theirs) -> Self {
+        Self {
+            id: self.id.clone(),
+            text: Text::read(&theirs.body, self.app),
+            title: theirs.title,
+            body: theirs.body,
+            version: theirs.version,
+            app: self.app,
+            discipline: self.discipline.clone(),
+            status: self.status.clone(),
+            icon: self.icon.clone(),
+            followers: self.followers,
+        }
+    }
+
     /// What a save wrote shows at once, before the page is read again.
     fn apply(&mut self, version: u64, title: Option<&str>, body: Option<&str>) {
         if let Some(title) = title {
@@ -590,75 +779,111 @@ impl DocumentView {
 }
 
 impl Open {
-    /// Takes a newer reading. The version saves are built on moves only while nothing typed in the
-    /// text is unsaved; what is typed stays as it is.
+    /// Takes a reading of the page as it stands, or the first; what is typed stays as it is.
     fn read(&mut self, doc: &DocumentView) {
-        let unsaved = !doc.app && self.editor.as_ref().is_some_and(|e| e.dirty);
-        if !unsaved {
-            self.version.fetch_max(doc.version, Ordering::Relaxed);
-        }
-        if let Some(editor) = &mut self.editor {
+        self.version.fetch_max(doc.version, Ordering::Relaxed);
+        let titling = self.titling();
+        if let Some(editor) = self.editor.as_mut().filter(|_| !titling) {
             editor.follow(doc);
         }
+    }
+
+    /// The write on its way was not made: what it held is still to be sent.
+    fn unsent(&mut self) {
+        let Some(saving) = self.saving.take() else {
+            return;
+        };
+        if let Some(editor) = self.editor.as_mut().filter(|e| !e.app()) {
+            editor.titled |= saving.title.is_some();
+            editor.dirty |= saving.body.is_some();
+        }
+    }
+
+    /// A title is on its way: the page's is not yet the newer one.
+    fn titling(&self) -> bool {
+        self.saving.as_ref().is_some_and(|s| s.title.is_some())
+    }
+
+    /// Something waits for everything typed to be accepted.
+    fn waiting(&self) -> bool {
+        self.after.is_some() || self.discipline.is_some() || self.margin.waits_for_save()
     }
 }
 
 impl State {
-    /// Saves what was typed on leaving a Markdown document (Think.tsx unmount cleanup). Uses the
+    /// Sends what was typed on leaving a Markdown document (Think.tsx unmount cleanup). Uses the
     /// current session so a reconnect on a new port still saves; skipped if the session changed.
-    pub(crate) fn leave_knowledge(&mut self) {
+    /// True when something was queued.
+    pub(crate) fn leave_knowledge(&mut self) -> bool {
         if self.navigation.destination != Destination::Knowledge
             || !self.navigation.same_session(&self.status)
         {
-            return;
+            return false;
         }
         let (Ok(session), Some(commands)) = (&self.status, &self.commands) else {
-            return;
+            return false;
         };
         let p = &mut self.navigation.knowledge;
         let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
-            return;
+            return false;
         };
         if doc.app {
-            return;
+            return false;
         }
-        let expected_title = open
-            .saving
-            .as_ref()
-            .and_then(|s| s.title.as_deref())
-            .unwrap_or(&doc.title);
-        let expected_body = open
-            .saving
-            .as_ref()
-            .and_then(|s| s.body.as_deref())
-            .unwrap_or(&doc.body);
-        let (title, mut body) = open
+        let (typed_title, typed_body) = typing::typed(open.editor.as_ref(), open.saving.as_ref());
+        let since = open
             .editor
             .as_ref()
-            .map(|editor| editor.diff(expected_title, expected_body))
-            .unwrap_or_default();
-        // A change on its way writes the text: what was typed over it would undo it, where the
-        // old server found it written on an older version and refused it.
-        if open.margin.applying() {
-            body = None;
+            .map_or((false, false), |e| (e.titled, e.dirty));
+        // A Publish or a pick still waiting goes out too, after what was typed.
+        let saving = open.saving.take();
+        let mut then = serde_json::Map::new();
+        if open.after == Some(After::Publish) && !saving.as_ref().is_some_and(|s| s.publishing) {
+            then.insert("status".into(), "active".into());
         }
-        // A Publish still waiting for its save goes out too, as one change with what is left.
-        let published = open.saving.as_ref().is_some_and(|s| s.publishing);
-        let publish = open.after == Some(After::Publish) && !published;
-        let save = if title.is_none() && body.is_none() && !publish {
-            open.saving.as_mut().and_then(|s| s.pending.take())
-        } else {
-            let edit = writing::Edit {
-                base: Arc::clone(&open.version),
-                id: open.id.clone(),
-                title,
-                body,
-                publish,
-            };
-            navigation::dispatch(commands, session, edit)
+        if let Some(discipline) = open.discipline.take() {
+            then.insert("discipline".into(), discipline);
+        }
+        let unsent = typed_title.is_some() || typed_body.is_some();
+        if saving.is_none() && then.is_empty() && !unsent {
+            return false;
+        }
+        let leave = Leave {
+            id: open.id.clone(),
+            version: open.version.load(Ordering::Relaxed),
+            body: doc.body.clone(),
+            typed_title,
+            typed_body,
+            since,
+            saving,
+            then,
+            shared: Arc::clone(&open.version),
         };
-        if open.margin.waits_for_save() && save.is_some() {
+        let save = navigation::dispatch(commands, session, leave);
+        let queued = save.is_some();
+        if open.margin.waits_for_save() && queued {
             self.after_save(save);
+        }
+        queued
+    }
+
+    /// The window closes and the process may end with it: what was typed goes out first.
+    pub(crate) fn close_knowledge(&mut self) {
+        /// Runs after everything queued before it.
+        struct Last;
+        impl Request for Last {
+            type Output = ();
+            fn run(self, _: &Client, _: &Session) -> navigation::Result<()> {
+                Ok(())
+            }
+        }
+        if !self.leave_knowledge() {
+            return;
+        }
+        if let (Ok(session), Some(commands)) = (&self.status, &self.commands)
+            && let Some(done) = navigation::dispatch(commands, session, Last)
+        {
+            let _ = done.recv_timeout(Duration::from_secs(5));
         }
     }
 
@@ -709,7 +934,16 @@ impl State {
         let Ok(session) = &self.status else {
             return false;
         };
-        let (read, step) = self.navigation.knowledge.poll_open(&session.link);
+        let (mut read, mut step) = self.navigation.knowledge.poll_open(&session.link);
+        if self.take_newer(tx) {
+            read = true;
+            step |= self
+                .navigation
+                .knowledge
+                .open
+                .as_ref()
+                .is_some_and(Open::waiting);
+        }
         if read {
             self.place_comments(tx);
         }
@@ -719,6 +953,56 @@ impl State {
         self.decide_writing(tx);
         self.save_when_due(tx);
         read | writing::reader(self, tx)
+    }
+
+    /// Takes in a newer text, once no write of mine may be in it and nothing is being composed or
+    /// dragged. What is mine and unsent stays, and is then sent on the new version.
+    fn take_newer(&mut self, tx: &mut Tx) -> bool {
+        let p = &mut self.navigation.knowledge;
+        let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
+            return false;
+        };
+        if open.newer.is_none() || open.saving.is_some() || open.margin.applying() {
+            return false;
+        }
+        if open
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.text.held_up() || e.title.is_composing())
+        {
+            tx.wake_after(HELD);
+            return false;
+        }
+        let Some(newer) = open.newer.take().filter(|n| n.version >= doc.version) else {
+            return false;
+        };
+        let base = doc.body.clone();
+        crate::field::take_in(
+            self,
+            writing::text_field,
+            writing::text_changed,
+            tx,
+            &base,
+            &newer.body,
+        );
+        let p = &mut self.navigation.knowledge;
+        let Some(open) = &mut p.open else {
+            return false;
+        };
+        let words = match &mut open.editor {
+            Some(editor) => {
+                editor.follow(&newer);
+                if editor.dirty || editor.titled {
+                    editor.schedule(tx);
+                }
+                editor.text.markdown()
+            }
+            None => newer.text.editor.save(),
+        };
+        open.margin.carry(&words);
+        open.version.fetch_max(newer.version, Ordering::Relaxed);
+        p.opened = Some(newer);
+        true
     }
 
     /// Finds the comments' words in the text as it stands, then where they are drawn.
@@ -784,12 +1068,40 @@ impl State {
         let Some(open) = self.navigation.knowledge.open.as_mut() else {
             return;
         };
+        if let Some(saving) = &mut open.saving
+            && saving.pending.is_none()
+            && let Some(again) = &saving.again
+        {
+            let at = *saving.retry.get_or_insert(tx.clock() + AGAIN_AFTER);
+            if tx.clock() < at {
+                tx.wake_at(at);
+                return;
+            }
+            saving.retry = None;
+            saving.pending = self
+                .status
+                .as_ref()
+                .ok()
+                .zip(self.commands.as_ref())
+                .and_then(|(session, commands)| {
+                    navigation::dispatch(commands, session, again.clone())
+                });
+            if saving.pending.is_none() {
+                tx.wake_after(Duration::from_secs_f64(AGAIN_AFTER));
+            }
+            return;
+        }
         let Some(editor) = open.editor.as_mut() else {
             return;
         };
         match editor.due {
-            Some(due) if tx.clock() >= due && open.saving.is_none() && !open.margin.applying() => {
-                editor.due = None;
+            Some(due)
+                if tx.clock() >= due
+                    && open.saving.is_none()
+                    && open.newer.is_none()
+                    && !open.margin.applying() =>
+            {
+                editor.turn(tx.clock());
                 self.step_save();
             }
             Some(due) if tx.clock() < due => tx.wake_at(due),
@@ -797,8 +1109,8 @@ impl State {
         }
     }
 
-    /// Sends the next save if none is on its way; finishes `Done` or `Publish` once everything is
-    /// written.
+    /// Sends the next write if none is on its way; finishes what waits once everything typed is
+    /// accepted.
     fn step_save(&mut self) {
         if !self.navigation.same_session(&self.status) {
             return self.suspend_screens();
@@ -807,27 +1119,27 @@ impl State {
         let (Some(open), Some(doc)) = (&mut p.open, &p.opened) else {
             return;
         };
-        if open.saving.is_some() || open.margin.applying() {
+        if open.saving.is_some() || open.newer.is_some() || open.margin.applying() {
             return;
         }
+        let app = doc.app;
         let (title, mut body) = open
             .editor
             .as_ref()
-            .map_or((None, None), |e| e.diff(&doc.title, &doc.body));
+            .map_or((None, None), |e| e.diff(&doc.body));
         // A comment covers what it covers in the editor's own spelling of the text.
         if open.margin.waits_for_save() && body.is_none() && open.margin.spelled() != doc.body {
             body = Some(open.margin.spelled().to_owned());
         }
-        // An app's Publish sends its page and its state in one change; a Markdown document saves
-        // its text first and sets status only if that succeeds.
-        let publish_now =
-            open.after == Some(After::Publish) && (doc.app || (title.is_none() && body.is_none()));
-        if title.is_none() && body.is_none() && !publish_now {
+        let behind = open.version.load(Ordering::Relaxed) <= open.refused_at;
+        let typed = title.is_some() || body.is_some();
+        // An app's Publish sends its page and its state in one change; a Markdown document sends
+        // its text first and sets status only once that is accepted.
+        let publish_now = open.after == Some(After::Publish) && (app || (!typed && !behind));
+        if !typed && !publish_now {
             if let Some(editor) = &mut open.editor {
                 editor.due = None;
-                if body.is_none() {
-                    editor.dirty = false;
-                }
+                editor.dirty = false;
             }
             if open.after == Some(After::Done) {
                 if let Some(editor) = open.editor.take() {
@@ -836,40 +1148,62 @@ impl State {
                 open.after = None;
                 p.sync_frame();
             }
-            self.after_save(None);
+            if !behind {
+                self.send_discipline();
+                self.after_save(None);
+            }
             return;
         }
         if let Some(editor) = &mut open.editor {
             editor.due = None;
+            // What goes out now is the person's no longer to send, unless it fails.
+            if !app {
+                editor.titled &= title.is_none();
+                editor.dirty &= body.is_none();
+            }
         }
-        let edit = writing::Edit {
-            base: Arc::clone(&open.version),
+        let again = (typed && !app).then(|| Type {
             id: open.id.clone(),
+            version: open.version.load(Ordering::Relaxed),
             title: title.clone(),
             body: body.clone(),
-            publish: publish_now,
-        };
-        let pending = self
-            .status
-            .as_ref()
-            .ok()
-            .zip(self.commands.as_ref())
-            .and_then(|(session, commands)| navigation::dispatch(commands, session, edit));
-        match pending {
-            Some(pending) => {
-                open.saving = Some(Saving {
-                    pending: Some(pending),
-                    title,
-                    body,
-                    publishing: publish_now,
-                });
-            }
+            key: Default::default(),
+        });
+        let session = self.status.as_ref().ok().zip(self.commands.as_ref());
+        let pending = session.and_then(|(session, commands)| match &again {
+            Some(write) => navigation::dispatch(commands, session, write.clone()),
             None => {
-                open.problem = Some(navigation::UNSENT.into());
+                let edit = writing::Edit {
+                    base: Arc::clone(&open.version),
+                    id: open.id.clone(),
+                    title: title.clone(),
+                    body: body.clone(),
+                    publish: publish_now,
+                };
+                navigation::dispatch(commands, session, edit)
+            }
+        });
+        if pending.is_none() {
+            open.save_problem = Some(navigation::UNSENT.into());
+            if again.is_none() {
+                // The page's words are still unsent.
+                if let Some(editor) = open.editor.as_mut().filter(|_| !app) {
+                    editor.titled |= title.is_some();
+                    editor.dirty |= body.is_some();
+                }
                 open.after = None;
                 open.margin.save_failed();
+                return;
             }
         }
+        open.saving = Some(Saving {
+            pending,
+            title,
+            body,
+            publishing: publish_now,
+            again,
+            retry: None,
+        });
     }
 
     fn done_document(&mut self) {
@@ -887,7 +1221,8 @@ impl State {
         self.step_save();
     }
 
-    /// `ForPick`: saves the discipline on the document's version without saving unsaved text.
+    /// `ForPick`: saves the discipline on the document's version. Typing in a Markdown document
+    /// is accepted first; an app's unsent page stays unsent.
     fn set_discipline(&mut self, discipline: Value) {
         if !self.navigation.same_session(&self.status) {
             return self.suspend_screens();
@@ -895,10 +1230,26 @@ impl State {
         let Some(open) = &mut self.navigation.knowledge.open else {
             return;
         };
+        open.discipline = Some(discipline);
+        if self.navigation.knowledge.app_open() {
+            self.send_discipline();
+        } else {
+            self.step_save();
+        }
+    }
+
+    /// Sends the discipline picked, if one waits.
+    fn send_discipline(&mut self) {
+        let Some(open) = &mut self.navigation.knowledge.open else {
+            return;
+        };
+        let Some(picked) = open.discipline.take() else {
+            return;
+        };
         let body = object([
             ("id", open.id.as_str().into()),
             ("version", open.version.load(Ordering::Relaxed).into()),
-            ("discipline", discipline),
+            ("discipline", picked.clone()),
         ]);
         let pending = self
             .status
@@ -909,7 +1260,9 @@ impl State {
                 navigation::dispatch(commands, session, Write("edit_document", body))
             });
         match pending {
-            Some(pending) => open.writes.push(HeaderWrite::Discipline(Some(pending))),
+            Some(pending) => open
+                .writes
+                .push(HeaderWrite::Discipline(Some(pending), picked)),
             None => open.problem = Some(navigation::UNSENT.into()),
         }
     }
@@ -1127,6 +1480,7 @@ fn detail(state: &State, id: &str) -> El {
     let open = panel.open.as_ref().filter(|o| o.id == id);
     let editor = open.and_then(|o| o.editor.as_ref());
     if let Some(open) = open
+        && panel.opened.is_none()
         && let Some(why) = open.view.problem()
     {
         let failed = surfaces::failed(
@@ -1154,7 +1508,12 @@ fn detail(state: &State, id: &str) -> El {
         return page::detail(Some(head), [waiting]);
     };
     let problem = open
-        .and_then(|o| o.problem.as_deref())
+        .and_then(|o| {
+            o.view
+                .problem()
+                .or(o.save_problem.as_deref())
+                .or(o.problem.as_deref())
+        })
         .filter(|why| !why.is_empty())
         .map(problem);
     let mut head = vec![if doc.app {

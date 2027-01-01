@@ -54,7 +54,6 @@ impl<T> Pending<T> {
         self.receive.recv()
     }
 
-    #[cfg(test)]
     pub fn recv_timeout(
         &self,
         timeout: std::time::Duration,
@@ -577,7 +576,11 @@ pub(crate) mod refresh_tests {
         asked: Arc<Mutex<Vec<String>>>,
         sent: Arc<Mutex<Vec<String>>>,
         keys: Arc<Mutex<Vec<String>>>,
+        served: Arc<Mutex<Option<Served>>>,
     }
+    /// A stand-in that answers by what it is asked: the action, its input and its write key.
+    /// `None` leaves the action to the answers set.
+    pub(crate) type Served = Box<dyn FnMut(&str, &str, Option<&str>) -> Option<String> + Send>;
     impl Live {
         pub(crate) fn new() -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -590,6 +593,8 @@ pub(crate) mod refresh_tests {
             let keys = Arc::new(Mutex::new(Vec::new()));
             let (replies, log, bodies) = (answers.clone(), asked.clone(), sent.clone());
             let written = keys.clone();
+            let served = Arc::new(Mutex::new(None::<Served>));
+            let stands = served.clone();
             serve(listener, move |mut stream| {
                 let request = read_http(&mut stream);
                 let path = request.split(' ').nth(1).unwrap();
@@ -604,8 +609,14 @@ pub(crate) mod refresh_tests {
                         }
                     }
                 }
-                if let Some(key) = crate::transport::header(&request, "X-HyperIdle-Write") {
+                let key = crate::transport::header(&request, "X-HyperIdle-Write");
+                if let Some(key) = key {
                     written.lock().unwrap().push(key.to_owned());
+                }
+                if let Some(stand) = stands.lock().unwrap().as_mut()
+                    && let Some(said) = stand(&name, body, key)
+                {
+                    answer = Some(said);
                 }
                 bodies.lock().unwrap().push(format!("{name} {body}"));
                 log.lock().unwrap().push(name);
@@ -645,6 +656,7 @@ pub(crate) mod refresh_tests {
                 asked,
                 sent,
                 keys,
+                served,
             }
         }
         pub(crate) fn answer(&self, action: &str, data: &str) {
@@ -652,6 +664,9 @@ pub(crate) mod refresh_tests {
                 .lock()
                 .unwrap()
                 .insert(action.into(), data.into());
+        }
+        pub(crate) fn serve(&self, stand: Served) {
+            *self.served.lock().unwrap() = Some(stand);
         }
         /// The server says no, in these words.
         pub(crate) fn refuse(&self, action: &str, words: &str) {
