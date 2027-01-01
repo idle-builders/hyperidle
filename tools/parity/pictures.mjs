@@ -1,5 +1,6 @@
 // The work of tools/parity/pictures.sh, which builds the programs and then starts this.
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -7,7 +8,7 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { stopOrphanPostgres } from "./cleanup.mjs";
+import { stopOrphanPostgres, stopPostgres } from "./cleanup.mjs";
 import { launch, startWatched, watchPictures } from "./programs.mjs";
 import { nativeKeys, nativeKeySteps, oldKeys } from "./keys.mjs";
 
@@ -51,15 +52,27 @@ const fail = (what, why) => {
 	console.error(`FAILED ${what}: ${String(why).trim().split("\n")[0]}`);
 };
 
+/** Tries once a second until `take` says true, and says each minute what it waits for. */
+async function waitFor(what, take) {
+	for (let waits = 0; !(await take()); waits++) {
+		if (waits % 60 === 0) console.error(`Waiting for ${what}`);
+		await new Promise((done) => setTimeout(done, 1000));
+	}
+}
+
 async function lock() {
-	fs.mkdirSync(TEMP, { mode: 0o700, recursive: true });
-	// Claim the pid file atomically, including when two runs find a stale folder.
-	const lock = spawnSync("shlock", ["-p", String(process.pid), "-f", `${TEMP}/pid`]);
-	if (lock.error) throw lock.error;
-	if (lock.status !== 0) throw new Error("Another run is taking pictures");
-	await stopOrphanPostgres(TEMP);
-	for (const entry of fs.readdirSync(TEMP)) {
-		if (entry !== "pid") fs.rmSync(path.join(TEMP, entry), { recursive: true, force: true });
+	await waitFor(`another run to finish its pictures (${TEMP}/pid)`, () => {
+		// The run before may have just removed the folder.
+		fs.mkdirSync(TEMP, { mode: 0o700, recursive: true });
+		// Claim the pid file atomically, including when two runs find a stale folder.
+		const lock = spawnSync("shlock", ["-p", String(process.pid), "-f", `${TEMP}/pid`]);
+		if (lock.error) throw lock.error;
+		return lock.status === 0;
+	});
+	if (fs.readdirSync(TEMP).some((entry) => entry !== "pid")) {
+		// After SIGKILL, watched.sh polls once a second and gives children two seconds to exit.
+		await new Promise((done) => setTimeout(done, 3000));
+		await clearProfiles();
 	}
 }
 
@@ -78,6 +91,24 @@ const stop = (child) =>
 		child.kill("SIGTERM");
 	});
 
+// Seen once on a busy Mac: something still wrote into the folder while it was removed.
+const remove = (folder) => fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
+
+async function clearProfiles() {
+	await stopOrphanPostgres(TEMP);
+	for (const entry of fs.readdirSync(TEMP)) if (entry !== "pid") remove(path.join(TEMP, entry));
+}
+
+/** Ends a group of screens. Its database is thousands of files, and a full run has over a hundred. */
+async function finish(child, dir) {
+	await stop(child);
+	// Both sides use the demo company's folder until the end.
+	if (dir === path.join(TEMP, "full")) return;
+	await stopPostgres(dir);
+	// One that did not stop keeps its folder, so that the end of the run can find it.
+	if (!fs.existsSync(path.join(dir, "postgres/postmaster.pid"))) remove(dir);
+}
+
 let cleaning;
 function clean() {
 	cleaning ??= (async () => {
@@ -85,9 +116,14 @@ function clean() {
 		const closing = Promise.allSettled(closers.map(async (close) => close()));
 		await Promise.all(children.map(stop));
 		await Promise.race([closing, new Promise((done) => setTimeout(done, 5000).unref())]);
-		await stopOrphanPostgres(TEMP);
-		// Seen once on a busy Mac: something still wrote into the folder while it was removed.
-		fs.rmSync(TEMP, { recursive: true, force: true, maxRetries: 10 });
+		await clearProfiles();
+		// The pid file goes last: from then on the folder can be a waiting run's.
+		fs.rmSync(path.join(TEMP, "pid"), { force: true });
+		try {
+			fs.rmdirSync(TEMP);
+		} catch (error) {
+			if (!["ENOTEMPTY", "ENOENT"].includes(error.code)) throw error;
+		}
 	})();
 	return cleaning;
 }
@@ -180,6 +216,19 @@ async function profile(name, empty, inbox = "", rows = "") {
 	return dir;
 }
 
+/** The demo data names these ports, so they are the same every run. */
+const listen = (server, port) =>
+	waitFor(`port ${port}, which another program uses`, async () => {
+		server.listen(port, "127.0.0.1");
+		try {
+			await once(server, "listening");
+			return true;
+		} catch (error) {
+			if (error.code !== "EADDRINUSE") throw error;
+			return false;
+		}
+	});
+
 /** The web address review-preview-world.json names, served while the pictures are taken. */
 async function site() {
 	const server = http.createServer((_, res) => {
@@ -187,7 +236,7 @@ async function site() {
 		res.end(`<!doctype html><style>body{font:16px/1.5 -apple-system,sans-serif;margin:24px;background:#fff;color:#111}</style>
 <h1>Help: trials</h1><p>A trial lasts fourteen days.</p><p>Add a card any time to keep your work.</p>`);
 	});
-	await new Promise((done) => server.listen(47611, "127.0.0.1", done));
+	await listen(server, 47611);
 	closers.push(() => new Promise((done) => server.close(done)));
 	// Servers to join: one that never answers, one with no sign-in.
 	for (const [port, answer] of [
@@ -195,7 +244,7 @@ async function site() {
 		[47613, (_, res) => res.writeHead(404).end()],
 	]) {
 		const join = http.createServer(answer);
-		await new Promise((done) => join.listen(port, "127.0.0.1", done));
+		await listen(join, port);
 		closers.push(() => {
 			join.closeAllConnections();
 			return new Promise((done) => join.close(done));
@@ -529,7 +578,7 @@ async function oldSide(browser) {
 		};
 		await Promise.all(Array.from({ length: 4 }, work));
 		// macOS holds only 32 databases at once, and each company takes memory.
-		await stop(child);
+		await finish(child, dir);
 	}
 }
 
@@ -762,7 +811,7 @@ async function nativeSide() {
 				);
 			}
 		}
-		await stop(child);
+		await finish(child, dir);
 	}
 }
 
@@ -788,8 +837,8 @@ async function together(browser) {
 	}
 }
 
-const began = Date.now();
 await lock();
+const began = Date.now();
 watchPictures(TEMP);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGALRM"]) {
 	process.on(signal, () => clean().then(() => process.exit(130)));

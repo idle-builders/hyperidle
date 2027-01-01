@@ -3,9 +3,9 @@
 # Finn, side by side: <name>-old-<look>.png, <name>-native-<look>.png, <name>-<look>.png.
 #   tools/parity/pictures.sh <old checkout> <folder> [name prefix, or names with commas] [light|dark|narrow|keys|<width>x<height>]
 # "keys" writes <name>-{old,native}-keys.txt instead: Tab stops, ⇧Tab stops and names.
-# The screens and their steps are in screens.json. Needs Node 24 and PostgreSQL 18 (found
-# as check.sh finds it; HYPERIDLE_NODE_BIN and HYPERIDLE_PG_BIN override). An old
-# checkout's npm packages must be installed.
+# One run at a time: a second one waits. The screens and their steps are in screens.json.
+# Needs Node 24 and PostgreSQL 18 (found as check.sh finds it; HYPERIDLE_NODE_BIN and
+# HYPERIDLE_PG_BIN override). An old checkout's npm packages must be installed.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 old=$(cd "${1:?the old checkout}" && pwd)
