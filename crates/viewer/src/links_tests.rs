@@ -4,7 +4,9 @@
 
 use super::{Server, handle, make_window, reply, spin, wait};
 use crate::{Embedded, Page, Preview};
-use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
+use objc2::{
+    ClassType, Encoding, MainThreadMarker, RefEncode, msg_send, rc::Retained, runtime::AnyObject,
+};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView, NSWindow};
 use objc2_foundation::{NSPoint, NSString};
 use objc2_web_kit::WKWebView;
@@ -95,7 +97,8 @@ const WAYS: &[Way] = &[
 const GREEN: &str = "rgb(0,128,0)";
 
 /// The page for one way out. It says `ready` once loaded, runs `Itself` actions on `'go'`, and
-/// says `handled` two frames after the attempt actually completed.
+/// says `handled` shortly after the attempt actually completed: by a timer, as a window
+/// nobody sees has no animation frames.
 fn page(way: &str, act: Act, dest: &str, redirect: &str, own: &str, sealed: bool) -> String {
     let at = "style='position:fixed;left:0;top:0;width:200px;height:100px;display:block'";
     let a = |href: &str, extra: &str| format!(r#"<a {at} href="{href}" {extra}>go</a>"#);
@@ -186,7 +189,7 @@ fn page(way: &str, act: Act, dest: &str, redirect: &str, own: &str, sealed: bool
     };
     format!(
         "<style>html,body{{margin:0;height:100%;background:{GREEN}}}</style>\
-         <script>{say}const done=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>say('handled')));\
+         <script>{say}const done=()=>setTimeout(()=>say('handled'),40);\
          {click_hooks}\
          addEventListener('load',()=>{{if(window.name!=='1')say('ready');}});</script>{body}"
     )
@@ -234,6 +237,10 @@ fn press(window: &NSWindow, act: Act) {
             kind, at, flags, 0., window.windowNumber(), None, 0, 1, 1.,
         )
         .unwrap();
+        let event = match act {
+            Act::Middle => middle(&event),
+            _ => event,
+        };
         match kind {
             NSEventType::LeftMouseDown => view.mouseDown(&event),
             NSEventType::LeftMouseUp => view.mouseUp(&event),
@@ -242,6 +249,27 @@ fn press(window: &NSWindow, act: Act) {
             NSEventType::RightMouseDown => view.rightMouseDown(&event),
             _ => view.rightMouseUp(&event),
         }
+    }
+}
+
+/// The same press saying it is the middle button, as a mouse's does: AppKit makes no such event
+/// for a window by itself, and WebKit reads the button from it.
+fn middle(event: &NSEvent) -> Retained<NSEvent> {
+    #[repr(C)]
+    struct CGEvent([u8; 0]);
+    // SAFETY: the opaque type behind CGEventRef.
+    unsafe impl RefEncode for CGEvent {
+        const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSetIntegerValueField(event: *mut CGEvent, field: u32, value: i64);
+    }
+    // SAFETY: a live event's own CGEvent; 3 is kCGMouseEventButtonNumber, 2 the middle button.
+    unsafe {
+        let raw: *mut CGEvent = msg_send![event, CGEvent];
+        CGEventSetIntegerValueField(raw, 3, 2);
+        msg_send![NSEvent::class(), eventWithCGEvent: raw]
     }
 }
 
@@ -429,7 +457,7 @@ fn run(
     loop {
         spin(0.01);
         let done = if expected == Stays {
-            said("handled")
+            said("handled") && (name != "reload" || green(web))
         } else {
             seen() == expected
         };
@@ -464,7 +492,7 @@ fn sealed_connections(window: &NSWindow, host: &NSView) {
     let at = "style='position:fixed;left:0;top:0;width:200px;height:100px;display:block'";
     let bg = format!("<style>html,body{{margin:0;height:100%;background:{GREEN}}}</style>");
     let wire = "const say=n=>parent.parent.postMessage({width:n},'*');\
-        const done=()=>requestAnimationFrame(()=>requestAnimationFrame(()=>say('handled')));\
+        const done=()=>setTimeout(()=>say('handled'),40);\
         addEventListener('load',()=>say('ready'));";
     let click_done = "addEventListener('click',done,false);";
     let gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -666,7 +694,7 @@ fn live_rules(servers: &Servers, window: &NSWindow, host: &NSView) {
 
     // 1. Broken download URL (`http://[`): no thrown error, page stays, zero far requests.
     let broken_html = format!(
-        "{head}<script>addEventListener('click',()=>requestAnimationFrame(()=>requestAnimationFrame(()=>say('handled'))),false);</script>\
+        "{head}<script>addEventListener('click',()=>setTimeout(()=>say('handled'),40),false);</script>\
          <a {at} href='http://[' download>go</a>"
     );
     servers
@@ -715,7 +743,7 @@ fn live_rules(servers: &Servers, window: &NSWindow, host: &NSView) {
             format!("href='{target_url}'")
         };
         let html = format!(
-            "{head}<script>addEventListener('click',()=>requestAnimationFrame(()=>requestAnimationFrame(()=>say('handled'))),false);</script>\
+            "{head}<script>addEventListener('click',()=>setTimeout(()=>say('handled'),40),false);</script>\
              <svg {at} xmlns:xlink='http://www.w3.org/1999/xlink'><a {attr} download><rect width='200' height='100' fill='yellow'/></a></svg>"
         );
         let path = format!("/r_{name}");
