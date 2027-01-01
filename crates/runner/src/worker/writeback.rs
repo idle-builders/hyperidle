@@ -26,7 +26,7 @@ const QUIET: Duration = Duration::from_millis(500);
 const LOOK: Duration = Duration::from_millis(250);
 const NOTES: [&str; 2] = ["work/session-notes.md", "work/task-notes.md"];
 /// How often a save refused as stale is merged and sent again.
-const TRIES: u32 = 5;
+const RETRIES: u32 = 5;
 
 /// What tells one state of a file from another without reading it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,10 @@ struct Tracked {
     path: PathBuf,
     /// An About document stays with its person wherever its file goes.
     person: bool,
-    /// The file as last saved, or as the run found it.
+    html: bool,
+    /// A repeated title the server removed from the start of the file.
+    heading: String,
+    /// The file as last saved, without that heading.
     file: String,
     /// The document's text as last known, which may hold what others wrote since.
     known: String,
@@ -192,17 +195,24 @@ async fn found(actions: &Actions, id: &str) -> Result<Value, Value> {
     Ok(rows.get_mut(0).map(Value::take).unwrap_or_default())
 }
 
+/// Compare the same lines on both sides when the server strips a repeated title.
+fn without_heading<'a>(file: &'a str, sent: &str, saved: &str) -> &'a str {
+    sent.strip_suffix(saved)
+        .and_then(|heading| file.strip_prefix(heading))
+        .unwrap_or(file)
+}
+
 /// A Markdown document takes the agent's changes line by line, beside what others wrote. A save
 /// of an app page over someone else's change is dropped; the next one goes over theirs.
 async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), Value> {
-    let html = doc.path.extension().is_some_and(|ext| ext == "html");
+    let mut file = body.strip_prefix(&doc.heading).unwrap_or(body);
     let (mut version, mut known) = (doc.version, doc.known.clone());
-    for tried in 1.. {
-        let text = if html {
+    for tried in 0.. {
+        let text = if doc.html {
             body.into()
         } else {
             // @lore merged even when nothing was refused: the file lacks what others wrote before
-            let merged = merge::lines(&doc.file, body, &known);
+            let merged = merge::lines(&doc.file, file, &known);
             if merged == known {
                 break;
             }
@@ -212,10 +222,11 @@ async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), 
         match actions.call("edit_document", edit).await {
             Ok(reply) => {
                 version = reply["document"]["version"].as_i64().unwrap_or(version);
-                known = reply["document"]["body"].as_str().map_or(text, Into::into);
+                known = reply["document"]["body"].as_str().unwrap_or(&text).into();
+                file = without_heading(file, &text, &known);
                 break;
             }
-            Err(refusal) if refusal["code"] == "stale" && html => {
+            Err(refusal) if refusal["code"] == "stale" && doc.html => {
                 hyperidle_domain::log::warn(
                     "run-orchestration.writeback",
                     "writeback: stale edit discarded, manifest advanced to the durable version",
@@ -225,7 +236,7 @@ async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), 
                 version = row["version"].as_i64().unwrap_or(version);
                 break;
             }
-            Err(refusal) if refusal["code"] == "stale" && tried < TRIES => {
+            Err(refusal) if refusal["code"] == "stale" && tried < RETRIES => {
                 let row = found(actions, &doc.id).await?;
                 let (Some(now), Some(text)) = (row["version"].as_i64(), row["body"].as_str())
                 else {
@@ -236,7 +247,8 @@ async fn update(actions: &Actions, doc: &mut Tracked, body: &str) -> Result<(), 
             Err(refusal) => return Err(refusal),
         }
     }
-    (doc.version, doc.file, doc.known) = (version, body.into(), known);
+    doc.heading = body[..body.len() - file.len()].into();
+    (doc.version, doc.file, doc.known) = (version, file.into(), known);
     Ok(())
 }
 
@@ -259,6 +271,7 @@ async fn create(
     path: PathBuf,
     new: Value,
 ) -> Result<Value, Value> {
+    let html = new["format"] == "html";
     let file = new["body"].as_str().unwrap_or_default().to_owned();
     let mut reply = actions.call("edit_document", new).await?;
     let doc = reply
@@ -268,13 +281,17 @@ async fn create(
     let (Some(id), Some(version)) = (doc["id"].as_str(), doc["version"].as_i64()) else {
         return Err(failed("No document came back"));
     };
+    let known = doc["body"].as_str().unwrap_or(&file);
+    let rest = without_heading(&file, &file, known);
     tracked.push(Tracked {
         id: id.into(),
         version,
         path,
         person: false,
-        known: doc["body"].as_str().unwrap_or(&file).into(),
-        file,
+        html,
+        heading: file[..file.len() - rest.len()].into(),
+        known: known.into(),
+        file: rest.into(),
     });
     Ok(doc)
 }
@@ -297,6 +314,8 @@ impl Files {
                     version: item["version"].as_i64()?,
                     path,
                     person: item["preserveParent"] == true,
+                    html: item["format"] == "html",
+                    heading: String::new(),
                     known: file.clone(),
                     file,
                 })

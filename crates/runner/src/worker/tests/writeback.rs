@@ -226,11 +226,18 @@ async fn what_a_person_wrote_meanwhile_stays_beside_what_the_agent_writes() {
         rig.save(&mut files).await,
         [edit("one", 8, "person\nstart\nagent\nmore")]
     );
+    rig.write("knowledge/note.md", "start");
+    assert_eq!(
+        rig.save(&mut files).await,
+        [edit("one", 9, "person\nstart")]
+    );
+    rig.write("knowledge/note.md", "");
+    assert_eq!(rig.save(&mut files).await, [edit("one", 10, "person\n")]);
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
-async fn a_document_that_keeps_changing_is_given_up_and_nothing_is_forgotten() {
+async fn the_last_save_survives_five_collisions_without_another_file_write() {
     let rig = Rig::new().await;
     let mut files = rig.files(&[("one", "knowledge/note.md")], None);
     for version in 2..7 {
@@ -238,20 +245,58 @@ async fn a_document_that_keeps_changing_is_given_up_and_nothing_is_forgotten() {
         rig.answer(row(version, "person\nstart"));
     }
     rig.write("knowledge/note.md", "start\nagent");
-    let sent = rig.save(&mut files).await;
-    assert_eq!(sent.iter().filter(|c| c["body"].is_string()).count(), 5);
-    rig.server.lock().unwrap().next.clear();
+    let ended = CancellationToken::new();
+    ended.cancel();
+    files.follow(&rig.actions, &rig.db, "s", &ended).await;
+    let sent = rig.sent();
+    assert_eq!(sent.last(), Some(&edit("one", 6, "person\nstart\nagent")));
+    assert_eq!(sent.len(), 11);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_sixth_collision_ends_the_batch() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    for version in 2..7 {
+        rig.answer(refused("stale"));
+        rig.answer(row(version, "person\nstart"));
+    }
+    rig.answer(refused("stale"));
     rig.write("knowledge/note.md", "start\nagent");
-    assert_eq!(rig.save(&mut files).await, [edit("one", 1, "start\nagent")]);
+    assert_eq!(rig.save(&mut files).await.len(), 11);
+    assert_eq!(rig.save(&mut files).await, [] as [Value; 0]);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_stripped_title_does_not_change_the_next_insertion() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    rig.answer((
+        200,
+        json!({"ok":true,"data":{"document":{"version":2,"body":"start"}}}),
+    ));
+    rig.write("knowledge/note.md", "# Note\n\nstart");
+    rig.save(&mut files).await;
+    rig.write("knowledge/note.md", "# Note\n\nintro\nstart");
+    assert_eq!(rig.save(&mut files).await, [edit("one", 2, "intro\nstart")]);
 }
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn a_stale_save_of_an_app_page_is_dropped_and_the_next_one_goes_through() {
     let rig = Rig::new().await;
-    let mut files = rig.files(&[("one", "knowledge/page.html")], None);
+    // A title with an extension supplies the filename even for an HTML document.
+    rig.write("knowledge/page.md", "start");
+    let page = json!({"version":1,"source_path":"knowledge/page.md","format":"html"});
+    rig.write(
+        ".fabric/manifest.json",
+        &json!({"items":{"one":page}}).to_string(),
+    );
+    let mut files = Files::open(rig.dir.path(), None).unwrap();
     rig.answer(refused("stale"));
-    rig.write("knowledge/page.html", "competing");
+    rig.write("knowledge/page.md", "competing");
     assert_eq!(
         rig.save(&mut files).await,
         [edit("one", 1, "competing"), json!({"ids":["one"]})]
@@ -261,7 +306,7 @@ async fn a_stale_save_of_an_app_page_is_dropped_and_the_next_one_goes_through() 
         [] as [Value; 0],
         "not sent again"
     );
-    rig.write("knowledge/page.html", "later");
+    rig.write("knowledge/page.md", "later");
     assert_eq!(rig.save(&mut files).await, [edit("one", 7, "later")]);
 }
 

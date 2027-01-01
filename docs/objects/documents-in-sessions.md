@@ -57,7 +57,7 @@ Writeback rules by path:
 
 **Move detection.** A rename is detected by the `_<id8>` suffix in the filename. A file moved within `knowledge/` is a reparent of the document that carries that id, not a delete + create.
 
-**Writing beside others.** What the agent changed in a Markdown file goes into the document line by line, so what others wrote meanwhile stays; a line both changed is the agent's. If the version in the DB is newer than the one the runner holds, it reads the document, merges again and retries, up to 5 times. An app page (`.html`) is not merged: a stale save is discarded and the runner moves on to the current version.
+**Writing beside others.** The runner merges Markdown changes line by line. If both writers changed the same line, the agent’s version wins. After a stale save the runner reads the latest document, merges and tries again up to five times. If the fifth retry also fails, the runner drops the rest of the batch. The file needs another write to trigger a new save, even at the end of the run. For HTML app pages the runner discards a stale save and uses the current version for the next write.
 
 **Deletes.** Deleting a file from `knowledge/` does not delete the document. The watcher ignores delete events.
 
