@@ -703,6 +703,34 @@ fn the_button_stands_level_with_the_block_under_the_pointer_and_stays_there() {
 }
 
 #[test]
+fn the_button_goes_when_a_colleagues_text_moves_the_blocks() {
+    for edit in [false, true] {
+        let mut live = open_with(&two());
+        if edit {
+            live.click("document-edit");
+            loaded(&mut live);
+            settle(&mut live);
+        }
+        hover(&mut live, SECOND);
+        assert!(has(&live, "comment-add"));
+        let newer = format!("A colleague's line.\n\n{BODY}");
+        live.answer(
+            "open_document",
+            &with(&[("body", &newer)]).replace(r#""version":1"#, r#""version":2"#),
+        );
+        live.rt.update(|s, _| {
+            s.changed("document:d1");
+            s.changed("typing:d1");
+        });
+        until(&mut live, |live| live.shows("A colleague's line."));
+        settle(&mut live);
+        assert!(!has(&live, "comment-add"), "edit={edit}");
+        hover(&mut live, SECOND);
+        assert!(has(&live, "comment-add"));
+    }
+}
+
+#[test]
 fn the_button_opens_a_box_for_the_whole_block_which_only_cancel_or_escape_give_up() {
     let mut live = open_with(&two());
     hover(&mut live, FIRST);

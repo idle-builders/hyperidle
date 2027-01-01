@@ -502,6 +502,8 @@ impl Margin {
     /// The text is about to read `now`: what is held by its place in it goes to its words there.
     /// What loses its words is let go; a comment waiting to be posted stays in its box.
     pub(super) fn carry(&mut self, now: &str) {
+        // The block under the pointer can be another one now, or at another height.
+        self.over = None;
         let was = &self.spelled;
         let to = |spot| {
             let words = &was[comments::spot_bytes(was, spot)];
