@@ -93,6 +93,7 @@ async fn deliver(ws: Workspace) {
         let concerned = {
             let mut open = ws.inbox.open();
             open.waiting = 0;
+            open.cursors = 0;
             if open.all.is_empty() {
                 open.delivering = false;
                 end.0 = None;
@@ -520,14 +521,17 @@ impl Seen<'_> {
                 None
             }
             Command::Cursor { topic, at } => {
-                // Who follows the typing may see the document.
+                // A subscription may outlive permission to read.
                 let follows = inbox
                     .open()
                     .all
                     .get(&id)
                     .is_some_and(|c| c.topics.contains(topic.as_str()));
-                if follows {
-                    let payload = json!([topic, actor, at]).to_string();
+                if follows
+                    && self.may_follow(actor, &topic).await?
+                    && let payload = json!([topic, actor, at]).to_string()
+                    && payload.len() < 8000
+                {
                     let inbox = inbox.clone();
                     // As a signal: delivery does not wait for the write.
                     tokio::spawn(async move {

@@ -56,7 +56,7 @@ impl Mate {
         let (before, after) = body.split_at(at);
         let before = before.rsplit('\n').next().unwrap_or_default();
         let after = after.split('\n').next().unwrap_or_default();
-        if self.at.is_none() || self.line.0 != before || self.line.1 != after {
+        if self.at != Some(at) || self.line.0 != before || self.line.1 != after {
             self.line = (before.to_owned(), after.to_owned());
             self.stirred = true;
         }

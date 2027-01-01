@@ -462,6 +462,11 @@ async fn cursors(url: &str, schema: &str) {
     say(&mut mine, json!({"type":"subscribe","topic":"typing:doc"})).await;
     assert_eq!(next_ws(&mut mine).await["type"], "subscribed");
     say(&mut mine, json!({"type":"cursor","document":"doc","at":2})).await;
+    say(
+        &mut mine,
+        json!({"type":"cursor","document":"doc","at":null}),
+    )
+    .await;
     let mut claimed = cursor(3);
     claimed["user"] = "other".into();
     say(&mut mine, claimed).await;
@@ -477,6 +482,10 @@ async fn cursors(url: &str, schema: &str) {
     // Out of the other's sight: they still follow, and hear nothing of it.
     s.edit(json!({"id":"doc","scopeKind":"user","scopeId":"me"}))
         .await;
+    // A subscription can outlive permission to read.
+    say(&mut near, cursor(1)).await;
+    say(&mut near, json!({"type":"subscribe","topic":"tasks"})).await;
+    assert_eq!(next_ws(&mut near).await["type"], "subscribed");
     say(&mut mine, cursor(2)).await;
     // My own comes back: the announcement has been delivered.
     assert_eq!(next_ws(&mut mine).await["at"], 2);

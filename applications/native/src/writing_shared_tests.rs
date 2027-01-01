@@ -641,3 +641,14 @@ fn my_cursor_is_told_while_the_text_has_the_keyboard_and_not_too_often() {
     go(&mut live, "/work/t1");
     assert_eq!(line.places(), [None]);
 }
+
+#[test]
+fn moving_between_identical_lines_shows_the_name_again() {
+    let doc = shared("Same.\n\nSame.");
+    let (mut live, line) = with_cursors(&doc);
+    line.cursor(&mut live, "maya", Some((1, 0)));
+    after(&mut live, 2.1);
+    assert!(!live.shows("Maya Chen"));
+    line.cursor(&mut live, "maya", Some((1, 7)));
+    assert!(live.shows("Maya Chen"));
+}

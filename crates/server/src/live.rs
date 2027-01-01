@@ -49,6 +49,7 @@ struct Open {
     followers: HashMap<Arc<str>, HashSet<u64>>,
     /// Announcements heard and not yet taken for delivery.
     waiting: usize,
+    cursors: usize,
 }
 
 struct Connection {
@@ -334,7 +335,13 @@ fn hear(open: &Mutex<Open>, work: &mpsc::UnboundedSender<Work>, payload: &str) {
         && !topic.contains('\0')
         && !user.contains('\0')
     {
-        Work::Cursor { topic, user, at }
+        // A burst of cursors must never crowd out changes or end connections.
+        if open.cursors >= 64 || !open.followers.contains_key(topic.as_str()) {
+            return;
+        }
+        open.cursors += 1;
+        let _ = work.send(Work::Cursor { topic, user, at });
+        return;
     } else if let Ok((topic, thread, _)) =
         serde_json::from_str::<(String, Option<String>, usize)>(payload)
         // Anyone with a role in the same database can send here. A NUL would fail the
@@ -568,15 +575,13 @@ async fn serve(
                     }
                     // Not answered, whatever it says.
                     (Some("cursor"), _) => {
-                        let at = match (&msg["version"], &msg["at"]) {
-                            (Value::Null, Value::Null) => None,
-                            (version, at) => match version.as_u64().zip(at.as_u64()) {
-                                Some(place) => Some(place),
-                                None => continue,
-                            },
-                        };
-                        let Some(document) = field("document").filter(|_| !deployment) else {
-                            continue;
+                        let Some(document) = msg["document"].as_str().filter(|d| {
+                            !deployment && !d.is_empty() && d.len() <= LONGEST_TOPIC - "typing:".len() && !d.contains('\0')
+                        }) else { continue };
+                        let at = match (msg.get("version"), msg.get("at")) {
+                            (None, None) => None,
+                            (Some(v), Some(a)) if v.is_u64() && a.is_u64() => v.as_u64().zip(a.as_u64()),
+                            _ => continue,
                         };
                         let topic = format!("typing:{document}");
                         Command::Cursor { topic, at }
@@ -840,6 +845,13 @@ mod tests {
             .connected("ada".into(), "key".into(), false)
             .await
             .unwrap();
+        inbox.open().follow(ada.id, "typing:doc".into());
+        for _ in 0..=MOST_WAITING {
+            hear(&inbox.open, &inbox.work, r#"["typing:doc","ben",[1,2]]"#);
+        }
+        assert!(inbox.open().all[&ada.id].out.is_some());
+        let cursors = inbox.queued.lock().await.len();
+        assert!((1..=MOST_WAITING).contains(&cursors));
         for _ in 0..MOST_WAITING {
             hear(&inbox.open, &inbox.work, KEYS);
         }
@@ -848,7 +860,7 @@ mod tests {
             hear(&inbox.open, &inbox.work, KEYS);
         }
         assert!(inbox.open().all[&ada.id].out.is_none());
-        assert_eq!(inbox.queued.lock().await.len(), MOST_WAITING + 1);
+        assert_eq!(inbox.queued.lock().await.len(), cursors + MOST_WAITING + 1);
     }
 
     #[tokio::test]
