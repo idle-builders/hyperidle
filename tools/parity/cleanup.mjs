@@ -3,34 +3,37 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
-// PostgreSQL has its own process group. A stale postmaster.pid alone cannot identify it.
+/** Stops a database left running in any profile of this folder. */
 export async function stopOrphanPostgres(folder) {
-	entries: for (const entry of fs.readdirSync(folder)) {
-		const data = path.join(folder, entry, "postgres");
-		const file = path.join(data, "postmaster.pid");
-		if (!fs.lstatSync(path.dirname(data), { throwIfNoEntry: false })?.isDirectory() ||
-			!fs.lstatSync(data, { throwIfNoEntry: false })?.isDirectory() ||
-			!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-		try {
-			const lines = fs.readFileSync(file, "utf8").split("\n");
-			const pid = Number(lines[0]);
-			const socket = lines[4];
-			if (!Number.isInteger(pid) || pid <= 1 || lines[1] !== data) continue;
-			const owns = () => {
-				const cwd = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-c", "postgres", "-Fn"], { encoding: "utf8" });
-				return cwd.split("\n").includes("n" + fs.realpathSync(data));
-			};
-			// Fast shutdown, then immediate: killed hard, PostgreSQL leaves its shared memory
-			// segment behind, and macOS has only 32.
-			for (const [signal, waits] of [["SIGINT", 300], ["SIGQUIT", 100], ["SIGKILL", 0]]) {
-				if (!fs.existsSync(file)) break;
-				if (!owns()) continue entries;
-				process.kill(pid, signal);
-				for (let i = 0; i < waits && fs.existsSync(file); i++) await wait(100);
-			}
-			if (/^\/tmp\/hi-pg-[a-zA-Z0-9]+$/.test(socket)) fs.rmdirSync(socket);
-		} catch {}
-	}
+	for (const entry of fs.readdirSync(folder)) await stopPostgres(path.join(folder, entry));
+}
+
+// PostgreSQL has its own process group. A stale postmaster.pid alone cannot identify it.
+export async function stopPostgres(profile) {
+	const data = path.join(profile, "postgres");
+	const file = path.join(data, "postmaster.pid");
+	if (!fs.lstatSync(profile, { throwIfNoEntry: false })?.isDirectory() ||
+		!fs.lstatSync(data, { throwIfNoEntry: false })?.isDirectory() ||
+		!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+	try {
+		const lines = fs.readFileSync(file, "utf8").split("\n");
+		const pid = Number(lines[0]);
+		const socket = lines[4];
+		if (!Number.isInteger(pid) || pid <= 1 || lines[1] !== data) return;
+		const owns = () => {
+			const cwd = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-c", "postgres", "-Fn"], { encoding: "utf8" });
+			return cwd.split("\n").includes("n" + fs.realpathSync(data));
+		};
+		// Fast shutdown, then immediate: killed hard, PostgreSQL leaves its shared memory
+		// segment behind, and macOS has only 32.
+		for (const [signal, waits] of [["SIGINT", 300], ["SIGQUIT", 100], ["SIGKILL", 0]]) {
+			if (!fs.existsSync(file)) break;
+			if (!owns()) return;
+			process.kill(pid, signal);
+			for (let i = 0; i < waits && fs.existsSync(file); i++) await wait(100);
+		}
+		if (/^\/tmp\/hi-pg-[a-zA-Z0-9]+$/.test(socket)) fs.rmdirSync(socket);
+	} catch {}
 }
 
 if (import.meta.main) {
