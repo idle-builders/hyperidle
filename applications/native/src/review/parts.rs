@@ -460,7 +460,7 @@ impl Shown {
         let look = t.accent.r.to_bits();
         let of = |field| string(part, field).unwrap_or_default();
         let kind = of("kind");
-        let marks = self.marks(index, slot, of("id"), layer);
+        let marks = (kind == "text").then(|| self.marks(index, slot, of("id"), layer));
         let carried = layer.view(index, slot, part);
         let content = |keyed: bool| {
             let content = col().w_full().clip_corners([0., 0., t.r, t.r]);
@@ -473,7 +473,7 @@ impl Shown {
                 "code" => content.children(self.code(slot, index, look)),
                 "preview" => content.children(self.preview(slot, wide)),
                 _ => content.padding(t.sp_6).children(match kind {
-                    "text" => self.mail(slot, index, part, &marks),
+                    "text" => marks.as_ref().and_then(|m| self.mail(slot, index, part, m)),
                     "numbers" => Some(numbers(slot, part)),
                     "items" => Some(items(slot, part)),
                     "image" => self.image(slot, part),
@@ -488,7 +488,13 @@ impl Shown {
         let content = if virtual_code || kind == "preview" {
             content(true)
         } else {
-            let version = (round, self.version, look, slot, marks.at.clone());
+            let version = (
+                round,
+                self.version,
+                look,
+                slot,
+                marks.as_ref().map(|m| m.at.clone()),
+            );
             rune::memo(format!("art-content-{slot}"), version, || content(false))
         };
         col()
