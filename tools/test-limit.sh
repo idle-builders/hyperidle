@@ -21,11 +21,18 @@ exec perl -e '
     # Short: a Unix socket path inside it has at most 104 bytes.
     my $folder = tempdir("hit.XXXXXX", DIR => "/tmp");
     my $inode = (stat $folder)[1];
+    # A build that replaces the program while this run goes on makes macOS distrust the run and ask
+    # the person whether it may use the throwaway keys of the TLS tests. A link of its own stays.
+    for my $old (glob "\Q$binary\E.*") {
+        unlink $old if $old =~ /\.(\d+)$/ && !kill 0, $1;
+    }
+    my $own = "$binary.$$";
+    link $binary, $own or die "$own: $!";
     my $test = fork // die "fork: $!";
     if (!$test) {
         setpgrp or die "setpgrp: $!";
         $ENV{TMPDIR} = $folder;
-        exec {$ARGV[0]} @ARGV or die "$ARGV[0]: $!";
+        exec {$own} @ARGV or die "$own: $!";
     }
     # Give the group time to shut down its services even after Ctrl-C.
     for my $signal (qw(INT TERM HUP)) {
@@ -43,6 +50,7 @@ exec perl -e '
     my $status = $?;
     alarm 0;
     kill "TERM", -$test;
+    unlink $own;
     die "test directory replaced" unless (lstat $folder)[1] == $inode;
     # The Mac launcher detaches its host. Let the holder of this profile lock
     # close its own services before looking for a stranded database.
