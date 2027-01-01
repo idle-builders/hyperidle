@@ -23,6 +23,11 @@ pub enum Bad {
 pub struct Headers(Vec<(String, Vec<u8>)>);
 
 impl Headers {
+    /// Whether the connection serves another request after this one and its answer.
+    pub fn keep_alive(&self, http11: bool) -> bool {
+        !self.has("connection", "close") && (http11 || self.has("connection", "keep-alive"))
+    }
+
     fn of(fields: &[httparse::Header]) -> Self {
         Self(
             fields
@@ -87,12 +92,6 @@ impl Head {
     pub fn query(&self) -> Option<&str> {
         let target = self.target.split('#').next().unwrap_or_default();
         target.split_once('?').map(|(_, query)| query)
-    }
-
-    /// Whether the connection serves another request after this one.
-    pub fn keeps_alive(&self) -> bool {
-        !self.headers.has("connection", "close")
-            && (self.http11 || self.headers.has("connection", "keep-alive"))
     }
 
     /// Where a request's body ends. Refuses what two readers could take differently.
@@ -207,12 +206,6 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// Whether the connection serves another request once this answer is read.
-    pub fn keeps_alive(&self) -> bool {
-        !self.headers.has("connection", "close")
-            && (self.http11 || self.headers.has("connection", "keep-alive"))
-    }
-
     /// Where the body of an answer to `method` ends; `None` when only closing the connection
     /// ends it. Refuses what two readers could take differently.
     pub fn framing(&self, method: &str) -> Result<Option<Framing>, Bad> {

@@ -521,7 +521,7 @@ async fn connection<H>(
             break;
         };
         let (http11, head_only) = (head.http11, head.method == "HEAD");
-        let keep = head.keeps_alive();
+        let keep = head.headers.keep_alive(head.http11);
         request.expects_continue = http11 && head.headers.has("expect", "100-continue");
         request.head = head;
         let mut response = handler(&mut request).await;
