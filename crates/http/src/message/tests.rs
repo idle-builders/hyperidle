@@ -264,7 +264,7 @@ fn random_and_mutated_bytes_never_panic_and_read_the_same_in_any_pieces() {
             let _ = (
                 head.path(),
                 head.query(),
-                head.keeps_alive(),
+                head.headers.keep_alive(head.http11),
                 head.framing(),
             );
             // The same head, and no other, comes out of more bytes.
