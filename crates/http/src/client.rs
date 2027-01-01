@@ -208,7 +208,7 @@ impl Client {
         let keep = self.config.keep.is_some()
             && sent
             && head.status != 101
-            && head.keeps_alive()
+            && head.headers.keep_alive(head.http11)
             && framing.is_some()
             // A caller that names one means something else than our keeping it.
             && !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("connection"));

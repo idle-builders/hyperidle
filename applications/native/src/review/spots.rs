@@ -11,15 +11,23 @@ use std::rc::Rc;
 /// A few words for what was pointed at, in quotes: at most 40 UTF-16 units, cut between letters
 /// as seen.
 pub fn quote(words: &str) -> String {
-    let said = words
-        .split(js_space)
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if units(&said) <= 40 {
-        return format!("“{said}”");
+    let (mut said, mut long, mut space) = (String::new(), 0, false);
+    for c in words.chars() {
+        if js_space(c) {
+            space = !said.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut space) {
+            said.push(' ');
+            long += 1;
+        }
+        said.push(c);
+        long += c.len_utf16();
+        if long > 40 {
+            return format!("“{}…”", crate::reader::prefix(&said, 39));
+        }
     }
-    format!("“{}…”", crate::reader::prefix(&said, 39))
+    format!("“{said}”")
 }
 
 /// A number as the old page writes it: a whole one has no point.

@@ -431,13 +431,14 @@ impl State {
                 load.reconnect(&session.link);
                 if load.poll() {
                     changed = true;
-                    said |= thread.is_some_and(|t| std::ptr::eq(t, load));
+                    said |=
+                        load.problem().is_none() && thread.is_some_and(|t| std::ptr::eq(t, load));
                 }
             }
             if changed {
                 open.rev = next_rev();
             }
-            // The messages are copied out only when their own read has answered.
+            // The messages are copied out only when their own read has answered with them.
             if said && let Some(picked) = &mut open.picked {
                 let sent = picked.thread.data().and_then(|d| d.get("messages"));
                 picked.messages = crate::timeline::messages(rows(sent));
