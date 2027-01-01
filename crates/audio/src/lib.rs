@@ -369,6 +369,8 @@ mod mac {
                 prefs.setJavaScriptCanOpenWindowsAutomatically(false);
                 prefs.setFraudulentWebsiteWarningEnabled(false);
                 // Or macOS stops the page, and the call with it, seconds after it is out of sight.
+                // Its timers run only about once a second there all the same; nothing in
+                // call.html needs them sooner.
                 prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::None);
                 config.userContentController().addScriptMessageHandler_name(
                     ProtocolObject::from_ref(&*delegate),
