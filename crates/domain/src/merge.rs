@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::ops::Range;
 
 /// Past this many differences the stretch between the first and last one counts as replaced.
 const FAR: usize = 1000;
@@ -37,20 +38,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
             out.push(kept.to_owned().into());
         };
         let ours: Vec<&str> = m.put[i].iter().map(|&j| mine[j]).collect();
-        let mut others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
-        // Both put one line in place of the same one: it is that line edited twice.
-        let one = |s: &Changes, side: &[&str]| {
-            let beside = |n: usize| n >= base.len() || s.to[n].is_some();
-            s.to[i].is_none()
-                && s.put[i].len() == 1
-                && !side[s.put[i][0]].trim().is_empty()
-                && s.put[i + 1].is_empty()
-                && beside(i.wrapping_sub(1))
-                && beside(i + 1)
-        };
-        if base.get(i).is_some_and(|l| !l.trim().is_empty()) && one(&m, &mine) && one(&t, &theirs) {
-            others.clear();
-        }
+        let others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
         // What both put in alike, at the start or the end, counts once, but not the blank lines
         // that part the rest of theirs from the rest of mine.
         let alike = |(a, b): &(&&str, &&str)| key(a) == key(b);
@@ -186,10 +174,17 @@ fn tables(text: &[Cow<str>]) -> Vec<Table> {
     let parts = |line: &Cow<str>| split(line.trim_end());
     let mut out = Vec::new();
     let mut from = 0;
+    // What is in a code block is no table.
+    let mut code = false;
     while from + 1 < text.len() {
+        let line = text[from].trim_start_matches([' ', '>', '-']);
+        if line.starts_with("```") || line.starts_with("~~~") {
+            code = !code;
+        }
         // A row of dashes under it makes a line the start of a table.
         let second = parts(&text[from + 1]);
-        if !second.is_some_and(|r| r[1..r.len() - 1].iter().all(dashes))
+        if code
+            || !second.is_some_and(|r| r[1..r.len() - 1].iter().all(dashes))
             || parts(&text[from]).is_none()
         {
             from += 1;
@@ -219,50 +214,75 @@ fn worded(rows: &[Vec<String>]) -> Vec<Vec<&str>> {
     out
 }
 
-/// Which column of `side` is which of `base`, judged by all rows that correspond; `None` for a
-/// new one. Nothing when that cannot be said.
-fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Option<Vec<Option<usize>>> {
+/// Which column of `side` is which of `base`, judged by the rows that correspond; `None` for a
+/// new one.
+fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Vec<Option<usize>> {
     let (width, wide) = (base[0].len() - 2, side[0].len() - 2);
     // A side as wide as the base changed no column, whatever moved between its cells.
     if width == wide {
-        return Some((0..width).map(Some).collect());
+        return (0..width).map(Some).collect();
     }
+    // The first rows are enough to tell the columns by.
+    let [base, side] = [base, side].map(|rows| &rows[..rows.len().min(PAIRS.isqrt())]);
     let [a, b] = [base, side].map(worded);
     // The first two rows of both are the header and the dashes.
     let rows = pairs_by(base.len(), side.len(), |i, j| match (i, j) {
         (0, 0) | (1, 1) => usize::MAX / 4,
         _ => a[i].iter().filter(|c| b[j].contains(c)).count(),
     });
+    // Sure columns are those with the same or nearly the same words in the same rows; the header
+    // names its column, as much as two other rows.
     let matched = pairs_by(width, wide, |x, y| {
         let like = |&(i, j): &(usize, usize)| {
-            let (a, b) = (base[i][x + 1].trim(), side[j][y + 1].trim());
+            let (was, is) = (base[i][x + 1].trim(), side[j][y + 1].trim());
+            let (start, end) = ends(was, is);
             let like = match () {
-                _ if i == 1 => 0,
-                _ if a == b && a.is_empty() => 1,
-                _ if a == b => 100,
-                _ if likeness(a, b, true) > 0 => 10,
+                _ if i == 1 || was.is_empty() => 0,
+                _ if was == is => 10,
+                _ if (start + end) * 2 >= was.len().max(is.len()) => 1,
                 _ => 0,
             };
-            // The header names its column.
-            if i == 0 { like * base.len() } else { like }
+            if i == 0 { like * 2 } else { like }
         };
-        rows.iter().map(like).sum()
+        // Of two as sure, the one that moves less.
+        let like: usize = rows.iter().map(like).sum();
+        like * 2 + usize::from(like > 0 && x == y)
     });
     let mut out = vec![None; wide];
     let (mut x, mut y) = (0, 0);
     for (m, n) in matched.into_iter().chain([(width, wide)]) {
-        // As many columns on both sides between two sure ones: they were written over.
-        if m - x == n - y {
-            (y..n).zip(x..m).for_each(|(y, x)| out[y] = Some(x));
-        } else if m > x && n > y {
-            return None;
-        }
+        // Between two sure ones they were written over, in order; the rest are new or gone.
+        (y..n).zip(x..m).for_each(|(y, x)| out[y] = Some(x));
         if n < wide {
             out[n] = Some(m);
         }
         (x, y) = (m + 1, n + 1);
     }
-    Some(out)
+    out
+}
+
+/// Which row of `side` each row of `base` became, compared by the columns both have.
+fn partners_of_rows(
+    base: &[Vec<String>],
+    side: &[Vec<String>],
+    columns: &[Option<usize>],
+) -> Vec<Option<usize>> {
+    let both: Vec<(usize, usize)> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(y, x)| Some(((*x)?, y)))
+        .collect();
+    let only = |table: &[Vec<String>], at: fn(&(usize, usize)) -> usize| -> Vec<String> {
+        let cells = |row: &Vec<String>| {
+            let cells = both.iter().map(|c| row[at(c) + 1].as_str());
+            format!("|{}|", cells.collect::<Vec<_>>().join("|"))
+        };
+        table[2..].iter().map(cells).collect()
+    };
+    let (a, b) = (only(base, |c| c.0), only(side, |c| c.1));
+    let [a, b] = [&a, &b].map(|t| t.iter().map(String::as_str).collect::<Vec<_>>());
+    let body = changes(&a, &b).to.into_iter().map(|j| j.map(|j| j + 2));
+    [Some(0), Some(1)].into_iter().chain(body).collect()
 }
 
 /// Gives all three forms of a table the same columns where a side put one in or took one out,
@@ -302,9 +322,7 @@ fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) {
         if mine[0].len() == base[0].len() && theirs[0].len() == base[0].len() {
             continue;
         }
-        let (Some(m), Some(t)) = (columns(base, mine), columns(base, theirs)) else {
-            continue;
-        };
+        let (m, t) = (columns(base, mine), columns(base, theirs));
         let width = base[0].len() - 2;
         // The new columns of a side that stand before column `gap` of the base.
         let new = |side: &[Option<usize>], gap: usize| -> Vec<usize> {
@@ -350,10 +368,42 @@ fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) {
         if layout.is_empty() {
             continue;
         }
-        for (k, (from, rows)) in forms.into_iter().enumerate() {
-            for (i, row) in rows.iter().enumerate() {
-                let none = if i == 1 { " --- " } else { "  " };
-                let cells = layout.iter().map(|c| c[k].map_or(none, |y| &row[y + 1]));
+        // For each form, where each row of the base stands in it.
+        let to = [
+            (0..base.len()).map(Some).collect(),
+            partners_of_rows(base, mine, &m),
+            partners_of_rows(base, theirs, &t),
+        ];
+        // Whether a side's form of row `b` still has one of its words where it was.
+        let holds = |b: usize, side: usize| {
+            let columns = [&m, &t][side - 1].iter().enumerate();
+            to[side][b].is_some_and(|j| {
+                columns.filter_map(|(y, x)| Some((y, (*x)?))).any(|(y, x)| {
+                    let was = base[b][x + 1].trim();
+                    !was.is_empty() && was == forms[side].1[j][y + 1].trim()
+                })
+            })
+        };
+        for (k, (from, form)) in forms.into_iter().enumerate() {
+            let mut of = vec![None; form.len()];
+            for (b, j) in to[k].iter().enumerate() {
+                if let Some(j) = *j {
+                    of[j] = Some(b);
+                }
+            }
+            for (i, (row, of)) in form.iter().zip(of).enumerate() {
+                let cells = layout.iter().map(|c| match c[k] {
+                    Some(y) => &row[y + 1],
+                    // A column a side put in: that side's own cell of this row, so that it
+                    // changes nothing here. Not in the base for a row the other side may have
+                    // taken out: what was written there keeps the row.
+                    None => {
+                        let (adder, y) = c[2].map_or_else(|| (1, c[1].unwrap_or(0)), |y| (2, y));
+                        of.filter(|&b| k > 0 || (1..3).all(|s| s == adder || holds(b, s)))
+                            .and_then(|b| to[adder][b])
+                            .map_or("  ", |j| &forms[adder].1[j][y + 1])
+                    }
+                });
                 let parts: Vec<&str> = [&*row[0]].into_iter().chain(cells).chain([""]).collect();
                 texts[k][from + i] = parts.join("|").into();
             }
@@ -389,7 +439,7 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
     let equal = same(&keys[0], &keys[1]);
     // A blank line with nothing equal right beside it says nothing about what became of what:
     // paired by itself it would part a line from its changed form.
-    let words = |i: usize| !base[i].trim().is_empty();
+    let words = |i: usize| !blank(base[i]);
     let firm = |n: usize| {
         let (a, b) = equal[n];
         let beside = [n.wrapping_sub(1), n + 1];
@@ -410,12 +460,24 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
         .collect();
     for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
-        let matches = pairs_by(a - i, b - j, |x, y| {
+        let alike = pairs_by(a - i, b - j, |x, y| {
             let (left, right) = (keys[0][i + x], keys[1][j + y]);
             likeness(left.1, right.1, left.0 == right.0)
         });
+        let mut matches = Vec::new();
+        let (mut x, mut y) = (i, j);
+        for (m, n) in alike
+            .into_iter()
+            .map(|(m, n)| (i + m, j + n))
+            .chain([(a, b)])
+        {
+            matches.extend(left_over(base, side, x..m, y..n));
+            if m < a {
+                matches.push((m, n));
+            }
+            (x, y) = (m + 1, n + 1);
+        }
         for (x, y) in matches {
-            let (x, y) = (i + x, j + y);
             // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
             out.to[x] = Some(y);
@@ -428,6 +490,32 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
         (i, j) = (a + 1, b + 1);
     }
     out
+}
+
+/// A blank line, also one of a quote.
+fn blank(line: &str) -> bool {
+    line.trim_start_matches([' ', '>']).is_empty()
+}
+
+/// What is left between two pairs, though unlike: one line with words on both sides is one line
+/// changed, and so are as many table rows on both, in order.
+fn left_over(
+    base: &[&str],
+    side: &[&str],
+    was: Range<usize>,
+    is: Range<usize>,
+) -> Vec<(usize, usize)> {
+    let worded = |text: &[&str], at: Range<usize>| -> Vec<usize> {
+        at.filter(|&k| !blank(text[k])).collect()
+    };
+    let (a, b) = (worded(base, was), worded(side, is));
+    let rows =
+        |text: &[&str], at: &[usize]| at.iter().all(|&k| split(text[k].trim_end()).is_some());
+    if a.len() == b.len() && (a.len() == 1 || rows(base, &a) && rows(side, &b)) {
+        a.into_iter().zip(b).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// How much two texts have the same at their start and at their end, in bytes of whole letters.
@@ -464,7 +552,13 @@ fn likeness(a: &str, b: &str, same_item: bool) -> usize {
         return (a.len() * 3 * WORDS).max(1);
     }
     let marked = usize::from(same_item && a.chars().next() == b.chars().next());
-    let whole = (a, b);
+    // Table rows are alike by the cells they have in the same place, whatever their ends say.
+    let cells = if a.ends_with('|') && b.ends_with('|') {
+        let same = a.split('|').zip(b.split('|')).filter(|(a, b)| a == b);
+        same.map(|c| c.0.trim().len()).sum()
+    } else {
+        0
+    };
     let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
@@ -473,31 +567,8 @@ fn likeness(a: &str, b: &str, same_item: bool) -> usize {
     if close && !a.is_empty() {
         (shared + marked + 1) * WORDS
     } else {
-        widened(whole.0, whole.1) * WORDS
+        cells * WORDS
     }
-}
-
-/// For two forms of a table row with a new column at both ends, so that each end is empty in
-/// one of them: how much stands in the same place in both.
-fn widened(a: &str, b: &str) -> usize {
-    // Without building anything: asked of every pair of rows that look unlike.
-    let empty = |row: &str| {
-        let before = row.strip_suffix('|')?.trim_end();
-        let first = row.split_once('|')?.1.trim_start();
-        Some([first.starts_with('|'), before.ends_with('|')])
-    };
-    let differ = |(x, y): ([bool; 2], [bool; 2])| x[0] != y[0] && x[1] != y[1];
-    if !empty(a).zip(empty(b)).is_some_and(differ) {
-        return 0;
-    }
-    let (Some(a), Some(b)) = (split(a), split(b)) else {
-        return 0;
-    };
-    if a.len() != b.len() {
-        return 0;
-    }
-    let same = a.iter().zip(&b).skip(1).filter(|(a, b)| a == b);
-    same.map(|c| c.0.trim().len()).sum()
 }
 
 /// The longest run of equal elements in order (Myers).
@@ -624,6 +695,7 @@ fn pairs_by(n: usize, m: usize, likeness: impl Fn(usize, usize) -> usize) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     /// `/` parts the lines.
     fn merged(base: &str, mine: &str, theirs: &str) -> String {
@@ -712,7 +784,7 @@ mod tests {
             ("old", "xx", "yy", "xx"),
             ("| c |", "| x |", "| y |", "| x |"),
             // More than one line for one, or several lines: all stay.
-            ("a/old/c", "a/xx/zz/c", "a/yy/c", "a/yy/xx/zz/c"),
+            ("a/old/c", "a/xx/zz/c", "a/yy/c", "a/xx/zz/yy/c"),
             ("a/old/gone/c", "a/xx/c", "a/yy/c", "a/yy/xx/c"),
             // No line is deleted: both stay.
             ("a//b", "a/x/b", "a/y/b", "a/y/x/b"),
@@ -741,6 +813,16 @@ mod tests {
             ),
             ("| c | d |", "| cx | d |", "| cy | d |", "| cx | d |"),
             ("a/b/c", "a/b/c", "", ""),
+            // One line rewritten by one and changed a little by the other.
+            ("Draft", "Approved", "Draft!", "Approved"),
+            ("Draft", "Draft!", "Approved", "Draft!"),
+            // The empty line of a quote is no line that says where its neighbour went.
+            (
+                "> ant/>/> bee [x]",
+                "> cat/>/> ant//bee [x y]",
+                "> a1ant/>/> bee [x]",
+                "> cat/>/> a1ant//bee [x y]",
+            ),
         ] {
             assert_eq!(
                 merged(base, mine, theirs),
@@ -836,6 +918,30 @@ mod tests {
                 "a,b,n;-,-,-;c,d,m;e,f,  ",
             ),
             ("a,b;-,-;c,d", "b;-;d", "a,b;-,-;c,d;e,f", "b;-;d;f"),
+            // Mine rewrote a column's name and added one; their cell stays.
+            (
+                "Name,Status;-,-;Alice,Pending",
+                "Name,Phase,Cost;-,-,-;Alice,Done,42",
+                "Name,Status;-,-;Alice!,Pending",
+                "Name,Phase,Cost;-,-,-;Alice!,Done,42",
+            ),
+            // A row rewritten and widened by mine is still that row.
+            (
+                "Name,Status;-,-;Alice,Pending",
+                "Name,Status,Cost;-,-,-;Bob,Pending,42",
+                "Name,Status;-,-;Alice,Done",
+                "Name,Status,Cost;-,-,-;Bob,Done,42",
+            ),
+            // A column at one end, the first cell of theirs and the last of mine.
+            (
+                "a,b;-,-;c,d",
+                "a,b;-,-;c,dy",
+                "a,b,n;-,-,-;cx,d,t",
+                "a,b,n;-,-,-;cx,dy,t",
+            ),
+            // A row one deleted stays only where the other wrote in its new column.
+            ("a;-;c;e", "a;-;c", "a,n;-,-;c,m;e,u", "a,n;-,-;c,m;e,u"),
+            ("a;-;c;e", "a;-;c", "a,n;-,-;c,m;e,  ", "a,n;-,-;c,m"),
             (
                 r"a \| z,b;-,-;c,d",
                 r"a \| z,b,n;-,-,-;c,d,m",
@@ -853,18 +959,183 @@ mod tests {
     }
 
     #[test]
-    fn a_common_short_cell_makes_no_row_of_another() {
-        let rows = |first: &str| table(&format!("a,b;-,-;{first};pear,no"));
-        // Mine takes one row out and puts another in; theirs writes in the one taken out.
-        let result = merged(
-            &rows("pineapple,yes"),
-            &rows("watermelon,yes"),
-            &rows("pineapple,maybe"),
-        );
-        assert_eq!(
-            result,
-            table("a,b;-,-;watermelon,yes;pineapple,maybe;pear,no")
-        );
+    fn a_long_table_with_a_new_column_keeps_one_row_each() {
+        for count in [499, 1000] {
+            let table = |wide: bool, changed: &str| {
+                let mut rows = vec![if wide { "|a|b|n|" } else { "|a|b|" }.to_owned()];
+                rows.push(if wide { "|-|-|-|" } else { "|-|-|" }.to_owned());
+                for i in 0..count {
+                    let b = if i == 7 { changed } else { "b" };
+                    let n = if wide { "m|" } else { "" };
+                    rows.push(format!("|k{i}|{b}{i}|{n}"));
+                }
+                rows.join("\n")
+            };
+            let result = lines(&table(false, "b"), &table(true, "b"), &table(false, "x"));
+            assert_eq!(result, table(true, "x"), "{count} rows");
+        }
+    }
+
+    /// A table whose rows and columns have numbers; every cell's word is said once.
+    #[derive(Clone)]
+    struct Grid {
+        columns: Vec<u32>,
+        rows: Vec<u32>,
+        cells: BTreeMap<(u32, u32), String>,
+    }
+
+    impl Grid {
+        fn text(&self) -> String {
+            let row = |r: &u32| {
+                let cells: Vec<&str> = self
+                    .columns
+                    .iter()
+                    .map(|c| &*self.cells[&(*r, *c)])
+                    .collect();
+                format!("| {} |", cells.join(" | "))
+            };
+            let mut out: Vec<String> = self.rows.iter().map(row).collect();
+            out.insert(1, format!("|{}", " --- |".repeat(self.columns.len())));
+            format!("before\n\n{}\n\nafter", out.join("\n"))
+        }
+
+        /// One side's edits: it puts columns in, takes them out or renames them, changes cells,
+        /// and puts rows in or takes them out. Not both of the last, which would read as a row
+        /// written over.
+        fn edit(&mut self, random: &mut impl FnMut(usize) -> usize, side: char, id: &mut u32) {
+            let (columns, rows) = (random(3), random(2));
+            for _ in 0..1 + random(4) {
+                *id += 1;
+                let new = *id;
+                let word = |at: u32| format!("{side}{new}x{at}{side}");
+                match random(4) {
+                    0 if columns == 0 => {
+                        self.columns.insert(random(self.columns.len() + 1), new);
+                        for &r in &self.rows {
+                            self.cells.insert((r, new), word(r));
+                        }
+                    }
+                    0 if columns == 1 && self.columns.len() > 1 => {
+                        self.columns.remove(random(self.columns.len()));
+                    }
+                    0 if columns == 2 => {
+                        let at = self.columns[random(self.columns.len())];
+                        self.cells.insert((self.rows[0], at), word(0));
+                    }
+                    1 if rows == 0 => {
+                        self.rows.insert(1 + random(self.rows.len()), new);
+                        for &c in &self.columns {
+                            self.cells.insert((new, c), word(c));
+                        }
+                    }
+                    1 if self.rows.len() > 1 => {
+                        self.rows.remove(1 + random(self.rows.len() - 1));
+                    }
+                    _ => {
+                        let row = self.rows[random(self.rows.len())];
+                        let column = self.columns[random(self.columns.len())];
+                        self.cells.insert((row, column), word(0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// `TABLE_ROUNDS` and `TABLE_SEED` run it longer and elsewhere.
+    #[test]
+    fn two_random_edits_of_a_table_merge_cell_by_cell() {
+        let number =
+            |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().expect("a number"));
+        let (first, rounds) = (number("TABLE_SEED", 1), number("TABLE_ROUNDS", 3_000));
+        for seed in first..first + rounds {
+            let mut state = seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1;
+            let mut random = move |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let mut base = Grid {
+                columns: (0..2 + random(3) as u32).collect(),
+                rows: (0..2 + random(4) as u32).collect(),
+                cells: BTreeMap::new(),
+            };
+            for &r in &base.rows {
+                for &c in &base.columns {
+                    base.cells.insert((r, c), format!("k{r}x{c}k"));
+                }
+            }
+            let mut sides = [base.clone(), base.clone()];
+            let mut id = 10;
+            for (side, name) in sides.iter_mut().zip(['a', 'b']) {
+                side.edit(&mut random, name, &mut id);
+            }
+            // Where a side changed the width, each column it kept must still say one thing of the
+            // base: else the text does not tell which of them went.
+            let told = |side: &Grid| {
+                side.columns.len() == base.columns.len()
+                    || side
+                        .columns
+                        .iter()
+                        .filter(|c| base.columns.contains(c))
+                        .all(|&c| {
+                            side.rows
+                                .iter()
+                                .any(|&r| base.cells.get(&(r, c)) == Some(&side.cells[&(r, c)]))
+                        })
+            };
+            if !sides.iter().all(told) {
+                continue;
+            }
+            // Either side's text can reach the server first; the other merges into it.
+            for [sent, mine] in [[&sides[0], &sides[1]], [&sides[1], &sides[0]]] {
+                let (from, theirs, ours) = (base.text(), sent.text(), mine.text());
+                let merged = lines(&from, &ours, &theirs);
+                let shown = format!(
+                    "seed {seed}\nbase\n{from}\nmine\n{ours}\ntheirs\n{theirs}\nmerged\n{merged}"
+                );
+                // The one who sent takes the result in and then both say the same.
+                assert_eq!(lines(&theirs, &theirs, &merged), merged, "{shown}");
+                let stays = |c: &u32| {
+                    !base.columns.contains(c)
+                        || sent.columns.contains(c) && mine.columns.contains(c)
+                };
+                // Nothing to judge where no column of the base is left.
+                if !base.columns.iter().any(stays) {
+                    continue;
+                }
+                let rows: Vec<&str> = merged.lines().filter(|l| l.starts_with('|')).collect();
+                let wide: BTreeSet<usize> = rows.iter().map(|r| r.matches('|').count()).collect();
+                assert!(wide.len() < 2, "uneven\n{shown}");
+                for &r in &base.rows {
+                    let of_row = |line: &&&str| {
+                        base.columns
+                            .iter()
+                            .any(|c| line.contains(&base.cells[&(r, *c)]))
+                    };
+                    assert!(
+                        rows.iter().filter(of_row).count() < 2,
+                        "row {r} twice\n{shown}"
+                    );
+                }
+                for (side, other) in [(mine, sent), (sent, mine)] {
+                    for (&at, word) in &side.cells {
+                        let there = side.rows.contains(&at.0) && side.columns.contains(&at.1);
+                        let new = base.cells.get(&at) != Some(word);
+                        let taken = base.columns.contains(&at.1) && !other.columns.contains(&at.1);
+                        // A cell both changed is mine.
+                        let clash = std::ptr::eq(side, sent)
+                            && other.rows.contains(&at.0)
+                            && other.columns.contains(&at.1)
+                            && base.cells.contains_key(&at)
+                            && other.cells.get(&at) != base.cells.get(&at);
+                        if there && new && !taken && !clash {
+                            assert!(merged.contains(word.as_str()), "{word} is lost\n{shown}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
