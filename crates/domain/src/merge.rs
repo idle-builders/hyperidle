@@ -31,6 +31,8 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
     let mut out: Vec<Cow<str>> = Vec::new();
     // The line before was kept though its side deleted it.
     let mut saved = false;
+    // A line of code is one line, whatever stands in it.
+    let mut code = false;
     for i in 0..=base.len() {
         // A line kept though its side deleted it keeps what parted it from the one before.
         let parted = i > 0 && base[i - 1].trim().is_empty();
@@ -67,6 +69,7 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         let Some(&was) = base.get(i) else {
             break;
         };
+        code ^= fence(was);
         saved = match (m.to[i].map(|j| mine[j]), t.to[i].map(|j| theirs[j])) {
             (Some(mine), Some(theirs)) => {
                 out.push(if mine == was {
@@ -76,7 +79,8 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
                 } else if key(mine) == key(was) {
                     theirs.into()
                 } else {
-                    cells(was, mine, theirs).map_or(mine.into(), Cow::from)
+                    let row = (!code).then(|| cells(was, mine, theirs)).flatten();
+                    row.map_or(mine.into(), Cow::from)
                 });
                 false
             }
@@ -197,6 +201,12 @@ fn split(row: &str) -> Option<Vec<String>> {
 /// A table of a text: its first line and its rows' parts. The second row is the one of dashes.
 type Table = (usize, Vec<Vec<String>>);
 
+/// Whether a line opens or closes a code block.
+fn fence(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '>', '-']);
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
 fn tables(text: &[Cow<str>]) -> Vec<Table> {
     let dashes =
         |cell: &String| cell.contains('-') && cell.trim_matches([' ', '-', ':']).is_empty();
@@ -206,10 +216,7 @@ fn tables(text: &[Cow<str>]) -> Vec<Table> {
     // What is in a code block is no table.
     let mut code = false;
     while from + 1 < text.len() {
-        let line = text[from].trim_start_matches([' ', '>', '-']);
-        if line.starts_with("```") || line.starts_with("~~~") {
-            code = !code;
-        }
+        code ^= fence(&text[from]);
         // A row of dashes under it makes a line the start of a table.
         let second = parts(&text[from + 1]);
         if code
@@ -552,8 +559,8 @@ fn changes(base: &[&str], side: &[&str], known: &[Known]) -> Changes {
             let alone = lone[0][i + x] && lone[1][j + y];
             likeness(&left.1, &right.1, left.0 == right.0, alone)
         });
-        // Rows with a first cell that names them on both sides are one; between two of them as many rows on both
-        // sides are again in order, before any is likened to another.
+        // Rows with a first cell that names them on both sides are one; between two of them as
+        // many rows on both sides are again in order, before any is likened to another.
         let name = |line: &str| split(line.trim_end()).map(|row| row[1].trim().to_owned());
         let named = |m: usize, n: usize| lone[0][m] && lone[1][n] && name(base[m]) == name(side[n]);
         let (mut matches, mut held) = (Vec::new(), Vec::new());
@@ -1004,6 +1011,19 @@ mod tests {
                 "|a|b|n|/|-|-|-|/|c|d|42|",
                 "| a | b |/| --- | --- |/| c | dy |",
                 "|a|b|n|/|-|-|-|/| c | dy |42|",
+            ),
+            // In a code block a row is a line.
+            (
+                "~~~/|A|B|/~~~",
+                "~~~/|X|B|/~~~",
+                "~~~/|A|Y|/~~~",
+                "~~~/|X|B|/~~~",
+            ),
+            (
+                "~~~/~~~/|A|B|",
+                "~~~/~~~/|X|B|",
+                "~~~/~~~/|A|Y|",
+                "~~~/~~~/|X|Y|",
             ),
             // One line rewritten by one and changed a little by the other.
             ("Draft", "Approved", "Draft!", "Approved"),
