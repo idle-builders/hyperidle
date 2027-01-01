@@ -50,6 +50,10 @@ async fn connect(url: &str, schema: &str) -> hyperidle_pg::Client {
 async fn server(url: &str, schema: &str) -> Server {
     let db = connect(url, schema).await;
     db.batch_execute(SEED).await.unwrap();
+    serve(db, url, schema).await
+}
+
+async fn serve(db: hyperidle_pg::Client, url: &str, schema: &str) -> Server {
     let db = Arc::new(RwLock::new(db));
     let inbox = heard::inbox(db.clone(), url).await;
     let app = hyperidle_server::router(inbox.clone(), "deployment", "1").unwrap();
@@ -211,18 +215,38 @@ async fn writes(url: &str, schema: &str) {
         ("X-API-Key", "secret"),
         ("X-HyperIdle-Write", key),
     ];
-    let send = || {
-        support::raw_path(
-            s.addr,
-            "POST",
-            "/api/actions/type_document",
-            &headers,
-            &input,
-        )
+    let send =
+        |addr| support::raw_path(addr, "POST", "/api/actions/type_document", &headers, &input);
+    // Both copies start before either can finish the write.
+    let second = serve(connect(url, schema).await, url, schema).await;
+    let mut db = connect(url, schema).await;
+    let tx = db.transaction().await.unwrap();
+    tx.query_one("SELECT FROM documents WHERE id='doc' FOR UPDATE", &[])
+        .await
+        .unwrap();
+    let observer = connect(url, schema).await;
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let waiting = "SELECT count(*) FROM pg_stat_activity
+                           WHERE datname=current_database() AND wait_event_type='Lock'";
+            while observer
+                .query_one(waiting, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+                < 2
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
     };
-    let first = send().await;
+    let (first, retry, ()) = tokio::join!(send(s.addr), send(second.addr), release);
+    assert_eq!(retry, first);
     assert_eq!(first.0, 200, "{first:?}");
-    assert_eq!(send().await, first);
+    assert_eq!(send(s.addr).await, first);
     assert_eq!(s.document("doc").await.2, 4);
     assert_eq!(s.count("document_typing").await, 1);
 
@@ -319,13 +343,15 @@ async fn settles(url: &str, schema: &str) {
     assert_eq!(s.settle().await, 1);
     assert_eq!(s.count("inbox WHERE user_id='other'").await, 1);
 
-    // Text that is back where it was is no change.
+    // Text that is back where it was is no change, but who opened it in between reads it again.
     let changes = s.history("doc").await.len();
     typing("secret", 4, "12").await;
+    let mut late = ws_connect(s.addr, "secret", &["document:doc"]).await;
     typing("secret", 5, "1").await;
     s.age(1.3, 1.3).await;
     assert_eq!(s.settle().await, 1);
     assert_eq!(s.history("doc").await.len(), changes);
+    told(&mut late, "document:doc").await;
     assert_eq!(s.count("document_typing").await, 0);
 
     // Typing that never pauses is told ten seconds after it began.
@@ -335,19 +361,14 @@ async fn settles(url: &str, schema: &str) {
     s.age(1.0, 0.0).await;
     assert_eq!(s.settle().await, 1);
 
-    // The title as a heading comes off the text, and who types hears of it.
-    let mut mine = ws_connect(s.addr, "secret", &["typing:doc"]).await;
+    // The title as a heading stays under whoever types it, and comes off with the next write.
     typing("secret", 7, "# Notes\n\nText").await;
-    told(&mut mine, "typing:doc").await;
     s.age(1.3, 1.3).await;
     assert_eq!(s.settle().await, 1);
-    told(&mut mine, "typing:doc").await;
-    assert_eq!(
-        s.document("doc").await,
-        ("Notes".into(), "Text".into(), 9, "me".into())
-    );
-    let last = s.history("doc").await.pop().unwrap();
-    assert_eq!(last.2, json!({"id":"doc","body":"Text"}));
+    assert_eq!(s.document("doc").await.1, "# Notes\n\nText");
+    s.edit(json!({"id":"doc","version":8,"status":"active"}))
+        .await;
+    assert_eq!(s.document("doc").await.1, "Text");
 }
 
 #[test]
@@ -409,6 +430,30 @@ async fn other_may_follow(ws: &mut Ws) -> String {
     .await
     .unwrap();
     next_ws(ws).await["type"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "requires disposable PostgreSQL"]
+fn a_failed_burst_waits_without_holding_up_the_next() {
+    support::migrated(async |url, schema| {
+        let s = server(url, schema).await;
+        for id in ["bad", "good"] {
+            s.edit(json!({"id":id,"title":"Notes","body":"one"})).await;
+            s.types("secret", json!({"id":id,"version":1,"body":"two"}))
+                .await;
+        }
+        s.age(2.0, 2.0).await;
+        let db = connect(url, schema).await;
+        db.batch_execute("ALTER TABLE changes ADD CONSTRAINT fail_one CHECK (object_id <> 'bad' OR kind <> 'changed')").await.unwrap();
+        assert!(s.inbox.settle_typing().await.is_err());
+        assert_eq!(s.history("good").await.len(), 1);
+        assert_eq!(s.count("document_typing WHERE document_id='bad'").await, 1);
+        db.batch_execute("ALTER TABLE changes DROP CONSTRAINT fail_one")
+            .await
+            .unwrap();
+        assert_eq!(s.settle().await, 1);
+        assert_eq!(s.history("bad").await[0].1, json!({"body":"one"}));
+    });
 }
 
 #[test]

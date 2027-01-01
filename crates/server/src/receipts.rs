@@ -42,6 +42,14 @@ impl Receipt {
         let Some((key, request)) = &self.0 else {
             return Ok(None);
         };
+        // Another copy may still be writing this key. Read its receipt in a fresh
+        // statement after it commits, before taking any document or other row locks.
+        tx.query_one(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::text::uuid::text, 0))",
+            &[key],
+        )
+        .await
+        .map_err(crate::internal)?;
         let row = tx
             .query_opt(
                 "SELECT request,reply FROM write_receipts WHERE user_id=$1 AND key=$2::text::uuid AND at>=now()-interval '1 day'",

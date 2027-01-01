@@ -70,15 +70,16 @@ pub async fn write(
     Ok((answer(version + 1), effects))
 }
 
-/// Ends the open burst of a document, if it has one (else `None`): records its one change, by whoever typed
-/// last, and does what a saved body brings with it. With `only_due`, a burst still being typed,
-/// or one whose document somebody holds, is left for the next look.
+/// Ends the open burst of a document, if it has one: records its one change, by whoever typed
+/// last. With `only_due`, a burst still being typed, or one whose document somebody holds, is left
+/// for the next look. A heading that repeats the title stays until the next other write, as it
+/// would vanish under whoever types it.
 pub async fn settle(
     tx: &Transaction<'_>,
     id: &str,
     now: &str,
     only_due: bool,
-) -> Result<Option<Vec<Event>>, Error> {
+) -> Result<Option<Event>, Error> {
     // The document before its burst, as typing takes them.
     let skip = if only_due { "SKIP LOCKED" } else { "" };
     let lock = format!("SELECT FROM documents WHERE id=$1 FOR UPDATE {skip}");
@@ -95,26 +96,9 @@ pub async fn settle(
     let (title_before, body_before): (&str, &str) = (burst.try_get(0)?, burst.try_get(1)?);
     let actor: &str = burst.try_get(2)?;
     let row = tx
-        .query_one(
-            "SELECT title,body,format FROM documents WHERE id=$1",
-            &[&id],
-        )
+        .query_one("SELECT title,body FROM documents WHERE id=$1", &[&id])
         .await?;
-    let title: &str = row.try_get(0)?;
-    let mut body: &str = row.try_get(1)?;
-    let mut events = vec![];
-    if row.try_get::<_, Option<&str>>(2)?.unwrap_or("markdown") == "markdown" {
-        let stripped = crate::user_edit::strip_leading_title_heading(body, title);
-        if stripped != body {
-            body = stripped;
-            tx.execute(
-                "UPDATE documents SET body=$2,version=version+1 WHERE id=$1",
-                &[&id, &body],
-            )
-            .await?;
-            events.push(Event::typing(id));
-        }
-    }
+    let (title, body): (&str, &str) = (row.try_get(0)?, row.try_get(1)?);
     let (mut before, mut after) = (Map::new(), Map::from_iter([("id".into(), json!(id))]));
     for (key, was, is) in [("title", title_before, title), ("body", body_before, body)] {
         if was != is {
@@ -125,11 +109,14 @@ pub async fn settle(
     if body_before != body {
         crate::document_edit::detach(tx, actor, id, now).await?;
     }
-    if !before.is_empty() {
+    // Back where it was: nothing for history, but who opened it meanwhile reads it again.
+    let event = if before.is_empty() {
+        Event::document(id)
+    } else {
         let (before, after) = (Some(before.into()), after.into());
-        events.push(record_change("document", tx, actor, now, "changed", before, after).await?);
-    }
-    Ok(Some(events))
+        record_change("document", tx, actor, now, "changed", before, after).await?
+    };
+    Ok(Some(event))
 }
 
 impl crate::Inbox {
@@ -155,7 +142,7 @@ impl crate::Inbox {
                 let found = usize::from(ended.is_some());
                 let mut said = Said::default();
                 said.effects(Effects {
-                    events: ended.unwrap_or_default(),
+                    events: ended.into_iter().collect(),
                     nudges: vec![],
                 });
                 self.commit(tx, said).await?;

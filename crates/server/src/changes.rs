@@ -312,6 +312,13 @@ impl Event {
             notices: vec![],
         }
     }
+    /// Who has a document open reads it again; nothing of it changed for history.
+    pub fn document(id: &str) -> Self {
+        Self {
+            object: "document",
+            ..Self::agent(id)
+        }
+    }
     /// An agent that came or changed with something else. The runner that will hold it listens
     /// for people, not yet for this one.
     pub fn agent(id: &str) -> Self {

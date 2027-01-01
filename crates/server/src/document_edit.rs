@@ -143,9 +143,8 @@ pub async fn save(
             .try_get(0)?,
     };
     // What was typed is told before anything else changes, so that history stays in order.
-    let mut events = crate::document_typing::settle(tx, &id, now, false)
-        .await?
-        .unwrap_or_default();
+    let typed = crate::document_typing::settle(tx, &id, now, false).await?;
+    let mut events = Vec::from_iter(typed);
     let old = match lookup(tx, actor, &id).await? {
         Some((_, false)) => {
             return Err(problem(
@@ -287,8 +286,7 @@ pub async fn save(
     if !create && (old["scopeKind"] != scope || old["scopeId"].as_str() != owner) {
         for child in tree::narrow(tx, &id, scope, owner, now).await? {
             let typed = child["id"].as_str().unwrap_or_default();
-            let typed = crate::document_typing::settle(tx, typed, now, false).await?;
-            events.extend(typed.unwrap_or_default());
+            events.extend(crate::document_typing::settle(tx, typed, now, false).await?);
             let after = json!({"id":child["id"],"scopeKind":scope,"scopeId":owner});
             events.push(
                 record_change("document", tx, actor, now, "changed", Some(child), after).await?,
