@@ -14,7 +14,34 @@ env:
   PRERELEASE: ${{ github.event.release.prerelease }}
 
 jobs:
+  # The server image runs on Linux; release.sh ran these tests on a Mac.
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: local-ci
+          # Sorts text as the app's own database does.
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libicu-dev libpq5 pkg-config
+      - run: tools/db-tests.sh
+        env:
+          # .cargo/config.toml holds builds back for a shared Mac.
+          CARGO_BUILD_JOBS: default
+          HYPERIDLE_TEST_PG: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} user=postgres password=local-ci dbname=postgres
+
   homebrew:
+    needs: database
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,6 +53,7 @@ jobs:
 
   # One machine for each processor, so nothing is emulated.
   image:
+    needs: database
     strategy:
       matrix:
         include:

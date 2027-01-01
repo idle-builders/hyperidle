@@ -1,6 +1,6 @@
 #!/bin/sh
-# The database tests, one list for CI's "Rust PostgreSQL" job and tools/check.sh. Every line runs.
-# CI names its server in HYPERIDLE_TEST_PG; without it a throwaway PostgreSQL 18 runs here (macOS).
+# The database tests, one list for release.yml and tools/check.sh. Every line runs.
+# GitHub names its server in HYPERIDLE_TEST_PG; without it a throwaway PostgreSQL 18 runs here (macOS).
 set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
@@ -48,7 +48,7 @@ export RUST_TEST_THREADS=2
 status=0
 output=$(mktemp)
 if [ -z "$database" ]; then trap 'rm -f "$output"' EXIT; fi
-# Require both Cargo success and at least one passing test for each filter, also in CI.
+# Require both Cargo success and at least one passing test for each filter, also on GitHub.
 tests() {
 	package=$1
 	shift

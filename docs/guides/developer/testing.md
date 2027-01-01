@@ -17,21 +17,21 @@ A build runs at most 3 compilers and a test program 3 tests at a time, set in [`
 
 ## Database tests
 
-`tools/db-tests.sh` starts a throwaway PostgreSQL 18, runs the database tests and removes it. It takes the programs from `HYPERIDLE_PG_BIN`, or a built runtime in this or another worktree; [build one](../../../tools/postgres-mac/README.md) if there is none. With `HYPERIDLE_TEST_PG` set, as in CI, it uses that server instead. Never point it at a production cluster.
+`tools/db-tests.sh` starts a throwaway PostgreSQL 18, runs the database tests and removes it. It takes the programs from `HYPERIDLE_PG_BIN`, or a built runtime in this or another worktree; [build one](../../../tools/postgres-mac/README.md) if there is none. With `HYPERIDLE_TEST_PG` set, as on GitHub, it uses that server instead. Never point it at a production cluster.
 
 To run some of them, name the package and what `cargo test` should pick: `tools/db-tests.sh hyperidle-server --test server clock:: -- --include-ignored`.
 
-CI also runs the longer backup and host tests and checks the release build and archives.
+A release also runs the longer backup and host tests. By hand, after `tools/check.sh` has built the programs:
 
 ```sh
-export HI_POSTGRES_BIN="$PWD/target/PostgreSQL runtime/bin"
-cargo test --locked -p hyperidle-storage --test cluster --test restart --test restore -- --ignored
-tools/app-mac/test.sh "$PWD/target/HyperIdle Development.app"
+tools/db-tests.sh hyperidle-storage --lib backup:: -- --ignored
+HYPERIDLE_BIN_DIR="$PWD/target/debug" HYPERIDLE_RESOURCES="$PWD" \
+    tools/db-tests.sh hyperidle-host --lib --test local -- --ignored
 ```
 
 ## Real agent programs
 
-Some ignored tests drive a signed-in Claude Code or Codex against a real model. Run them by name on your own Mac; each test's ignore note says what it needs. CI does not run them.
+Some ignored tests drive a signed-in Claude Code or Codex against a real model. Run them by name on your own Mac; each test's ignore note says what it needs. A release does not run them.
 
 ## Two Macs
 
@@ -47,9 +47,9 @@ T3 Code can kill even detached programs when it stops an idle Claude session, of
 
 ## Where each lane runs
 
-CI ([ci.yml](../../../.github/workflows/ci.yml)) runs on pull requests and pushes to `main` and `rust`.
+Merges and pushes start nothing on GitHub: `tools/check.sh` proves a change before `tools/merge.sh` takes it. A release must pass everything.
 
-| Job | What it runs |
+| When | What runs |
 | --- | --- |
-| Native macOS | Format check, workspace tests with `HYPERIDLE_TEST_WEBKIT=1`, release build, launcher check, site, the PostgreSQL runtime, the packaged app from ZIP and DMG, and the startup, recovery and host tests |
-| Rust PostgreSQL | `tools/db-tests.sh`: the storage, server, runner and parity database tests against PostgreSQL 18 |
+| [`tools/app-mac/release.sh`](../../../tools/app-mac/release.sh), on your Mac | `tools/check.sh release`, the backup and host tests, and `tools/app-mac/test.sh` on the signed app and on the ones in the ZIP and DMG. A failure stops it before anything is staged |
+| Publishing the draft, on GitHub ([release.yml](../../../.github/workflows/release.yml)) | `tools/db-tests.sh` on Linux. Homebrew and the server image wait for it |

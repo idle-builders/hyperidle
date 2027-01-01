@@ -1,6 +1,7 @@
 #!/bin/bash
-# Stages a release of the version in Cargo.toml: builds, signs, notarizes and checks the DMG and
-# ZIP for Apple silicon and puts them on a draft GitHub release. Publishing the draft is yours.
+# Stages a release of the version in Cargo.toml: runs every test, builds, signs, notarizes and
+# checks the DMG and ZIP for Apple silicon and puts them on a draft GitHub release. Publishing the
+# draft is yours.
 #
 # Usage: tools/app-mac/release.sh
 #        tools/app-mac/release.sh --dry-run <new folder>
@@ -79,6 +80,19 @@ else
     tools/postgres-mac/build.sh "$pg"
 fi
 
+# Nothing else runs all of these, and GitHub checks no merge.
+echo "==> Running every test"
+(
+    # With a server named, db-tests.sh would not use the PostgreSQL of this release.
+    unset HYPERIDLE_TEST_PG
+    HYPERIDLE_PG_BIN=$(cd "$pg/bin" && pwd -P)
+    export HYPERIDLE_PG_BIN
+    tools/check.sh release
+    tools/db-tests.sh hyperidle-storage --lib backup:: -- --ignored
+    export HYPERIDLE_BIN_DIR="$PWD/target/debug" HYPERIDLE_RESOURCES="$PWD"
+    tools/db-tests.sh hyperidle-host --lib --test local -- --ignored
+)
+
 echo "==> Building the app"
 # Rust panic locations can include the releasing Mac's home directory.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
@@ -128,6 +142,17 @@ notarize "$dmg"
 hdiutil verify -quiet "$dmg"
 [[ -n $dry ]] || spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 codesign --verify "$dmg"
+
+echo "==> Testing the app in both files"
+ditto -x -k "$zip" "$work/unpacked"
+tools/app-mac/test.sh "$work/unpacked/$name.app" "$name"
+(
+    mount=$work/opened
+    mkdir "$mount"
+    trap 'hdiutil detach -quiet "$mount" || hdiutil detach -force "$mount"' EXIT
+    hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount" "$dmg"
+    tools/app-mac/test.sh "$mount/$name.app" "$name"
+)
 
 # The file the app looks for updates in. The old app reads latest-mac.yml and is not offered this.
 feed=$work/native-mac.json

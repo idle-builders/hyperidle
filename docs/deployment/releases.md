@@ -24,7 +24,7 @@ The version is `[workspace.package] version` in `Cargo.toml`. See [Cut a release
 
 ## Publishing
 
-Publishing a release on GitHub runs [release.yml](../../.github/workflows/release.yml), from the released commit. Homebrew and the image builds start independently. A final job combines the two images after both builds succeed.
+Publishing a release on GitHub runs [release.yml](../../.github/workflows/release.yml), from the released commit. The database tests run first, on Linux. Homebrew and the image builds wait for them and then start independently. A final job combines the two images after both builds succeed.
 
 | Job | Stable release | Pre-release (`-rc.N`) |
 |---|---|---|

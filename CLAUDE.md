@@ -46,7 +46,7 @@ Before any work is complete: `tools/check.sh` must end with `PASS` (`tools/check
 | Scenario | Command | What it does |
 |---|---|---|
 | **While working** | `tools/check.sh quick` | Format, check, and the tests of the changed crates and those that use them. |
-| **Before a merge** | `tools/check.sh` | Everything, the database tests included. Records the pass `tools/merge.sh` asks for. |
+| **Before a merge** | `tools/check.sh` | Everything; the database tests unless only window code and docs changed. Records the pass `tools/merge.sh` asks for. |
 | **Format** | `cargo fmt --all --check` | Format check; `cargo fmt --all` applies it. |
 | **Typecheck** | `cargo check --locked --workspace --all-targets` | Every package, tests included. |
 | **Tests (affected)** | `cargo test --locked -p <package>` | The packages you touched. |
@@ -55,7 +55,7 @@ Before any work is complete: `tools/check.sh` must end with `PASS` (`tools/check
 | **Real agent programs** | ignored tests, run by name | Signed-in Claude Code or Codex and a real model. **Local only — no CI job, by design.** |
 | **Built app** | `tools/app-mac/test.sh <app>` | The packaged Mac app. |
 
-What CI runs: `docs/guides/developer/testing.md` § Where each lane runs.
+What a release runs: `docs/guides/developer/testing.md` § Where each lane runs.
 
 ### Test file naming
 
@@ -70,7 +70,7 @@ What CI runs: `docs/guides/developer/testing.md` § Where each lane runs.
 
 Harness-facing test rules (real program, both harnesses, no CI job): `.claude/rules/testing.md` § Harness.
 
-On `main`, every per-merge gate runs live in GitHub Actions (`.github/workflows/ci.yml`); nothing is trusted from a local machine, and no signed attestation exists.
+GitHub checks no merge. Only a release must pass everything: `tools/app-mac/release.sh`, then `.github/workflows/release.yml`.
 
 ## Proof & Definition of Done
 

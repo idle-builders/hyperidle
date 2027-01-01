@@ -32,7 +32,7 @@ Keep these files local. The app has the development bundle identifier and an ad 
 The version of the whole app is `[workspace.package] version` in the root `Cargo.toml`: `X.Y.Z`, or `X.Y.Z-rc.N` for a pre-release. The released app's name and id are in `common.sh`.
 
 1. For a new version, update `Cargo.toml` and `appVersion` in `deploy/chart/Chart.yaml`, run `cargo check` so `Cargo.lock` follows, then commit and push.
-2. Run `tools/app-mac/release.sh`. It builds PostgreSQL and the app, signs, notarizes, staples and checks them, and puts `HyperIdle-<version>-arm64.dmg`, `HyperIdle-<version>-arm64.zip` and `native-mac.json` (the ZIP's name, size and SHA-512 sum) on a draft GitHub release.
+2. Run `tools/app-mac/release.sh`. It builds PostgreSQL, runs every test, builds the app, signs, notarizes, staples and checks them, and puts `HyperIdle-<version>-arm64.dmg`, `HyperIdle-<version>-arm64.zip` and `native-mac.json` (the ZIP's name, size and SHA-512 sum) on a draft GitHub release.
 3. Try the DMG, then publish the draft with the command it prints. Publishing makes the git tag, and installed apps load the release on their own (`crates/menu/src/update.rs`: they take only an app signed as they are, with the version `native-mac.json` says). If staging fails, check GitHub for an incomplete draft before retrying. The script leaves existing releases and drafts alone.
 
 Once per Mac, run `xcrun notarytool store-credentials hyperidle-release` and enter your Apple credentials at the prompts. Before a release, export `NOTARY_PROFILE=hyperidle-release`, set `SIGN_IDENTITY` to your Developer ID Application identity and sign in with `gh auth login`.

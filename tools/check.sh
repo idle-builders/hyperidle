@@ -2,12 +2,14 @@
 # Proves a change in this checkout, with one result; the exit code is 0 only if all of it passed.
 #   tools/check.sh          before a merge: format, check, all tests, database tests if server code changed
 #   tools/check.sh quick    while working: format, check, tests of the changed crates and their users
+#   tools/check.sh release  for release.sh: as before a merge, and always the database tests
 set -eu -o pipefail
 [ "$(uname)" = Darwin ] || { echo "check.sh requires macOS" >&2; exit 1; }
 mode=${1:-full}
 case "$#:$mode" in
-	0:full | 1:quick) ;;
-	*) echo "usage: tools/check.sh [quick]" >&2; exit 2 ;;
+	0:full | 1:quick) every= ;;
+	1:release) mode=full every=1 ;;
+	*) echo "usage: tools/check.sh [quick | release]" >&2; exit 2 ;;
 esac
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
@@ -165,7 +167,7 @@ step tests 2700 env HYPERIDLE_TEST_WEBKIT=1 HYPERIDLE_TEST_PACKAGES="$selected" 
 
 # Only these cannot change what the database tests see. An empty difference runs them.
 window='^(applications/(native|website)|crates/(audio|editor|spell|viewer|login|menu)|docs)/'
-if [ "$mode" = full ] && { [ -z "$changed" ] || printf '%s\n' "$changed" | grep -vE "$window" >/dev/null; }; then
+if [ "$mode" = full ] && { [ -n "$every" ] || [ -z "$changed" ] || printf '%s\n' "$changed" | grep -vE "$window" >/dev/null; }; then
 	step database 2700 tools/db-tests.sh
 elif [ "$mode" = full ]; then
 	echo "database  not needed: only window code and documents differ from $ref"
