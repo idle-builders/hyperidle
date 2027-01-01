@@ -248,7 +248,7 @@ fn fence(open: Option<Fence>, line: &str) -> Option<Fence> {
                 && this.long >= by.long
                 && this.quotes == by.quotes
                 && column <= by.column + 3
-                && rest.trim_matches([' ', '\t']).is_empty() =>
+                && rest.trim_matches([' ', '\t', '\r']).is_empty() =>
         {
             None
         }
@@ -1751,6 +1751,9 @@ mod tests {
             ("```/```\u{a0}", true),
             ("> ```/> ```", false),
             ("1234567890. ```", false),
+            // As Windows ends its lines.
+            ("```\r/x\r/```\r", false),
+            ("```\r/x\r", true),
             ("``` a `b`", false),
             ("``", false),
         ] {
