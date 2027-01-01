@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 /// Past this many differences the stretch between the first and last one counts as replaced.
-const FAR: usize = 4000;
+const FAR: usize = 1000;
 /// Past this many pairs nothing in a replaced stretch is paired.
 const PAIRS: usize = 250_000;
 
@@ -31,19 +31,19 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         };
         let ours: Vec<&str> = m.put[i].iter().map(|&j| mine[j]).collect();
         let others: Vec<&str> = t.put[i].iter().map(|&j| theirs[j]).collect();
-        let start = ours
-            .iter()
-            .zip(&others)
-            .take_while(|(a, b)| key(a) == key(b))
-            .count();
-        // A blank line alone is not the same change: it parts what each side put in.
-        let once = ours == others || ours[..start].iter().any(|l| !l.is_empty());
-        out.extend(others.into_iter().map(Cow::from));
-        out.extend(
-            ours[if once { start } else { 0 }..]
-                .iter()
-                .map(|&l| l.into()),
-        );
+        // What both put in alike, at the start or the end, counts once, but not the blank lines
+        // that part the rest of theirs from the rest of mine.
+        let alike = |(a, b): &(&&str, &&str)| key(a) == key(b);
+        let blank = |l: &&&str| l.trim().is_empty();
+        let mut start = ours.iter().zip(&others).take_while(alike).count();
+        let (a, b) = (&ours[start..], &others[start..]);
+        let mut end = a.iter().rev().zip(b.iter().rev()).take_while(alike).count();
+        if !a.is_empty() && !b.is_empty() {
+            end -= a[a.len() - end..].iter().take_while(blank).count();
+            start -= ours[..start].iter().rev().take_while(blank).count();
+        }
+        out.extend(others[..others.len() - end].iter().map(|&l| l.into()));
+        out.extend(ours[start..].iter().map(|&l| l.into()));
         let Some(&was) = base.get(i) else {
             break;
         };
@@ -102,15 +102,15 @@ fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) ->
 }
 
 /// A line without the number of an ordered list item, as one new item renumbers all after it,
-/// and without spaces at its end, which reading drops.
-fn key(line: &str) -> (&str, &str) {
-    let line = line.trim_end();
+/// and without the spaces around it: a tenth item moves all others in by one.
+fn key(line: &str) -> &str {
+    let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
     let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
     if rest.len() < item.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
-        (&line[..line.len() - item.len()], rest)
+        rest
     } else {
-        ("", line)
+        line
     }
 }
 
@@ -176,9 +176,7 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
         .collect();
     for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
-        let [x, y] =
-            [&keys[0][i..a], &keys[1][j..b]].map(|k| k.iter().map(|k| k.1).collect::<Vec<_>>());
-        for (x, y) in pairs(&x, &y) {
+        for (x, y) in pairs(&keys[0][i..a], &keys[1][j..b]) {
             let (x, y) = (i + x, j + y);
             // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
@@ -392,6 +390,10 @@ mod tests {
             // Both put lines in at one place.
             ("a/b", "a/m/b", "a/t/b", "a/t/m/b"),
             ("a", "a/x/y", "a/x/z", "a/x/z/y"),
+            ("a//b", "a//x//b", "a//y//b", "a//y//x//b"),
+            ("a//b", "a//x//c//b", "a//y//c//b", "a//y//x//c//b"),
+            ("a", "a/b/c", "a/d/c", "a/d/b/c"),
+            ("a", "a//x//y", "a//x//z", "a//x//z//y"),
             ("", "x", "y", "y//x"),
             ("ant", "ant ", "ant more", "ant more"),
             ("a", "a//x", "a//y", "a//y//x"),
@@ -413,6 +415,13 @@ mod tests {
                 "1. a/2. new/2. bee1",
             ),
             ("1. a/2. b", "1. a/2. bx", "3. a/4. b", "3. a/2. bx"),
+            (
+                "9. a/10. bee",
+                "9. a/10. bee1",
+                " 9. a1/10. bee",
+                " 9. a1/10. bee1",
+            ),
+            (" 9. ant/10. b", "9. ant", " 9. ant1/10. b", " 9. ant1"),
             // One row, two cells.
             ("| c | d |", "| cx | d |", "| c | dy |", "| cx | dy |"),
             (
