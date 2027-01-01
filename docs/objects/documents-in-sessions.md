@@ -57,7 +57,7 @@ Writeback rules by path:
 
 **Move detection.** A rename is detected by the `_<id8>` suffix in the filename. A file moved within `knowledge/` is a reparent of the document that carries that id, not a delete + create.
 
-**Stale edit.** If the document's version in the DB is newer than the manifest entry, the edit is discarded and the manifest is fast-forwarded to the current version.
+**Writing beside others.** What the agent changed in a Markdown file goes into the document line by line, so what others wrote meanwhile stays; a line both changed is the agent's. If the version in the DB is newer than the one the runner holds, it reads the document, merges again and retries, up to 5 times. An app page (`.html`) is not merged: a stale save is discarded and the runner moves on to the current version.
 
 **Deletes.** Deleting a file from `knowledge/` does not delete the document. The watcher ignores delete events.
 

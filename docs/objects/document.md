@@ -28,7 +28,7 @@ An app runs in a box sealed off from the app around it: a sandboxed frame with s
 
 Four: `proposed`, `active`, `stale`, `archived`.
 
-New documents default to `proposed`. A version mismatch during writeback refuses the edit with code `stale` and leaves the status alone.
+New documents default to `proposed`. A version mismatch refuses the edit with code `stale` and leaves the status alone; writeback then merges and retries ([documents in sessions](documents-in-sessions.md)).
 
 ## Slots
 
