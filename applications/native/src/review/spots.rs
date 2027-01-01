@@ -11,15 +11,20 @@ use std::rc::Rc;
 /// A few words for what was pointed at, in quotes: at most 40 UTF-16 units, cut between letters
 /// as seen.
 pub fn quote(words: &str) -> String {
-    let (mut said, mut long) = (String::new(), 0);
-    for word in words.split(js_space).filter(|w| !w.is_empty()) {
-        let space = (!said.is_empty()).then_some(' ');
-        for c in space.into_iter().chain(word.chars()) {
-            said.push(c);
-            long += c.len_utf16();
-            if long > 40 {
-                return format!("“{}…”", crate::reader::prefix(&said, 39));
-            }
+    let (mut said, mut long, mut space) = (String::new(), 0, false);
+    for c in words.chars() {
+        if js_space(c) {
+            space = !said.is_empty();
+            continue;
+        }
+        if std::mem::take(&mut space) {
+            said.push(' ');
+            long += 1;
+        }
+        said.push(c);
+        long += c.len_utf16();
+        if long > 40 {
+            return format!("“{}…”", crate::reader::prefix(&said, 39));
         }
     }
     format!("“{said}”")
