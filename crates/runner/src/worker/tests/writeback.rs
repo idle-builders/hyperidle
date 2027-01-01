@@ -235,6 +235,29 @@ async fn what_a_person_wrote_meanwhile_stays_beside_what_the_agent_writes() {
     assert_eq!(rig.save(&mut files).await, [edit("one", 10, "person\n")]);
 }
 
+/// An agent writes a table without spaces; that changes no cell.
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL"]
+async fn a_table_written_compactly_keeps_the_cell_a_person_changed() {
+    let rig = Rig::new().await;
+    let mut files = rig.files(&[("one", "knowledge/note.md")], None);
+    let base = "| Name | Status |\n| --- | --- |\n| Alice | Pending |";
+    rig.write("knowledge/note.md", base);
+    assert_eq!(rig.save(&mut files).await, [edit("one", 1, base)]);
+    rig.answer(refused("stale"));
+    rig.answer(row(7, &base.replace("Pending", "Done")));
+    let agent = "|Name|Status|Cost|\n|-|-|-|\n|Alice|Pending|42|";
+    rig.write("knowledge/note.md", agent);
+    assert_eq!(
+        rig.save(&mut files).await,
+        [
+            edit("one", 2, agent),
+            json!({"ids":["one"]}),
+            edit("one", 7, "|Name|Status|Cost|\n|-|-|-|\n| Alice | Done |42|"),
+        ]
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL"]
 async fn the_last_save_survives_five_collisions_without_another_file_write() {

@@ -19,11 +19,14 @@ pub fn lines(base: &str, mine: &str, theirs: &str) -> String {
         base.clear();
     }
     let mut texts = [base, mine, theirs].map(|lines| lines.into_iter().map(Cow::from).collect());
-    same_columns(&mut texts);
+    let known = same_columns(&mut texts);
     let [base, mine, theirs] = texts
         .each_ref()
         .map(|t: &Vec<Cow<str>>| t.iter().map(|l| &**l).collect::<Vec<_>>());
-    let (m, t) = (changes(&base, &mine), changes(&base, &theirs));
+    let (m, t) = (
+        changes(&base, &mine, &known[0]),
+        changes(&base, &theirs, &known[1]),
+    );
     let moved = moved_into_lost(&base, [&mine, &theirs], [&m, &t]);
     let mut out: Vec<Cow<str>> = Vec::new();
     // The line before was kept though its side deleted it.
@@ -112,8 +115,9 @@ fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) ->
     while from < base.len() {
         let same = |i: usize| line(1, t.to[i]).is_some_and(|l| key(l) == key(base[i]));
         let to = (from..base.len()).find(|&i| same(i)).unwrap_or(base.len());
+        // A table row is never joined to another.
         let gone: Vec<&str> = (from..to)
-            .filter(|&i| t.to[i].is_none())
+            .filter(|&i| t.to[i].is_none() && split(base[i].trim_end()).is_none())
             .map(|i| words(base[i]))
             .filter(|w| !w.is_empty())
             .collect();
@@ -131,18 +135,43 @@ fn moved_into_lost(base: &[&str], sides: [&[&str]; 2], [m, t]: [&Changes; 2]) ->
     out
 }
 
-/// A line without the number of an ordered list item, as one new item renumbers all after it,
-/// and without the spaces around it: a tenth item moves all others in by one. Lines of code that
-/// differ only in such a number count as one line too.
-fn key(line: &str) -> (Option<usize>, &str) {
+/// What a line says. A table row says its cells, whatever the spaces in them and however many
+/// dashes. A line of a list says its words without the number of an ordered item, as one new
+/// item renumbers all after it, and without the spaces around it: a tenth item moves all others
+/// in by one. Lines of code that differ only in such a number count as one line too.
+fn key(line: &str) -> (Option<usize>, Cow<'_, str>) {
     let line = line.trim();
     let item = line.trim_start_matches([' ', '>']);
+    if item.starts_with('|')
+        && let Some(parts) = split(line)
+    {
+        let cells: Vec<Cow<str>> = parts.iter().map(|c| said(c)).collect();
+        return (None, cells.join("|").into());
+    }
     let rest = item.trim_start_matches(|c: char| c.is_ascii_digit());
     if rest.len() < item.len() && (rest.starts_with(". ") || rest.starts_with(") ")) {
         let quotes = line[..line.len() - item.len()].matches('>').count();
-        (Some(quotes), rest)
+        (Some(quotes), rest.into())
     } else {
-        (None, line)
+        (None, line.into())
+    }
+}
+
+/// What a table cell says.
+fn said(cell: &str) -> Cow<'_, str> {
+    let cell = cell.trim();
+    let dashes = cell.contains('-') && cell.trim_matches(['-', ':']).is_empty();
+    match dashes {
+        true => {
+            let colon = |at: bool| if at { ":" } else { "" };
+            format!(
+                "{}-{}",
+                colon(cell.starts_with(':')),
+                colon(cell.ends_with(':'))
+            )
+            .into()
+        }
+        false => cell.into(),
     }
 }
 
@@ -225,11 +254,19 @@ fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Vec<Option<usize>> {
     // The first rows are enough to tell the columns by.
     let [base, side] = [base, side].map(|rows| &rows[..rows.len().min(PAIRS.isqrt())]);
     let [a, b] = [base, side].map(worded);
-    // The first two rows of both are the header and the dashes.
-    let rows = pairs_by(base.len(), side.len(), |i, j| match (i, j) {
-        (0, 0) | (1, 1) => usize::MAX / 4,
-        _ => a[i].iter().filter(|c| b[j].contains(c)).count(),
-    });
+    // As many rows on both sides are paired in order; else, after the header and the dashes, by
+    // the first cell before the others.
+    let rows = if base.len() == side.len() {
+        (0..base.len()).map(|i| (i, i)).collect()
+    } else {
+        pairs_by(base.len(), side.len(), |i, j| match (i, j) {
+            (0, 0) | (1, 1) => usize::MAX / 4,
+            _ => {
+                let same = a[i].iter().filter(|c| b[j].contains(c)).count();
+                alike_rows(base[i][1].trim(), side[j][1].trim(), same)
+            }
+        })
+    };
     // Sure columns are those with the same or nearly the same words in the same rows; the header
     // names its column, as much as two other rows.
     let matched = pairs_by(width, wide, |x, y| {
@@ -242,7 +279,12 @@ fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Vec<Option<usize>> {
                 _ if (start + end) * 2 >= was.len().max(is.len()) => 1,
                 _ => 0,
             };
-            if i == 0 { like * 2 } else { like }
+            // Its very name counts more than two rows and a name only like it.
+            match i {
+                0 if like == 10 => 23,
+                0 => like * 2,
+                _ => like,
+            }
         };
         // Of two as sure, the one that moves less.
         let like: usize = rows.iter().map(like).sum();
@@ -281,20 +323,25 @@ fn partners_of_rows(
     };
     let (a, b) = (only(base, |c| c.0), only(side, |c| c.1));
     let [a, b] = [&a, &b].map(|t| t.iter().map(String::as_str).collect::<Vec<_>>());
-    let body = changes(&a, &b).to.into_iter().map(|j| j.map(|j| j + 2));
+    let body = changes(&a, &b, &[])
+        .to
+        .into_iter()
+        .map(|j| j.map(|j| j + 2));
     [Some(0), Some(1)].into_iter().chain(body).collect()
 }
 
 /// Gives all three forms of a table the same columns where a side put one in or took one out,
-/// so that the rows merge cell by cell.
-fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) {
+/// so that the rows merge cell by cell. Says for each side which rows of such a table are
+/// which, as a column that went may be what told them apart.
+fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) -> [Vec<Known>; 2] {
+    let mut known = [Vec::new(), Vec::new()];
     let found = texts.each_ref().map(|t| tables(t));
     let [were, mine, theirs] = found
         .each_ref()
         .map(|f| f.iter().map(|t| t.1[0].len()).collect::<Vec<_>>());
     // Tables as wide as they were merge row by row.
     if were == mine && were == theirs {
-        return;
+        return known;
     }
     let all = found.each_ref().map(|f| {
         let words = |t: &Table| {
@@ -384,6 +431,17 @@ fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) {
                 })
             })
         };
+        for side in 1..3 {
+            let (was, is) = (forms[0].0, forms[side].0);
+            let pairs = to[side].iter().enumerate();
+            known[side - 1].push(Known {
+                was: was..was + base.len(),
+                is: is..is + forms[side].1.len(),
+                pairs: pairs
+                    .filter_map(|(b, j)| Some((was + b, is + (*j)?)))
+                    .collect(),
+            });
+        }
         for (k, (from, form)) in forms.into_iter().enumerate() {
             let mut of = vec![None; form.len()];
             for (b, j) in to[k].iter().enumerate() {
@@ -409,6 +467,7 @@ fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) {
             }
         }
     }
+    known
 }
 
 /// Two forms of one table row, cell by cell.
@@ -417,9 +476,16 @@ fn cells(base: &str, mine: &str, theirs: &str) -> Option<String> {
     if mine.len() != base.len() || theirs.len() != base.len() {
         return None;
     }
-    let cell = |((b, m), t): ((&String, String), String)| if m == *b { t } else { m };
+    let cell = |((b, m), t): ((&String, String), String)| if said(&m) == said(b) { t } else { m };
     let row: Vec<String> = base.iter().zip(mine).zip(theirs).map(cell).collect();
     Some(row.join("|"))
+}
+
+/// A table of the base and of a side, and which of their lines are one.
+struct Known {
+    was: Range<usize>,
+    is: Range<usize>,
+    pairs: Vec<(usize, usize)>,
 }
 
 struct Changes {
@@ -429,7 +495,7 @@ struct Changes {
     put: Vec<Vec<usize>>,
 }
 
-fn changes(base: &[&str], side: &[&str]) -> Changes {
+fn changes(base: &[&str], side: &[&str], known: &[Known]) -> Changes {
     let mut out = Changes {
         to: vec![None; base.len()],
         put: vec![Vec::new(); base.len() + 1],
@@ -454,30 +520,60 @@ fn changes(base: &[&str], side: &[&str]) -> Changes {
                         }
             })
     };
-    let anchors: Vec<(usize, usize)> = (0..equal.len())
-        .filter(|&n| firm(n))
+    // Equal lines pair the rest, on the same side of each known table in both texts.
+    let clear = |(a, b): (usize, usize)| {
+        known
+            .iter()
+            .all(|k| a < k.was.start && b < k.is.start || a >= k.was.end && b >= k.is.end)
+    };
+    let mut anchors: Vec<(usize, usize)> = (0..equal.len())
+        .filter(|&n| firm(n) && clear(equal[n]))
         .map(|n| equal[n])
+        .chain(known.iter().flat_map(|k| k.pairs.iter().copied()))
         .collect();
+    anchors.sort_unstable();
     for (a, b) in anchors.into_iter().chain([(base.len(), side.len())]) {
         let mut next = (i, j);
         let alike = pairs_by(a - i, b - j, |x, y| {
-            let (left, right) = (keys[0][i + x], keys[1][j + y]);
-            likeness(left.1, right.1, left.0 == right.0)
+            let (left, right) = (&keys[0][i + x], &keys[1][j + y]);
+            likeness(&left.1, &right.1, left.0 == right.0)
         });
-        let mut matches = Vec::new();
-        let (mut x, mut y) = (i, j);
-        for (m, n) in alike
-            .into_iter()
-            .map(|(m, n)| (i + m, j + n))
-            .chain([(a, b)])
-        {
-            matches.extend(left_over(base, side, x..m, y..n));
-            if m < a {
-                matches.push((m, n));
+        // Rows with the same first cell are one; between two of them as many rows on both
+        // sides are again in order, before any is likened to another.
+        let name = |line: &str| split(line.trim_end()).map(|row| row[1].trim().to_owned());
+        let named = |m: usize, n: usize| {
+            name(base[m]).is_some_and(|w| !w.is_empty() && name(side[n]) == Some(w))
+        };
+        let (mut matches, mut held) = (Vec::new(), Vec::new());
+        let (mut from, mut x, mut y) = ((i, j), i, j);
+        let ends = alike.into_iter().map(|(m, n)| (i + m, j + n));
+        for (m, n) in ends.chain([(a, b)]) {
+            held.extend(left_over(base, side, x..m, y..n));
+            if m < a && !named(m, n) {
+                held.push((m, n));
+            } else {
+                let rows = in_order(base, side, from.0..m, from.1..n);
+                match rows.filter(|r| !r.is_empty()) {
+                    Some(rows) => {
+                        held.clear();
+                        matches.extend(rows);
+                    }
+                    None => matches.append(&mut held),
+                }
+                if m < a {
+                    matches.push((m, n));
+                }
+                from = (m + 1, n + 1);
             }
             (x, y) = (m + 1, n + 1);
         }
-        for (x, y) in matches {
+        // A row of a known table without a partner there has none.
+        let taken = |&(x, y): &(usize, usize)| {
+            known
+                .iter()
+                .any(|k| k.was.contains(&x) || k.is.contains(&y))
+        };
+        for (x, y) in matches.into_iter().filter(|m| !taken(m)) {
             // New lines stand as early as they can, so that both sides agree on where.
             out.put[next.0].extend(next.1..y);
             out.to[x] = Some(y);
@@ -497,25 +593,35 @@ fn blank(line: &str) -> bool {
     line.trim_start_matches([' ', '>']).is_empty()
 }
 
-/// What is left between two pairs, though unlike: one line with words on both sides is one line
-/// changed, and so are as many table rows on both, in order.
-fn left_over(
+/// Table rows on both sides and as many: nobody put one in or took one out, cells were changed.
+fn in_order(
     base: &[&str],
     side: &[&str],
     was: Range<usize>,
     is: Range<usize>,
-) -> Vec<(usize, usize)> {
+) -> Option<Vec<(usize, usize)>> {
     let worded = |text: &[&str], at: Range<usize>| -> Vec<usize> {
         at.filter(|&k| !blank(text[k])).collect()
     };
     let (a, b) = (worded(base, was), worded(side, is));
     let rows =
         |text: &[&str], at: &[usize]| at.iter().all(|&k| split(text[k].trim_end()).is_some());
-    if a.len() == b.len() && (a.len() == 1 || rows(base, &a) && rows(side, &b)) {
-        a.into_iter().zip(b).collect()
-    } else {
-        Vec::new()
-    }
+    (a.len() == b.len() && rows(base, &a) && rows(side, &b)).then(|| a.into_iter().zip(b).collect())
+}
+
+/// What is left between two pairs, though unlike: one line with words on both sides is one line
+/// changed.
+fn left_over(
+    base: &[&str],
+    side: &[&str],
+    was: Range<usize>,
+    is: Range<usize>,
+) -> Option<(usize, usize)> {
+    let one = |text: &[&str], at: Range<usize>| {
+        let mut worded = at.filter(|&k| !blank(text[k]));
+        worded.next().filter(|_| worded.next().is_none())
+    };
+    one(base, was).zip(one(side, is))
 }
 
 /// How much two texts have the same at their start and at their end, in bytes of whole letters.
@@ -548,17 +654,16 @@ fn words(line: &str) -> &str {
 fn likeness(a: &str, b: &str, same_item: bool) -> usize {
     // Blank lines only decide between what is as likely without them.
     const WORDS: usize = PAIRS.isqrt() + 1;
+    if a.ends_with('|') && b.ends_with('|') {
+        let (mut a, mut b) = (a.split('|').skip(1), b.split('|').skip(1));
+        let (x, y) = (a.next().unwrap_or(""), b.next().unwrap_or(""));
+        let same = a.zip(b).filter(|(a, b)| a == b && !a.is_empty()).count();
+        return alike_rows(x, y, same) * WORDS;
+    }
     if same_item && a == b {
         return (a.len() * 3 * WORDS).max(1);
     }
     let marked = usize::from(same_item && a.chars().next() == b.chars().next());
-    // Table rows are alike by the cells they have in the same place, whatever their ends say.
-    let cells = if a.ends_with('|') && b.ends_with('|') {
-        let same = a.split('|').zip(b.split('|')).filter(|(a, b)| a == b);
-        same.map(|c| c.0.trim().len()).sum()
-    } else {
-        0
-    };
     let [a, b] = [a, b].map(words);
     let (start, end) = ends(a, b);
     // The same start counts double: a joined or split line goes on as its first part.
@@ -567,7 +672,24 @@ fn likeness(a: &str, b: &str, same_item: bool) -> usize {
     if close && !a.is_empty() {
         (shared + marked + 1) * WORDS
     } else {
-        cells * WORDS
+        0
+    }
+}
+
+/// How likely two table rows are one. The same first cell says so before anything else; then
+/// each other cell alike counts, and a first cell that is only like it for half a cell. Of rows
+/// as good by that, the one whose first cell shares more letters.
+fn alike_rows(first: &str, other: &str, same: usize) -> usize {
+    let (start, end) = ends(first, other);
+    let (same, shared) = (same.min(63), start + end);
+    let cells = match () {
+        _ if first.is_empty() => same * 2,
+        _ if first == other => 128 + same,
+        _ => same * 2 + usize::from(start * 2 > first.len().min(other.len())),
+    };
+    match cells {
+        0 => 0,
+        _ => cells * 64 + shared.min(63),
     }
 }
 
@@ -813,6 +935,19 @@ mod tests {
             ),
             ("| c | d |", "| cx | d |", "| cy | d |", "| cx | d |"),
             ("a/b/c", "a/b/c", "", ""),
+            // A table written without spaces says the same, whatever is changed in it.
+            (
+                "| Alice | Pending |",
+                "|Alice|Pending|",
+                "| Alice | Done |",
+                "| Alice | Done |",
+            ),
+            (
+                "| a | b |/| --- | --- |/| c | d |",
+                "|a|b|n|/|-|-|-|/|c|d|42|",
+                "| a | b |/| --- | --- |/| c | dy |",
+                "|a|b|n|/|-|-|-|/| c | dy |42|",
+            ),
             // One line rewritten by one and changed a little by the other.
             ("Draft", "Approved", "Draft!", "Approved"),
             ("Draft", "Draft!", "Approved", "Draft!"),
@@ -932,6 +1067,19 @@ mod tests {
                 "Name,Status;-,-;Alice,Done",
                 "Name,Status,Cost;-,-,-;Bob,Done,42",
             ),
+            // Words that repeat down a column, as a status does.
+            (
+                "ID,Status;-,-;A,Open;B,Awaiting approval",
+                "ID,Status,Cost;-,-,-;A,Open,42;B,Awaiting approval,99",
+                "ID,Status;-,-;A,Awaiting approval;B,Done",
+                "ID,Status,Cost;-,-,-;A,Awaiting approval,42;B,Done,99",
+            ),
+            (
+                "ID,Status;-,-;Al,Awaiting approval",
+                "ID,Status;-,-;Carol,Awaiting approval;Al,Done",
+                "ID,Status;-,-;Ali,Awaiting approval",
+                "ID,Status;-,-;Carol,Awaiting approval;Ali,Done",
+            ),
             // A column at one end, the first cell of theirs and the last of mine.
             (
                 "a,b;-,-;c,d",
@@ -976,7 +1124,48 @@ mod tests {
         }
     }
 
-    /// A table whose rows and columns have numbers; every cell's word is said once.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+
+        /// One of `from` that nobody in this round has had.
+        fn unused(&mut self, from: &[&str], used: &mut BTreeSet<String>) -> String {
+            loop {
+                let one = from[self.below(from.len())];
+                let more = if used.len() < from.len() {
+                    0
+                } else {
+                    self.below(90)
+                };
+                let one = if more == 0 {
+                    one.to_owned()
+                } else {
+                    format!("{one}{more}")
+                };
+                if used.insert(one.clone()) {
+                    return one;
+                }
+            }
+        }
+    }
+
+    const NAMES: [&str; 14] = [
+        "Al", "Ali", "Alan", "Alice", "Bo", "Bob", "Bea", "Carol", "Caro", "Cara", "Dan", "Dana",
+        "Eve", "Eva",
+    ];
+    const HEADS: [&str; 10] = [
+        "Status", "Cost", "Owner", "Note", "Due", "Phase", "Team", "Size", "Tag", "State",
+    ];
+    const VALUES: [&str; 5] = ["Open", "Done", "Awaiting approval", "1", ""];
+
+    /// A table as somebody means it: rows and columns have numbers of their own, whatever they
+    /// say. Row 0 is the header, column 0 the names.
     #[derive(Clone)]
     struct Grid {
         columns: Vec<u32>,
@@ -985,157 +1174,345 @@ mod tests {
     }
 
     impl Grid {
-        fn text(&self) -> String {
-            let row = |r: &u32| {
-                let cells: Vec<&str> = self
-                    .columns
-                    .iter()
-                    .map(|c| &*self.cells[&(*r, *c)])
-                    .collect();
-                format!("| {} |", cells.join(" | "))
-            };
-            let mut out: Vec<String> = self.rows.iter().map(row).collect();
-            out.insert(1, format!("|{}", " --- |".repeat(self.columns.len())));
-            format!("before\n\n{}\n\nafter", out.join("\n"))
+        fn says(&self, row: u32, column: u32) -> &str {
+            self.cells.get(&(row, column)).map_or("", |c| c)
         }
 
-        /// One side's edits: it puts columns in, takes them out or renames them, changes cells,
-        /// and puts rows in or takes them out. Not both of the last, which would read as a row
-        /// written over.
-        fn edit(&mut self, random: &mut impl FnMut(usize) -> usize, side: char, id: &mut u32) {
-            let (columns, rows) = (random(3), random(2));
-            for _ in 0..1 + random(4) {
-                *id += 1;
-                let new = *id;
-                let word = |at: u32| format!("{side}{new}x{at}{side}");
-                match random(4) {
-                    0 if columns == 0 => {
-                        self.columns.insert(random(self.columns.len() + 1), new);
-                        for &r in &self.rows {
-                            self.cells.insert((r, new), word(r));
-                        }
-                    }
-                    0 if columns == 1 && self.columns.len() > 1 => {
-                        self.columns.remove(random(self.columns.len()));
-                    }
-                    0 if columns == 2 => {
-                        let at = self.columns[random(self.columns.len())];
-                        self.cells.insert((self.rows[0], at), word(0));
-                    }
-                    1 if rows == 0 => {
-                        self.rows.insert(1 + random(self.rows.len()), new);
-                        for &c in &self.columns {
-                            self.cells.insert((new, c), word(c));
-                        }
-                    }
-                    1 if self.rows.len() > 1 => {
-                        self.rows.remove(1 + random(self.rows.len() - 1));
-                    }
-                    _ => {
-                        let row = self.rows[random(self.rows.len())];
-                        let column = self.columns[random(self.columns.len())];
-                        self.cells.insert((row, column), word(0));
-                    }
-                }
-            }
+        fn values(&self) -> Vec<Vec<String>> {
+            let row = |&r: &u32| {
+                self.columns
+                    .iter()
+                    .map(|&c| self.says(r, c).to_owned())
+                    .collect()
+            };
+            self.rows.iter().map(row).collect()
+        }
+
+        fn text(&self, compact: bool) -> String {
+            let line = |cells: Vec<String>| {
+                let pad = |c: &String| match compact {
+                    true => c.clone(),
+                    false => format!(" {c} "),
+                };
+                format!("|{}|", cells.iter().map(pad).collect::<Vec<_>>().join("|"))
+            };
+            let mut out: Vec<String> = self.values().into_iter().map(line).collect();
+            let dash = if compact { "-" } else { "---" };
+            out.insert(1, line(vec![dash.to_owned(); self.columns.len()]));
+            format!("before\n\n{}\n\nafter", out.join("\n"))
         }
     }
 
-    /// `TABLE_ROUNDS` and `TABLE_SEED` run it longer and elsewhere.
-    #[test]
-    fn two_random_edits_of_a_table_merge_cell_by_cell() {
-        let number =
-            |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().expect("a number"));
-        let (first, rounds) = (number("TABLE_SEED", 1), number("TABLE_ROUNDS", 3_000));
-        for seed in first..first + rounds {
-            let mut state = seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1;
-            let mut random = move |n: usize| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                (state % n as u64) as usize
-            };
+    struct Round {
+        base: Grid,
+        /// The one that makes one kind of change of the table's shape, and the other.
+        sides: [Grid; 2],
+    }
+
+    /// Where a row may go in or out: not beside a place the other side used.
+    fn free(taken: &[usize], at: usize) -> bool {
+        taken.iter().all(|t| t.abs_diff(at) > 1)
+    }
+
+    impl Round {
+        fn new(random: &mut Random) -> Self {
+            let mut used = BTreeSet::new();
             let mut base = Grid {
-                columns: (0..2 + random(3) as u32).collect(),
-                rows: (0..2 + random(4) as u32).collect(),
+                columns: (0..2 + random.below(3) as u32).collect(),
+                rows: (0..2 + random.below(5) as u32).collect(),
                 cells: BTreeMap::new(),
             };
             for &r in &base.rows {
                 for &c in &base.columns {
-                    base.cells.insert((r, c), format!("k{r}x{c}k"));
+                    let word = match (r, c) {
+                        (0, 0) => "Name".to_owned(),
+                        (0, _) => random.unused(&HEADS, &mut used),
+                        (_, 0) => random.unused(&NAMES, &mut used),
+                        _ => VALUES[random.below(VALUES.len())].to_owned(),
+                    };
+                    base.cells.insert((r, c), word);
                 }
             }
             let mut sides = [base.clone(), base.clone()];
+            let [shape, other] = &mut sides;
             let mut id = 10;
-            for (side, name) in sides.iter_mut().zip(['a', 'b']) {
-                side.edit(&mut random, name, &mut id);
-            }
-            // Where a side changed the width, each column it kept must still say one thing of the
-            // base: else the text does not tell which of them went.
-            let told = |side: &Grid| {
-                side.columns.len() == base.columns.len()
-                    || side
-                        .columns
-                        .iter()
-                        .filter(|c| base.columns.contains(c))
-                        .all(|&c| {
-                            side.rows
+            // Places among the base's body rows where a side put rows in or took them out.
+            let mut taken = Vec::new();
+            let kind = random.below(5);
+            for _ in 0..1 + random.below(2) {
+                id += 1;
+                match kind {
+                    0 => {
+                        shape
+                            .columns
+                            .insert(random.below(shape.columns.len() + 1), id);
+                        for &r in &shape.rows {
+                            let word = match r {
+                                0 => random.unused(&HEADS, &mut used),
+                                _ => VALUES[random.below(VALUES.len())].to_owned(),
+                            };
+                            shape.cells.insert((r, id), word);
+                        }
+                    }
+                    1 | 2 if shape.columns.len() > 1 => {
+                        let column = 1 + random.below(shape.columns.len() - 1);
+                        if kind == 1 {
+                            shape.columns.remove(column);
+                        } else {
+                            let head = random.unused(&HEADS, &mut used);
+                            shape.cells.insert((0, shape.columns[column]), head);
+                        }
+                        break;
+                    }
+                    3 => {
+                        let at = 1 + random.below(shape.rows.len());
+                        let before = shape.rows.get(at).copied();
+                        taken.push(
+                            base.rows
                                 .iter()
-                                .any(|&r| base.cells.get(&(r, c)) == Some(&side.cells[&(r, c)]))
-                        })
-            };
-            if !sides.iter().all(told) {
-                continue;
+                                .position(|&r| Some(r) == before)
+                                .unwrap_or(base.rows.len()),
+                        );
+                        shape.rows.insert(at, id);
+                        for &c in &shape.columns {
+                            let word = match c {
+                                0 => random.unused(&NAMES, &mut used),
+                                _ => VALUES[random.below(VALUES.len())].to_owned(),
+                            };
+                            shape.cells.insert((id, c), word);
+                        }
+                    }
+                    4 if shape.rows.len() > 1 => {
+                        let row = shape.rows.remove(1 + random.below(shape.rows.len() - 1));
+                        taken.extend(base.rows.iter().position(|&r| r == row));
+                    }
+                    _ => {}
+                }
             }
-            // Either side's text can reach the server first; the other merges into it.
-            for [sent, mine] in [[&sides[0], &sides[1]], [&sides[1], &sides[0]]] {
-                let (from, theirs, ours) = (base.text(), sent.text(), mine.text());
-                let merged = lines(&from, &ours, &theirs);
-                let shown = format!(
-                    "seed {seed}\nbase\n{from}\nmine\n{ours}\ntheirs\n{theirs}\nmerged\n{merged}"
-                );
-                // The one who sent takes the result in and then both say the same.
-                assert_eq!(lines(&theirs, &theirs, &merged), merged, "{shown}");
-                let stays = |c: &u32| {
-                    !base.columns.contains(c)
-                        || sent.columns.contains(c) && mine.columns.contains(c)
-                };
-                // Nothing to judge where no column of the base is left.
-                if !base.columns.iter().any(stays) {
-                    continue;
-                }
-                let rows: Vec<&str> = merged.lines().filter(|l| l.starts_with('|')).collect();
-                let wide: BTreeSet<usize> = rows.iter().map(|r| r.matches('|').count()).collect();
-                assert!(wide.len() < 2, "uneven\n{shown}");
-                for &r in &base.rows {
-                    let of_row = |line: &&&str| {
-                        base.columns
-                            .iter()
-                            .any(|c| line.contains(&base.cells[&(r, *c)]))
+            for _ in 0..random.below(4) {
+                if shape.rows.len() > 1 {
+                    let row = shape.rows[1 + random.below(shape.rows.len() - 1)];
+                    let column = shape.columns[random.below(shape.columns.len())];
+                    let word = match column {
+                        0 => random.unused(&NAMES, &mut used),
+                        _ => VALUES[random.below(VALUES.len())].to_owned(),
                     };
-                    assert!(
-                        rows.iter().filter(of_row).count() < 2,
-                        "row {r} twice\n{shown}"
-                    );
+                    shape.cells.insert((row, column), word);
                 }
-                for (side, other) in [(mine, sent), (sent, mine)] {
-                    for (&at, word) in &side.cells {
-                        let there = side.rows.contains(&at.0) && side.columns.contains(&at.1);
-                        let new = base.cells.get(&at) != Some(word);
-                        let taken = base.columns.contains(&at.1) && !other.columns.contains(&at.1);
-                        // A cell both changed is mine.
-                        let clash = std::ptr::eq(side, sent)
-                            && other.rows.contains(&at.0)
-                            && other.columns.contains(&at.1)
-                            && base.cells.contains_key(&at)
-                            && other.cells.get(&at) != base.cells.get(&at);
-                        if there && new && !taken && !clash {
-                            assert!(merged.contains(word.as_str()), "{word} is lost\n{shown}");
+            }
+            for _ in 0..1 + random.below(4) {
+                let row = other.rows[random.below(other.rows.len())];
+                let column = other.columns[random.below(other.columns.len())];
+                let word = match (row, column) {
+                    (0, _) => random.unused(&HEADS, &mut used),
+                    (_, 0) => random.unused(&NAMES, &mut used),
+                    _ => VALUES[random.below(VALUES.len())].to_owned(),
+                };
+                other.cells.insert((row, column), word);
+            }
+            match random.below(6) {
+                0 => {
+                    let at = 1 + random.below(other.rows.len());
+                    if free(&taken, at) {
+                        id += 1;
+                        other.rows.insert(at, id);
+                        for &c in &other.columns {
+                            let word = match c {
+                                0 => random.unused(&NAMES, &mut used),
+                                _ => VALUES[random.below(VALUES.len())].to_owned(),
+                            };
+                            other.cells.insert((id, c), word);
                         }
                     }
                 }
+                1 if other.rows.len() > 1 => {
+                    let at = 1 + random.below(other.rows.len() - 1);
+                    if free(&taken, at) {
+                        other.rows.remove(at);
+                    }
+                }
+                _ => {}
+            }
+            Round { base, sides }
+        }
+
+        /// The texts do not say which row is which: between two rows that kept their names, a
+        /// row went in or out, and for a renamed row another one is as good a partner, by names
+        /// that start alike and then equal cells, or by more equal cells.
+        fn unclear(&self) -> bool {
+            let base = &self.base;
+            self.sides.iter().any(|side| {
+                let kept = |r: &u32| {
+                    base.rows.contains(r)
+                        && side.rows.contains(r)
+                        && base.says(*r, 0) == side.says(*r, 0)
+                };
+                let good = |was: u32, is: u32| {
+                    let (a, b) = (base.says(was, 0), side.says(is, 0));
+                    let same = base.columns[1..]
+                        .iter()
+                        .filter(|&&c| {
+                            let word = base.says(was, c);
+                            !word.is_empty()
+                                && side.columns.contains(&c)
+                                && word == side.says(is, c)
+                        })
+                        .count();
+                    (a.chars().take(3).eq(b.chars().take(3)), same)
+                };
+                base.rows
+                    .split(kept)
+                    .zip(side.rows.split(kept))
+                    .any(|(was, is)| {
+                        let added_or_gone = was.iter().any(|r| !is.contains(r))
+                            || is.iter().any(|r| !was.contains(r));
+                        let mut renamed = was.iter().filter(|r| is.contains(r));
+                        added_or_gone
+                            && renamed.any(|&r| {
+                                let own = good(r, r);
+                                // Better by name or by cells: the two do not agree.
+                                let as_good = |it: (bool, usize)| it >= own || it.1 > own.1;
+                                let other = |u: &&u32| **u != r;
+                                is.iter().filter(other).any(|&u| as_good(good(r, u)))
+                                    || was.iter().filter(other).any(|&u| as_good(good(u, r)))
+                            })
+                    })
+            })
+        }
+
+        /// What both meant together: every cell at its row and column, and `mine` where both
+        /// wrote.
+        fn meant(&self, mine: usize) -> Vec<Vec<String>> {
+            let [shape, other] = &self.sides;
+            let (m, t) = (&self.sides[mine], &self.sides[1 - mine]);
+            let changed = |side: &Grid, r: u32| {
+                shape
+                    .columns
+                    .iter()
+                    .any(|&c| match self.base.columns.contains(&c) {
+                        true => side.rows.contains(&r) && side.says(r, c) != self.base.says(r, c),
+                        false => side.rows.contains(&r) && !side.says(r, c).is_empty(),
+                    })
+            };
+            let mut rows = Vec::new();
+            let new = |side: &Grid, before: Option<&u32>| {
+                let end = before.map_or(side.rows.len(), |b| {
+                    side.rows.iter().position(|r| r == b).unwrap_or(0)
+                });
+                let from = side.rows[..end]
+                    .iter()
+                    .rposition(|r| self.base.rows.contains(r))
+                    .map_or(0, |at| at + 1);
+                side.rows[from..end].to_vec()
+            };
+            for (i, &r) in self.base.rows.iter().enumerate() {
+                for side in &self.sides {
+                    // A row a side took out has no place of its own there.
+                    if side.rows.contains(&r) {
+                        let gone = self.base.rows[..i]
+                            .iter()
+                            .rev()
+                            .take_while(|b| !side.rows.contains(b));
+                        if gone.count() == 0 {
+                            rows.extend(new(side, Some(&r)));
+                        }
+                    }
+                }
+                let stays = match (shape.rows.contains(&r), other.rows.contains(&r)) {
+                    (true, true) => true,
+                    (true, false) => changed(shape, r),
+                    (false, true) => changed(other, r),
+                    (false, false) => false,
+                };
+                if stays {
+                    rows.push(r);
+                }
+            }
+            for side in &self.sides {
+                rows.extend(new(side, None));
+            }
+            let cell = |r: u32, c: u32| {
+                if !self.base.rows.contains(&r) || !self.base.columns.contains(&c) {
+                    let side = if self.base.rows.contains(&r) || shape.rows.contains(&r) {
+                        shape
+                    } else {
+                        other
+                    };
+                    return side.says(r, c).to_owned();
+                }
+                let was = self.base.says(r, c);
+                let is = |side: &Grid| match side.rows.contains(&r) {
+                    true => side.says(r, c).to_owned(),
+                    false => was.to_owned(),
+                };
+                match is(m) {
+                    mine if mine != was => mine,
+                    _ => is(t),
+                }
+            };
+            rows.iter()
+                .map(|&r| shape.columns.iter().map(|&c| cell(r, c)).collect())
+                .collect()
+        }
+    }
+
+    /// The cells of a merged table, trimmed, without the row of dashes.
+    fn read_table(text: &str) -> Vec<Vec<String>> {
+        let mut rows: Vec<Vec<String>> = text
+            .lines()
+            .filter(|l| l.starts_with('|'))
+            .map(|l| {
+                let cells = l[1..l.len() - 1].split('|');
+                cells.map(|c| c.trim().to_owned()).collect()
+            })
+            .collect();
+        if rows.len() > 1 && rows[1].iter().all(|c| c.starts_with('-')) {
+            rows.remove(1);
+        }
+        rows
+    }
+
+    /// `TABLE_ROUNDS` and `TABLE_SEED` run it longer and elsewhere.
+    #[test]
+    fn two_edits_of_a_table_end_as_both_meant() {
+        let number =
+            |name: &str, or: u64| std::env::var(name).map_or(or, |v| v.parse().expect("a number"));
+        let (first, rounds) = (number("TABLE_SEED", 1), number("TABLE_ROUNDS", 3_000));
+        let (mut unclear, mut wrong) = (0, 0);
+        let mut shown = String::new();
+        for seed in first..first + rounds {
+            let mut random = Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
+            let round = Round::new(&mut random);
+            if round.unclear() {
+                unclear += 1;
+                continue;
+            }
+            let mine = random.below(2);
+            let compact = [random.below(3) == 0, random.below(3) == 0];
+            let base = round.base.text(false);
+            let ours = round.sides[mine].text(compact[0]);
+            let theirs = round.sides[1 - mine].text(compact[1]);
+            let merged = lines(&base, &ours, &theirs);
+            if read_table(&merged) != round.meant(mine) {
+                wrong += 1;
+                let this = format!(
+                    "seed {seed}\nbase\n{base}\nmine\n{ours}\ntheirs\n{theirs}\nmerged\n{merged}\nmeant {:?}",
+                    round.meant(mine)
+                );
+                if shown.is_empty() || this.len() < shown.len() {
+                    shown = this;
+                }
             }
         }
+        println!("{unclear} of {rounds} rounds left out");
+        assert!(
+            unclear * 15 < rounds,
+            "{unclear} of {rounds} rounds left out"
+        );
+        assert_eq!(
+            wrong, 0,
+            "{wrong} of {rounds} rounds wrong; the shortest:\n{shown}"
+        );
     }
 
     #[test]
