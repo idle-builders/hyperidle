@@ -17,6 +17,7 @@ pub mod markdown;
 mod parse;
 mod paste;
 mod structure;
+mod take_in;
 mod transform;
 mod tree;
 mod write;
