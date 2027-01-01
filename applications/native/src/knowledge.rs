@@ -550,6 +550,11 @@ impl Panel {
                 // A colleague wrote first: theirs is taken in and the rest goes on from there.
                 Ok(Some(Err(refusal))) if refusal.stale && markdown => {
                     open.unsent();
+                    // Not the next typing but the same again, at once: who waited its turn would
+                    // be late each time while a colleague goes on writing.
+                    if let Some(editor) = &mut open.editor {
+                        editor.turn_now();
+                    }
                     match refusal.theirs {
                         Some(theirs) => {
                             if let Some(doc) = &self.opened {

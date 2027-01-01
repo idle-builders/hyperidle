@@ -128,6 +128,11 @@ impl Editor {
         self.next = now + TYPE_EVERY;
     }
 
+    /// What was refused is sent without waiting for the next turn.
+    pub(super) fn turn_now(&mut self) {
+        (self.due, self.next) = (None, 0.);
+    }
+
     /// The text, or an app's page, as it stands.
     fn body(&self) -> Cow<'_, str> {
         if self.app {

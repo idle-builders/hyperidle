@@ -397,7 +397,7 @@ fn a_document_changed_to_html_or_deleted_keeps_unsent_markdown_available_to_copy
 }
 
 #[test]
-fn a_stale_answer_does_not_bypass_the_typing_interval() {
+fn a_refused_write_goes_again_at_once_on_the_newer_text() {
     let doc = shared(TWO);
     let mut live = join(&doc);
     colleague(&doc, |body| format!("{body}\n\nTheirs."));
@@ -406,9 +406,9 @@ fn a_stale_answer_does_not_bypass_the_typing_interval() {
     live.work();
     live.poll_after(0.);
     live.work();
-    assert_eq!(asked(&doc), 1);
-    pass(&mut live, 0.4);
+    live.poll_after(0.);
     live.settle();
+    assert_eq!(asked(&doc), 2);
     assert_eq!(held(&doc), format!("Mine. {TWO}\n\nTheirs."));
 }
 
