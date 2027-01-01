@@ -602,6 +602,7 @@ fn launch() -> Result<(), &'static str> {
         false
     })
     .on_close(|_s: &mut State, _| {
+        _s.close_knowledge();
         // Closing the window ended the old app's call.
         #[cfg(target_os = "macos")]
         {

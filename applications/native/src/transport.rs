@@ -87,7 +87,7 @@ pub fn send(client: &Client, request: &Request) -> std::result::Result<Reply, ()
         .rsplit_once("/api/actions/")
         .is_some_and(|(_, name)| {
             // A message carries its own key, and its screen checks before sending it again.
-            ["edit_", "adjust_", "stop_"]
+            ["edit_", "adjust_", "stop_", "type_"]
                 .iter()
                 .any(|verb| name.starts_with(verb))
         });

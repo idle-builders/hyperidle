@@ -100,6 +100,24 @@ pub(super) fn sent<'a>(all: &'a [String], action: &str) -> Vec<&'a str> {
     all.iter().filter_map(|r| r.strip_prefix(&start)).collect()
 }
 
+/// What the server answers to both ways a document is written.
+pub(super) fn answers(live: &Live, answer: &str) {
+    live.answer("type_document", answer);
+    live.answer("edit_document", answer);
+}
+
+/// Every write of a document in `all`, oldest first.
+pub(super) fn writes(all: &[String]) -> Vec<&str> {
+    all.iter()
+        .filter_map(|r| {
+            let (action, request) = r.split_once(' ')?;
+            ["type_document", "edit_document"]
+                .contains(&action)
+                .then_some(request)
+        })
+        .collect()
+}
+
 pub(super) fn body(request: &str) -> Value {
     crate::local::json(request).unwrap()
 }
@@ -253,10 +271,6 @@ fn publish_writes_the_status_and_reads_again() {
 fn a_change_the_server_does_not_make_says_why() {
     let mut live = open(&doc(r#","status":"proposed""#, 0));
     for (answer, words) in [
-        (
-            r#"={"ok":false,"problems":[{"code":"stale","message":"behind"}]}"#,
-            "Someone else saved this document while you were writing. Your text is still here: copy it, then reload to see theirs.",
-        ),
         ("!Reopen it first.", "Reopen it first."),
         (
             r#"={"ok":false,"problems":[{"code":"x"}]}"#,

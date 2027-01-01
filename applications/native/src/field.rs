@@ -49,6 +49,8 @@ pub(crate) struct Field {
     preedit_at: usize,
     /// Where the caret was last drawn, in the window: the candidate window goes there.
     caret: [f32; 4],
+    /// How far down the page's content it was then, which scrolling does not change.
+    line: Option<f32>,
     /// The horizontal place a run of Up and Down keeps.
     goal: Option<f32>,
     /// Where the pointer of a held drag is.
@@ -86,6 +88,7 @@ impl Default for Field {
             preedit: String::new(),
             preedit_at: 0,
             caret: [0.; 4],
+            line: None,
             goal: None,
             drag: None,
             from: None,
@@ -157,6 +160,11 @@ impl Field {
         self.measure = true;
         self.preedit.clear();
         self.goal = None;
+    }
+
+    /// An input method composes or the pointer holds something: the text is not changed under it.
+    pub(crate) fn held_up(&self) -> bool {
+        !self.preedit.is_empty() || self.drag.is_some() || self.moving.is_some()
     }
 
     /// True when the spell checker answered something not yet drawn.
@@ -508,6 +516,52 @@ pub(crate) fn apply<S: Writes>(
     });
 }
 
+/// Puts into the text what others wrote from `base` to `theirs`, and keeps the caret's line where
+/// it is on the screen.
+pub(crate) fn take_in<S: Writes>(
+    state: &mut S,
+    field: fn(&mut S) -> Option<&mut Field>,
+    changed: fn(&mut S, &mut Tx),
+    tx: &mut Tx,
+    base: &str,
+    theirs: &str,
+) {
+    let target = Target { field, changed };
+    let Some(f) = field(state) else {
+        return;
+    };
+    let before = f.editor.blocks().to_vec();
+    // A menu closed with Escape stays closed, wherever its text moves.
+    let shut = f
+        .typed_from()
+        .is_some_and(|at| f.menu_choice.closed == Some(f.editor.document_position(at)));
+    if !f.editor.take_in(base, theirs) {
+        return;
+    }
+    f.end_drag();
+    f.drawn = Default::default();
+    f.measure = true;
+    f.goal = None;
+    f.changed(&before);
+    if shut {
+        f.menu_choice.closed = f.typed_from().map(|at| f.editor.document_position(at));
+    }
+    let Some(was) = f.line.filter(|_| f.focused) else {
+        return;
+    };
+    place_menu(tx, target);
+    after_layout(tx, move |s: &mut S, batch, tx| {
+        let Some(caret) = read_caret(&batch) else {
+            return;
+        };
+        let by = caret.viewport[1] + caret.scroll - was;
+        if by.abs() > 0.5 {
+            tx.scroll_by_f64(page::SCROLL, None, Some(f64::from(by)));
+        }
+        arrived(s, target, caret, |_, _, _| {}, tx);
+    });
+}
+
 /// The field, drawn as [`doc::body`] draws the text. `field` finds it in the state; `changed`
 /// hears every change of its text, not of the caret. The second result is the minimum page
 /// height needed to scroll to the bottom of a visible menu.
@@ -779,6 +833,7 @@ fn arrived<S: 'static>(
 ) {
     if let Some(field) = (target.field)(s) {
         field.caret = caret.window;
+        field.line = Some(caret.viewport[1] + caret.scroll);
     }
     then(s, caret, tx);
 }

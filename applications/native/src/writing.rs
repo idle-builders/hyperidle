@@ -14,8 +14,8 @@ use std::num::NonZeroU8;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// What is written saves itself this long after typing stops, in seconds.
-const SAVE_AFTER: f64 = 1.2;
+/// While typed into, a Markdown document is sent at most this often, in seconds.
+const TYPE_EVERY: f64 = 0.3;
 const TITLE: &str = "document-title";
 const SOURCE: &str = "document-source";
 const LINK: &str = "document-link";
@@ -63,14 +63,18 @@ impl Request for Edit {
 pub(super) struct Editor {
     app: bool,
     pub(super) title: TextEdit,
-    /// Something was typed in the title since it was last saved.
+    /// The person changed the title since it was last sent. Only their own changes set this and
+    /// [`Self::dirty`]: comparing texts instead would have two editors that spell one text
+    /// differently answer each other for ever.
     pub(super) titled: bool,
     pub(super) text: Field,
     pub(super) source: TextEdit,
-    /// Something was typed in the text, or in an app's page, since it was last saved.
+    /// The person changed the text since it was last sent, or an app's page since it was saved.
     pub(super) dirty: bool,
-    /// When what is written saves itself, on the clock of the window.
+    /// When what was typed in a Markdown document is sent next, on the clock of the window.
     pub(super) due: Option<f64>,
+    /// The earliest time for the send after the last.
+    next: f64,
     /// The box for a link's address, while it is open.
     link: Option<TextEdit>,
 }
@@ -85,6 +89,7 @@ impl Editor {
             source: TextEdit::default(),
             dirty: false,
             due: None,
+            next: 0.,
             link: None,
         };
         if doc.app {
@@ -96,6 +101,11 @@ impl Editor {
         editor
     }
 
+    /// The page is an app's.
+    pub(super) fn app(&self) -> bool {
+        self.app
+    }
+
     /// Follows the document until it is typed in. A new document's title is empty; an app's page
     /// follows until the source is typed in.
     pub(super) fn follow(&mut self, doc: &DocumentView) {
@@ -105,10 +115,17 @@ impl Editor {
             }
         } else if !self.titled {
             let title = if untitled(doc) { "" } else { &doc.title };
-            if self.title.text != title {
+            // A space typed after the last word is not what a colleague changed.
+            if self.title.text.trim_matches(js_space) != title {
                 self.title.replace_text(title);
             }
         }
+    }
+
+    /// The turn to send a Markdown document is taken: the next waits.
+    pub(super) fn turn(&mut self, now: f64) {
+        self.due = None;
+        self.next = now + TYPE_EVERY;
     }
 
     /// The text, or an app's page, as it stands.
@@ -120,37 +137,24 @@ impl Editor {
         }
     }
 
-    /// What differs from `(title, body)`. An empty or blank title is never sent.
-    pub(super) fn diff(&self, title: &str, body: &str) -> (Option<String>, Option<String>) {
-        let next_title = (!self.app && self.titled)
+    /// What is to be written over `body`: what the person changed in a Markdown document, and an
+    /// app's page that differs. An empty or blank title is never sent.
+    pub(super) fn diff(&self, body: &str) -> (Option<String>, Option<String>) {
+        let title = (!self.app && self.titled)
             .then(|| self.title.text.trim_matches(js_space))
-            .filter(|t| !t.is_empty() && *t != title)
+            .filter(|t| !t.is_empty())
             .map(str::to_owned);
-        let next_body = self
+        let body = self
             .dirty
             .then(|| self.body())
-            .filter(|b| *b != body)
+            .filter(|b| !self.app || *b != body)
             .map(Cow::into_owned);
-        (next_title, next_body)
+        (title, body)
     }
 
-    /// Clears `titled` and `dirty` for what a save wrote, unless more was typed since.
-    pub(super) fn saved(&mut self, title: Option<&str>, body: Option<&str>, doc: &DocumentView) {
-        if title.is_some() || body.is_some() {
-            let same_title = match title {
-                Some(sent) => self.title.text.trim_matches(js_space) == sent,
-                None => {
-                    let trimmed = self.title.text.trim_matches(js_space);
-                    trimmed.is_empty() || trimmed == doc.title
-                }
-            };
-            if same_title {
-                self.titled = false;
-            }
-        }
-        if let Some(sent) = body
-            && self.body() == sent
-        {
+    /// An app's page was saved as `body`: nothing is left of it unless more was typed since.
+    pub(super) fn saved(&mut self, body: Option<&str>) {
+        if self.app && body.is_some_and(|sent| self.body() == sent) {
             self.dirty = false;
         }
     }
@@ -172,7 +176,7 @@ fn writing(s: &mut State) -> Option<&mut Editor> {
     s.navigation.knowledge.open.as_mut()?.editor.as_mut()
 }
 
-/// Something was typed: `what` says where, and the save waits for typing to stop.
+/// Something was typed: `what` says where, and a Markdown document is sent when it is its turn.
 fn typed(s: &mut State, tx: &mut Tx, what: fn(&mut Editor)) {
     let Some(open) = &mut s.navigation.knowledge.open else {
         return;
@@ -182,7 +186,7 @@ fn typed(s: &mut State, tx: &mut Tx, what: fn(&mut Editor)) {
     };
     what(editor);
     if !editor.app {
-        let due = tx.clock() + SAVE_AFTER;
+        let due = editor.due.unwrap_or_else(|| tx.clock().max(editor.next));
         editor.due = Some(due);
         tx.wake_at(due);
     }
@@ -237,11 +241,11 @@ pub(super) fn reader(s: &mut State, tx: &mut Tx) -> bool {
     field::assist::poll(s, tx, text_field)
 }
 
-fn text_field(s: &mut State) -> Option<&mut Field> {
+pub(super) fn text_field(s: &mut State) -> Option<&mut Field> {
     writing(s).filter(|e| !e.app).map(|e| &mut e.text)
 }
 
-fn text_changed(s: &mut State, tx: &mut Tx) {
+pub(super) fn text_changed(s: &mut State, tx: &mut Tx) {
     typed(s, tx, |e| e.dirty = true);
     if let Some(open) = &mut s.navigation.knowledge.open {
         open.typed = true;

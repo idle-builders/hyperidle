@@ -65,6 +65,8 @@ pub struct Load {
     answer: Option<Receiver<Answer>>,
     /// Something changed: one more read at the next `poll` that finds none under way.
     due: bool,
+    /// Something changed that the read under way may not hold: one more after it.
+    again: bool,
 }
 
 impl Load {
@@ -98,6 +100,7 @@ impl Load {
             problem: None,
             answer: None,
             due: false,
+            again: false,
         };
         load.reload();
         load
@@ -155,6 +158,16 @@ impl Load {
         self.due = true;
     }
 
+    /// Like [`Self::reload_later`], but the read under way still counts: changes that keep coming
+    /// would else leave nothing ever read.
+    pub fn read_again(&mut self) {
+        if self.answer.is_some() {
+            self.again = true;
+        } else {
+            self.due = true;
+        }
+    }
+
     /// Like useAction, keep the last answer while a changed input is read.
     pub fn set_input(&mut self, input: Value) {
         let input = input.to_string();
@@ -174,6 +187,7 @@ impl Load {
         let (send, receive) = mpsc::channel();
         self.answer = Some(receive);
         self.due = false;
+        self.again = false;
         let link = &self.link;
         let path = format!("actions/{}", self.action);
         let mut request = Request::action(&link.endpoint, &path, &link.key, &self.input);
@@ -205,6 +219,9 @@ impl Load {
         if self.due {
             self.reload();
             return false;
+        }
+        if self.again {
+            self.reload();
         }
         match answer {
             Some(Ok(data)) => {

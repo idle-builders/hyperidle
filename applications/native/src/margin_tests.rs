@@ -1,7 +1,7 @@
 //! The comments of a document through the real screen (document.spec.ts): in the margin, open,
 //! replied to, hidden, resolved, and handed off as a task.
 
-use crate::knowledge::page_tests::{body, go, loaded, sent, with};
+use crate::knowledge::page_tests::{answers, body, go, loaded, sent, with, writes};
 use crate::navigation::refresh_tests::Live;
 use crate::work::tests::until;
 use serde_json::Value;
@@ -235,7 +235,7 @@ fn a_reply_goes_with_what_its_comment_covers_and_the_comment_stays_open() {
     let start = BODY.find(SECOND).unwrap() as u64;
     assert_eq!(number("start"), Some(start));
     assert_eq!(number("end"), Some(start + SECOND.len() as u64));
-    assert!(sent(&all, "edit_document").is_empty(), "nothing to save");
+    assert!(writes(&all).is_empty(), "nothing to save");
 }
 
 #[test]
@@ -375,7 +375,7 @@ fn the_text_is_saved_before_a_reply_goes() {
         words[1] + words[3] / 2.,
     );
     live.write(" More");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("send_message", r#"{"message":{"id":"m3"}}"#);
     click(&mut live, "open-comment-c2");
     live.focus("comment-reply");
@@ -387,12 +387,95 @@ fn the_text_is_saved_before_a_reply_goes() {
     });
     let all = live.sent();
     let at = |action: &str| all.iter().position(|r| r.starts_with(action));
-    assert!(at("edit_document ") < at("send_message "), "{all:?}");
-    assert!(at("edit_document ").is_some(), "{all:?}");
+    assert!(at("type_document ") < at("send_message "), "{all:?}");
+    assert!(at("type_document ").is_some(), "{all:?}");
     let written = body(sent(&all, "send_message")[0]);
     let spot = written.get("anchor").unwrap().get("spot").unwrap();
     let start = (BODY.find(SECOND).unwrap() + " More".len()) as u64;
     assert_eq!(spot.get("start").and_then(Value::as_u64), Some(start));
+}
+
+#[test]
+fn a_reply_waiting_while_a_colleagues_text_comes_in_still_covers_its_words() {
+    const ABOVE: &str = "A colleague's line.";
+    let mut live = open_with(&two());
+    live.click("document-edit");
+    loaded(&mut live);
+    settle(&mut live);
+    let words = line(&live, FIRST);
+    press(
+        &mut live,
+        words[0] + words[2] - 1.,
+        words[1] + words[3] / 2.,
+    );
+    live.write(" More");
+    live.answer("send_message", r#"{"message":{"id":"m3"}}"#);
+    let mut refused = false;
+    live.serve(Box::new(move |action, _, _| {
+        if action != "type_document" {
+            return None;
+        }
+        Some(if std::mem::replace(&mut refused, true) {
+            r#"{"document":{"version":3}}"#.into()
+        } else {
+            let theirs = serde_json::json!({"version":2,"title":"Pricing","body":format!("{ABOVE}\n\n{BODY}")});
+            format!(
+                r#"={{"ok":false,"problems":[{{"code":"stale","document":{theirs}}}]}}"#
+            )
+        })
+    }));
+    click(&mut live, "open-comment-c2");
+    live.focus("comment-reply");
+    live.write("Found it");
+    settle(&mut live);
+    click(&mut live, "comment-send");
+    until(&mut live, |live| {
+        !sent(&live.sent(), "send_message").is_empty()
+    });
+    let all = live.sent();
+    let written = body(writes(&all).last().unwrap());
+    let text = written.get("body").and_then(Value::as_str).unwrap();
+    assert!(
+        text.starts_with(ABOVE) && text.contains(" More"),
+        "{text:?}"
+    );
+    let (anchor, _) = anchor_of(&live);
+    assert_eq!(spot(&anchor).0, text.find(SECOND).unwrap() as u64);
+}
+
+#[test]
+fn a_change_refused_for_a_colleagues_text_is_applied_to_the_newer_one() {
+    const THEIRS: &str = "A colleague's line.";
+    let mut live = open_with(&[proposing("1", "c2", SECOND, AFTER, "")]);
+    click(&mut live, "open-comment-c2");
+    live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
+    let newer = format!("{BODY}\n\n{THEIRS}");
+    live.answer(
+        "open_document",
+        &with(&[("body", &newer)]).replace(r#""version":1"#, r#""version":2"#),
+    );
+    let mut refused = false;
+    live.serve(Box::new(move |action, _, _| {
+        if action != "edit_document" {
+            return None;
+        }
+        Some(if std::mem::replace(&mut refused, true) {
+            r#"{"document":{"version":3}}"#.into()
+        } else {
+            r#"={"ok":false,"problems":[{"code":"stale"}]}"#.into()
+        })
+    }));
+    live.click("comment-apply-1");
+    until(&mut live, |live| {
+        !sent(&live.sent(), "adjust_thread").is_empty()
+    });
+    let all = live.sent();
+    let last = body(writes(&all).last().unwrap());
+    assert_eq!(last.get("version").and_then(Value::as_u64), Some(2));
+    assert_eq!(
+        last.get("body").and_then(Value::as_str),
+        Some(format!("{APPLIED}\n\n{THEIRS}").as_str())
+    );
 }
 
 #[test]
@@ -478,7 +561,7 @@ fn leaving_while_the_document_saves_sends_the_reply_only_if_saved() {
         live.focus("document-text");
         live.write("Mine. ");
         live.rt.frame(0.);
-        live.answer("edit_document", answer);
+        answers(&live, answer);
         live.click("open-comment-c1");
         live.focus("comment-reply");
         live.write("Answer");
@@ -486,8 +569,11 @@ fn leaving_while_the_document_saves_sends_the_reply_only_if_saved() {
         live.click("comment-send");
         go(&mut live, "/conversations/th");
         settle(&mut live);
-        assert_eq!(sent(&live.sent(), "edit_document").len(), 1);
-        assert_eq!(sent(&live.sent(), "send_message").len(), expected);
+        // A write without an answer is repeated as it was, and nothing else is written.
+        let all = live.sent();
+        let written = writes(&all);
+        assert!(written.iter().all(|w| *w == written[0]), "{written:?}");
+        assert_eq!(sent(&all, "send_message").len(), expected);
     }
 }
 
@@ -590,7 +676,7 @@ fn send_new(live: &mut Live, words: &str) {
     settle(live);
     live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
     // A text the editor spells otherwise is saved first.
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     click(live, "comment-send");
     until(live, |live| !sent(&live.sent(), "send_message").is_empty());
     settle(live);
@@ -868,7 +954,7 @@ fn covered(body_text: &str, words: &str) -> (String, String) {
     let (start, end) = spot(&anchor);
     // The places count in the text as it was saved for them.
     let all = live.sent();
-    let saved = sent(&all, "edit_document")
+    let saved = writes(&all)
         .first()
         .map(|call| body(call).get("body").unwrap().as_str().unwrap().to_owned());
     let units: Vec<u16> = saved
@@ -939,7 +1025,7 @@ fn a_held_end_still_follows_after_the_page_scrolled_under_it() {
     live.focus("comment-reply");
     live.write("Longer");
     live.answer("send_message", r#"{"message":{"id":"m9"}}"#);
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     settle(&mut live);
     click(&mut live, "comment-send");
     until(&mut live, |live| {
@@ -1016,7 +1102,7 @@ fn proposing(id: &str, pin: &str, words: &str, to: &str, state: &str) -> String 
 }
 
 fn edited(all: &[String]) -> Option<String> {
-    let written = body(sent(all, "edit_document").first()?);
+    let written = body(writes(all).first()?);
     Some(written.get("body")?.as_str()?.to_owned())
 }
 
@@ -1048,7 +1134,7 @@ fn applying_a_change_on_a_draft_writes_the_text_and_says_who() {
     let change = proposing("1", "c2", SECOND, AFTER, "");
     let mut live = open_document(&[change], "[]", &draft);
     click(&mut live, "open-comment-c2");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     live.answer(
         "open_document",
@@ -1062,11 +1148,7 @@ fn applying_a_change_on_a_draft_writes_the_text_and_says_who() {
     settle(&mut live);
     assert!(!live.shows("Apply"));
     let all = live.sent();
-    assert_eq!(
-        sent(&all, "edit_document").len(),
-        1,
-        "a second press is ignored"
-    );
+    assert_eq!(writes(&all).len(), 1, "a second press is ignored");
     assert_eq!(edited(&all).as_deref(), Some(APPLIED));
     assert_eq!(settled(&all), ("1".into(), "applied".into()));
     let at = |action: &str| all.iter().position(|r| r.starts_with(action));
@@ -1094,7 +1176,7 @@ fn what_is_unsaved_is_saved_before_a_change_is_applied() {
         words[1] + words[3] / 2.,
     );
     live.write(" More");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     click(&mut live, "open-comment-c2");
     live.click("comment-apply-1");
@@ -1102,7 +1184,7 @@ fn what_is_unsaved_is_saved_before_a_change_is_applied() {
         !sent(&live.sent(), "adjust_thread").is_empty()
     });
     let all = live.sent();
-    let bodies: Vec<_> = sent(&all, "edit_document")
+    let bodies: Vec<_> = writes(&all)
         .iter()
         .map(|call| body(call).get("body").unwrap().as_str().unwrap().to_owned())
         .collect();
@@ -1122,7 +1204,7 @@ fn undo_takes_an_applied_change_back_and_saves_the_old_text() {
     live.click("document-edit");
     loaded(&mut live);
     settle(&mut live);
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     click(&mut live, "open-comment-c2");
     live.click("comment-apply-1");
@@ -1145,7 +1227,7 @@ fn undo_takes_an_applied_change_back_and_saves_the_old_text() {
     live.rt.frame(1.4);
     settle(&mut live);
     let all = live.sent();
-    let writes = sent(&all, "edit_document");
+    let writes = writes(&all);
     assert_eq!(writes.len(), 2);
     assert_eq!(body(writes[1]).get("body").unwrap().as_str(), Some(BODY));
 }
@@ -1162,7 +1244,7 @@ fn a_change_whose_text_is_gone_is_refused_and_nothing_is_written() {
     let refusal =
         "The text this change is for has changed since. Propose it again on the new text.";
     assert!(live.shows(refusal), "{:?}", live.shown());
-    assert!(sent(&live.sent(), "edit_document").is_empty());
+    assert!(writes(&live.sent()).is_empty());
     assert!(sent(&live.sent(), "adjust_thread").is_empty());
 }
 
@@ -1188,7 +1270,7 @@ fn dismissing_only_settles_and_fades_the_change() {
     live.click("comment-dismiss-1");
     until(&mut live, |live| live.shows("Dismissed by You"));
     let all = live.sent();
-    assert!(sent(&all, "edit_document").is_empty());
+    assert!(writes(&all).is_empty());
     assert_eq!(sent(&all, "adjust_thread").len(), 1);
     assert_eq!(settled(&all), ("1".into(), "dismissed".into()));
 }
@@ -1309,28 +1391,25 @@ fn leaving_while_the_document_saves_applies_the_change_only_if_saved() {
         live.focus("document-text");
         live.write("Mine. ");
         live.rt.frame(0.);
-        live.answer("edit_document", answer);
+        answers(&live, answer);
         live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
         live.click("open-comment-c2");
         live.click("comment-apply-1");
         go(&mut live, "/conversations/th");
         settle(&mut live);
         let all = live.sent();
-        let calls = (
-            sent(&all, "edit_document").len(),
-            sent(&all, "adjust_thread").len(),
-        );
+        let calls = (writes(&all).len(), sent(&all, "adjust_thread").len());
         assert_eq!(calls, expected, "{all:?}");
     }
 }
 
 #[test]
-fn applying_replaces_intervening_typing_even_when_the_thread_refuses() {
+fn typing_while_a_change_is_applied_stays_beside_it_even_when_the_thread_refuses() {
     let draft = with(&[("body", BODY), ("status", "proposed")]);
     let change = proposing("1", "c2", SECOND, AFTER, "");
     let mut live = open_document(&[change], "[]", &draft);
     click(&mut live, "open-comment-c2");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.refuse("adjust_thread", "Already dismissed.");
     live.click("comment-apply-1");
     live.focus("document-text");
@@ -1347,8 +1426,7 @@ fn applying_replaces_intervening_typing_even_when_the_thread_refuses() {
     until(&mut live, |live| live.shows("Already dismissed."));
     let open = live.rt.state.navigation.knowledge.open.as_ref().unwrap();
     let editor = open.editor.as_ref().unwrap();
-    assert_eq!(editor.text.markdown(), APPLIED);
-    assert!(!editor.dirty && editor.due.is_none());
+    assert_eq!(editor.text.markdown(), format!("In between.{APPLIED}"));
 }
 
 #[test]
@@ -1359,7 +1437,7 @@ fn a_missing_write_answer_leaves_the_change_available_to_try_again() {
     click(&mut live, "comment-apply-1");
     assert_eq!(edited(&live.sent()).as_deref(), Some(APPLIED));
     assert!(sent(&live.sent(), "adjust_thread").is_empty());
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     click(&mut live, "comment-apply-1");
     assert_eq!(settled(&live.sent()), ("1".into(), "applied".into()));
@@ -1392,7 +1470,7 @@ fn a_title_typed_while_applying_saves_on_the_new_version_without_rewriting_the_b
     let draft = with(&[("body", BODY), ("status", "proposed")]);
     let mut live = open_document(&[proposing("1", "c2", SECOND, AFTER, "")], "[]", &draft);
     click(&mut live, "open-comment-c2");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     live.click("comment-apply-1");
     live.focus("document-title");
@@ -1400,11 +1478,9 @@ fn a_title_typed_while_applying_saves_on_the_new_version_without_rewriting_the_b
     live.rt.frame(0.);
     settle(&mut live);
     live.rt.frame(1.4);
-    until(&mut live, |live| {
-        sent(&live.sent(), "edit_document").len() == 2
-    });
+    until(&mut live, |live| writes(&live.sent()).len() == 2);
     let all = live.sent();
-    let edits = sent(&all, "edit_document");
+    let edits = writes(&all);
     assert_eq!(edits.len(), 2);
     let last = body(edits[1]);
     assert_eq!(last.get("version").unwrap().as_u64(), Some(2));
@@ -1425,23 +1501,21 @@ fn two_changes_on_a_published_document_build_on_each_other_and_survive_reopening
     let mut live = open_with(&[first(""), second("")]);
     live.answer("adjust_thread", r#"{"thread":{"id":"th"}}"#);
     click(&mut live, "open-comment-c2");
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     live.answer("open_thread", &thread(&[first(""), second("applied")]));
     click(&mut live, "comment-apply-2");
     until(&mut live, |live| live.shows("✓ Applied by You"));
     click(&mut live, "comment-close");
     click(&mut live, "open-comment-c1");
-    live.answer("edit_document", r#"{"document":{"version":3}}"#);
+    answers(&live, r#"{"document":{"version":3}}"#);
     live.answer(
         "open_thread",
         &thread(&[first("applied"), second("applied")]),
     );
     click(&mut live, "comment-apply-1");
-    until(&mut live, |live| {
-        sent(&live.sent(), "edit_document").len() == 2
-    });
+    until(&mut live, |live| writes(&live.sent()).len() == 2);
     let all = live.sent();
-    let writes = sent(&all, "edit_document");
+    let writes = writes(&all);
     assert_eq!(writes.len(), 2);
     let last = body(writes[1]);
     assert_eq!(last.get("version").unwrap().as_u64(), Some(2));
@@ -1536,7 +1610,7 @@ fn a_thread_refused_without_words_says_the_comment_could_not_start() {
     live.focus("comment-draft");
     live.write("Why");
     settle(&mut live);
-    live.answer("edit_document", r#"{"document":{"version":2}}"#);
+    answers(&live, r#"{"document":{"version":2}}"#);
     click(&mut live, "comment-send");
     until(&mut live, |live| live.shows("The comment could not start."));
 }
@@ -1710,13 +1784,20 @@ fn an_unanswered_anchor_save_leaves_the_reply_waiting() {
     click(&mut live, "open-comment-c2");
     live.focus("comment-reply");
     live.write("Yes");
-    live.answer("edit_document", "@200 OK\n");
+    answers(&live, "@200 OK\n");
+    live.answer("send_message", r#"{"message":{"id":"m3"}}"#);
     enter(&mut live, true);
     live.settle();
-    assert_eq!(sent(&live.sent(), "edit_document").len(), 1);
     enter(&mut live, true);
     live.settle();
-    assert_eq!(sent(&live.sent(), "edit_document").len(), 1);
+    assert!(sent(&live.sent(), "send_message").is_empty());
+    // Once the text is taken the reply goes, once.
+    answers(&live, r#"{"document":{"version":2}}"#);
+    for _ in 0..3 {
+        live.poll_after(1.1);
+        settle(&mut live);
+    }
+    assert_eq!(sent(&live.sent(), "send_message").len(), 1);
 }
 
 #[test]
@@ -1803,7 +1884,7 @@ fn replying_without_an_anchor_does_not_rewrite_the_document() {
     enter(&mut live, true);
     live.settle();
     assert!(live.shows("Where?"));
-    assert!(sent(&live.sent(), "edit_document").is_empty());
+    assert!(writes(&live.sent()).is_empty());
     assert!(sent(&live.sent(), "send_message").is_empty());
 }
 
