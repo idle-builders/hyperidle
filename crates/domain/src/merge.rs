@@ -253,23 +253,39 @@ fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Vec<Option<usize>> {
     }
     // The first rows are enough to tell the columns by.
     let [base, side] = [base, side].map(|rows| &rows[..rows.len().min(PAIRS.isqrt())]);
-    let [a, b] = [base, side].map(worded);
+    let b = worded(side);
     // As many rows on both sides are paired in order; else, after the header and the dashes, by
     // the first cell before the others.
     let rows = if base.len() == side.len() {
         (0..base.len()).map(|i| (i, i)).collect()
     } else {
+        let [once, there] = [base, side].map(|rows| once(rows.iter().map(|r| r[1].trim())));
         pairs_by(base.len(), side.len(), |i, j| match (i, j) {
             (0, 0) | (1, 1) => usize::MAX / 4,
             _ => {
-                let same = a[i].iter().filter(|c| b[j].contains(c)).count();
-                alike_rows(base[i][1].trim(), side[j][1].trim(), same)
+                let (first, other) = (base[i][1].trim(), side[j][1].trim());
+                let alone = once.contains(first) && there.contains(other);
+                let equal = (1..width).filter(|&x| {
+                    let cell = base[i][x + 1].trim();
+                    !cell.is_empty() && b[j].contains(&cell)
+                });
+                alike_rows(first, other, alone, equal)
             }
         })
     };
-    // Sure columns are those with the same or nearly the same words in the same rows; the header
-    // names its column, as much as two other rows.
+    // A name that stands once in both headers says which column it is, before any cell does.
+    // Between such ones, sure columns are those with the same or nearly the same words in the
+    // same rows, the header counting as two of them.
+    let [was, is] = [base, side].map(|rows| {
+        let names = rows[0][1..rows[0].len() - 1].iter();
+        names.map(|n| n.trim()).collect::<Vec<_>>()
+    });
+    let [once_was, once_is] = [&was, &is].map(|names| once(names.iter().copied()));
+    let named = |name: &str| once_was.contains(name) && once_is.contains(name);
     let matched = pairs_by(width, wide, |x, y| {
+        if named(was[x]) || named(is[y]) {
+            return usize::from(was[x] == is[y]) << 32;
+        }
         let like = |&(i, j): &(usize, usize)| {
             let (was, is) = (base[i][x + 1].trim(), side[j][y + 1].trim());
             let (start, end) = ends(was, is);
@@ -279,12 +295,7 @@ fn columns(base: &[Vec<String>], side: &[Vec<String>]) -> Vec<Option<usize>> {
                 _ if (start + end) * 2 >= was.len().max(is.len()) => 1,
                 _ => 0,
             };
-            // Its very name counts more than two rows and a name only like it.
-            match i {
-                0 if like == 10 => 23,
-                0 => like * 2,
-                _ => like,
-            }
+            if i == 0 { like * 2 } else { like }
         };
         // Of two as sure, the one that moves less.
         let like: usize = rows.iter().map(like).sum();
@@ -472,7 +483,8 @@ fn same_columns(texts: &mut [Vec<Cow<str>>; 3]) -> [Vec<Known>; 2] {
 
 /// Two forms of one table row, cell by cell.
 fn cells(base: &str, mine: &str, theirs: &str) -> Option<String> {
-    let (base, mine, theirs) = (split(base)?, split(mine)?, split(theirs)?);
+    let [base, mine, theirs] = [base, mine, theirs].map(|row| split(row.trim_end()));
+    let (base, mine, theirs) = (base?, mine?, theirs?);
     if mine.len() != base.len() || theirs.len() != base.len() {
         return None;
     }
@@ -503,6 +515,7 @@ fn changes(base: &[&str], side: &[&str], known: &[Known]) -> Changes {
     let (mut i, mut j) = (0, 0);
     let keys = [base, side].map(|lines| lines.iter().map(|l| key(l)).collect::<Vec<_>>());
     let equal = same(&keys[0], &keys[1]);
+    let lone = keys.each_ref().map(|k| alone(k));
     // A blank line with nothing equal right beside it says nothing about what became of what:
     // paired by itself it would part a line from its changed form.
     let words = |i: usize| !blank(base[i]);
@@ -536,14 +549,13 @@ fn changes(base: &[&str], side: &[&str], known: &[Known]) -> Changes {
         let mut next = (i, j);
         let alike = pairs_by(a - i, b - j, |x, y| {
             let (left, right) = (&keys[0][i + x], &keys[1][j + y]);
-            likeness(&left.1, &right.1, left.0 == right.0)
+            let alone = lone[0][i + x] && lone[1][j + y];
+            likeness(&left.1, &right.1, left.0 == right.0, alone)
         });
-        // Rows with the same first cell are one; between two of them as many rows on both
+        // Rows with a first cell that names them on both sides are one; between two of them as many rows on both
         // sides are again in order, before any is likened to another.
         let name = |line: &str| split(line.trim_end()).map(|row| row[1].trim().to_owned());
-        let named = |m: usize, n: usize| {
-            name(base[m]).is_some_and(|w| !w.is_empty() && name(side[n]) == Some(w))
-        };
+        let named = |m: usize, n: usize| lone[0][m] && lone[1][n] && name(base[m]) == name(side[n]);
         let (mut matches, mut held) = (Vec::new(), Vec::new());
         let (mut from, mut x, mut y) = ((i, j), i, j);
         let ends = alike.into_iter().map(|(m, n)| (i + m, j + n));
@@ -651,14 +663,15 @@ fn words(line: &str) -> &str {
 }
 
 /// How likely `b` is a changed form of `a`, 0 for not at all.
-fn likeness(a: &str, b: &str, same_item: bool) -> usize {
+fn likeness(a: &str, b: &str, same_item: bool, alone: bool) -> usize {
     // Blank lines only decide between what is as likely without them.
     const WORDS: usize = PAIRS.isqrt() + 1;
     if a.ends_with('|') && b.ends_with('|') {
         let (mut a, mut b) = (a.split('|').skip(1), b.split('|').skip(1));
         let (x, y) = (a.next().unwrap_or(""), b.next().unwrap_or(""));
-        let same = a.zip(b).filter(|(a, b)| a == b && !a.is_empty()).count();
-        return alike_rows(x, y, same) * WORDS;
+        let cells = a.zip(b).enumerate();
+        let equal = cells.filter(|(_, (a, b))| a == b && !a.is_empty());
+        return alike_rows(x, y, alone, equal.map(|(at, _)| at + 1)) * WORDS;
     }
     if same_item && a == b {
         return (a.len() * 3 * WORDS).max(1);
@@ -676,20 +689,64 @@ fn likeness(a: &str, b: &str, same_item: bool) -> usize {
     }
 }
 
-/// How likely two table rows are one. The same first cell says so before anything else; then
-/// each other cell alike counts, and a first cell that is only like it for half a cell. Of rows
-/// as good by that, the one whose first cell shares more letters.
-fn alike_rows(first: &str, other: &str, same: usize) -> usize {
+/// The first cells of rows that stand in one place only, so that they name their row.
+fn once<'a>(names: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
+    let (mut seen, mut twice) = (HashSet::new(), HashSet::new());
+    for name in names.filter(|n| !n.is_empty()) {
+        if !seen.insert(name) {
+            twice.insert(name);
+        }
+    }
+    &seen - &twice
+}
+
+/// For each line, whether it is a table row whose first cell no other row of its table has.
+fn alone(keys: &[(Option<usize>, Cow<str>)]) -> Vec<bool> {
+    let row = |k: &(Option<usize>, Cow<str>)| k.1.ends_with('|');
+    let first = |k: &(Option<usize>, Cow<str>)| k.1.split('|').nth(1).map(str::to_owned);
+    let mut out = Vec::new();
+    for run in keys.chunk_by(|a, b| row(a) && row(b)) {
+        let names: Vec<String> = run.iter().filter_map(first).collect();
+        let once = once(names.iter().map(String::as_str));
+        out.extend(
+            run.iter()
+                .map(|k| first(k).is_some_and(|n| once.contains(n.as_str()))),
+        );
+    }
+    out
+}
+
+/// How likely two table rows are one. A first cell that names its row on both sides (`alone`)
+/// says so, the same before a longer form of it, before anything else. Then each cell alike
+/// counts, and a first cell only like the other for half a cell. Of rows with as many, the one
+/// alike further left (`equal`: which cells after the first), then by more letters of the first.
+fn alike_rows(first: &str, other: &str, alone: bool, equal: impl Iterator<Item = usize>) -> usize {
+    let bit = |at: usize| 1usize << 15usize.saturating_sub(at);
+    let (mut same, left) = equal.fold((0, 0), |(n, m), at| (n + 1, m | bit(at)));
     let (start, end) = ends(first, other);
-    let (same, shared) = (same.min(63), start + end);
-    let cells = match () {
-        _ if first.is_empty() => same * 2,
-        _ if first == other => 128 + same,
-        _ => same * 2 + usize::from(start * 2 > first.len().min(other.len())),
+    let shared = start + end;
+    let longer = |a: &str, b: &str| b.strip_prefix(a).is_some_and(|rest| rest.starts_with(' '));
+    let named = match () {
+        _ if first.is_empty() => 0,
+        _ if alone && first == other => 192,
+        _ if alone && (longer(first, other) || longer(other, first)) => 128,
+        // A first cell that repeats counts as a cell, though not as one further left.
+        _ if first == other => {
+            same += 1;
+            0
+        }
+        _ => 0,
     };
-    match cells {
+    let half = first != other && start * 2 > first.len().min(other.len());
+    let cells = named
+        + if named > 0 {
+            same
+        } else {
+            same * 2 + usize::from(half)
+        };
+    match cells.min(255) {
         0 => 0,
-        _ => cells * 64 + shared.min(63),
+        cells => (cells << 22) | (left << 6) | shared.min(63),
     }
 }
 
@@ -779,7 +836,7 @@ fn walk_back(trace: &[Vec<usize>], n: isize, m: isize) -> Vec<(usize, usize)> {
 /// Which texts of a replaced stretch are the changed form of which: the choice of pairs, in
 /// order, that are the most alike.
 pub fn pairs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
-    pairs_by(a.len(), b.len(), |i, j| likeness(a[i], b[j], true))
+    pairs_by(a.len(), b.len(), |i, j| likeness(a[i], b[j], true, false))
 }
 
 fn pairs_by(n: usize, m: usize, likeness: impl Fn(usize, usize) -> usize) -> Vec<(usize, usize)> {
@@ -1107,6 +1164,52 @@ mod tests {
     }
 
     #[test]
+    fn rows_and_columns_are_told_apart_the_same_way_in_either_order() {
+        for (base, one, other, result) in [
+            // A column's name says which it is, whatever values repeat.
+            (
+                "|Name|Price|;|-|-|;|A|0|;|B|0|;|C|0|;|D|0|;|E|9|",
+                "|Name|Price|;|-|-|;|A|0|;|B|0|;|C|0|;|D|0|;|E|10|",
+                "|Name|Tax|Price|;|-|-|-|;|A|0|4|;|B|0|5|;|C|0|6|;|D|0|7|;|E|1|9|",
+                "|Name|Tax|Price|;|-|-|-|;|A|0|4|;|B|0|5|;|C|0|6|;|D|0|7|;|E|1|10|",
+            ),
+            // A first cell that repeats names no row; of rows as alike, the one alike further left.
+            (
+                "|Team|Name|Status|Cost|;|-|-|-|-|;|A|Alice|Open|10|",
+                "|Team|Name|Status|Cost|;|-|-|-|-|;|A|Chris|Open|10|;|A|Alice|Done|10|",
+                "|Team|Name|Status|Cost|;|-|-|-|-|;|A|Alice|Open|15|",
+                "|Team|Name|Status|Cost|;|-|-|-|-|;|A|Chris|Open|10|;|A|Alice|Done|15|",
+            ),
+            // Spaces after a row's last `|` say nothing.
+            (
+                "| Name | Status |;|-|-|",
+                "| Person | Status |  ",
+                "| Name | Stage |",
+                "| Person | Stage |",
+            ),
+            // A name made longer is still that row.
+            (
+                "|Name|Team|Cost|;|-|-|-|;|Alice|Red|1|",
+                "|Name|Team|Cost|;|-|-|-|;|Chris|Red|1|;|Alice Smith|Blue|1|",
+                "|Name|Team|Cost|;|-|-|-|;|Alice|Red|2|",
+                "|Name|Team|Cost|;|-|-|-|;|Chris|Red|1|;|Alice Smith|Blue|2|",
+            ),
+        ] {
+            let [base, one, other, result] =
+                [base, one, other, result].map(|t| t.replace(';', "\n"));
+            // The row of dashes stands under the header in every form.
+            let form = |t: &str| match t.contains("\n") {
+                true => t.to_owned(),
+                false => format!("{t}\n|-|-|"),
+            };
+            let [base, one, other, result] = [base, one, other, result].map(|t| form(&t));
+            for (mine, theirs) in [(&one, &other), (&other, &one)] {
+                assert_eq!(lines(&base, mine, theirs), result, "{mine}\n{theirs}");
+            }
+        }
+    }
+
+    #[test]
     fn a_long_table_with_a_new_column_keeps_one_row_each() {
         for count in [499, 1000] {
             let table = |wide: bool, changed: &str| {
@@ -1163,9 +1266,13 @@ mod tests {
         "Status", "Cost", "Owner", "Note", "Due", "Phase", "Team", "Size", "Tag", "State",
     ];
     const VALUES: [&str; 5] = ["Open", "Done", "Awaiting approval", "1", ""];
+    /// What a column put in holds: small numbers, which repeat.
+    const SMALL: [&str; 3] = ["0", "1", ""];
+    /// A column before the names, whose words repeat.
+    const TEAM: u32 = 9;
 
     /// A table as somebody means it: rows and columns have numbers of their own, whatever they
-    /// say. Row 0 is the header, column 0 the names.
+    /// say. Row 0 is the header, column 0 the names, which may stand second.
     #[derive(Clone)]
     struct Grid {
         columns: Vec<u32>,
@@ -1222,10 +1329,16 @@ mod tests {
                 rows: (0..2 + random.below(5) as u32).collect(),
                 cells: BTreeMap::new(),
             };
+            if random.below(4) == 0 {
+                base.columns.insert(0, TEAM);
+                used.insert("Team".to_owned());
+            }
             for &r in &base.rows {
                 for &c in &base.columns {
                     let word = match (r, c) {
                         (0, 0) => "Name".to_owned(),
+                        (0, TEAM) => "Team".to_owned(),
+                        (_, TEAM) => ["A", "B"][random.below(2)].to_owned(),
                         (0, _) => random.unused(&HEADS, &mut used),
                         (_, 0) => random.unused(&NAMES, &mut used),
                         _ => VALUES[random.below(VALUES.len())].to_owned(),
@@ -1249,13 +1362,16 @@ mod tests {
                         for &r in &shape.rows {
                             let word = match r {
                                 0 => random.unused(&HEADS, &mut used),
-                                _ => VALUES[random.below(VALUES.len())].to_owned(),
+                                _ => SMALL[random.below(SMALL.len())].to_owned(),
                             };
                             shape.cells.insert((r, id), word);
                         }
                     }
                     1 | 2 if shape.columns.len() > 1 => {
-                        let column = 1 + random.below(shape.columns.len() - 1);
+                        let column = random.below(shape.columns.len());
+                        if shape.columns[column] == 0 {
+                            break;
+                        }
                         if kind == 1 {
                             shape.columns.remove(column);
                         } else {
@@ -1277,6 +1393,7 @@ mod tests {
                         for &c in &shape.columns {
                             let word = match c {
                                 0 => random.unused(&NAMES, &mut used),
+                                TEAM => ["A", "B"][random.below(2)].to_owned(),
                                 _ => VALUES[random.below(VALUES.len())].to_owned(),
                             };
                             shape.cells.insert((id, c), word);
@@ -1295,6 +1412,7 @@ mod tests {
                     let column = shape.columns[random.below(shape.columns.len())];
                     let word = match column {
                         0 => random.unused(&NAMES, &mut used),
+                        TEAM => ["A", "B"][random.below(2)].to_owned(),
                         _ => VALUES[random.below(VALUES.len())].to_owned(),
                     };
                     shape.cells.insert((row, column), word);
@@ -1306,6 +1424,7 @@ mod tests {
                 let word = match (row, column) {
                     (0, _) => random.unused(&HEADS, &mut used),
                     (_, 0) => random.unused(&NAMES, &mut used),
+                    (_, TEAM) => ["A", "B"][random.below(2)].to_owned(),
                     _ => VALUES[random.below(VALUES.len())].to_owned(),
                 };
                 other.cells.insert((row, column), word);
@@ -1319,6 +1438,7 @@ mod tests {
                         for &c in &other.columns {
                             let word = match c {
                                 0 => random.unused(&NAMES, &mut used),
+                                TEAM => ["A", "B"][random.below(2)].to_owned(),
                                 _ => VALUES[random.below(VALUES.len())].to_owned(),
                             };
                             other.cells.insert((id, c), word);
@@ -1341,16 +1461,39 @@ mod tests {
         /// that start alike and then equal cells, or by more equal cells.
         fn unclear(&self) -> bool {
             let base = &self.base;
+            // A first cell that stands once in both tables names its row. One of the column
+            // that repeats, standing so by chance on another row, misleads.
+            let chance = |side: &Grid| {
+                let once = |table: &Grid, team: &str| {
+                    let mut rows = table.rows.iter().filter(|&&r| table.says(r, TEAM) == team);
+                    rows.next().copied().filter(|_| rows.next().is_none())
+                };
+                base.columns[0] == TEAM
+                    && ["A", "B"].iter().any(|team| {
+                        let (was, is) = (once(base, team), once(side, team));
+                        was.is_some() && is.is_some() && was != is
+                    })
+            };
+            if self.sides.iter().any(chance) {
+                return true;
+            }
             self.sides.iter().any(|side| {
                 let kept = |r: &u32| {
                     base.rows.contains(r)
                         && side.rows.contains(r)
                         && base.says(*r, 0) == side.says(*r, 0)
+                        && (base.columns[0] != TEAM
+                            || base
+                                .columns
+                                .iter()
+                                .all(|&c| base.says(*r, c) == side.says(*r, c)))
                 };
                 let good = |was: u32, is: u32| {
                     let (a, b) = (base.says(was, 0), side.says(is, 0));
-                    let same = base.columns[1..]
+                    let same = base
+                        .columns
                         .iter()
+                        .filter(|&&c| c != 0)
                         .filter(|&&c| {
                             let word = base.says(was, c);
                             !word.is_empty()
@@ -1358,7 +1501,9 @@ mod tests {
                                 && word == side.says(is, c)
                         })
                         .count();
-                    (a.chars().take(3).eq(b.chars().take(3)), same)
+                    // Behind a column that repeats, a name is a cell as any other.
+                    let alike = a.chars().take(3).eq(b.chars().take(3));
+                    (alike && base.columns[0] != TEAM, same)
                 };
                 base.rows
                     .split(kept)
@@ -1506,7 +1651,7 @@ mod tests {
         }
         println!("{unclear} of {rounds} rounds left out");
         assert!(
-            unclear * 15 < rounds,
+            unclear * 12 < rounds,
             "{unclear} of {rounds} rounds left out"
         );
         assert_eq!(
