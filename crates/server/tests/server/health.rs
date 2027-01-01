@@ -544,7 +544,12 @@ async fn committed_inbox_changes_reach_only_the_current_owner() {
         assert_eq!(receive!(socket)["type"], "subscribed");
         assert_eq!(receive!(socket)["topic"], "tasks");
         heard::announce(&*db.read().await, "users").await;
-        assert_eq!(receive!(socket), json!({"type":"update","topic":"users"}));
+        // What was announced before the subscription can still be on its way and reach it.
+        let mut update = receive!(socket);
+        if update == json!({"type":"update","topic":"tasks"}) {
+            update = receive!(socket);
+        }
+        assert_eq!(update, json!({"type":"update","topic":"users"}));
         cmd!(socket, "unsubscribe", "tasks", "unsubscribed");
     }
     send_msg!(socket, "subscribe", "user:ada");
